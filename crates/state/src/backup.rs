@@ -151,15 +151,15 @@ const SECRET_DIRECTORY_MODE: u32 = 0o700;
 
 /// Whether this path is inside a directory that the storage layout marks as secret.
 fn in_secret_directory(path: &Path) -> bool {
-    SECRET_DIRECTORIES
-        .iter()
-        .any(|directory| path.starts_with(directory))
+    let folded = folded(path);
+    let first = folded.split('/').next().unwrap_or_default();
+    SECRET_DIRECTORIES.contains(&first)
 }
 
 /// Whether this path is one of the SQLite databases.
 fn is_database(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|extension| extension == "sqlite")
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("sqlite"))
 }
 
 /// The file that says a restore started and did not finish.
@@ -803,7 +803,7 @@ pub fn stage(
                 )),
             ));
         }
-        if !seen.insert(entry.path.clone()) {
+        if !seen.insert(folded(&entry.path)) {
             return Err(StoreError::failed(
                 "checking the archive",
                 &Message(format!(
@@ -1831,31 +1831,29 @@ fn directories_in(directory: &Path) -> Result<Vec<PathBuf>, StoreError> {
 fn check_path(path: &Path) -> Result<(), StoreError> {
     use std::path::Component;
 
-    // The locks of the node: their holders hold an inode, and a file put back over one is another
-    // lock (ADR-151, ADR-176). No archive that this writes holds them.
-    let plain: PathBuf = path
-        .components()
-        .filter(|part| !matches!(part, Component::CurDir))
-        .collect();
-    if [
-        crate::prune_lock::FILE,
-        crate::owner::FILE,
-        crate::auth_lock::FILE,
-        crate::auth_lock::GATE,
-    ]
-    .iter()
-    .any(|lock| plain == Path::new(lock))
-    {
-        return Err(StoreError::failed(
+    let refused = |why: &str| {
+        StoreError::failed(
             "checking the archive",
             &Message(format!(
-                "{} is a lock of the node that the archive came from, which no archive holds, \
-                 so this archive is not one to unpack",
+                "{} {why}, so this archive is not one to unpack",
                 path.display()
             )),
+        )
+    };
+    // A first part outside ASCII, before any other check. A volume that folds Unicode case and
+    // normalization, as APFS does, takes `ſerials.sqlite` (long s) as `serials.sqlite` and
+    // `auth.locK` (Kelvin sign) as `auth.lock`, and the ASCII fold of [`folded`] misses both
+    // (R-W17B-001). Every name that a restore treats in a special way is a first part: the locks,
+    // the witness, the databases, the generations, the secret directories and `witness-copy`.
+    // A part below it can be outside ASCII, as the name of a file of the configuration root in
+    // a generation (decision 89).
+    let raw = path.as_os_str().as_encoded_bytes();
+    let first_raw = raw.split(|byte| *byte == b'/').next().unwrap_or_default();
+    if !first_raw.is_ascii() {
+        return Err(refused(
+            "holds a first part outside ASCII, a name at the root that this server never writes",
         ));
     }
-
     if path.as_os_str().is_empty() {
         return Err(StoreError::failed(
             "checking the archive",
@@ -1863,21 +1861,87 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
         ));
     }
     for part in path.components() {
-        match part {
-            Component::Normal(_) | Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(StoreError::failed(
-                    "checking the archive",
-                    &Message(format!(
-                        "{} is not a path inside the roots, so this archive is not one \
-                         to unpack",
-                        path.display()
-                    )),
-                ));
-            }
+        if matches!(
+            part,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return Err(refused("is not a path inside the roots"));
         }
     }
+    // One spelling of each path. A part that is `.` or empty is another spelling of a path
+    // without it, and `Path::components` drops such a part inside a path. Each check of an
+    // entry compares one spelling, the reserved names, the duplicates, the secrets and the
+    // skips, so another one would pass beside it (W17P-001, A-003). No backup writes one.
+    let Some(text) = path.to_str() else {
+        return Err(refused("is not UTF-8"));
+    };
+    if text.split('/').any(|part| part.is_empty() || part == ".") {
+        return Err(refused(
+            "names `.` or an empty part in its path, which no backup writes",
+        ));
+    }
+    let first = folded(path);
+    let first = first.split('/').next().unwrap_or_default();
+
+    // The locks of the node: their holders hold an inode, and a file put back over one is another
+    // lock (ADR-151, ADR-176). No archive that this writes holds them. Compared case-blind: a
+    // volume that ignores case makes `OWNER.SQLITE` the lock itself (C-001).
+    if [
+        crate::prune_lock::FILE,
+        crate::owner::FILE,
+        crate::auth_lock::FILE,
+        crate::auth_lock::GATE,
+    ]
+    .contains(&first)
+    {
+        return Err(refused(
+            "is a lock of the node that the archive came from, which no archive holds",
+        ));
+    }
+
+    // The serial witness of the node, under each of its names and below them: a restore merges
+    // the copy that the archive holds under `witness-copy/` into it, and never puts a file in its
+    // place (ADR-194 Decision 13, ADR-317). No backup writes an entry at one of these names.
+    if first.starts_with(crate::witness::FILE) {
+        return Err(refused(
+            "is the serial witness of the node, which a restore merges and never replaces",
+        ));
+    }
+
+    // A name that a backup writes at the root, spelled in another case. On a volume that ignores
+    // case it is that file or directory, and every check that compares the exact name misses it
+    // (C-001).
+    let exact = path
+        .components()
+        .next()
+        .and_then(|part| part.as_os_str().to_str())
+        .unwrap_or_default();
+    if ROOT_NAMES.contains(&first) && exact != first {
+        return Err(refused(
+            "spells a name that a backup writes in another case",
+        ));
+    }
     Ok(())
+}
+
+/// The names that a backup writes at the root of the state root: the databases, the generation
+/// store, the secret directories, and the copy of the serial witness.
+const ROOT_NAMES: &[&str] = &[
+    crate::control::FILE,
+    crate::auth::FILE,
+    crate::telemetry::FILE,
+    "generations",
+    "secrets",
+    "pki",
+    "cluster",
+    "witness-copy",
+];
+
+/// The one identity of an archive path for its checks: the path as text, with ASCII folded to
+/// lowercase, so two spellings that a volume that ignores case takes as one file are one path
+/// (C-001).
+fn folded(path: &Path) -> String {
+    path.to_string_lossy().to_ascii_lowercase()
 }
 
 /// Whether the first version is newer than the second.
@@ -2775,6 +2839,7 @@ mod tests {
         // Whatever the original archive held, under the names it held them under. The
         // manifest is the only thing a crafted archive changes, unless a swap says
         // otherwise.
+        let mut held = Vec::new();
         for (relative, full) in walk(staged.path(), staged.path()).unwrap() {
             if relative == Path::new(MANIFEST) {
                 continue;
@@ -2784,6 +2849,15 @@ mod tests {
                 .find(|(name, _)| *name == relative)
                 .map_or_else(|| full.clone(), |(_, from)| staged.path().join(from));
             writing.append_path_with_name(&content, &relative).unwrap();
+            held.push(relative);
+        }
+        // A swap of a name that the archive does not hold adds the file under that name.
+        for (name, from) in swap {
+            if !held.contains(name) && !name.components().any(|part| part.as_os_str() == ".") {
+                writing
+                    .append_path_with_name(staged.path().join(from), name)
+                    .unwrap();
+            }
         }
         writing
             .into_inner()
@@ -2832,6 +2906,246 @@ mod tests {
         let error = stage(&crafted, "0.1.0", what.passphrase.as_ref())
             .expect_err("that manifest names a path twice");
         assert!(error.to_string().contains("twice"), "{error}");
+    }
+
+    /// A path that names `.` is refused, so no other spelling of a name passes the reserved
+    /// names, the check of the duplicates or of the secrets (W17P-001). A secret spelled with a
+    /// `.` and marked plain would be restored with the mode of a plain file. The control: the same
+    /// entries with no `.` stage.
+    #[test]
+    fn a_path_that_names_a_dot_is_refused() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        for (spelled, plain, twice) in [
+            ("./control.sqlite", "control.sqlite", true),
+            ("./secrets/dnssec/key", "secrets/dnssec/key", false),
+            ("./generations/current", "generations/current", true),
+            ("secrets/./dnssec/key", "secrets/dnssec/key", false),
+            ("generations//current", "generations/current", true),
+            ("generations/current/", "generations/current", true),
+        ] {
+            let mut manifest = backed.manifest.clone();
+            let plain = Path::new(plain);
+            let at = manifest
+                .entries
+                .iter()
+                .position(|entry| entry.path == plain)
+                .unwrap();
+            let mut planted = manifest.entries[at].clone();
+            planted.path = PathBuf::from(spelled);
+            if spelled.contains("secrets") {
+                planted.encrypted = false;
+            }
+            match twice {
+                true => manifest.entries.push(planted),
+                false => manifest.entries[at] = planted,
+            }
+            let crafted = dir.path().join("crafted.tar.gz");
+            rewrite_with(&archive, &crafted, &manifest);
+            let error = stage(&crafted, "0.1.0", what.passphrase.as_ref())
+                .expect_err("a path that names a dot");
+            assert!(
+                error.to_string().contains("names `.`"),
+                "{spelled}: {error}"
+            );
+        }
+        stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+    }
+
+    /// No archive unpacks the serial witness of the node, at any of its names or spellings, so a
+    /// restore never puts a file in its place (ADR-317). The control: the copy under
+    /// `witness-copy/` stages, and the witness of the node keeps its octets.
+    #[test]
+    fn no_archive_unpacks_the_serial_witness_of_the_node() {
+        let (dir, what) = a_server();
+        crate::SerialWitness::open(&what.state_root).unwrap();
+        let witness = what.state_root.join(crate::witness::FILE);
+        let before = std::fs::read(&witness).unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        let control = PathBuf::from(crate::control::FILE);
+        let carried = backed
+            .manifest
+            .entries
+            .iter()
+            .find(|entry| entry.path == control)
+            .unwrap()
+            .clone();
+        let staged_with = |name: &str| {
+            let mut manifest = backed.manifest.clone();
+            let mut planted = carried.clone();
+            planted.path = PathBuf::from(name);
+            manifest.entries.push(planted);
+            let crafted = dir.path().join("crafted.tar.gz");
+            let added = [(inside(Path::new(name)), inside(&control))];
+            rewrite(&archive, &crafted, &manifest, &added);
+            stage(&crafted, "0.1.0", what.passphrase.as_ref())
+        };
+        for name in [
+            "serials.sqlite",
+            "./serials.sqlite",
+            "SERIALS.SQLITE",
+            "Serials.sqlite-wal",
+            "serials.sqlite-wal/x",
+            "serials.sqlite.damaged.3/x",
+            "serials.sqlite-wal",
+            "serials.sqlite-shm",
+            "serials.sqlite.new",
+            "serials.sqlite.aside",
+            "serials.sqlite.damaged",
+            "serials.sqlite.damaged.2",
+        ] {
+            let error = staged_with(name).expect_err("the witness of the node");
+            let said = match name.starts_with("./") {
+                true => "names `.`",
+                false => "serial witness",
+            };
+            assert!(error.to_string().contains(said), "{name}: {error}");
+        }
+        staged_with("witness-copy/serials.sqlite").unwrap();
+        assert_eq!(std::fs::read(&witness).unwrap(), before);
+    }
+
+    /// The checks of a path compare one identity, folded to lowercase, since a volume that ignores
+    /// case takes two spellings as one file (C-001): a name that a backup writes at the root in
+    /// another case is refused, and so are two entries that differ in case alone. The control: the
+    /// archive as it was written stages, an entry whose name differs in more than case stages, and
+    /// a path below the root keeps its case.
+    #[test]
+    fn a_path_is_checked_by_one_identity_whatever_its_case() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        let entry_of = |name: &str| {
+            backed
+                .manifest
+                .entries
+                .iter()
+                .find(|entry| entry.path == Path::new(name))
+                .unwrap()
+                .clone()
+        };
+        let staged_with = |planted: Entry, swap: (&str, &str)| {
+            let mut manifest = backed.manifest.clone();
+            manifest.entries.push(planted);
+            let crafted = dir.path().join("crafted.tar.gz");
+            let added = [(inside(Path::new(swap.0)), inside(Path::new(swap.1)))];
+            rewrite(&archive, &crafted, &manifest, &added);
+            stage(&crafted, "0.1.0", what.passphrase.as_ref())
+        };
+        for (name, from, said) in [
+            ("CONTROL.SQLITE", "control.sqlite", "in another case"),
+            (
+                "Generations/1/server.toml",
+                "generations/1/server.toml",
+                "in another case",
+            ),
+            (
+                "SECRETS/dnssec/key",
+                "secrets/dnssec/key",
+                "in another case",
+            ),
+            (
+                "generations/1/SERVER.TOML",
+                "generations/1/server.toml",
+                "twice",
+            ),
+        ] {
+            let mut planted = entry_of(from);
+            planted.path = PathBuf::from(name);
+            let error = staged_with(planted, (name, from)).expect_err(name);
+            assert!(error.to_string().contains(said), "{name}: {error}");
+        }
+        stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        let mut planted = entry_of("generations/1/server.toml");
+        planted.path = PathBuf::from("generations/1/Other.toml");
+        staged_with(
+            planted,
+            ("generations/1/Other.toml", "generations/1/server.toml"),
+        )
+        .unwrap();
+    }
+
+    /// A first part outside ASCII is refused before any other check: a volume that folds Unicode
+    /// case and normalization takes `ſerials.sqlite` (long s) as the witness and `auth.locK`
+    /// (Kelvin sign) as the lock of the accounts, which the ASCII fold misses (R-W17B-001). The
+    /// live witness and the lock keep their octets and their inodes. The controls: the archive of
+    /// ASCII names stages, and so does one with `generations/1/notes-é.md`, a file of the
+    /// configuration root that a generation can hold (decision 89). Breaks: the ASCII fold alone
+    /// stages both aliases, and a refusal of every path outside ASCII refuses the second control.
+    #[test]
+    fn a_first_part_outside_ascii_is_refused_before_any_other_check() {
+        let (dir, what) = a_server();
+        crate::SerialWitness::open(&what.state_root).unwrap();
+        let witness = what.state_root.join(crate::witness::FILE);
+        let lock = what.state_root.join(crate::prune_lock::FILE);
+        let inode =
+            |path: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(path).unwrap());
+        let (octets, witness_inode, lock_inode) = (
+            std::fs::read(&witness).unwrap(),
+            inode(&witness),
+            inode(&lock),
+        );
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        let carried = backed
+            .manifest
+            .entries
+            .iter()
+            .find(|entry| entry.path == Path::new(crate::control::FILE))
+            .unwrap()
+            .clone();
+        for name in [
+            "\u{17f}erials.sqlite",
+            "auth.loc\u{212a}",
+            "prune.loc\u{212a}",
+        ] {
+            let mut manifest = backed.manifest.clone();
+            let mut planted = carried.clone();
+            planted.path = PathBuf::from(name);
+            manifest.entries.push(planted);
+            let crafted = dir.path().join("crafted.tar.gz");
+            let added = [(
+                inside(Path::new(name)),
+                inside(Path::new(crate::control::FILE)),
+            )];
+            rewrite(&archive, &crafted, &manifest, &added);
+            let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(name);
+            assert!(
+                error.to_string().contains("outside ASCII"),
+                "{name}: {error}"
+            );
+        }
+        assert_eq!(std::fs::read(&witness).unwrap(), octets);
+        assert_eq!((inode(&witness), inode(&lock)), (witness_inode, lock_inode));
+        stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+
+        let note = "generations/1/notes-\u{e9}.md";
+        let mut manifest = backed.manifest.clone();
+        let mut planted = backed
+            .manifest
+            .entries
+            .iter()
+            .find(|entry| entry.path == Path::new("generations/1/server.toml"))
+            .unwrap()
+            .clone();
+        planted.path = PathBuf::from(note);
+        manifest.entries.push(planted);
+        let crafted = dir.path().join("noted.tar.gz");
+        let added = [(
+            inside(Path::new(note)),
+            inside(Path::new("generations/1/server.toml")),
+        )];
+        rewrite(&archive, &crafted, &manifest, &added);
+        let staged = stage(&crafted, "0.1.0", what.passphrase.as_ref()).unwrap();
+        assert!(
+            staged
+                .manifest
+                .entries
+                .iter()
+                .any(|entry| entry.path == Path::new(note))
+        );
     }
 
     /// Two secrets with the same file name are two different secrets in the archive.
@@ -4034,6 +4348,9 @@ mod tests {
         for name in [
             "prune.lock",
             "./prune.lock",
+            "Prune.Lock",
+            "OWNER.SQLITE",
+            "auth.lock/x",
             "owner.sqlite",
             "auth.lock",
             "./auth.lock",
@@ -4047,10 +4364,12 @@ mod tests {
             rewrite_with(&archive, &crafted, &manifest);
             let error =
                 stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err("a lock of the node");
-            assert!(
-                error.to_string().contains("lock of the node"),
-                "{name}: {error}"
-            );
+            // A spelling with `.` is refused for its `.`, before the name is read (A-003).
+            let said = match name.starts_with("./") {
+                true => "names `.`",
+                false => "lock of the node",
+            };
+            assert!(error.to_string().contains(said), "{name}: {error}");
         }
     }
 }
