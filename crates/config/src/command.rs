@@ -501,8 +501,9 @@ pub use witness::{
     WitnessStartError, WitnessStarted, witness_list,
 };
 pub use witness::{
-    RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight, WitnessRestore,
-    WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, restore_settle_line,
+    RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight,
+    WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, restore_judgments,
+    restore_settle_line,
 };
 
 /// The one writer of every config file.
