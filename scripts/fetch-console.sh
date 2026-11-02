@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# No trace, before anything else: `bash -x`, SHELLOPTS or BASH_ENV would print the token.
+set +x
 #
 # Fetch, check and unpack the one release of tadoru-console that this server embeds (ADR-090). See
 # docs/10-web-console/01-console-listener.md, "The script".
@@ -27,11 +29,32 @@
 # It needs a UTF-8 locale, such as LANG=C.UTF-8, because unzip turns a UTF-8 name into the
 # characters of the locale, and the names of the console are UTF-8. It downloads at most 100 MiB.
 #
-# Two variables serve the tests. Neither lets anything but HTTPS through.
-#   TADORU_CONSOLE_RELEASES  the releases of --pin. Default https://github.com/TadoruDNS/tadoru-console
-#   TADORU_CONSOLE_CA        a file of certificates that curl trusts in place of its own
+# A private repository answers 404 to a plain download. Where GH_TOKEN, GITHUB_TOKEN or
+# `gh auth token` gives a token, and the release is on github.com, the script reads the files of the
+# release through the GitHub API, https://api.github.com, with that token. It makes the same checks.
+# The token goes to curl on its standard input alone: never in an argument, a URL, a message, a
+# file, the pin or the environment of a child process. It goes to no other host.
+#
+# Four variables serve the tests. None lets anything but HTTPS through.
+#   TADORU_CONSOLE_RELEASES    the releases of --pin. Default https://github.com/TadoruDNS/tadoru-console
+#   TADORU_CONSOLE_API         a stand-in for the GitHub API. Where it is set, the script reads no
+#                              real token: no GH_TOKEN, no GITHUB_TOKEN and no gh
+#   TADORU_CONSOLE_TEST_TOKEN  the token that goes to TADORU_CONSOLE_API, and only there
+#   TADORU_CONSOLE_CA          a file of certificates that curl trusts in place of its own
 
 set -euo pipefail
+# Nothing that the script starts traces either: a child shell takes no xtrace from SHELLOPTS and
+# reads no file of BASH_ENV or ENV.
+export -n SHELLOPTS
+unset BASH_ENV ENV
+
+# The tokens, read once and taken out of the environment before the first child process, so that
+# no child, curl or unzip or gh, inherits one.
+given_gh_token=${GH_TOKEN:-}
+given_github_token=${GITHUB_TOKEN:-}
+given_test_token=${TADORU_CONSOLE_TEST_TOKEN:-}
+export -n GH_TOKEN GITHUB_TOKEN TADORU_CONSOLE_TEST_TOKEN
+unset GH_TOKEN GITHUB_TOKEN TADORU_CONSOLE_TEST_TOKEN
 
 # unzip takes options from these, and `-:` would let a name with `../` write outside the crate.
 unset UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT
@@ -51,6 +74,9 @@ had_console=""
 had_pin=""
 # Set by --local: the pin written is a local one.
 is_local=""
+# The token that reads a private release, and the API that takes it, where the run uses one.
+token=""
+api=""
 
 die() {
 	echo "fetch-console.sh: $*" >&2
@@ -150,16 +176,113 @@ url_ok() {
 
 # At most 100 MiB. --max-filesize stops a download whose length is known up front, and curl before
 # 8.4.0 ignores it for one without, so head bounds the bytes whatever the version.
-# A third argument sets a lower bound in bytes.
+# A third argument sets a lower bound in bytes. A fourth is the Accept header of a call to the
+# API, which sends the token: curl reads it as a line of configuration on its standard input.
 fetch() {
-	local size limit=${3:-$((100 * 1024 * 1024))}
-	# `-q` comes first, so that no .curlrc can turn the checks off.
-	curl -q --fail --location --proto =https --proto-redir =https --silent --show-error \
-		--connect-timeout 30 --max-time 600 --max-filesize "$limit" \
-		${TADORU_CONSOLE_CA:+--cacert "$TADORU_CONSOLE_CA"} --output - "$1" |
-		head -c "$((limit + 1))" >"$2" || die "could not download $1"
+	local size limit=${3:-$((100 * 1024 * 1024))} accept=${4:-} hint=""
+	local args=(--fail --location --proto =https --proto-redir =https --silent --show-error
+		--connect-timeout 30 --max-time 600 --max-filesize "$limit")
+	[ -z "${TADORU_CONSOLE_CA:-}" ] || args+=(--cacert "$TADORU_CONSOLE_CA")
+	# `-q` comes first, so that no .curlrc can turn the checks off. curl sends the token to no
+	# other host that a redirect names.
+	if [ -n "$accept" ]; then
+		printf 'header = "Authorization: Bearer %s"\n' "$token" |
+			curl -q --config - "${args[@]}" -H "Accept: $accept" -H "X-GitHub-Api-Version: 2022-11-28" \
+				--output - "$1" 2>"$work/curl.err" |
+			head -c "$((limit + 1))" >"$2" && size=ok
+	else
+		curl -q "${args[@]}" --output - "$1" </dev/null 2>"$work/curl.err" |
+			head -c "$((limit + 1))" >"$2" && size=ok
+	fi
+	if [ "$size" != ok ]; then
+		cat "$work/curl.err" >&2
+		if grep -q 'error: 404' "$work/curl.err"; then
+			if [ -n "$accept" ]; then
+				hint=". The token has no read access to the repository, or the release is not there"
+			else
+				hint=". A private repository answers 404: set GH_TOKEN to a token with read access to it, or log in with gh"
+			fi
+		fi
+		die "could not download $1$hint"
+	fi
 	size=$(wc -c <"$2") || die "could not read $2"
 	((size <= limit)) || die "$1 is larger than $limit bytes"
+}
+
+# The token from GH_TOKEN, GITHUB_TOKEN or `gh auth token`, or none. With TADORU_CONSOLE_API, the
+# token of the tests alone. A message never shows it.
+find_token() {
+	local LC_ALL=C
+	if [ -n "${TADORU_CONSOLE_API:-}" ]; then
+		# A stand-in API gets the token of the tests, and never a real one.
+		token=$given_test_token
+	else
+		token=${given_gh_token:-$given_github_token}
+		if [ -z "$token" ] && command -v gh >/dev/null; then
+			token=$(gh auth token 2>/dev/null </dev/null) || token=""
+		fi
+	fi
+	[ -z "$token" ] || [[ $token =~ ^[A-Za-z0-9_]{1,255}$ ]] ||
+		die "the GitHub token holds a character other than a letter, a digit or _"
+}
+
+# The id of the asset named $1 in the release that $work/release.json describes. The JSON of the
+# API is read with shell tools alone: each value of a key "url" that is the URL of an asset starts
+# the object of that asset, and the key "name" before the next "url" names it.
+asset_id() {
+	local LC_ALL=C json rest chunk id="" shape='^[[:space:]]*:[[:space:]]*"[^"]*/releases/assets/([0-9]{1,20})"'
+	local name_shape='"name"[[:space:]]*:[[:space:]]*"([^"\\]*)"'
+	json=$(tr -d '\r\n' <"$work/release.json") || die "could not read the release from the API"
+	rest=$json
+	while [[ $rest == *'"url"'* ]]; do
+		rest=${rest#*\"url\"}
+		chunk=${rest%%\"url\"*}
+		[[ $chunk =~ $shape ]] || continue
+		local found=${BASH_REMATCH[1]}
+		[[ $chunk =~ $name_shape ]] && [ "${BASH_REMATCH[1]}" = "$1" ] || continue
+		[ -z "$id" ] || die "the release names the file $1 twice"
+		id=$found
+	done
+	[ -n "$id" ] || die "the release has no file $1"
+	printf '%s\n' "$id"
+}
+
+# Chooses how the files of the release of the zip URL $1 come: through https://api.github.com where
+# there is a real token and the release is on github.com, through TADORU_CONSOLE_API where there is
+# a token of the tests, or else by the URL.
+choose_way() {
+	local LC_ALL=C rest host
+	find_token
+	[ -n "$token" ] || return 0
+	rest=${1#https://}
+	host=${rest%%/*}
+	if [ -n "${TADORU_CONSOLE_API:-}" ]; then
+		api=$TADORU_CONSOLE_API
+		[[ $api =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)*$ ]] ||
+			die "TADORU_CONSOLE_API is not https://<host>[/<path>]: $api"
+	else
+		[ "$host" = github.com ] || return 0
+		api=https://api.github.com
+	fi
+	rest=${rest#*/}
+	local owner=${rest%%/*}
+	rest=${rest#*/}
+	local repo=${rest%%/*}
+	rest=${rest#*/releases/download/}
+	local tag=${rest%%/*}
+	api="$api/repos/$owner/$repo/releases"
+	fetch "$api/tags/$tag" "$work/release.json" $((1024 * 1024)) application/vnd.github+json
+}
+
+# The file of the release at the URL $1, through the API where choose_way chose it.
+download() {
+	local id
+	if [ -z "$api" ]; then
+		fetch "$@"
+		return
+	fi
+	id=$(asset_id "${1##*/}")
+	fetch "$api/assets/$id" "$2" "${3:-$((100 * 1024 * 1024))}" application/octet-stream
 }
 
 # The one value of a key at the top of the pin, before the first [[file]]. The pin is TOML, and
@@ -313,7 +436,8 @@ if [ "$mode" = fetch ]; then
 	sha256=$(pin_value sha256)
 	url_ok "$url" || die "the url of $pin is not https://<host>/<owner>/<repo>/releases/download/v<version>/tadoru-console-<version>.zip"
 	[[ $sha256 =~ ^[0-9a-f]{64}$ ]] || die "the sha256 of $pin is not 64 lower case hex digits"
-	fetch "$url" "$work/console.zip"
+	choose_way "$url"
+	download "$url" "$work/console.zip"
 	unpack "$sha256"
 	replace
 	finished=1
@@ -327,8 +451,9 @@ else
 		cp "$zip" "$work/console.zip" || die "could not copy $zip"
 		sha256=$(digest "$work/console.zip")
 	else
-		fetch "$url" "$work/console.zip"
-		fetch "$url.sha256" "$work/console.zip.sha256" 4096
+		choose_way "$url"
+		download "$url" "$work/console.zip"
+		download "$url.sha256" "$work/console.zip.sha256" 4096
 		sha256=$(published "$version")
 	fi
 	unpack "$sha256"
