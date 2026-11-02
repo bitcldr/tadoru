@@ -258,12 +258,11 @@ it arrives. The number is here because it is the one that decides the default.
       notices a drop after it happened.
 - [x] Call `record` from the pipeline, after the answer is sent. A query this
       server drops produces no row: there is no client waiting to account for.
-- [ ] The `upstream` column. A forwarded row fills it now: the server of the last
+- [x] The `upstream` column. A forwarded row fills it: the server of the last
       step of the path of the answer that a server replied to, under `store_names`,
       cleared by the redaction of `name` (`10-web-console/06-query-log.md`, "The path
-      of an answer"). A recursed row waits for the steps of the walk, and this stays
-      open until it has them. `manual/query-log.md` and the schema say which rows
-      have it.
+      of an answer"). A recursed row names the server whose reply ended the walk.
+      `manual/query-log.md` and the schema say which rows have it.
 - [x] The blocking columns, empty until phase 04, including the matched name
       and the alias chain that phase needs.
 - [x] `GET /api/queries` with a time range, a client filter and paging. A
