@@ -1301,7 +1301,7 @@ A task that needs an ADR says so.
         A zone that serves already, the same `Arc`, inside its whole-zone time keeps its own
         `Publish`, so a publish of another zone walks it no more and logs no line for it
         (R-IX15A-002 of the review).
-- [ ] 11b. `config`: the tests of a reset with no zone and of the statement of `accept` (ADR-195).
+- [x] 11b. `config`: the tests of a reset with no zone and of the statement of `accept` (ADR-195).
       - Test of a reset with no zone: an apex served with EXPIRE 1,209,600 is deleted, `reset`
         drops its witness row, and a zone is made there again. Every publish leaves it in the
         whole-zone time until the deadline of the reset plus 1,209,600 seconds, and a change after
@@ -1312,6 +1312,11 @@ A task that needs an ADR says so.
         every publish leaves the zone in the whole-zone time until the command time plus
         3,628,800 seconds, and a change after it adds a difference. Its control, `accept` with no
         value, counts the EXPIRE of the SOA. The CLI flag of 13g passes the value through.
+      - What it built. The control of the reset with no zone keeps the clock before the deadline
+        and drops the quarantine row by running no reset, so the witness row of the zone deleted
+        stays, and the zone made again at 20, ahead of it, serves. The break of the statement is
+        in `state`: a quarantine row written without the stated value ends the wait at the EXPIRE
+        of the SOA.
 - [x] 12a. `pipeline`: the gate `Settings::ixfr`, the kind `IxfrIncremental`, and a transfer that
       carries a run of differences (ADR-195).
       - `Ixfr` and `Settings::ixfr`, `Whole` by default and in the binary. A `Transfer` sends the
