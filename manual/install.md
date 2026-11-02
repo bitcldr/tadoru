@@ -382,6 +382,15 @@ it while the server is stopped. The next start then begins again from the root k
 the server. A root key that the server learned after its build waits its 30 days again. The file
 belongs to one machine, so a backup does not carry it and a restore does not replace it.
 
+The server keeps the serial witness in `STATE/serials.sqlite`, at mode 0600: the first and the
+last serial that each zone served. The first start of a build with the witness makes it, and the
+log says `made the serial witness, and the zones start their history now`. Do not delete it. A
+start that finds it gone stops every zone until `tadoru zone witness accept` or `raise` names it,
+as [A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops)
+says. The file belongs to one machine: a backup carries a copy, and a restore merges the copy into
+it and never replaces it. A start moves a file that does not read aside to
+`STATE/serials.sqlite.damaged`, which the server never reads.
+
 The API socket is `RUNTIME/api.sock` at mode 0660, owned by the user and the group the
 server runs as. That user and that group reach it, and nobody else does. Reaching it also
 needs a runtime root the group can enter, which is how the server makes that directory. A

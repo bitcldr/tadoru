@@ -16,7 +16,8 @@ use std::process::{Command, Stdio};
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// The steps, in the order the start must reach them.
-const STEPS: [&str; 7] = [
+const STEPS: [&str; 8] = [
+    "witness",
     "recovered",
     "reconciled",
     "published",

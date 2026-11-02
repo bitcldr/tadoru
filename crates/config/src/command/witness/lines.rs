@@ -2,8 +2,7 @@
 //! `docs/12-zone-replication/01-serial-witness.md`, ADR-312).
 //!
 //! The command line prints these lines and nothing of its own, so the words of each command are
-//! held by the tests of this crate. No route of the binary reaches them before the commit that
-//! opens the witness (decision 91).
+//! held by the tests of this crate.
 
 use state::{
     AuditState, IntendedRow, QuarantineRow, SettledCommand, WitnessCommandKind, WitnessContent,

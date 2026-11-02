@@ -863,6 +863,25 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         ))
         .with_clock(Arc::clone(&clock));
 
+    // The serial witness, before the recovery and before anything publishes a zone: it is made at
+    // the first start of this build, made again with the mark of a lost history where it is lost,
+    // and each command of `tadoru zone witness` that the last run did not finish is settled
+    // (task 7 of `12-zone-replication/01-serial-witness.md`). A file that cannot be read for
+    // another cause than damage refuses the start, and nothing moves. The error names the stage
+    // that failed and what the start left.
+    let witness = manager.open_witness(unix_time())?;
+    tracing::info!(
+        found = ?witness.found,
+        rows = witness.rows,
+        past_bound = witness.past_bound,
+        settled = witness.settled.len(),
+        pruned = witness.pruned,
+        pruned_quarantine = witness.pruned_quarantine,
+        history_lost = witness.history_lost,
+        "opened the serial witness"
+    );
+    start_step("witness");
+
     // Only when there is no configuration yet. Afterwards the generation is
     // what the configuration is, and a missing file is somebody's deletion.
     if manager.generations().current()?.is_none() {
@@ -1925,7 +1944,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // Who can transfer a zone whose `zone.toml` names no rules of its own, from
         // `[[zones.transfer.allow]]` of `server.toml` (`12-zone-replication/02-axfr.md`, ADR-190).
         // No rule by default, so no client can, loopback included. The listeners refuse every
-        // transfer until the binary opens the serial witness, so these rules open nothing yet.
+        // transfer until zone transfers open in the binary, so these rules open nothing yet.
         zone_transfer: settings.zone_defaults().transfer().clone(),
         // The answers of `02-axfr.md` to every IXFR, until incremental answers open for a server
         // of one node (`12-zone-replication/03-ixfr.md`, task 15).
@@ -4657,6 +4676,100 @@ mod tests {
             let next = build_settings(&snapshot(""), &walking);
             assert!(Arc::ptr_eq(&health(&first), &health(&next)), "{text:?}");
         }
+    }
+
+    /// R-B8-002 of r-b8: `--frozen-at` appends a freeze frame, and writes none where the journal
+    /// ends in that freeze already. Its help and each page that names it say both. Break: the help
+    /// or a page that says it always appends a frame.
+    #[test]
+    fn the_help_and_the_pages_of_frozen_at_name_both_cases() {
+        use clap::CommandFactory as _;
+        let both = "where the journal ends in that freeze already, it writes no frame";
+        let command = Args::command();
+        let help = command
+            .find_subcommand("zone")
+            .and_then(|zone| zone.find_subcommand("journal"))
+            .and_then(|journal| journal.find_subcommand("settle-freeze"))
+            .and_then(|settle| {
+                settle
+                    .get_arguments()
+                    .find(|argument| argument.get_long() == Some("frozen-at"))
+            })
+            .and_then(|argument| argument.get_help())
+            .map(ToString::to_string)
+            .expect("the help of --frozen-at");
+        let folded = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(folded(&help).to_lowercase().contains(both), "{help}");
+        let manual = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the workspace root is one directory up")
+            .join("manual");
+        for (page, words) in [
+            ("cli.md", both),
+            ("zones.md", both),
+            (
+                "troubleshooting.md",
+                "where the journal ends in that freeze already, writes no frame",
+            ),
+        ] {
+            let text = std::fs::read_to_string(manual.join(page)).expect("the page reads");
+            assert!(
+                folded(&text).to_lowercase().contains(words),
+                "manual/{page} does not say {words:?}"
+            );
+        }
+    }
+
+    /// The commands of `tadoru zone witness` and `zone journal settle-freeze` parse. The parser
+    /// takes neither and both flags of `settle-freeze`, so the command gives the message of ADR-315
+    /// itself, before it reads a root (`cli::tests::witness_commands`).
+    #[test]
+    fn the_commands_of_the_witness_parse() {
+        use clap::Parser as _;
+        let parses = |words: &[&str]| {
+            Args::try_parse_from(std::iter::once("tadoru").chain(words.iter().copied())).is_ok()
+        };
+        assert!(parses(&["zone", "witness", "list"]));
+        assert!(parses(&["zone", "witness", "accept"]));
+        assert!(parses(&[
+            "zone",
+            "witness",
+            "accept",
+            "--max-expire",
+            "604800"
+        ]));
+        assert!(parses(&["zone", "witness", "raise", "home.arpa", "40"]));
+        assert!(parses(&[
+            "zone",
+            "witness",
+            "raise",
+            "home.arpa",
+            "40",
+            "--max-expire",
+            "3600"
+        ]));
+        assert!(parses(&["zone", "witness", "reset", "home.arpa"]));
+        assert!(
+            !parses(&["zone", "witness", "raise", "home.arpa"]),
+            "no serial"
+        );
+        assert!(!parses(&["zone", "witness", "reset"]), "no apex");
+        assert!(
+            !parses(&["zone", "witness", "list", "home.arpa"]),
+            "list takes no apex"
+        );
+        let settle = ["zone", "journal", "settle-freeze", "home-arpa"];
+        assert!(
+            parses(&settle),
+            "neither flag parses, and the command refuses it"
+        );
+        assert!(parses(&[&settle[..], &["--not-frozen"]].concat()));
+        assert!(parses(&[&settle[..], &["--frozen-at", "7"]].concat()));
+        assert!(
+            parses(&[&settle[..], &["--not-frozen", "--frozen-at", "7"]].concat()),
+            "both flags parse, and the command refuses them"
+        );
+        assert!(!parses(&[&settle[..], &["--frozen-at", "x"]].concat()));
     }
 
     /// `cache flush` takes a name or `--all`, not both and not neither, and `--below` goes with a

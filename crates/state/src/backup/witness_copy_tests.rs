@@ -118,13 +118,12 @@ fn a_row_written_after_the_generations_is_in_the_copy() {
     assert!(rows.contains(&served(HOME, 100)), "{rows:?}");
 }
 
-/// Until the commit that opens the witness, a restore of an archive with the copy places it and
-/// lists it as any other file, as a restore did before task 17d, since nothing merges it yet
-/// (C-001 of r-b14): over a stray copy it is listed as replaced, and either way it lands with the
-/// octets of the archive. The control: the generations are replaced as before. Break: skip the
-/// entry, as the commit of the call will.
+/// A restore of an archive with the copy puts no file of it in place and lists none as replaced
+/// or written, since the restore merges the copy (ADR-317 point 2, C-001 of r-b14). A stray copy
+/// that an older build placed stays with its octets. The control: the generations are replaced as
+/// before. Break: place and list the entry as any other file.
 #[test]
-fn a_restore_places_the_copy_as_before_the_call() {
+fn a_restore_places_no_file_of_the_copy() {
     for stray in [false, true] {
         let (dir, what) = a_root(true, true);
         let archive = dir.path().join("backup.tar.gz");
@@ -138,31 +137,30 @@ fn a_restore_places_the_copy_as_before_the_call() {
             std::fs::write(&placed, b"left by an older build").unwrap();
         }
         let staged = stage(&archive, "0.1.0", None).unwrap();
-        let copied = std::fs::read(
-            staged
-                .witness_copy()
-                .unwrap()
-                .unwrap()
-                .join("serials.sqlite"),
-        )
-        .unwrap();
+        assert!(
+            staged.witness_copy().unwrap().is_some(),
+            "the archive carries the copy"
+        );
         let replacing = would_replace(&staged, &target);
         assert!(
             replacing.contains(&target.join("generations/1/server.toml")),
             "{replacing:?}"
         );
-        assert_eq!(replacing.contains(&placed), stray, "{replacing:?}");
+        assert!(!replacing.contains(&placed), "{replacing:?}");
         let written = put_in_place(&staged, &PinnedRoot::open(&target).unwrap()).unwrap();
         assert!(written.contains(&PathBuf::from("generations/current")));
         assert!(
-            written.contains(&PathBuf::from("witness-copy/serials.sqlite")),
+            !written.iter().any(|path| path.starts_with("witness-copy")),
             "{written:?}"
         );
         assert_eq!(
             std::fs::read_to_string(target.join("generations/1/server.toml")).unwrap(),
             "max_retries = 4\n"
         );
-        assert_eq!(std::fs::read(&placed).unwrap(), copied);
+        match stray {
+            true => assert_eq!(std::fs::read(&placed).unwrap(), b"left by an older build"),
+            false => assert!(!target.join("witness-copy").exists()),
+        }
         assert!(!target.join(crate::witness::FILE).exists());
     }
 }

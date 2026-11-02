@@ -723,12 +723,33 @@ The thaw reads the files, checks them, and makes them the zone in one new revisi
 changed, the serial in the SOA record must be ahead of the serial of the freeze, so that a
 secondary takes the change. `tadoru zone thaw --serial-bump` raises it for you and keeps the rest of
 the file as you wrote it. A file that does not read is refused with its line, and the zone stays
-frozen until a thaw goes through. [The command line](cli.md) has both commands, and
-[When something is refused](troubleshooting.md) has each refusal.
+frozen until a thaw goes through. The serial must also be ahead of the last serial that the zone
+served, which [The serial](#the-serial) says more of. [The command line](cli.md) has both commands,
+and [When something is refused](troubleshooting.md) has each refusal.
+
+A freeze lives in the journal of the zone. Where the journal is lost, does not read to its end, or
+was replaced by a cut or a remake that could not read the old one, the freeze can be lost with it.
+The server cannot tell, so the next start stops the zone as `freeze-uncertain`, and keeps an edit
+of its files waiting in the configuration root, until you state whether the zone was frozen:
+
+```bash
+tadoru zone journal settle-freeze home-arpa --not-frozen
+tadoru zone journal settle-freeze home-arpa --frozen-at 7
+```
+
+`--frozen-at` takes the serial at the head of the journal, and writes the freeze again there, so
+the thaw ends it as usual. Where the journal ends in that freeze already, it writes no frame and
+records the statement alone. [The freeze state of a zone is not
+certain](troubleshooting.md#the-freeze-state-of-a-zone-is-not-certain) says how to tell which.
 
 A zone without an update rule takes a hand edit at once. Where a change through the API or an ACME
 challenge waits for its checkpoint, the hand edit is refused for those five minutes, or until you
-freeze the zone. An edit that changes the records and keeps the serial is taken with a warning.
+freeze the zone. A crash can do the same: where the server stopped after it wrote the serial
+witness of a change and before the change itself, the next start moves the serial of the zone past
+the serial witness with an entry in the journal of the zone, and a hand edit is then refused until
+its checkpoint, five minutes after it. An edit that changes the records and keeps the serial, or writes a serial behind
+one that the zone served, is taken, and its serial moves past the serial that the zone served, as
+[The serial](#the-serial) says.
 
 Do not rename the directory of a frozen zone. While its directory is gone, every new zone directory
 waits, a command that makes a zone is refused, and the thaw names the new directory and asks you to
@@ -744,6 +765,42 @@ program on that machine, or behind the same NAT (Network Address Translation,
 address of your DHCP server can write every name that the rule covers. So keep each rule narrow, and
 allow UDP only for a sender that needs it. This build has no TSIG (transaction signatures), which
 would prove the sender with a shared key. TSIG comes in a later version.
+
+## The serial
+
+A secondary server follows a zone by the serial in its SOA record, and takes a serial only where it
+is ahead of the one that it holds. So the server holds each zone to two rules:
+
+- A serial never goes back. Each serial that the zone serves is ahead of the one before, by the
+  arithmetic of RFC 1982.
+- One serial names one set of records. A change of the records always comes with a new serial.
+
+It keeps the serial witness in `serials.sqlite` in the state root for that: for the name of each
+zone, its apex, the first and the last serial that it served, and a digest of its records. Every
+change counts from it, whatever zone id serves the apex: a dynamic update, a change through the
+API, a hand edit, a thaw, a rollback and a restore. Where a change would serve a serial that is not
+ahead, the server moves the serial past the one that the zone served, by the `serial` scheme of
+the zone, and logs `moved the serial of a zone past the serial it served`. A command with the server
+stopped, such as an offline rollback, holds no witness: it keeps its serial, with a warning where
+the serial cannot move, and the next start moves it past the witness. A hand edit that keeps
+the serial, or writes one behind, gets the moved serial back in its own `records.zone`, so you need
+not change the serial again. A hand edit that writes a serial ahead serves as written.
+
+The serials of one history stay inside 2^31 of its first serial, the reach of RFC 1982. A zone
+whose serial cannot move inside that bound stops: it answers SERVFAIL until `tadoru zone witness
+reset <apex>`, with the server stopped, starts its history again on purpose. A secondary then needs
+a fresh transfer of the whole zone.
+
+A thaw keeps the serial ahead of the witness as well. `tadoru zone thaw --serial-bump` moves the
+serial past it with no change of a record. A thaw with no `--serial-bump` whose serial is behind it
+is refused, and names the serial that `--serial-bump` writes. Where no thaw from the serial of the
+freeze can reach past the witness in one step, the thaw is refused with its way out: the same thaw
+with the server stopped, after which the next start moves the serial past it.
+
+Where the witness cannot say which serials a zone served, the zone stops until a command of
+`tadoru zone witness` names it: after the file is lost, and after a restore onto a new machine. [A
+zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) says
+what to run.
 
 ## Changing the records of a zone through the API
 
@@ -969,9 +1026,8 @@ create` makes primary zones alone. [The API](api.md) has the request, and
 - No aging of records. A record that an update added stays until another update removes it.
 - No command turns a record off or on. Edit the `;off` line in the file.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
-- Nothing transfers a zone, so no answer depends on the serial. This server moves it on each
-  dynamic update, sends it in a negative answer, and warns where an edit changes the records and
-  keeps the serial.
+- Nothing transfers a zone yet. This server still keeps each serial going forward, as [The
+  serial](#the-serial) says, so that a secondary can follow the zone once transfers open.
 
 ## Checking a zone
 
