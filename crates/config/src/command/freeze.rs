@@ -442,14 +442,27 @@ impl ConfigManager {
     /// reads it ([`super::updates::freeze_in`]). Only a journal that is not there says that the
     /// zone is not frozen: a journal that does not read, that holds another zone, that is damaged,
     /// or whose marks are out of order holds the files, and the replay says what the zone is.
+    ///
+    /// Where the process holds the serial witness, a zone that is not frozen and whose freeze
+    /// state is in doubt holds its files too, until a statement of the operator and a start
+    /// (ADR-309, task 12h): its edit must not reach a revision while it can still be frozen. After
+    /// a replay, the doubt that the process holds says. Before the first one, a journal that is
+    /// there holds the files until the replay reads it, since only that reading says whether the
+    /// freeze state is in doubt, and a journal that is not there holds them where the replay would
+    /// read it as gone. Every writer of the files of a zone meets the hold, as it meets a freeze:
+    /// the pass over the configuration root and each command (decision 93).
     pub(crate) fn files_held(&self, zone: &zone::ZoneId) -> Held {
         if self.frozen_read.load(std::sync::atomic::Ordering::Acquire) {
-            return self
+            let frozen = self
                 .frozen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(zone)
-                .map_or(Held::Free, |frozen| Held::Frozen(*frozen));
+                .copied();
+            return match frozen {
+                Some(frozen) => Held::Frozen(frozen),
+                None => self.doubt_held(zone).map_or(Held::Free, Held::Doubted),
+            };
         }
         #[cfg(test)]
         JOURNAL_READS.with(|reads| reads.set(reads.get() + 1));
@@ -457,7 +470,9 @@ impl ConfigManager {
         if std::fs::symlink_metadata(&path)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         {
-            return Held::Free;
+            return self
+                .gone_before_replay(zone)
+                .map_or(Held::Free, Held::Doubted);
         }
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
@@ -465,6 +480,11 @@ impl ConfigManager {
         };
         match super::updates::freeze_in(zone, &bytes) {
             Ok(Some(frozen)) => Held::Frozen(frozen),
+            // Its doubt is the replay's to read, with the chain, the marks and the base that the
+            // replay checks: the files wait for it (A-001).
+            Ok(None) if self.holds_witness() => Held::Unread(String::from(
+                "the start reads the journal before it takes an edit of the zone",
+            )),
             Ok(None) => Held::Free,
             Err(why) => Held::Unread(why),
         }
@@ -495,15 +515,16 @@ impl ConfigManager {
     /// for this freeze in this process. A freeze is its zone and its sequence, so a later freeze of
     /// the zone is noted again.
     pub(crate) fn first_wait(&self, zone: &zone::ZoneId, held: &Held) -> bool {
-        let sequence = match held {
+        let key = match held {
             Held::Free => return false,
-            Held::Frozen(frozen) => Some(frozen.sequence),
-            Held::Unread(_) => None,
+            Held::Frozen(frozen) => WaitKey::Frozen(frozen.sequence),
+            Held::Unread(_) => WaitKey::Unread,
+            Held::Doubted(_) => WaitKey::Doubted,
         };
         self.logged_waiting
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert((zone.clone(), sequence))
+            .insert((zone.clone(), key))
     }
 
     /// Refuse a freeze while the ledger holds an unfinished command of a revision, or of `zone`:
@@ -721,6 +742,16 @@ thread_local! {
     pub(crate) static JOURNAL_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// What the files of a zone wait for, by which each wait is logged once in a process: the freeze
+/// of this sequence, a journal that did not say, or a doubt of the freeze state. A wait for the
+/// replay of the start and a doubt that the replay finds after it are two lines (A-006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum WaitKey {
+    Frozen(u64),
+    Unread,
+    Doubted,
+}
+
 /// Whether the files of a zone wait for its thaw ([`ConfigManager::files_held`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Held {
@@ -731,6 +762,10 @@ pub(crate) enum Held {
     /// Before a replay, the journal of the zone does not say, for this reason. Its files wait,
     /// because the start can still find the zone frozen.
     Unread(String),
+    /// The zone is not frozen by its journal, and its freeze state is in doubt, with the reason of
+    /// its stop and its way out (ADR-309). Its files wait for a statement of the operator and a
+    /// start, because the journal can have lost a freeze (task 12h).
+    Doubted(String),
 }
 
 impl Held {

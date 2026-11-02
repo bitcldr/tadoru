@@ -408,6 +408,53 @@ impl ConfigManager {
             .cloned()
     }
 
+    /// The reason of the doubt of the freeze state of zone `id` that this process holds, where it
+    /// holds the serial witness: the files of the zone wait for a statement and a start (task
+    /// 12h). `None` where the process holds no witness, as phase 09 takes such an edit.
+    pub(in crate::command) fn doubt_held(&self, id: &zone::ZoneId) -> Option<String> {
+        if !self.holds_witness() {
+            return None;
+        }
+        self.freeze_doubt_of(id).map(|doubt| doubt.reason(id))
+    }
+
+    /// Whether this process holds the serial witness.
+    pub(in crate::command) fn holds_witness(&self) -> bool {
+        self.witness_lock().is_some()
+    }
+
+    /// The reason of the doubt of the freeze state of zone `id`, whose journal is not there, before
+    /// the first replay of this process, as the replay of the start would find it, where the
+    /// process holds the serial witness (task 12h). The pass of the start adopts the edits that
+    /// wait before the replay reads the journals, so it asks here for each zone whose files changed.
+    /// The journal is gone where the running revision marks or lists the zone, or the ledger records
+    /// one in place, as the replay reads it, unless a statement made over a gone journal binds it.
+    /// Where the revision cannot be read, the doubt stands: the files then wait until the replay,
+    /// and the next pass takes them where the replay finds none.
+    pub(in crate::command) fn gone_before_replay(&self, id: &zone::ZoneId) -> Option<String> {
+        if !self.holds_witness() {
+            return None;
+        }
+        // With no revision, nothing places the zone against a journal.
+        let placed = match self.generations.current() {
+            Ok(None) => false,
+            Ok(Some(revision)) => match self.recorded_generation(revision) {
+                Ok(Some(record)) => {
+                    record
+                        .journals
+                        .iter()
+                        .any(|marks| marks.zone == id.as_str())
+                        || record.unmarked.iter().any(|zone| zone == id.as_str())
+                }
+                Ok(None) | Err(_) => true,
+            },
+            Err(_) => true,
+        };
+        let gone = placed || self.had_journal(id);
+        self.doubt_of_reading(id, gone, None, super::super::updates::ReadFor::Generation)
+            .map(|doubt| doubt.reason(id))
+    }
+
     /// The stop of each zone of `zones` that the witness covers and whose freeze state is in
     /// doubt, with its reason, for every publish of this process. Nothing where the process holds
     /// no witness.

@@ -258,12 +258,35 @@ impl Reconciler {
                     "the journal of the zone does not say whether it is frozen, so its files wait \
                      for the replay of the start"
                 ),
+                Held::Doubted(way_out) => tracing::warn!(
+                    %zone,
+                    %way_out,
+                    "the freeze state of the zone is not certain, so its files wait for a \
+                     statement of its freeze state and a start"
+                ),
                 Held::Free => {}
             }
         }
         // A frozen zone renamed and edited: its new directory waits, said once in the process for
         // each new zone and each vanished zone.
         let first = self.manager.first_moves(&pass.moves);
+        // A vanished zone whose freeze state is in doubt waits for a statement, not a thaw, so it
+        // gets a line of its own and stays out of the line of the frozen zones (A-006).
+        let (doubted, first): (Vec<_>, Vec<_>) = first
+            .into_iter()
+            .partition(|(_, from)| matches!(pass.waiting.get(from), Some(Held::Doubted(_))));
+        for (zone, from) in &doubted {
+            if let Some(Held::Doubted(way_out)) = pass.waiting.get(from) {
+                tracing::warn!(
+                    %zone,
+                    %from,
+                    %way_out,
+                    "the directory of a zone whose freeze state is not certain is gone and a new \
+                     zone is there, so the new zone waits as that zone moved there, until a \
+                     statement of its freeze state and a start"
+                );
+            }
+        }
         if !first.is_empty() {
             let zones: std::collections::BTreeSet<&ZoneId> =
                 first.iter().map(|(zone, _)| zone).collect();
@@ -275,13 +298,20 @@ impl Reconciler {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            let frozen =
+                |vanished: &&ZoneId| !matches!(pass.waiting.get(*vanished), Some(Held::Doubted(_)));
             let gone_count = pass
                 .moves
                 .values()
                 .flatten()
+                .filter(frozen)
                 .collect::<std::collections::BTreeSet<_>>()
                 .len();
-            let new_count = pass.moves.len();
+            let new_count = pass
+                .moves
+                .values()
+                .filter(|from| from.iter().any(|vanished| frozen(&vanished)))
+                .count();
             if gone_count == 1 && new_count == 1 {
                 tracing::warn!(
                     zone = list(&zones),

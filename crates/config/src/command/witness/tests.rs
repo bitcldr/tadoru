@@ -959,6 +959,7 @@ mod crashes;
 mod freeze;
 mod gate;
 mod generation;
+mod held_edits;
 // The lists apply strictly through `zone::testing`, which builds with debug assertions.
 #[cfg(debug_assertions)]
 mod move_lists;
