@@ -219,7 +219,10 @@ pub(super) fn preflight(
     super::print_lines(&preflight.lines());
     if preflight.witnessed {
         let restored = put_back(roots, staged)?;
-        let manager = ConfigManager::open_beside(roots).ok();
+        let manager = match no_manager() {
+            true => None,
+            false => ConfigManager::open_beside(roots).ok(),
+        };
         let refused: Vec<String> =
             config::frozen_past_restore(state_root, &restored, &preflight, manager.as_ref())
                 .iter()
@@ -230,6 +233,23 @@ pub(super) fn preflight(
         }
     }
     Ok(preflight)
+}
+
+#[cfg(all(test, debug_assertions))]
+thread_local! {
+    /// Set by a test so that the next check of the frozen journals with `--yes` finds no manager,
+    /// as where the ledger beside the restore does not open (task 18b).
+    pub(super) static NO_MANAGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a test took the manager away from the next check of the frozen journals, which
+/// then reads no record of a cut or a remake. Outside tests it never does.
+fn no_manager() -> bool {
+    #[cfg(all(test, debug_assertions))]
+    if NO_MANAGER.with(|no| no.replace(false)) {
+        return true;
+    }
+    false
 }
 
 /// The merge, after the files of the restore are in place (ADR-317 points 5 and 6): it settles
