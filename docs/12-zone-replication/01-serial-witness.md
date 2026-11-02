@@ -2507,9 +2507,14 @@ sees. Its line says so with "(ADR-194)".
         a healthy store as its control. A reset beside a staged command that adds the apex is
         refused, and the start after it never serves behind the row. A read that fails after step
         3 still gives the rows and an applied audit row.
-- [ ] 13d. `config`: `raise`, and the zones at their head read with the server stopped.
+- [x] 13d. `config`: `raise`, and the zones at their head read with the server stopped.
       - `accept` and `raise` read whether a zone is `freeze-uncertain` from the doubt of task 12,
         called with the server stopped (`witness/freeze.rs`), and add that caller.
+      - What it built. `ConfigManager::zones_at_head` reads each zone as `tadoru zone export`
+        reads one, and the reading of the journals now finds the doubt for every reader, not for
+        the start alone. A frozen zone gives H from its freeze, a zone in doubt gives the serial
+        at its head, and a zone in doubt whose journal does not read gives no head, which is
+        refused. The bound from H is checked first, so a `raise` past it names the thaw.
       - Tests: from F at 0, a `raise` to 2^31 - 1 is refused, and a `raise` to 2^31 - 2 is taken.
         The next start moves the zone to 2^31 - 1 and serves it. A `raise` of a row that exists
         leaves F as it was. Delete the file, `raise` one apex, and the other zones stay stopped.

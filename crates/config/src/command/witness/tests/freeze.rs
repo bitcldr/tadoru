@@ -7,7 +7,7 @@ use crate::command::witness::freeze::ReplacedBy;
 use crate::command::witness::{MoveOutcome, STOP_FREEZE_UNCERTAIN};
 
 /// The journal of `example-test` in `dir`.
-fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
+pub(super) fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
         .join(crate::zones::DIR)
         .join("example-test")
@@ -40,7 +40,7 @@ fn checkpointed(manager: &ConfigManager) {
 
 /// `example.test` with one update in its journal, checkpointed, and a static zone `lab.test` at 3,
 /// after a first start that seeds their rows, with the server stopped.
-fn seeded_pair() -> tempfile::TempDir {
+pub(super) fn seeded_pair() -> tempfile::TempDir {
     let (dir, manager, _live) = serving();
     manager
         .submit_update(command("u1", add("a", 1)), 200)
