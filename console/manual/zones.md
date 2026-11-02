@@ -311,8 +311,9 @@ To add a record:
    and type gets the default TTL of the zone. A TTL is a whole number of seconds.
 5. Fill in the fields of the type. An A record has "IPv4 address", and an MX record has
    "Preference" and "Mail server". A name in a field with no final dot goes under the zone, so
-   `mail` becomes `mail.home.arpa.`. Under the fields, "The line of this record" shows the record
-   that goes into your changes.
+   `mail` becomes `mail.home.arpa.`. An IPv6 address goes in the form that the server writes, so
+   `2001:DB8:0::10` becomes `2001:db8::10`. Under the fields, "The line of this record" shows the
+   record that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
 
 Each type that "Type" offers has fields. To write the data as text, click

@@ -7,7 +7,7 @@ import { isPem, type Made } from "./certificate.ts"
 import { type DataWord, dataWords, MAX_STRING_BYTES, quoted, splitString, stringBytes } from "./record-text.ts"
 import { absoluteName } from "./records-draft.ts"
 import { paramErrors, paramsData, paramsOf, type SvcParam } from "./svc-params.ts"
-import { base64Error, ipv6, strictIpv4 } from "./value-checks.ts"
+import { base64Error, ipv6, serverIpv6, strictIpv4 } from "./value-checks.ts"
 import { relativeOwner } from "./view.ts"
 
 // The fields of one record type, as the user typed them.
@@ -232,8 +232,13 @@ export function emptyForm(type: string): RecordForm | null {
 export function formData(form: RecordForm, apex: string): string {
   switch (form.type) {
     case "A":
-    case "AAAA":
       return form.address.trim()
+    case "AAAA": {
+      // The server writes the address in its own form, so the line equals
+      // the line that it keeps.
+      const address = form.address.trim()
+      return serverIpv6(address) ?? address
+    }
     case "MX":
       return leading([form.preference.trim(), dataName(form.exchange, apex)])
     case "TXT":
