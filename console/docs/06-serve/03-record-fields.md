@@ -639,9 +639,12 @@ fields". Each task adds its words to the table above.
       value of a key, with their tests. Update `manual/zones.md`. About 400 lines.
 - [x] Add "Another key" to Parameters, a key number from 8 to 65534 with its value, with its
       tests. Update `manual/zones.md`. About 300 lines.
-- [ ] Check the dialog in Chrome against a scratch Tadoru, with screenshots before and after in
+- [x] Check the dialog in Chrome against a scratch Tadoru, with screenshots before and after in
       both themes and at 360 px. Read `manual/zones.md` whole against the screens, and write what
       the check found under Testing. About 80 lines.
+- [ ] Write an AAAA address in the form the server writes, lower case with the longest run of
+      zeros as `::`, so a line the dialog builds equals the line the server keeps. The check in
+      Chrome found `2001:DB8:0::10` kept as typed. About 60 lines.
 
 ## Testing
 
@@ -686,3 +689,45 @@ fields". Each task adds its words to the table above.
   server writes in the generic form, and see it open in the text. Make a TLSA record from a
   certificate on `localhost`, and see the error of a hash over plain HTTP. Each type at 360 px and
   wide, in both themes, and with the keyboard only.
+
+### The check in Chrome
+
+The check ran on 2026-11-02, in headless Chrome. The console was at the commit of the last task,
+`7834e67`. The scratch server was built from `main` of the server, `85f62c7d`, with one zone,
+`home.arpa`. The console ran in the dev server on `127.0.0.1`, and as the build in `out/`
+through `pnpm serve:csp`. The "before" screens come from `main` of the console (`86d42c2`), where
+SVCB and HTTPS have no fields and TLSA takes hex alone.
+
+What passed:
+
+- The fields added 22 records of the 21 types, two of them CAA. One save sent them all. For each
+  record, the line of the dialog was the line that the server wrote back, byte for byte. The one
+  exception was AAAA. Its line keeps the address as the user typed it, such as `2001:DB8:0::10`,
+  and the server writes `2001:db8::10`. The server takes both forms, and the edit reads the form of
+  the server.
+- The escapes of a TXT string (`café`, `"` and `\`), an RP mailbox with a dot, hex with colons and
+  spaces, and the SVCB keys in another order all gave the line of the server.
+- The TLSA data from a certificate in PEM form was the hash that `tadoru zone tlsa` printed for the
+  same file. Full (0) with SPKI (1) gave the DER that `openssl` gives for the public key.
+- An edit of each of the 22 records opened in the fields, showed the same line, and added no
+  change to the draft. An edit that changed the MX preference counted one change and saved.
+- An HTTPS record with `alpn="a;b"`, written as text: "Use the fields" kept the text with the note,
+  the server took the record, and its edit opened as text with the note.
+- A DS digest of 2 bytes got the length error before the review. An alias with a parameter got the
+  ochre note.
+- On a page under a host name other than `localhost`, over plain HTTP, a hash from PEM text gave
+  `zones.fields.noHash`, and Full (0) still made the data. The build gave no report of the
+  Content Security Policy.
+- With the keyboard only, the focus went Name, Type, TTL, then the fields in order. Enter in a
+  field added the record. "Add a parameter" moved the focus to Key of the new row, and "Write the
+  data as text" to Data.
+- At 360 px and at 1280 px, in both themes, no type made the page or the dialog scroll sideways.
+  The dialog scrolls inside. Key and Value of a parameter sit on their own lines at 360 px.
+
+What the check changed: `manual/zones.md` said that the types without fields have one Data field.
+Each type that the dialog offers now has fields, so the sentence now says that, and says what
+"Write the data as text" gives.
+
+What the check found and left: the note of `zones.form.nameDoubled` ends with two dots, as in
+"This name becomes www.home.arpa.home.arpa.. End it with a dot", because the name ends with its
+final dot. The key belongs to `01-zones.md`.
