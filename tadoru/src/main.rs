@@ -1093,7 +1093,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         let _runtime = runtime.enter();
         learned::watch(
             service.clone(),
-            Arc::clone(&live),
+            &live,
             &reload.learned,
             move |snapshot: &config::Snapshot| {
                 outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
