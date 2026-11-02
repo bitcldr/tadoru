@@ -246,10 +246,12 @@ task.
 
 ## Testing
 
-- `tests/features/rules/entries.test.ts`: the members against the fixture, a name taken in its list, and
-  a name in the other list. A pattern with no groups and no types, and a mode that leaves the
+- `tests/features/rules/entries.test.ts`: the members against the fixture. A pattern with no groups and no types, and a mode that leaves the
   addresses out of the entry. The action allow leaves `mode`, `block_v4` and `block_v6` out of the
   entry. A switch to allow and back gives the read, and so does a group checked off and on.
+- `tests/lib/blocking/names.test.ts`: a name taken in its list, a name struck out, and a name in
+  the other list. The dialog of a name is `components/forms/name-dialog.tsx`, and its rules are
+  in `lib/blocking/names.ts`, in the core, so the query log can open it too (ADR-048).
 - `tests/lib/drafts/lists-draft.test.ts`, shared with `02-blocklists.md`: two lists at once. A
   save sends only the lists that changed. A refusal at a place in the second list marks its entry.
   A read over the edit of one list is a conflict of that list alone, and the other list takes the

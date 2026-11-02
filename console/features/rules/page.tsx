@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
-import { NameDialog } from "@/features/rules/name-dialog"
+import { NameDialog } from "@/components/forms/name-dialog"
 import { PatternDialog } from "@/features/rules/pattern-dialog"
 import { RuleRows, type RowTarget, type TargetOutcome } from "@/features/rules/rule-list"
 import { EntryMenu, ListsReview } from "@/components/forms/list-parts"

@@ -3,7 +3,7 @@ import { type FormEvent, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Loading } from "@/components/feedback/states"
-import { EditTitle } from "@/features/rules/edit-title"
+import { EditTitle } from "@/components/forms/edit-title"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
