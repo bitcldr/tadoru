@@ -14,6 +14,8 @@ use zone::{NotifyTargets, Overrides, Zone, ZoneId, Zones};
 use super::*;
 use crate::aname::tests::Kept;
 
+mod transfers;
+
 /// One NOTIFY that a secondary got: its apex, and the serial of its SOA, where it carries one.
 #[derive(Debug)]
 struct Got {
@@ -148,12 +150,21 @@ fn started(live: &Arc<config::Live>) -> tokio::task::JoinHandle<()> {
 
 /// The task over `live`, with `client` for every revision, and the beat.
 fn started_with(live: &Arc<config::Live>, client: UpstreamClient) -> tokio::task::JoinHandle<()> {
+    started_on(live, pipeline::DnsService::new(), client)
+}
+
+/// [`started_with`], where `service` gives the places of the transfers.
+fn started_on(
+    live: &Arc<config::Live>,
+    service: pipeline::DnsService,
+    client: UpstreamClient,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async {
         loop {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     });
-    watch(pipeline::DnsService::new(), live, move |_| client.clone())
+    watch(service, live, move |_| client.clone())
 }
 
 /// The rounds of `got`, in their order, as the serial of each and its count of copies. A round
