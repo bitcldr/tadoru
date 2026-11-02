@@ -2981,6 +2981,36 @@ sees. Its line says so with "(ADR-194)".
       the commit of the call (decision 91).
       - Tests in `config`: the dry run leaves the octets of both databases and of the witness, a
         damaged witness file included, and its rows equal those of the run.
+      - What it built before the call. `WitnessRestore::dry_run` holds the names of the witness
+        here to a regular file of one name, copies `control.sqlite` and `serials.sqlite` of the
+        state root, each with its `-wal` and `-shm`, and the ledger that the restore puts in place,
+        into a scratch directory, and runs the preflight on the copies. The plan named the online
+        backup of SQLite for those copies. Each copy is the file itself instead, opened with no
+        link followed, under the lock of the state root that a restore holds: a damaged file, a
+        lone log and a log that waits then read in the dry run as the preflight reads them, and
+        nothing opens a store of the state root. An online backup opens the file in place and drops
+        a lone log. `WitnessPreflight::lines` and `WitnessRestored::lines` give what stands here and
+        what the restore makes of it, each settle, as what the dry run would settle where it is one
+        (`WitnessPreflight::dry_run`), and each row that the merge changes by its rule, with the
+        count of the rows that change nothing. `restore_holds_witness` says whether a store stands
+        after the merge (D5). Tests (`witness/tests/dry_runs.rs`): the dry run changes no octet, name
+        or inode of the state root or of the staged ledger for five kinds of witness here, and gives
+        the rows of the run; a link at a name of the witness; the lines of a dry run and of the run;
+        each rule of the preview; and the hold with and without a store.
+      - The review r-b14 added: a refusal of the dry run says what the run would settle and names
+        the files of the node and not their copies (`WitnessRestoreRefused::dry_run` and `lines`,
+        A-001); a witness that does not read names its cause in the preflight and in the merge
+        (`WitnessPreflight::lost_cause`, C-004); and a copy past the bound from the first serial
+        here names commands that pass it. Where the copy lies 2^31 - 2 to 2^31 past the serial
+        here, one reset and one raise cannot reach it, so the way out raises halfway and starts
+        the server. The start moves the zone to any serial that its scheme gives inside 2^31 from
+        the first serial, and the clock of `unixtime` or `date` can already pass the copy there:
+        then the zone is done. Else a second reset and a raise to the copy plus 1 take it past
+        (R-B14-002 and the short check of r-b14). Tests: the way out run to a serving zone for
+        `increment`, `unixtime` and `date`, at exactly 2^31 and at 2^31 - 1 across the wrap of
+        2^32, and 2^31 - 2 one below the clock of the first start, with 5 as the one-round
+        control; a damaged file against a missing one; a refused dry run against the refused run;
+        and an archive with no ledger for each kind of witness here (A-002).
 - [ ] 17e2. `tadoru`, after the call: the tests of the restore.
       - The dry run changes no database, no witness file and no installation file: a snapshot of
         the whole root allows only the roots and the locks of `manual/backup.md`, with an empty

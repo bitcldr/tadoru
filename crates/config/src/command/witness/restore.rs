@@ -16,9 +16,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use state::{
-    ControlStore, SerialWitness, SettledCommand, StoreError, WitnessContent, WitnessFound,
-    WitnessHere, WitnessMerge,
+    ControlStore, MergeKind, MergedRow, SerialWitness, SettledCommand, StoreError, WitnessContent,
+    WitnessFound, WitnessHere, WitnessMerge,
 };
+
+use super::lines::{Settler, apex_shown, content_words, settle_line};
 
 /// Where a restore stands when its witness refuses it, for the way out of a refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +79,37 @@ fn not_plain_way_out(stage: RestoreStage) -> &'static str {
 }
 
 impl WitnessRestoreError {
+    /// This refusal of a dry run with each path under a scratch directory of `places` named at the
+    /// directory that it copies, so a refusal names the files of the node and not the copies.
+    fn shown_at(self, places: &[(&Path, &Path)]) -> Self {
+        let named = |text: String| {
+            places.iter().fold(text, |text, (scratch, real)| {
+                text.replace(&scratch.display().to_string(), &real.display().to_string())
+            })
+        };
+        let at_scratch = |error: &StoreError| {
+            let text = error.to_string();
+            places
+                .iter()
+                .any(|(scratch, _)| text.contains(&scratch.display().to_string()))
+        };
+        let restated = |error: StoreError| StoreError::Failed {
+            operation: "the dry run of the serial witness of the restore",
+            problem: named(error.to_string()),
+        };
+        match self {
+            Self::Store(error) if at_scratch(&error) => Self::Store(restated(error)),
+            Self::Settle(error) if at_scratch(&error) => Self::Settle(restated(error)),
+            Self::Merge(error) if at_scratch(&error) => Self::Merge(restated(error)),
+            Self::NotPlain { path, why, stage } => Self::NotPlain {
+                path: std::path::PathBuf::from(named(path.display().to_string())),
+                why,
+                stage,
+            },
+            other => other,
+        }
+    }
+
     /// `error` of the witness at `stage`.
     fn at(stage: RestoreStage) -> impl Fn(StoreError) -> Self {
         move |error| match error {
@@ -93,6 +126,27 @@ impl WitnessRestoreError {
 pub struct WitnessRestoreRefused {
     pub settled: Vec<SettledCommand>,
     pub error: WitnessRestoreError,
+    /// Whether the dry run refused ([`WitnessRestore::dry_run`]): its settles were written on the
+    /// scratch copies alone, so they are what the run would settle.
+    pub dry_run: bool,
+}
+
+impl WitnessRestoreRefused {
+    /// The lines that a restore prints of the refusal: each settle, as what the run would settle
+    /// where the dry run refused, and then the refusal with its way out.
+    pub fn lines(&self) -> Vec<String> {
+        let by = match self.dry_run {
+            true => Settler::DryRun,
+            false => Settler::Restore,
+        };
+        let mut lines: Vec<String> = self
+            .settled
+            .iter()
+            .map(|settled| settle_line(by, settled))
+            .collect();
+        lines.push(self.error.to_string());
+        lines
+    }
 }
 
 /// The text of a refusal of the merge, with its way out (task 17).
@@ -157,10 +211,16 @@ pub struct WitnessPreflight {
     pub witnessed: bool,
     /// Whether the witness after the restore holds the mark of a lost history.
     pub lost: bool,
+    /// Why the witness of this node is lost, where it is: a file that does not read, a lone log,
+    /// or the mark with no store.
+    pub lost_cause: Option<String>,
     /// Each row after the restore that reads, by its apex in lowercased wire form.
     pub rows: BTreeMap<Vec<u8>, RestoredRow>,
     /// Each row after the restore past the bound, by its apex: its first serial and its serial.
     pub past_bound: BTreeMap<Vec<u8>, (u32, u32)>,
+    /// Whether it ran on scratch copies of the stores, as a dry run does
+    /// ([`WitnessRestore::dry_run`]), so its settles are what the run would settle.
+    pub dry_run: bool,
 }
 
 /// What the merge of a restore did.
@@ -212,7 +272,11 @@ impl WitnessRestore<'_> {
                 preflight.settled = settled;
                 Ok(preflight)
             }
-            Err(error) => Err(WitnessRestoreRefused { settled, error }),
+            Err(error) => Err(WitnessRestoreRefused {
+                settled,
+                error,
+                dry_run: false,
+            }),
         }
     }
 
@@ -242,8 +306,10 @@ impl WitnessRestore<'_> {
             merge: None,
             witnessed: true,
             lost: true,
+            lost_cause: None,
             rows: BTreeMap::new(),
             past_bound: BTreeMap::new(),
+            dry_run: false,
         };
         let scratch_store;
         let target = match &here {
@@ -271,12 +337,13 @@ impl WitnessRestore<'_> {
                 }
                 Some(&**store)
             }
-            WitnessHere::Lost { .. } => {
+            WitnessHere::Lost { problem } => {
                 // The ledger that the restore puts in place must say that a witness existed, or
                 // the merge reads no mark and no store as a first start, and the lost history of
                 // this node is forgotten (A-001, ADR-317 point 6).
                 staged.mark_witness_since(self.now).map_err(&store_error)?;
                 preflight.here = WitnessHereKind::Lost;
+                preflight.lost_cause = Some(problem.clone());
                 None
             }
             WitnessHere::Absent => {
@@ -317,6 +384,84 @@ impl WitnessRestore<'_> {
         Ok(preflight)
     }
 
+    /// The dry run of the preflight, which changes no file of `state_root` and none of `staged`
+    /// (D6 of the plan of the batch): it holds the names of the witness of `state_root` to a
+    /// regular file of one name, as the preflight does (ADR-317 point 3), then copies
+    /// `control.sqlite` and `serials.sqlite` of `state_root`, each with its `-wal` and its `-shm`,
+    /// and the ledger in `staged` that the restore puts in place, into `scratch`, and runs
+    /// [`WitnessRestore::preflight`] on the copies. `staged` is the directory of that ledger, or
+    /// `state_root` itself where the archive carries none and the ledger here stays. The caller
+    /// holds the lock of the state root, so no writer changes a store while it is copied, and each
+    /// copy is the file itself, so a damaged witness, a lone log and a log that waits read as the
+    /// preflight reads them. `copy` is the copy of the archive, which the preview reads alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`WitnessRestore::preflight`], with each settle that it would write. A name that is not
+    /// a regular file, and a copy that fails, are [`WitnessRestoreError::NotPlain`] and
+    /// [`WitnessRestoreError::Store`].
+    pub fn dry_run(
+        state_root: &Path,
+        staged: &Path,
+        copy: Option<&SerialWitness>,
+        rerun: bool,
+        now: i64,
+        scratch: &Path,
+    ) -> Result<WitnessPreflight, WitnessRestoreRefused> {
+        let stage = match rerun {
+            true => RestoreStage::Rerun,
+            false => RestoreStage::Preflight,
+        };
+        let (here, staged_at) = (scratch.join("here"), scratch.join("staged"));
+        // A refusal names the files of the node, and no path of their copies (A-001).
+        let mut places = vec![(here.as_path(), state_root)];
+        if staged != state_root {
+            places.push((staged_at.as_path(), staged));
+        }
+        let refused = |error: WitnessRestoreError| WitnessRestoreRefused {
+            settled: Vec::new(),
+            error: error.shown_at(&places),
+            dry_run: true,
+        };
+        let store_error = |error: StoreError| refused(WitnessRestoreError::Store(error));
+        SerialWitness::check_names(state_root)
+            .map_err(|error| refused(WitnessRestoreError::at(stage)(error)))?;
+        copy_store(state_root, state::control::FILE, &here)
+            .and_then(|()| copy_store(state_root, state::witness::FILE, &here))
+            .map_err(store_error)?;
+        let ledger = ControlStore::open(&here).map_err(store_error)?;
+        let staged_copy = match staged == state_root {
+            true => None,
+            false => {
+                copy_store(staged, state::control::FILE, &staged_at).map_err(store_error)?;
+                Some(ControlStore::open(&staged_at).map_err(store_error)?)
+            }
+        };
+        let merge = scratch.join("merge");
+        std::fs::create_dir_all(&merge).map_err(|error| {
+            store_error(StoreError::Failed {
+                operation: "making a place for the dry run of a restore",
+                problem: error.to_string(),
+            })
+        })?;
+        let restore = WitnessRestore {
+            state_root: &here,
+            ledger: &ledger,
+            copy,
+            now,
+        };
+        match restore.preflight(staged_copy.as_ref().unwrap_or(&ledger), rerun, &merge) {
+            Ok(mut preflight) => {
+                preflight.dry_run = true;
+                Ok(preflight)
+            }
+            Err(error) => Err(WitnessRestoreRefused {
+                settled: error.settled,
+                ..refused(error.error)
+            }),
+        }
+    }
+
     /// The merge, after the files of the restore are in place: `ledger` is the restored ledger.
     /// It settles that ledger's rows at `received` as `unknown`, opens the witness as a start does
     /// ([`SerialWitness::open_at_restore`]), merges the copy, and writes the mark `witness_since`
@@ -334,7 +479,11 @@ impl WitnessRestore<'_> {
                 restored.settled = settled;
                 Ok(restored)
             }
-            Err(error) => Err(WitnessRestoreRefused { settled, error }),
+            Err(error) => Err(WitnessRestoreRefused {
+                settled,
+                error,
+                dry_run: false,
+            }),
         }
     }
 
@@ -382,6 +531,246 @@ impl WitnessRestore<'_> {
             merge,
             marked: true,
         })
+    }
+}
+
+/// Copy the database `name` of `from`, with its `-wal` and its `-shm` where they stand, into the
+/// directory `to`, which it makes, for the dry run of a restore. A name is opened with no link
+/// followed, and must be a regular file.
+fn copy_store(from: &Path, name: &str, to: &Path) -> Result<(), StoreError> {
+    use rustix::fs::{FileType, Mode, OFlags};
+    let failed = |error: &dyn std::fmt::Display| StoreError::Failed {
+        operation: "copying a store for the dry run of a restore",
+        problem: error.to_string(),
+    };
+    std::fs::create_dir_all(to).map_err(|error| failed(&error))?;
+    for side in ["", "-wal", "-shm"] {
+        let file = format!("{name}{side}");
+        let path = from.join(&file);
+        let opened = match rustix::fs::open(
+            &path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(opened) => opened,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(error) => return Err(failed(&format!("{}: {error}", path.display()))),
+        };
+        let kind = rustix::fs::fstat(&opened).map_err(|error| failed(&error))?;
+        if FileType::from_raw_mode(kind.st_mode) != FileType::RegularFile {
+            return Err(failed(&format!("{} is not a regular file", path.display())));
+        }
+        let mut source = std::fs::File::from(opened);
+        let mut target =
+            std::fs::File::create_new(to.join(&file)).map_err(|error| failed(&error))?;
+        std::io::copy(&mut source, &mut target).map_err(|error| failed(&error))?;
+    }
+    Ok(())
+}
+
+impl WitnessPreflight {
+    /// The lines that a restore prints of its preflight, since a restore has no log: what stands
+    /// of the witness here and what the restore makes of it, each settle, and the preview of the
+    /// merge. A dry run says what it would settle.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let way_out = "each restored zone at an apex with no row stops until `tadoru zone witness \
+                       accept` or `tadoru zone witness raise`";
+        match self.here {
+            WitnessHereKind::Own { lost: true } => lines.push(format!(
+                "the serial witness of this node holds the mark of a lost history, so {way_out}"
+            )),
+            WitnessHereKind::Own { lost: false } => {}
+            WitnessHereKind::Lost => lines.push(format!(
+                "the serial witness of this node is lost: {}. The restore makes it again with the \
+                 mark of a lost history, so {way_out}",
+                self.lost_cause.as_deref().unwrap_or("it does not read")
+            )),
+            WitnessHereKind::Absent if !self.witnessed => lines.push(String::from(
+                "this node has no serial witness, and the restore makes none: the next start is a \
+                 first start",
+            )),
+            WitnessHereKind::Absent => lines.push(format!(
+                "this node has no serial witness of its own, so the restore makes one with the \
+                 mark of a lost history, and {way_out}"
+            )),
+        }
+        let by = match self.dry_run {
+            true => Settler::DryRun,
+            false => Settler::Restore,
+        };
+        lines.extend(self.settled.iter().map(|settled| settle_line(by, settled)));
+        if let Some(merge) = &self.merge {
+            lines.extend(merge_lines(merge, true));
+        }
+        lines
+    }
+}
+
+impl WitnessRestored {
+    /// The lines that a restore prints of its merge, since a restore has no log: a witness made
+    /// again or made for a node with none, each settle, and each row that the merge changed.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let moved = |moved: &[std::path::PathBuf]| -> Vec<String> {
+            moved
+                .iter()
+                .map(|moved| format!("moved {} aside", moved.display()))
+                .collect()
+        };
+        let made_again = "so the restore made it again with the mark of a lost history: each zone \
+                          at an apex with no row stops until `tadoru zone witness accept` or \
+                          `tadoru zone witness raise`";
+        match &self.found {
+            None => lines.push(String::from(
+                "this node has no serial witness, and the archive carries no copy, so the restore \
+                 made none: the next start is a first start",
+            )),
+            Some(WitnessFound::Lost { moved: aside }) => {
+                lines.push(format!(
+                    "the serial witness of this node was lost, {made_again}"
+                ));
+                lines.extend(moved(aside));
+            }
+            Some(WitnessFound::Damaged {
+                moved: aside,
+                problem,
+            }) => {
+                lines.push(format!(
+                    "the serial witness of this node did not read: {problem}. It was lost, \
+                     {made_again}"
+                ));
+                lines.extend(moved(aside));
+            }
+            Some(WitnessFound::Unowned { moved: aside }) => {
+                lines.push(String::from(
+                    "this node had no serial witness of its own, so the restore made one with the \
+                     mark of a lost history: each restored zone stops until `tadoru zone witness \
+                     accept`",
+                ));
+                lines.extend(moved(aside));
+            }
+            Some(WitnessFound::First | WitnessFound::Unmarked | WitnessFound::Marked) => {}
+        }
+        lines.extend(
+            self.settled
+                .iter()
+                .map(|settled| settle_line(Settler::Restore, settled)),
+        );
+        if let Some(merge) = &self.merge {
+            lines.extend(merge_lines(merge, false));
+        }
+        lines
+    }
+}
+
+/// Whether the process of a restore holds the serial witness for the revision of the restore
+/// (ADR-317 point 7, D5 of the plan of the batch): only where a store stands under `state_root`
+/// after the merge. Where the node has no witness and the archive no copy, the merge made none,
+/// and the next start is a first start.
+pub fn restore_holds_witness(restored: &WitnessRestored, state_root: &Path) -> bool {
+    restored.found.is_some()
+        && std::fs::symlink_metadata(state_root.join(state::witness::FILE))
+            .is_ok_and(|found| found.file_type().is_file())
+}
+
+/// The lines of a merge: the mark of a lost history that the copy brings, each row that the merge
+/// changes with its rule, the count of the rows that change nothing, and the settle of each open
+/// entry of the copy. A `preview` says what the merge would settle.
+fn merge_lines(merge: &WitnessMerge, preview: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    if merge.marked_lost {
+        lines.push(String::from(
+            "the copy of the archive holds the mark of a lost history, so the history of this node \
+             is marked lost too: each zone at an apex with no row stops until `tadoru zone witness \
+             accept` or `tadoru zone witness raise`",
+        ));
+    }
+    let mut same = 0usize;
+    for row in &merge.rows {
+        match merged_row_line(row) {
+            Some(line) => lines.push(line),
+            None => same += 1,
+        }
+    }
+    if same > 0 {
+        lines.push(format!(
+            "{same} of the rows of the copy change nothing here"
+        ));
+    }
+    let by = match preview {
+        true => Settler::DryRun,
+        false => Settler::Restore,
+    };
+    lines.extend(merge.settled.iter().map(|settled| settle_line(by, settled)));
+    lines
+}
+
+/// The way out of a row that keeps its serial `witness` where the copy holds `copy`, at or past
+/// the bound from the first serial of the row (`MergeKind::TwoFirstsPastBound`): the commands that
+/// take the zone past `copy`, with the server stopped. It holds where the zone serves `witness`, as
+/// a zone whose row it is does, and for every scheme of its serial (R-B14-002).
+///
+/// A reset makes `witness` the first serial F. A raise then passes `copy` only where `copy + 2`
+/// stays less than 2^31 from F, so one round, a reset, a raise to `copy + 1` and a start, serves
+/// where `copy` lies less than 2^31 - 2 past `witness`. The start moves the zone to a serial S
+/// ahead of `copy + 1` and inside 2^31 from F, whatever its scheme gives: S - `copy` stays below
+/// 2^31 - (`copy` - F), so S is ahead of `copy`.
+///
+/// Where `copy` lies 2^31 - 2 to 2^31 past `witness`, the first round raises to `witness` plus
+/// 2^30, and the start moves the zone to some Z past that and inside 2^31 from F. The clock of
+/// `unixtime` or `date` can put Z anywhere in that arc, so Z can already lie ahead of `copy`: then
+/// the zone is done. Else Z lies at or behind `copy`, less than 2^30 + 2 behind `copy + 1`, so a
+/// second reset and a raise to `copy + 1` have room, and the last start serves a serial ahead of
+/// `copy` and less than 2^31 past it.
+fn past_copy_way_out(apex: &str, witness: u32, copy: u32) -> String {
+    let past = copy.wrapping_add(1);
+    let reset = format!("`tadoru zone witness reset {apex}`");
+    let raise = |serial: u32| format!("`tadoru zone witness raise {apex} {serial}`");
+    match copy.wrapping_sub(witness) < (1 << 31) - 2 {
+        true => format!(
+            "with the server stopped, run {reset}, then {}, and start the server",
+            raise(past)
+        ),
+        false => format!(
+            "with the server stopped, run {reset}, then {}, and start the server until the zone \
+             serves. Where it then serves a serial ahead of {copy}, that is all. Else stop it, run \
+             {reset} again and {}, and start the server",
+            raise(witness.wrapping_add(1 << 30)),
+            raise(past)
+        ),
+    }
+}
+
+/// The line of one row of a merge, or `None` for a row that the merge leaves as it was.
+fn merged_row_line(row: &MergedRow) -> Option<String> {
+    let apex = apex_shown(&row.apex);
+    let merged = content_words(&row.merged);
+    let spent = match row.spent {
+        Some(_) => ", with the mark of a spent history, so its zone stops until a reset",
+        None => "",
+    };
+    match (row.kind, row.local) {
+        (MergeKind::TwoFirstsPastBound, Some(local)) => Some(format!(
+            "{apex}: the copy holds serial {}, at or past 2^31 from the first serial {} here, so \
+             the row stays at {merged}. Its secondaries can hold serial {}: {}{spent}",
+            row.archive.serial,
+            local.first,
+            row.archive.serial,
+            past_copy_way_out(&apex, local.serial, row.archive.serial)
+        )),
+        (_, Some(local)) if local == row.merged => None,
+        (MergeKind::New, _) | (_, None) => {
+            Some(format!("{apex}: a new row from the copy, {merged}{spent}"))
+        }
+        (MergeKind::OneFirst, Some(local)) => Some(format!(
+            "{apex}: {merged}, was {}{spent}",
+            content_words(&local)
+        )),
+        (MergeKind::TwoFirsts, Some(local)) => Some(format!(
+            "{apex}: two histories meet, so the row comes in fenced: {merged}, was {}{spent}",
+            content_words(&local)
+        )),
     }
 }
 
