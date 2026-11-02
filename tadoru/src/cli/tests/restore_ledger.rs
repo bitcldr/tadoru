@@ -161,6 +161,7 @@ fn archive_at(
         passphrase: None,
         revision: 1,
         version: String::from("0.1.0"),
+        witness: false,
     };
     state::backup::write(&what, &archive).unwrap();
     std::fs::remove_dir_all(&carried).unwrap();

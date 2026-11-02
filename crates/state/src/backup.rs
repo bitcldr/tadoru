@@ -80,6 +80,10 @@ pub struct Backed {
     /// revision while the copy runs, so the archive holds fewer than the list said,
     /// and the count an operator reads has to be this one. Found by review.
     pub carried: Option<Vec<u64>>,
+    /// Why the archive carries no copy of the serial witness where one was asked for and the file
+    /// stands: the file is no witness that a restore can read, such as a database with no witness
+    /// schema. A restore refuses a copy that it cannot read, so none goes in (C-002 of r-b14).
+    pub witness_left_out: Option<String>,
 }
 
 /// What to put in the archive.
@@ -98,6 +102,27 @@ pub struct What {
     pub revision: u64,
     /// The version writing it.
     pub version: String,
+    /// Carry the copy of the serial witness, `witness-copy/serials.sqlite`, made with the online
+    /// backup of SQLite after the generations (ADR-317 point 1). No file, no entry. Off at every
+    /// caller until the binary opens the witness (decision 91).
+    pub witness: bool,
+}
+
+/// The directory of the archive that holds the copy of the serial witness. A restore merges the
+/// copy (ADR-317 point 2). Until the commit that opens the witness, a restore of this build still
+/// places an entry under it as any other file, as before task 17d, since nothing merges it yet
+/// (C-001 of r-b14).
+const WITNESS_COPY_DIRECTORY: &str = "witness-copy";
+
+/// The manifest path of the copy of the serial witness.
+fn witness_copy_entry() -> PathBuf {
+    Path::new(WITNESS_COPY_DIRECTORY).join(crate::witness::FILE)
+}
+
+/// Whether the manifest path `path` lies under the directory of the copy of the serial witness.
+/// The check of a path of a manifest holds that first part to its one spelling.
+fn under_witness_copy(path: &Path) -> bool {
+    path.starts_with(WITNESS_COPY_DIRECTORY)
 }
 
 /// Which generations an archive carries.
@@ -201,6 +226,33 @@ thread_local! {
     /// What a test runs in `write` after the copy of the databases, on its own thread.
     static AFTER_DATABASES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, debug_assertions))]
+thread_local! {
+    /// What a test runs in `write` after the copy of the generations and before the copy of the
+    /// serial witness, on its own thread.
+    static AFTER_GENERATIONS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Whether the next read of whether the serial witness stands fails, for a test.
+    static WITNESS_UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the serial witness `path` stands, by its name with no link followed. Only a name that
+/// is not there is no witness: any other error fails the backup, so an archive never leaves the
+/// copy out for a fault that a run again does not meet (R-B14-001 of r-b14).
+fn witness_stands(path: &Path) -> Result<bool, StoreError> {
+    let read = std::fs::symlink_metadata(path);
+    #[cfg(all(test, debug_assertions))]
+    let read = match WITNESS_UNREAD.with(|unread| unread.replace(false)) {
+        true => Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        false => read,
+    };
+    match read {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(StoreError::unopenable(path, &error)),
+    }
 }
 
 /// Refuse an archive whose directory is in the state root. A file renamed into place there can
@@ -323,6 +375,45 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
                     .map_err(|error| StoreError::failed("writing the pointer", &error))?;
                 files.push((PathBuf::from("generations/current"), pointer));
             }
+        }
+    }
+
+    #[cfg(all(test, debug_assertions))]
+    AFTER_GENERATIONS.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook();
+        }
+    });
+
+    // The copy of the serial witness, after the generations, so it holds a row at or past each
+    // serial that a carried generation serves (ADR-317 point 1). Through SQLite, as each database,
+    // so a copy beside a running server is one state of the store. A link at its name is not
+    // followed, and refuses the backup. The copy opens as a restore opens it, with the checks of a
+    // start, before it goes in: one that the restore would refuse stays out, with why (C-002).
+    let witness = what.state_root.join(crate::witness::FILE);
+    let mut witness_left_out = None;
+    if what.witness && witness_stands(&witness)? {
+        let directory = staging.path().join(WITNESS_COPY_DIRECTORY);
+        std::fs::create_dir_all(&directory).map_err(|error| {
+            StoreError::failed("making a place for the copy of the serial witness", &error)
+        })?;
+        let copy = directory.join(crate::witness::FILE);
+        online_backup(&witness, &copy)?;
+        match crate::witness::SerialWitness::open_copy(&directory) {
+            Ok(opened) => {
+                drop(opened);
+                files.push((witness_copy_entry(), copy));
+            }
+            Err(StoreError::WitnessCopyDamaged { problem }) => {
+                tracing::warn!(
+                    path = %witness.display(),
+                    %problem,
+                    "the serial witness is no store that a restore can read, so the archive \
+                     carries no copy of it"
+                );
+                witness_left_out = Some(problem);
+            }
+            Err(error) => return Err(error),
         }
     }
 
@@ -535,6 +626,7 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
             // The store as it was found, so there is no shorter list to report.
             Carry::Everything => None,
         },
+        witness_left_out,
     })
 }
 
@@ -704,6 +796,71 @@ pub struct Staged {
     pub manifest: Manifest,
     /// The secrets that were left sealed, because no passphrase was given.
     pub sealed: Vec<PathBuf>,
+}
+
+impl Staged {
+    /// The staged directory that holds the copy of the serial witness, for
+    /// [`crate::SerialWitness::open_copy`], or `None` where the manifest names no copy. It goes
+    /// by the manifest entry `witness-copy/serials.sqlite` alone (C-004): a `-wal` beside the copy
+    /// would replay into it, and no checksum covers what the manifest does not name. It reads the
+    /// staged directory as the stage left it, so a caller asks before the copy opens: an open makes
+    /// the `-wal` and the `-shm` of the copy there.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Failed`] where the manifest names another entry under `witness-copy/`, or the
+    /// staged directory holds another name beside the copy: no backup writes either.
+    pub fn witness_copy(&self) -> Result<Option<PathBuf>, StoreError> {
+        let entry = witness_copy_entry();
+        let refused = |what: String| {
+            StoreError::failed(
+                "checking the copy of the serial witness",
+                &Message(format!(
+                    "{what}, which no backup writes, so the archive is not one to restore"
+                )),
+            )
+        };
+        if let Some(other) = self
+            .manifest
+            .entries
+            .iter()
+            .find(|found| under_witness_copy(&found.path) && found.path != entry)
+        {
+            return Err(refused(format!(
+                "the manifest names {} beside the copy of the serial witness",
+                other.path.display()
+            )));
+        }
+        if !self
+            .manifest
+            .entries
+            .iter()
+            .any(|found| found.path == entry)
+        {
+            return Ok(None);
+        }
+        let directory = self
+            .directory
+            .path()
+            .join(inside(Path::new(WITNESS_COPY_DIRECTORY)));
+        let names = std::fs::read_dir(&directory).map_err(|error| {
+            StoreError::failed("reading the copy of the serial witness", &error)
+        })?;
+        for name in names {
+            let name = name
+                .map_err(|error| {
+                    StoreError::failed("reading the copy of the serial witness", &error)
+                })?
+                .file_name();
+            if name != crate::witness::FILE {
+                return Err(refused(format!(
+                    "the archive holds {} beside the copy of the serial witness",
+                    Path::new(WITNESS_COPY_DIRECTORY).join(&name).display()
+                )));
+            }
+        }
+        Ok(Some(directory))
+    }
 }
 
 /// Unpack an archive and check every file against the manifest.
@@ -2443,6 +2600,10 @@ impl std::error::Error for Message {}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod witness_copy_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -2484,6 +2645,7 @@ mod tests {
             passphrase: Some(tadoru_core::Secret::new("a long enough passphrase")),
             revision: 1,
             version: String::from("0.1.0"),
+            witness: false,
         };
         (dir, what)
     }
