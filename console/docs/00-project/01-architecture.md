@@ -180,8 +180,8 @@ A page that polls (ADR-009) reads its routes again 15 seconds after the end of t
   the end of each read. It sets one timer. It stops the read in flight on unmount. A page that
   keeps its reads in queries gives `usePolling` their keys, and each poll reads those queries
   again.
-- Each route of a poll cycle fills its own panel. `nextPanel` in `lib/polling/panel.ts` keeps the
-  last data after a failed read. Only a panel without data shows its own error state, with a "Try
+- Each route of a poll cycle fills its own panel. `panelOf` in `lib/polling/panel.ts` gives the
+  panel of a query, which keeps the last data after a failed read. Only a panel without data shows its own error state, with a "Try
   again" button. `pollFailure` gives the problem that the poll bar names.
 - A read outside the poll, such as "Load older queries", has its own `AbortController`. It aborts
   on unmount.

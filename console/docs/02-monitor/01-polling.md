@@ -61,8 +61,7 @@ the read in flight, and that read sets no time of a last read.
 ### The panels
 
 `lib/polling/panel.ts` holds the state of one panel: its last data and the problem of its last read.
-`nextPanel` keeps the last data when a read fails. `panelOf(query)` gives the panel of a query,
-which keeps its data after a failed read in the same way. `pollFailure` gives the poll bar the first
+`panelOf(query)` gives the panel of a query, which keeps its last data when a read fails. `pollFailure` gives the poll bar the first
 problem of a panel that still shows its data. A panel with no data shows its problem itself.
 
 ### The poll bar
@@ -98,7 +97,7 @@ The time comes from `formatClock` in `lib/format.ts` (see `02-overview.md`).
 - `tests/lib/polling/scheduler.test.ts`: each rule of `decide`, with a fixed time, and a clock
   that moves back.
 - `tests/lib/polling/runner.test.ts`: one read at a time, a read that throws, and a stopped read.
-- `tests/lib/polling/panel.test.ts`: `nextPanel` and `pollFailure`.
+- `tests/lib/polling/panel.test.ts`: `panelOf` and `pollFailure`.
 - By hand: the poll bar at 360 px and wide, in both themes, and with the keyboard only. Hide the
   tab for 20 seconds, then show it. A read must run at once. Pause, and check that no
   read runs.

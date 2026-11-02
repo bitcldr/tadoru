@@ -288,6 +288,14 @@ read lands, as today. It shows no answer from the cache, and this holds for page
   with `takeRead`, and keeps its edit, the new base and the new tag together. `takeRead` lives
   in `features/settings/`, because it runs the rule of the addresses of `blocking.toml`.
   `tests/lib/api/settings.test.ts` opens a page again and finds no answer of the last visit.
+- The lists of the Blocklists and Rules pages (`hooks/use-lists-edit.ts`) watch
+  `settingsQuery("blocking")` too, and land each new answer with `withListsRead`. `landsRead` of
+  `lib/drafts/lists-read.ts` says which answer lands: only one that this page fetched, so a page
+  opened right after another page never starts from the answer of that page; each answer once;
+  none that the cache held at a save or a pick; and none while a save runs, which lands after the
+  outcome. A save and a pick stop the read in flight with `dropListsRead`, so a read that started
+  before them drops its answer (ADR-036.9). "Read again" of the Blocklists page waits while a save
+  runs. `tests/lib/drafts/lists-read.test.ts` holds the tests.
 
 ### The end of a session
 
@@ -618,9 +626,11 @@ gives the new path of each file.
       `02-api-client.md`, and "The API client" and "Tests" of `06-typescript-style.md`. Zeus adds
       the line of `lib/api/gen/` to the hard rules of `AGENTS.md`, and the line of `pnpm api:types`
       in "Commands". (about 300)
-- [ ] Move the lists of `hooks/use-lists-edit.ts` (the Blocklists and Rules pages) onto
+- [x] Move the lists of `hooks/use-lists-edit.ts` (the Blocklists and Rules pages) onto
       `settingsQuery("blocking")`, then remove `useRead`, `nextPanel` and `EMPTY_PANEL`.
       (about 300)
+- [ ] Move the save and the dry run of the lists of `blocking.toml` onto mutations with
+      `afterChange`.
 
 ## Testing
 

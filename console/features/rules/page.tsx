@@ -114,7 +114,7 @@ export function Rules() {
   if (!state.loaded) {
     body =
       edit.panel.problem && !edit.reading ? (
-        <Failure problem={edit.panel.problem} onRetry={edit.readAgain} />
+        <Failure problem={edit.panel.problem} onRetry={edit.readAgain} busy={edit.saving} />
       ) : (
         <Loading rows={6} className="h-10" />
       )

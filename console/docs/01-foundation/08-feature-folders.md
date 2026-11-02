@@ -76,7 +76,8 @@ These stay where they are:
 - `contexts/`: `api.tsx`, `blocking.tsx`, `session.tsx`, `theme.tsx`, `unsaved.tsx`.
 - `i18n/`: `index.ts` and `locales/en/common.json`.
 - The shared hooks: `use-address-tab`, `use-dom-height`, `use-lists-edit`, `use-mobile`,
-  `use-node-name`, `use-now`, `use-polling`, `use-read`, `use-unmount-signal`.
+  `use-node-name`, `use-now`, `use-polling`, `use-unmount-signal`. `use-read` went once no page
+  used it (`07-server-state.md`).
 - `lib/api/` with `gen/`, as one folder, because only `lib/api/` calls `fetch` and imports
   `lib/api/gen/`.
 - `lib/blocking/`, `lib/feedback/`, `lib/polling/`, and `store.ts`, `end.ts` and
