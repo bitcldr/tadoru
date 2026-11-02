@@ -4478,6 +4478,50 @@ pub struct Query {
     /// and the redaction of `name` clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<QueryPath>,
+    /// The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS),
+    /// `https` (DNS over HTTPS, `doh.sock` included) or `quic` (DNS over QUIC). Absent for a row
+    /// written with `store_clients` off, and for a row an older build wrote. It follows
+    /// `store_clients`, because on a network with one client of DNS over HTTPS it names that
+    /// machine, and the redaction of `client` clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport: Option<QueryTransport>,
+    /// Whether the response that the client got has the AA bit. A zone of this server sets it,
+    /// also where an alias in the zone leads to a name outside it that an upstream answered:
+    /// such a row is `forwarded` or `recursed` and still has the bit. `false` for an answer from
+    /// the cache or from upstream alone, for a failure or a refusal that this server wrote, and
+    /// for an update. Absent for a row an older build wrote. Neither privacy setting clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authoritative: Option<bool>,
+}
+
+/// The transport that a query came over, as the `transport` of a row of the query log holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryTransport {
+    /// DNS over UDP.
+    Udp,
+    /// DNS over TCP.
+    Tcp,
+    /// DNS over TLS (RFC 7858).
+    Tls,
+    /// DNS over HTTPS (RFC 8484).
+    Https,
+    /// DNS over QUIC (RFC 9250).
+    Quic,
+}
+
+impl From<tadoru_core::Transport> for QueryTransport {
+    /// With no catch-all, so a transport that the server adds fails to compile here until the
+    /// schema has a word for it.
+    fn from(transport: tadoru_core::Transport) -> Self {
+        match transport {
+            tadoru_core::Transport::Udp => Self::Udp,
+            tadoru_core::Transport::Tcp => Self::Tcp,
+            tadoru_core::Transport::Tls => Self::Tls,
+            tadoru_core::Transport::Https => Self::Https,
+            tadoru_core::Transport::Quic => Self::Quic,
+        }
+    }
 }
 
 /// What a range query answered, and whether it is the whole answer.
@@ -4646,6 +4690,8 @@ async fn queries(
                     // An object here, for the reason `chain` gives, and absent where the text does
                     // not read.
                     path: row.path.as_deref().and_then(query_path::path_of),
+                    transport: row.transport.map(QueryTransport::from),
+                    authoritative: row.authoritative,
                 })
                 .collect(),
             dropped_in_range: page.dropped_in_range,
@@ -6833,6 +6879,7 @@ pub(crate) fn now_seconds() -> i64 {
         QueryPolicy,
         QuerySort,
         QueryOrder,
+        QueryTransport,
         QueryPath,
         QueryStep,
         QueryStepProtocol,
@@ -13036,6 +13083,12 @@ mod tests {
         );
         assert!(rows[1].get("path").is_none(), "{body}");
 
+        // The transport as its word and the AA bit, and neither on a row of an older build.
+        assert_eq!(rows[0]["transport"], "https", "{body}");
+        assert_eq!(rows[0]["authoritative"], false, "{body}");
+        assert!(rows[1].get("transport").is_none(), "{body}");
+        assert!(rows[1].get("authoritative").is_none(), "{body}");
+
         // A range that holds one of them.
         let (_, body) = call(&router, get("/api/queries?from=1500&to=2500")).await;
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -13410,6 +13463,38 @@ mod tests {
         assert_eq!(names_of(&poll), ["later.example."], "{poll}");
         assert_eq!(poll["caught_up"], true, "{poll}");
         drop(writer);
+    }
+
+    /// `transport` of a row is one of the words of `QueryTransport`, and the word of each transport
+    /// is the label that the rows hold. `From` has no catch-all, so every transport has a word.
+    /// Break: rename a word of the schema, and it differs from the label.
+    #[test]
+    fn the_words_of_a_transport_are_the_labels_the_rows_hold() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(ApiDoc::openapi()).unwrap();
+        let field = &document["components"]["schemas"]["Query"]["properties"]["transport"];
+        assert!(
+            field
+                .to_string()
+                .contains("#/components/schemas/QueryTransport"),
+            "{field}"
+        );
+        let words = &document["components"]["schemas"]["QueryTransport"]["enum"];
+        let transports = [
+            tadoru_core::Transport::Udp,
+            tadoru_core::Transport::Tcp,
+            tadoru_core::Transport::Tls,
+            tadoru_core::Transport::Https,
+            tadoru_core::Transport::Quic,
+        ];
+        let labels: Vec<&str> = transports.map(tadoru_core::Transport::label).to_vec();
+        assert_eq!(*words, serde_json::json!(labels));
+        for transport in transports {
+            assert_eq!(
+                serde_json::to_value(QueryTransport::from(transport)).unwrap(),
+                transport.label()
+            );
+        }
     }
 
     /// The parameters of the query log are optional query parameters in the OpenAPI
