@@ -3406,6 +3406,7 @@ fn held_within(
 /// among them, leave the answer no stronger than `Unchecked`. Review found a chain of two Secure
 /// parts read as `Unchecked`.
 fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
+    let upstream = joined_upstream(&prefix, &chased);
     let path = joined_path(prefix.path.as_deref(), chased.path.as_deref());
     let verdict = joined_verdict(prefix.verdict, chased.verdict.clone());
     let held = chased.held.map(|held| {
@@ -3431,10 +3432,10 @@ fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
         authoritative: prefix.authoritative,
         verdict,
         held,
-        // The upstream of the joined path, as of any path: the last step of a question that a
-        // server replied to. A later half from the cache, or one that no server replied to,
-        // leaves the upstream of the first route.
-        upstream: upstream_of(path.as_deref()),
+        // The upstream that each half named itself, and not one read again from the joined path,
+        // which knows neither the source of a half nor the steps that it left out. Review found a
+        // SERVFAIL of this server naming the server of a referral.
+        upstream,
         path,
         ..chased
     }
@@ -3445,6 +3446,51 @@ fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
 fn upstream_of(path: Option<&resolver::Path>) -> Option<String> {
     path.and_then(resolver::Path::answered)
         .map(|step| step.server.to_string())
+}
+
+/// The upstream of an answer that joins `prefix` and the half `chased` after it. A half whose
+/// path holds a step that a server replied to speaks for itself, with its own upstream: `None`
+/// where the answer is this server's failure or its path left steps out. A half that no server
+/// replied to, such as one from the cache or one whose servers stayed silent, leaves the upstream
+/// of `prefix`.
+fn joined_upstream(prefix: &Answer<'_>, chased: &Answer<'_>) -> Option<String> {
+    match chased.path.as_deref().and_then(resolver::Path::answered) {
+        Some(_) => chased.upstream.clone(),
+        None => prefix.upstream.clone(),
+    }
+}
+
+/// The answer of a zone of this server at the end of a chase, after the aliases of `before`: the
+/// path of both, and the upstream that `before` named, because the zone asked nobody. The AA bit
+/// and the source are the ones the chase decided.
+fn ended_in_zone<'a>(
+    answer: Answer<'a>,
+    before: Option<&resolver::Path>,
+    upstream: Option<String>,
+    authoritative: bool,
+    source: Source,
+) -> Answer<'a> {
+    let path = joined_path(before, answer.path.as_deref());
+    Answer {
+        authoritative,
+        source,
+        upstream,
+        path,
+        ..answer
+    }
+}
+
+/// The upstream of a recursed answer: the server whose reply ended the walk, as [`upstream_of`]
+/// finds it. None where the path left steps out. The walk records its steps in order, so the step
+/// that ended it is the first to fall past [`resolver::path::MAX_STEPS`], and the last answer
+/// step kept is then an earlier server, such as one that only referred the walk on. No upstream
+/// is better than a wrong one. A step left out past the end of the walk, such as a chain question
+/// of the chase of a stub's reply, also leaves the row without one.
+fn upstream_of_walk(path: &resolver::Path) -> Option<String> {
+    match path.left_out() {
+        0 => upstream_of(Some(path)),
+        _ => None,
+    }
 }
 
 /// The path of an answer that a chase across two routes joined: the steps of the first route,
@@ -6253,6 +6299,7 @@ impl DnsService {
                     // The path of each route so far, so a chain across three routes shows all of
                     // them (`10-web-console/06-query-log.md`, "A chase across two routes").
                     Some(prefix) => Answer {
+                        upstream: joined_upstream(&prefix, &segment),
                         verdict: joined_verdict(prefix.verdict.clone(), segment.verdict.clone()),
                         path: joined_path(prefix.path.as_deref(), segment.path.as_deref()),
                         records: prefix.records.into_iter().chain(kept).collect(),
@@ -6898,6 +6945,7 @@ impl DnsService {
                     // The exchanges that brought the chain here, which the zone's answer does not
                     // hold.
                     let before = aliased.path.clone();
+                    let upstream = aliased.upstream.clone();
                     // The zone chase keeps the AA state of the answer it started from, so a chain of a
                     // stub with nobody to ask past the zone is still no answer. Review found it
                     // reading as the aliases of the zone.
@@ -6922,14 +6970,7 @@ impl DnsService {
                         Source::Local if !answer.records.is_empty() => source,
                         other => other,
                     };
-                    let path = joined_path(before.as_deref(), answer.path.as_deref());
-                    Answer {
-                        authoritative,
-                        source,
-                        upstream: upstream_of(path.as_deref()),
-                        path,
-                        ..answer
-                    }
+                    ended_in_zone(answer, before.as_deref(), upstream, authoritative, source)
                 }
                 _ => {
                     self.chase_outside(request, aliased, target, state, policy, deciding, true)
@@ -8875,13 +8916,20 @@ impl Forwarder {
             let until = spend
                 .filter(|spend| spend.later())
                 .map(|spend| spend.deadline);
-            // The path of the walk, and of the chase of a stub's reply, as for a forward. Which
-            // server answered a recursed row is a later task of `10-web-console/06-query-log.md`.
+            // The path of the walk, and of the chase of a stub's reply, as for a forward.
             let mut path = path();
             let answer = self
                 .recurse(walk, request, policy, seen, (spend, until), &mut path)
                 .await;
-            return answer.with_path(path);
+            // The server whose reply ended the walk, as for a forward: a referral before it, a
+            // server silent after it, a lookup and a chain question are never it. Only where the
+            // answer is the walk's: a SERVFAIL that this server wrote, because the walk failed or a
+            // budget ran out, is no server's reply.
+            let upstream = match answer.source {
+                Source::Recursed => upstream_of_walk(&path),
+                _ => None,
+            };
+            return Answer { upstream, ..answer }.with_path(path);
         }
         // The path of this query: each attempt, and each chain question of the chase, whatever the
         // answer is, a failure included (`10-web-console/06-query-log.md`, "The path of an answer").
@@ -23680,6 +23728,107 @@ mod tests {
         drop(silent);
     }
 
+    /// A later half that a server replied to, and that ended in a failure of this server, names
+    /// no upstream, and the joined chain names none: a walk referred, then its servers stayed
+    /// silent, and the SERVFAIL is local. The path keeps the referral. Break: read the upstream
+    /// from the joined path, and it names the server of the referral.
+    #[test]
+    fn a_joined_chain_that_failed_here_names_no_upstream() {
+        let prefix = Answer {
+            upstream: None,
+            ..Answer::code(Rcode::NOERROR)
+        };
+        let mut walked = resolver::Path::new();
+        walked.record(|| resolver::path::Step {
+            outcome: resolver::path::Outcome::Referral,
+            ..step_to(4)
+        });
+        walked.record(|| resolver::path::Step {
+            outcome: resolver::path::Outcome::Timeout,
+            ..step_to(5)
+        });
+        let failed = Answer {
+            path: Some(Arc::new(walked)),
+            ..Answer::code(Rcode::SERVFAIL)
+        };
+        assert_eq!(failed.source, Source::Local);
+        let joined = joined_chain(prefix, failed);
+        assert_eq!(joined.rcode, Rcode::SERVFAIL);
+        assert_eq!(
+            joined.path.as_deref().map(|path| path.steps().len()),
+            Some(2)
+        );
+        assert_eq!(joined.upstream, None);
+    }
+
+    /// The answer of a zone of this server at the end of a chase names the upstream that the
+    /// chase before it named, and no server that its path names: a walk that filled its path, so
+    /// that its end was left out, named none. Break: read the upstream from the joined path, and
+    /// it names the server of a referral.
+    #[test]
+    fn a_chase_into_a_zone_keeps_the_upstream_before_it() {
+        let mut full = resolver::Path::new();
+        for _ in 0..resolver::path::MAX_STEPS {
+            full.record(|| resolver::path::Step {
+                outcome: resolver::path::Outcome::Referral,
+                ..step_to(1)
+            });
+        }
+        full.record(|| step_to(2));
+        assert_eq!(full.left_out(), 1);
+        let zone = Answer {
+            records: vec![a_record("www.example")],
+            ..Answer::code(Rcode::NOERROR)
+        };
+        let ended = ended_in_zone(zone, Some(&full), None, true, Source::Recursed);
+        assert_eq!(ended.upstream, None);
+        assert_eq!(
+            ended.path.as_deref().map(|path| path.steps().len()),
+            Some(resolver::path::MAX_STEPS)
+        );
+        assert!(ended.authoritative);
+        assert_eq!(ended.source, Source::Recursed);
+        let zone = Answer::code(Rcode::NOERROR);
+        let named = ended_in_zone(
+            zone,
+            None,
+            Some(String::from("192.0.2.9:53")),
+            true,
+            Source::Forwarded,
+        );
+        assert_eq!(named.upstream.as_deref(), Some("192.0.2.9:53"));
+    }
+
+    /// A walk that filled its path names no upstream: the step that ended it fell past
+    /// `MAX_STEPS`, and the last answer step kept is a server that only referred the walk on. The
+    /// control is the same walk with room for its end, which names the server of that end.
+    /// Break: drop the check of `left_out`, and the full walk names the referral's server.
+    #[test]
+    fn a_walk_whose_end_fell_out_of_its_path_names_no_upstream() {
+        let walk = |referrals: usize| {
+            let mut path = resolver::Path::new();
+            for _ in 0..referrals {
+                path.record(|| resolver::path::Step {
+                    outcome: resolver::path::Outcome::Referral,
+                    ..step_to(1)
+                });
+            }
+            path.record(|| step_to(2));
+            path
+        };
+        let roomy = walk(resolver::path::MAX_STEPS - 1);
+        assert_eq!(roomy.left_out(), 0);
+        assert_eq!(upstream_of_walk(&roomy).as_deref(), Some("192.0.2.2:53"));
+        let full = walk(resolver::path::MAX_STEPS);
+        assert_eq!(full.left_out(), 1);
+        assert_eq!(
+            upstream_of(Some(&full)).as_deref(),
+            Some("192.0.2.1:53"),
+            "the path alone names the referral"
+        );
+        assert_eq!(upstream_of_walk(&full), None);
+    }
+
     /// A step to `192.0.2.<last>` for the question, for the tests of a joined path.
     fn step_to(last: u8) -> resolver::path::Step {
         resolver::path::Step {
@@ -33536,6 +33685,158 @@ mod tests {
             assert!(answer_logged(&service, &www, true).await.path.is_none());
         }
 
+        /// A zone server on loopback that answers an address for every question, as the server
+        /// that `referring_root` names for `example.test`. A `silent` one never answers.
+        async fn zone_server(silent: bool) -> SocketAddr {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    if silent {
+                        continue;
+                    }
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    reply.flags = reply.flags.with_authoritative(true);
+                    reply.answers.push(Record::new(
+                        query.questions[0].name.clone().into_owned(),
+                        Class::IN,
+                        Ttl::new(300).unwrap(),
+                        RData::A(std::net::Ipv4Addr::new(203, 0, 113, 9)),
+                    ));
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            local
+        }
+
+        /// A service whose walk goes from `root`, which refers every name to `example.test`, to
+        /// the server of that zone at `zone`.
+        fn referred_to(root: SocketAddr, zone: SocketAddr) -> DnsService {
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+            .with_route(std::net::IpAddr::V4(ROOT), root)
+            .with_route(std::net::Ipv4Addr::new(192, 0, 2, 53).into(), zone);
+            DnsService::new().built_with(Settings {
+                walk: Some(WalkBase::Root(walk)),
+                ..settings()
+            })
+        }
+
+        /// The row of a recursed answer names the server whose reply ended the walk, and not the
+        /// root that referred the walk to it. With `store_names` off the row has none. Break: leave
+        /// the upstream of the walk empty, and the first row has none. Break: take the first step
+        /// that replied, and it names the root.
+        #[tokio::test]
+        async fn a_recursed_row_names_the_server_that_ended_the_walk() {
+            let root = referring_root().await;
+            let zone = zone_server(false).await;
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = query_log(dir.path());
+            let service = referred_to(root, zone).with_query_log(telemetry.log.clone());
+            let message = answer_from(&service, &query("www.example.test")).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR);
+            let rows = wait_for_rows(&telemetry.store, 1);
+            assert_eq!(rows[0].source, Source::Recursed);
+            assert_eq!(rows[0].upstream, Some(zone.to_string()));
+
+            service.reload(
+                2,
+                Settings {
+                    store_names: false,
+                    ..settings_of(&service)
+                },
+            );
+            answer_from(&service, &query("mail.example.test")).await;
+            let rows = wait_for_rows(&telemetry.store, 2);
+            let names_off = rows
+                .iter()
+                .find(|row| row.name.is_none())
+                .expect("the row with names off");
+            assert_eq!(names_off.upstream, None);
+        }
+
+        /// An alias of a zone of this server into a walk that fails names no upstream: the root
+        /// refers the walk to `example.net`, whose server stays silent, and the SERVFAIL is this
+        /// server's. Break: read the upstream of the chain from the joined path, and it names the
+        /// root.
+        #[tokio::test]
+        async fn a_zone_alias_into_a_walk_that_fails_names_no_upstream() {
+            let root = referring_root_to("example.net").await;
+            let zone = zone_server(true).await;
+            let home = zone::Zone::read(
+                zone::ZoneId::new("home-lan").unwrap(),
+                name("home.lan"),
+                "$TTL 300\n\
+                 @     IN SOA ns.home.lan. admin.home.lan. ( 1 3600 600 604800 300 )\n\
+                 @     IN NS  ns.home.lan.\n\
+                 ns    IN A   192.168.1.1\n\
+                 alias IN CNAME www.example.net.\n",
+            )
+            .unwrap();
+            let zones = Arc::new(zone::Zones::new(vec![home], zone::Served::Upstream).unwrap());
+            let service = referred_to(root, zone);
+            service.reload(
+                2,
+                Settings {
+                    zones,
+                    ..settings_of(&service)
+                },
+            );
+            let answer = answer_logged(&service, &query("alias.home.lan"), true).await;
+            assert_eq!(answer.rcode, Rcode::SERVFAIL);
+            assert_eq!(answer.source, Source::Local);
+            let path = answer.path.as_deref().expect("the path of the walk");
+            assert!(
+                path.steps()
+                    .iter()
+                    .any(|step| step.server == root
+                        && step.outcome == resolver::path::Outcome::Referral),
+                "{:?}",
+                path.steps()
+            );
+            assert_eq!(answer.upstream, None);
+        }
+
+        /// A walk that no server ended names no upstream, though the root replied to it with a
+        /// referral: the server of `example.test` stays silent, the walk fails, and the SERVFAIL is
+        /// this server's. The path still holds the referral and the timeouts. Break: take the
+        /// upstream whatever the source of the answer, and it names the root.
+        #[tokio::test]
+        async fn a_walk_that_no_server_ended_names_no_upstream() {
+            let root = referring_root().await;
+            let zone = zone_server(true).await;
+            let answer =
+                answer_logged(&referred_to(root, zone), &query("www.example.test"), true).await;
+            assert_eq!(answer.rcode, Rcode::SERVFAIL);
+            assert_eq!(answer.source, Source::Local);
+            let path = answer.path.as_deref().expect("the path of the walk");
+            assert!(
+                path.steps()
+                    .iter()
+                    .any(|step| step.server == root
+                        && step.outcome == resolver::path::Outcome::Referral),
+                "{:?}",
+                path.steps()
+            );
+            assert!(
+                path.steps()
+                    .iter()
+                    .any(|step| step.server == zone
+                        && step.outcome == resolver::path::Outcome::Timeout),
+                "{:?}",
+                path.steps()
+            );
+            assert_eq!(answer.upstream, None);
+        }
+
         fn query(text: &str) -> Vec<u8> {
             let mut wire = Vec::new();
             name(text).write(&mut wire);
@@ -34015,8 +34316,15 @@ mod tests {
         /// A root that primes with one server at [`ROOT`] and refers every other name to
         /// `example.test`, served at `192.0.2.53`.
         async fn referring_root() -> SocketAddr {
+            referring_root_to("example.test").await
+        }
+
+        /// [`referring_root`], which refers every other name to the zone `apex`, whose server
+        /// `ns.<apex>` is at 192.0.2.53.
+        async fn referring_root_to(apex: &str) -> SocketAddr {
             let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
             let local = socket.local_addr().unwrap();
+            let apex = apex.to_owned();
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
@@ -34040,13 +34348,13 @@ mod tests {
                         ));
                     } else {
                         reply.authorities.push(Record::new(
-                            name("example.test"),
+                            name(&apex),
                             Class::IN,
                             ttl,
-                            RData::Ns(name("ns.example.test")),
+                            RData::Ns(name(&format!("ns.{apex}"))),
                         ));
                         reply.additionals.push(Record::new(
-                            name("ns.example.test"),
+                            name(&format!("ns.{apex}")),
                             Class::IN,
                             ttl,
                             RData::A(std::net::Ipv4Addr::new(192, 0, 2, 53)),
@@ -44265,13 +44573,11 @@ mod tests {
                     );
                 }
 
-                /// A chain across three routes carries the path of each, in order: the ordinary
-                /// route's alias into `corp.test`, the forward of `corp.test`'s alias into
-                /// `two.test`, and the forward of `two.test`'s answer. Break: keep the path of the
-                /// routes before alone where the chain crosses a second time, and the forward of
-                /// `corp.test` drops out.
-                #[tokio::test]
-                async fn a_chain_across_three_routes_carries_the_path_of_each() {
+                /// The service of a chain across three routes: the ordinary route's alias into
+                /// `corp.test`, the forward of `corp.test` with an alias into `two.test`, and the
+                /// forward of `two.test` with the answer. With the address of each forward.
+                async fn three_routes() -> (DnsService, std::net::SocketAddr, std::net::SocketAddr)
+                {
                     let root = Signed::around_now(".");
                     let (public, dc, other) = (Served::at(60), Served::at(61), Served::at(62));
                     let corp = delegated(&root, &public, "corp.test", &[&dc]);
@@ -44305,6 +44611,17 @@ mod tests {
                         ]),
                         ..settings
                     });
+                    (service, dc_at, other_at)
+                }
+
+                /// A chain across three routes carries the path of each, in order: the ordinary
+                /// route's alias into `corp.test`, the forward of `corp.test`'s alias into
+                /// `two.test`, and the forward of `two.test`'s answer. Break: keep the path of the
+                /// routes before alone where the chain crosses a second time, and the forward of
+                /// `corp.test` drops out.
+                #[tokio::test]
+                async fn a_chain_across_three_routes_carries_the_path_of_each() {
+                    let (service, dc_at, other_at) = three_routes().await;
                     let answer = answer_inside(&service, &alias_query()).await;
                     assert_eq!(answer.rcode, Rcode::NOERROR);
                     let path = answer.path.as_deref().expect("a path");
@@ -44318,6 +44635,35 @@ mod tests {
                     assert_eq!(answering[0].0, "alias.example.");
                     assert_eq!(answering[1], ("www.corp.test.".to_string(), dc_at));
                     assert_eq!(answering[2], ("www.two.test.".to_string(), other_at));
+                }
+
+                /// The upstream of a chain across three routes is the server of the last route that
+                /// a server replied to. Where the third route answers from its cache, so that its
+                /// half holds no step that a server replied to, it is the forward of the middle
+                /// route, and not the server of the first route. The control asks with a cold
+                /// cache, and names the forward of the third route. Break: keep the upstream of the
+                /// first route where the chain crosses the second time.
+                #[tokio::test]
+                async fn a_chain_across_three_routes_names_the_last_route_that_replied() {
+                    let (service, _, other_at) = three_routes().await;
+                    let answer = answer_inside(&service, &alias_query()).await;
+                    assert_eq!(answer.rcode, Rcode::NOERROR);
+                    assert_eq!(answer.upstream, Some(other_at.to_string()));
+
+                    let (service, dc_at, _) = three_routes().await;
+                    let warm = query_with_dnssec_ok(b"\x03www\x03two\x04test\x00", RecordType::A);
+                    assert_eq!(answer_inside(&service, &warm).await.rcode, Rcode::NOERROR);
+                    let answer = answer_inside(&service, &alias_query()).await;
+                    assert_eq!(answer.rcode, Rcode::NOERROR);
+                    let path = answer.path.as_deref().expect("a path");
+                    assert!(
+                        path.steps()
+                            .iter()
+                            .all(|step| !step.name.to_string().starts_with("www.two.test")),
+                        "the third route answered from its cache: {:?}",
+                        path.steps()
+                    );
+                    assert_eq!(answer.upstream, Some(dc_at.to_string()));
                 }
 
                 /// With validation off the same answer is what it was: the alias alone, and the
