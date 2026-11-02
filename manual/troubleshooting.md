@@ -2402,6 +2402,10 @@ a cursor of another kind: the `after` text in `before`, or the other way round. 
 `before` or the `after` of an answer as it came. Where the text is lost, read again with no cursor,
 which gives the newest rows.
 
+A `before` of another sort answers the same 400, and its `detail` says `of another sort`. A
+`before` walks on in the `sort` and `order` that it came with. When you change the sort, read again
+with no cursor.
+
 A request with both `before` and `after` answers 400 with the type `/problems/bad-request`. Send
 `before` to walk to older rows, or `after` to poll for the rows written since, not both.
 
