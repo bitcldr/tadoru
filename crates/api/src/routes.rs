@@ -9024,6 +9024,65 @@ mod tests {
         assert!(body.contains(&format!("generations/{gone}")), "{body}");
     }
 
+    /// A kept directory replaced by a symbolic link to a copy of itself reads `restorable` false,
+    /// and a rollback to it answers 422: the rollback opens the directory as ADR-030 opens a path,
+    /// with `O_NOFOLLOW`, and does not read the copy that the link points at. The difference of
+    /// it answers 404, as for a revision that is not kept, and the revision that ran still runs.
+    /// Control: the row below it, a directory, reads true.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_kept_generation_that_is_a_link_is_not_restorable() {
+        let (dir, router, _) = served();
+        for retries in [3, 4, 5] {
+            let (status, body) =
+                call(&router, patch(&format!(r#"{{"max_retries":{retries}}}"#))).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let rows = history_by_revision(&router).await;
+        let running = *rows
+            .iter()
+            .find(|(_, row)| row["running"] == true)
+            .unwrap()
+            .0;
+        let linked = running - 1;
+        assert_eq!(rows[&linked]["restorable"], true, "before the link");
+        let store = dir.path().join("state/generations");
+        let directory = store.join(linked.to_string());
+        let copy = dir.path().join("copy");
+        std::fs::rename(&directory, &copy).unwrap();
+        std::os::unix::fs::symlink(&copy, &directory).unwrap();
+
+        let rows = history_by_revision(&router).await;
+        assert_eq!(rows[&linked]["restorable"], false, "{:?}", rows[&linked]);
+        assert_eq!(rows[&(linked - 1)]["restorable"], true, "control");
+        let difference = format!("/api/revisions/{linked}/difference");
+        let (status, body) = call(&router, get(&difference)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        let rollback = signed()
+            .method("POST")
+            .uri(format!("/api/revisions/{linked}/rollback"))
+            .header("if-match", rows[&running]["tag"].as_str().unwrap())
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = call(&router, rollback).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(problem["type"], "/problems/invalid-configuration", "{body}");
+        assert!(
+            problem["detail"]
+                .as_str()
+                .unwrap()
+                .contains("symbolic link"),
+            "{body}"
+        );
+        let rows = history_by_revision(&router).await;
+        assert_eq!(rows[&running]["running"], true, "{:?}", rows[&running]);
+        assert_eq!(
+            rows.values().filter(|row| row["running"] == true).count(),
+            1
+        );
+    }
+
     /// A listing of `generations/` that fails answers 500 `storage`, not a page where every row
     /// reads `restorable` false. Control: the same read with the mode back answers 200.
     #[cfg(unix)]
