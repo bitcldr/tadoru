@@ -967,6 +967,7 @@ mod rollbacks;
 mod start;
 mod stated;
 mod statement_crashes;
+mod statement_journals;
 mod statement_steps;
 mod statements;
 #[cfg(debug_assertions)]

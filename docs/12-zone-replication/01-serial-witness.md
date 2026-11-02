@@ -2711,7 +2711,7 @@ sees. Its line says so with "(ADR-194)".
         fails after the append leaves the place in the highest sequence, and the next start
         settles it. A statement with no frame faulted before its transaction leaves a gone journal
         gone, and its control shows that a row at `received` would make it lost.
-- [ ] 16b. `config`: the journal commands around a statement.
+- [x] 16b. `config`: the journal commands around a statement.
       - Tests: a cut of a damaged tail that keeps the place of a statement, and a remake, each stop
         the zone again, with the control that serves. A cut and a remake before the start, each
         followed by `--not-frozen`, lead to one move, which task 12e turned. A stated gone journal
