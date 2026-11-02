@@ -3170,7 +3170,7 @@ sees. Its line says so with "(ADR-194)".
         carries no copy and no mark, and on an empty data directory the restore says that the next
         start is a first start, which serves each zone at once. Break run: a store made again with
         no mark of a lost history.
-- [ ] 17g. `tadoru`: the dry run of a restore says what `--yes` does with each frozen journal here.
+- [x] 17g. `tadoru`: the dry run of a restore says what `--yes` does with each frozen journal here.
       `frozen_preview` (`cli.rs`) reads the files alone, so it says "with --yes, this restore is
       refused while zone X is frozen" for every whole frozen journal. With `--yes`, the orphan kind
       and the waiting kind of 18b only give a warning, and the restore goes on. It also prints with
@@ -3179,6 +3179,41 @@ sees. Its line says so with "(ADR-194)".
       write each line to the report. Found by the review r-b9 (F4), older than the call.
       - Tests: the dry runs of the orphan kind and of the waiting kind say that the restore goes
         on, with the held kind as the control, which says that `--yes` refuses.
+      - What it built. `ConfigManager::open_beside_ledger_at` opens a manager over the
+        generations, the journals and the config root of the node, with the ledger of another
+        directory. The dry run opens it over the scratch copy of the ledger that its dry run of the
+        witness settled, and judges the frozen journals with `frozen_at_restore`, as the run does
+        with `open_beside`. Both take their lines from `frozen_lines` (`cli.rs`), and both write
+        them to the report of the restore: the dry run names a held zone as `with --yes, this
+        restore is refused: ...`, and the other kinds with the warning of the run, which says that
+        the restore goes on. A reason that the manager did not judge names the ledger of the node,
+        not its copy. Test (`cli/tests/restore_frozen.rs`): inside the reach of a thaw, the dry run
+        of the orphan, the damaged journal and the waiting thaw says that the restore goes on, and
+        `--yes` goes on, with the held zone as the control, which says that `--yes` refuses and is
+        refused; the dry run changes no octet of the ledger. Breaks run: the judgment from the files
+        alone, and a manager over the ledger in place.
+      - The review r-w14 added (R-W14-001, A-W14-001): where the dry run of the witness refuses, or
+        the ledger here is refused, the run with `--yes` stops there before it judges a frozen
+        journal, and the scratch copy of the ledger can be missing or empty. So the dry run judges
+        nothing then, and names each frozen journal from its file with words that say that the
+        refusal above stops the restore first, and none says that the restore goes on. Tests: a
+        row of the witness past the bound with the orphan, the damaged journal and the waiting
+        thaw, with the row inside the bound as the control; and a held journal where
+        `serials.sqlite` is a link, which names the zone and no path of the ledger, with the store
+        a file as the control. Breaks run: a judgment over the scratch ledger after the refusal, and
+        no line after it.
+      - The short check of r-w14b added: the run with `--yes` judges no frozen journal past a
+        refusal, so the dry run judges them only where nothing above refuses the run (no entry
+        that stops the sweep, the ledger here taken, the copy of the ledger settled, and no
+        journal past the reach of a thaw), and where one journal refuses, it writes the refusal
+        first and names each other journal with the words of a refusal above. The run with `--yes`
+        writes no warning where a journal refuses. Test: two frozen journals, `home-arpa` past the
+        reach, held, or beside a link that stops the sweep, and a waiting thaw of `lab-test`,
+        which gets the words of a refusal above while `--yes` is refused, with `home-arpa` damaged
+        inside the reach as the control, where `lab-test` says that the restore goes on. Breaks
+        run: a judgment past each of the three refusals. A copy of the ledger that the dry run
+        cannot make, such as on a full staging directory, still reads as a refusal above; that is
+        an open line of its own.
 - [x] 18. The preflight of a restore for frozen journals (ADR-194). It reads the merged W of the
       preflight of 17b (W17P-004). Its check lands before the call (18a), and its call in the
       restore in the commit of the call (18b, decision 91).
@@ -3247,6 +3282,13 @@ sees. Its line says so with "(ADR-194)".
         `manual/observability.md`, and `manual/api.md` generated again.
       - Tests: each line and each metric for one move and one stop, and the fields of the API. The
         manual tests pass.
+- [ ] 19a. `tadoru`: a damaged frozen journal that is an orphan says that the next start stops its
+      zone, but neither the running revision nor the restored one holds that zone. Say what the
+      start does with it. Found by the review of task 17g (R-W14-003).
+- [ ] 19b. `tadoru`: where the dry run of a restore cannot make its scratch copy of the ledger, for
+      example on a full staging disk, it says that a refusal above stops `--yes`. But `--yes` makes
+      no such copy and can go on. Say that the dry run could not judge the frozen journals. Found by
+      the short check of task 17g (decision 105).
 - [ ] 20. Benchmarks of the cost.
       - The update path at the 50th and the 99th percentile and its rate, with and without the sync
         of the witness, on an SSD and on an SD card where one is at hand.
