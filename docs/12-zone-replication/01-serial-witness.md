@@ -2950,7 +2950,7 @@ sees. Its line says so with "(ADR-194)".
 - [ ] 18. The preflight of a restore for frozen journals (ADR-194). It reads the merged W of the
       preflight of 17b (W17P-004). Its check lands before the call (18a), and its call in the
       restore in the commit of the call (18b, decision 91).
-- [ ] 18a. `config`: the check. The zone id of the header, H from the freeze frame, the apex from
+- [x] 18a. `config`: the check. The zone id of the header, H from the freeze frame, the apex from
       the staged `zone.toml` of that id, and the merged W from the staged merge. It reads the files
       alone, so a state root whose manager does not open is checked too.
       - Tests: each frozen journal, whole or with a damaged frame after its freeze, is refused where
@@ -2959,6 +2959,32 @@ sees. Its line says so with "(ADR-194)".
         of a zone id that the staged configuration does not hold is not checked, and a later import
         over it is. A journal whose H does not read fails the restore, and names it. Each has its
         control inside the bound.
+      - What it built. `config::frozen_past_restore` (`witness/restore_frozen.rs`) takes the state
+        root, the `Unserved` of the revision that the restore puts back, the `WitnessPreflight` and
+        the manager where one opens, and gives each `FrozenPastRestore` with its way out. For each
+        zone of the operator of that revision, turned on or off, whose apex has a row after the
+        restore, past the bound or not (R-BAT1-002), it reads `zones/<id>/updates.jnl`. A journal
+        that ends in a freeze refuses where no thaw frame from H passes the row and the row is not
+        behind H, the rule of task 9g (`zone::thaws_past`, and a row behind H passes, R-W9A-004).
+        Its way out is the thaw of the zone before the restore. Where a damaged frame follows the
+        freeze, the start stops the zone for its journal, so the way out is the cut with the server
+        stopped, `settle-freeze --frozen-at H`, a start, the thaw and the restore (A-002). A journal
+        that does not say whether a freeze stands refuses with its path, and names a cut or a remake
+        where it does not read and the statement of its freeze state, each with the server stopped,
+        before the restore (D14 of the plan of the batch): a header that does not read, the journal
+        of another zone, marks out of order, a thawed reading of whole frames before a damaged one,
+        which can be a freeze (A-003), and a thawed journal that a cut or a remake made without
+        reading what it replaced, as the start reads it from the ledger (C-A001). Where no manager
+        opens, nothing reads the ledger, so every whole thawed journal refuses: that fails safe.
+        Nothing is checked where no witness stands after the restore. Tests
+        (`witness/tests/restore_frozen.rs`): a whole and a damaged frozen journal refused at 2^31 -
+        1, each with its way out, and taken at 2^31 - 2, at H and one behind H; a row past the
+        bound, with the control of one at H; a damaged freeze frame and a cut that recorded
+        `unread`, with the control of a whole thawed journal read with the manager, which refuses
+        where no manager opens; the apex that the restored `zone.toml` names, with the old apex as
+        the control; a zone id that the restored revision does not hold; and a journal that does not
+        read, with the controls of no row, no witness and no journal. The four kinds of 18b and the
+        state root whose manager does not open are tests of 18b, through `tadoru restore`.
 - [ ] 18b. `tadoru`, in the commit of the call: the restore runs the check of 18a under the lock
       with `--yes` before its mark, and its dry run says what `--yes` refuses.
       - Tests: the restore fails before any change for each of the four kinds of frozen journal that

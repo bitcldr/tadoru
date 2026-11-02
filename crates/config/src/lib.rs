@@ -61,9 +61,9 @@ pub use command::{
     holds_record, record_tag_of, skipped_record_refusal, witness_list,
 };
 pub use command::{
-    RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight,
-    WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, restore_judgments,
-    restore_settle_line,
+    FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind,
+    WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored,
+    frozen_past_restore, restore_judgments, restore_settle_line,
 };
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use journal::fail_next_new_journal_for_tests;

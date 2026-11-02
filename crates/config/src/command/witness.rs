@@ -29,6 +29,7 @@ mod freeze;
 mod gate;
 mod generation;
 mod restore;
+mod restore_frozen;
 mod serial_move;
 mod thaw;
 pub(super) mod writer;
@@ -49,6 +50,7 @@ pub use restore::{
     WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, restore_judgments,
     restore_settle_line,
 };
+pub use restore_frozen::{FrozenPastRestore, frozen_past_restore};
 pub use serial_move::MoveOutcome;
 pub(super) use thaw::{ThawCause, ThawJudged};
 pub(super) use writer::{Written, log_moved};
