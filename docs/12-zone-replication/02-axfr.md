@@ -1551,7 +1551,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       `www A 192.0.2.1 300` and `www A 192.0.2.2 60` read back with two lifetimes in one set. The
       build of a secondary zone in `09-secondary-zone-types.md` owns the rule, and that file takes
       this line when it is written. Found by the review of the reader (R-AXA-003).
-- [ ] `dns-proto`: two gaps of the tests of the reader that the short check of its review found.
+- [x] `dns-proto`: two gaps of the tests of the reader that the short check of its review found.
       - The duplicate rule `twice` of the target compares the data of AFSDB, RT, SIG, PX, NXT, KX
         and A6 octet for octet. Two copies whose embedded name differs in case alone are then
         missed. Fold those layouts too, and test TYPE18 and A6 case variants, with NSEC as the
@@ -1559,6 +1559,14 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - The test that `SvcParam` counts its value without building it compares lengths alone. A
         count that builds the value passes it too. Count the calls of `value()` in a test build
         (R-AX2-002).
+      - What it built: the fuzz work of the incremental form had already given `twice` its own
+        walk of each opaque layout, `folded`, and a TYPE18 case. A new test of `twice` now takes
+        each layout, A6 among them: two copies whose names differ in case alone are one record,
+        and another name is another. An NSEC whose next name differs in case, and an opaque type
+        of a private number, stay two. In a test build, `SvcParam::value` counts its calls on its
+        thread. The test of the lengths holds that the count, the check of a value and
+        `ServiceBinding::new` call it not once, and that `write` calls it once for each
+        parameter. A build outside the tests has no counter.
 
 ## Testing
 

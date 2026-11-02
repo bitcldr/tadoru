@@ -194,6 +194,8 @@ impl<'a> SvcParam<'a> {
 
     /// The value on the wire, without the key and the length.
     fn value(&self) -> Cow<'_, [u8]> {
+        #[cfg(test)]
+        tests::VALUES_BUILT.with(|built| built.set(built.get() + 1));
         match self {
             Self::Alpn(ids) => {
                 let mut value = Vec::new();
@@ -854,6 +856,20 @@ mod tests {
         parts.concat()
     }
 
+    thread_local! {
+        /// The calls of [`SvcParam::value`] on this thread, so a test can see that a count of
+        /// octets built no value. Each thread counts its own, so tests that run at once do not
+        /// mix their counts.
+        pub(super) static VALUES_BUILT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// The calls of [`SvcParam::value`] that `run` makes on this thread.
+    fn values_built(run: impl FnOnce()) -> usize {
+        let before = VALUES_BUILT.with(core::cell::Cell::get);
+        run();
+        VALUES_BUILT.with(core::cell::Cell::get) - before
+    }
+
     /// The sum of the lengths stays inside 65,535, and stops at the first part past it, or at an
     /// addition that wraps. On this 64-bit host the wrap comes from a part of `usize::MAX`; on a
     /// 32-bit target many values that borrow one large slice reach it (review R-AX-001).
@@ -886,7 +902,10 @@ mod tests {
 
     /// The length of each kind of value, counted without building it, by hand: two identifiers of
     /// 2 and 3 octets take 7, a port 2, two IPv4 hints 8, one IPv6 hint 16, a path its octets,
-    /// and an unknown value its octets. Each is the length of the value that `write` builds.
+    /// and an unknown value its octets. Each is the length of the value that `write` builds. The
+    /// count, the check of a value and `ServiceBinding::new` call `value` not once, and the control,
+    /// `write`, calls it once for each parameter (R-AX2-002). Break: count `self.value().len()` in
+    /// `value_len`.
     #[test]
     fn the_length_of_each_value_is_counted_without_building_it() {
         let params = [
@@ -909,11 +928,24 @@ mod tests {
                 3,
             ),
         ];
-        for (param, len) in params {
-            assert_eq!(param.value_len(), len, "{param:?}");
-            assert_eq!(param.value().len(), len, "{param:?}");
-            assert_eq!(param.wire_len(), len + 4, "{param:?}");
+        for (param, len) in &params {
+            let counted = values_built(|| {
+                assert_eq!(param.value_len(), *len, "{param:?}");
+                assert_eq!(param.wire_len(), len + 4, "{param:?}");
+                assert_eq!(param.check(), Ok(()), "{param:?}");
+            });
+            assert_eq!(counted, 0, "{param:?}");
+            assert_eq!(values_built(|| assert_eq!(param.value().len(), *len)), 1);
         }
+        let params: Vec<SvcParam<'_>> = params.into_iter().map(|(param, _)| param).collect();
+        let count = params.len();
+        let mut binding = None;
+        let built = values_built(|| binding = ServiceBinding::new(1, Name::root(), params).ok());
+        assert_eq!(built, 0);
+        let binding = binding.expect("the parameters make a binding");
+        let mut out = Vec::new();
+        assert_eq!(values_built(|| binding.write(&mut out)), count);
+        assert_eq!(out.len(), binding.wire_len());
     }
 
     /// The vectors of RFC 9460 Appendix D, each with its presentation form, its octets, and the
