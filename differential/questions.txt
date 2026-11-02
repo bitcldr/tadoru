@@ -84,3 +84,9 @@ tolab A
 # A referral that passes 512 bytes with its glue.
 www.big A
 www.big A noedns
+
+# The zone with an ANAME. BIND cannot serve it, as a primary or as a secondary, so compare.py
+# leaves these out of the comparison and names each one it left out.
+aname.test. A
+aname.test. SOA
+www.aname.test. A

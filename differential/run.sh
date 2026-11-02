@@ -16,6 +16,10 @@
 #   --exports       BIND serves what `tadoru zone export` prints for each zone, rather than the
 #                   files. named-checkzone reads each export, and it must warn about nothing that
 #                   it does not warn about in the file itself. The answers must still agree.
+#
+# A zone whose records hold an ANAME is never served by BIND: BIND reads no ANAME in a file, and no
+# transfer carries one (ADR-068). BIND leaves it out of named.conf, and compare.py leaves its names
+# out of the comparison.
 
 set -euo pipefail
 
@@ -50,6 +54,33 @@ done
 command -v dig >/dev/null || die "dig is needed to ask both servers"
 command -v docker >/dev/null || die "docker is needed to run BIND"
 command -v python3 >/dev/null || die "python3 is needed to compare the answers"
+
+# Whether a records file holds an ANAME, on a line that is not a comment.
+holds_aname() {
+	grep -Eiq '^[^;]*[[:space:]]ANAME[[:space:]]' "$1"
+}
+
+# The zones of the fixture: the directory and the name of each one BIND can serve, and the names of
+# those that hold an ANAME, which BIND cannot.
+ids=()
+names=()
+anames=()
+for meta in "$here"/zones/*/zone.toml; do
+	id=$(basename "$(dirname "$meta")")
+	name=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$meta")
+	[ -n "$name" ] || die "$meta declares no name"
+	if holds_aname "$here/zones/$id/records.zone"; then
+		anames+=("$name")
+	else
+		ids+=("$id")
+		names+=("$name")
+	fi
+done
+[ "${#ids[@]}" -gt 0 ] || die "the fixture holds no zone that BIND can serve"
+leave=()
+for name in ${anames[@]+"${anames[@]}"}; do
+	leave+=(--leave-out "$name")
+done
 
 # Whether a server on 127.0.0.1:PORT answers the SOA of the parent zone. `dig +short` prints a
 # timeout on standard output, so the test is a line that is not a comment of dig.
@@ -89,7 +120,7 @@ rm -f "$SCRATCH/config/node.toml.orig"
 grep -q "^listen = \[\"127.0.0.1:$OURS\"\]$" "$SCRATCH/config/node.toml" ||
 	die "the listen line of config/node.toml did not take the port"
 
-# BIND: one zone statement per zone directory, with the name its zone.toml declares.
+# BIND: one zone statement per zone it can serve, with the name its zone.toml declares.
 {
 	echo 'options {'
 	echo '    directory "/var/cache/bind";'
@@ -100,11 +131,8 @@ grep -q "^listen = \[\"127.0.0.1:$OURS\"\]$" "$SCRATCH/config/node.toml" ||
 	echo '    dnssec-validation no;'
 	echo '    allow-query { any; };'
 	echo '};'
-	for meta in "$here"/zones/*/zone.toml; do
-		id=$(basename "$(dirname "$meta")")
-		name=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$meta")
-		[ -n "$name" ] || die "$meta declares no name"
-		echo "zone \"$name\" { type primary; file \"/zones/$id/records.zone\"; };"
+	for at in "${!ids[@]}"; do
+		echo "zone \"${names[$at]}\" { type primary; file \"/zones/${ids[$at]}/records.zone\"; };"
 	done
 } >"$SCRATCH/named.conf"
 chmod 644 "$SCRATCH/named.conf"
@@ -132,8 +160,7 @@ ready "$OURS" || { cat "$SCRATCH/tadoru.log" >&2; die "this server did not answe
 zones="$here/zones"
 if [ -n "$EXPORTS" ]; then
 	zones="$SCRATCH/exports"
-	for directory in "$here"/zones/*/; do
-		id=$(basename "$directory")
+	for id in "${ids[@]}"; do
 		mkdir -p "$zones/$id"
 		"$BINARY" --config-dir "$SCRATCH/config" --state-dir "$SCRATCH/state" \
 			--runtime-dir "$SCRATCH/run" zone export "$id" >"$zones/$id/records.zone" ||
@@ -154,9 +181,9 @@ ready "$THEIRS" || { docker logs "$CONTAINER" >&2; die "BIND did not answer"; }
 # Each export reads in BIND, and adds no warning to those of the file it came from. The fixture
 # has delegations with no glue on purpose, and named-checkzone warns about those in both.
 if [ -n "$EXPORTS" ]; then
-	for meta in "$here"/zones/*/zone.toml; do
-		id=$(basename "$(dirname "$meta")")
-		name=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$meta")
+	for at in "${!ids[@]}"; do
+		id=${ids[$at]}
+		name=${names[$at]}
 		written=$(docker exec "$CONTAINER" named-checkzone "$name" "/fixture/$id/records.zone" 2>&1) ||
 			{ echo "$written" >&2; die "named-checkzone refuses the fixture of $id"; }
 		exported=$(docker exec "$CONTAINER" named-checkzone "$name" "/zones/$id/records.zone" 2>&1) ||
@@ -178,4 +205,4 @@ echo "BIND: $(docker exec "$CONTAINER" named -v)"
 echo "this server: $("$BINARY" --version 2>/dev/null || echo "$BINARY")"
 echo
 python3 "$here/compare.py" --ours "127.0.0.1:$OURS" --theirs "127.0.0.1:$THEIRS" \
-	--questions "$here/questions.txt"
+	--questions "$here/questions.txt" ${leave[@]+"${leave[@]}"}

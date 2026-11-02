@@ -1,0 +1,8 @@
+; The zone of the differential test that holds an ANAME. Its target is in this zone, so the zone
+; reads alone, and this server, which resolves nothing, answers the apex with an address.
+$TTL 300
+@          IN SOA   ns admin ( 1 3600 600 604800 300 )
+@          IN NS    ns
+ns         IN A     192.0.2.50
+@          IN ANAME www
+www        IN A     192.0.2.51
