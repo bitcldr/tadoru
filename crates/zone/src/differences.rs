@@ -184,6 +184,17 @@ impl Differences {
         &self.soa
     }
 
+    /// Whether the list ends at `zone`: its SOA is the SOA record of `zone` in exact form, the case
+    /// of each name and the TTL included. A list that does not end at its zone reads as empty, with
+    /// the reason `stale` (`03-ixfr.md`, "The decision in the pipeline"). The digest is not
+    /// computed again here: [`Zones::with_published`](crate::Zones::with_published) computed it from
+    /// this very zone when it set the list, and [`Zones::differences`](crate::Zones::differences)
+    /// gives a list only for that zone (ADR-318).
+    pub fn ends_at(&self, zone: &Zone) -> bool {
+        zone.soa_record()
+            .is_some_and(|soa| wire_form(soa) == wire_form(&self.soa))
+    }
+
     /// The digest of the zone that the list ends at (`01-serial-witness.md`).
     pub fn digest(&self) -> ContentDigest {
         self.digest

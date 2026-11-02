@@ -213,6 +213,33 @@ fn rule_3_the_same_soa_and_content_keep_the_list() {
     assert_eq!(list(&changed.zones).len(), 2);
 }
 
+/// A freeze gives the zone a new `Arc` and keeps its list (`Zones::with_frozen`), so the reader of
+/// ADR-318 finds the list through the frozen zone itself: it ends at the frozen zone, and its
+/// digest is the digest of the frozen zone, because a freeze changes no record. The control: a
+/// zone that `with_zone` puts in place, with the same records, has no list. Break: a freeze that
+/// drops the list, as the other setters do, leaves the frozen zone with none.
+#[test]
+fn a_frozen_zone_keeps_a_list_that_ends_at_it_with_its_digest() {
+    let live = holding();
+    let freeze = crate::journal::Frozen {
+        sequence: 1,
+        serial: 2,
+        since: 0,
+    };
+    let frozen = live.with_frozen(&[(ID.clone(), freeze)]);
+    let zone = held(&frozen);
+    assert!(!Arc::ptr_eq(&zone, &held(&live)));
+    assert!(zone.frozen().is_some());
+    let kept = frozen
+        .differences(&zone)
+        .expect("the list of the frozen zone");
+    assert!(std::ptr::eq(kept, list(&live)));
+    assert!(kept.ends_at(&zone));
+    assert_eq!(kept.digest(), zone.digest());
+    let replaced = live.with_zone(zone.as_ref().clone()).unwrap();
+    assert_eq!(replaced.differences(&held(&replaced)), None);
+}
+
 /// At the serial of the list, another SOA record (MNAME in another case alone), or another
 /// content under the same SOA, starts the list empty with `digest`, for a journal publish too.
 /// The publish computes the digest of the zone after itself, so the digest of the old content

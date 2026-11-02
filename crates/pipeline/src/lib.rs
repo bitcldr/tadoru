@@ -69,7 +69,7 @@ pub use search::{
 };
 #[cfg(fuzzing)]
 pub use transfer::fuzzing::{answer_for_fuzzing, padding_for_fuzzing, stream_for_fuzzing};
-pub use transfer::{CutReason, Ended, Ixfr, Stop, Transfer, TransferKind};
+pub use transfer::{CutReason, Ended, Ixfr, Stop, Transfer, TransferKind, WholeReason};
 
 /// What a transport knows about a query before anything parses it.
 #[derive(Debug, Clone)]

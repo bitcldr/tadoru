@@ -435,8 +435,11 @@ build one so. `Zones::differences(zone)` reads the list beside a zone, through t
 set holds and not through its id. A zone that this build serves itself never has one, even where an
 operator's zone carries its id, and neither has a zone of another set (C-001 of the review).
 
-The decision in the pipeline checks the list again: its SOA must equal the SOA of the zone in full,
-and its digest the digest beside the zone ("The decision in the pipeline").
+The decision in the pipeline checks the list again, by the zone itself and its SOA: the list comes
+through `Zones::differences`, for that very zone, and its SOA must equal the SOA record of the zone
+in full ("The decision in the pipeline", ADR-318). It does not compute the digest again. Each list
+carries the digest of its zone: `with_published` computes it from that zone, and `with_frozen`,
+which gives a frozen zone a new `Arc`, keeps the list because a freeze changes no record.
 
 ### Each publish, and its `Publish`
 
@@ -719,10 +722,13 @@ of the zone is Z.
 | The list fits the zone, `since(C)` finds a difference, and the owners allow it | `IxfrIncremental` | The differences from C | The SOA alone     |
 | Any other case                                                              | `IxfrWhole`       | The whole zone, with its reason | The SOA alone  |
 
-- **The list fits the zone.** The decision takes the `Arc<Zone>`, its digest and its list from the
-  same `Zones` value. The SOA of the list must equal the SOA record of the zone in full, and its
-  digest the digest of the zone. Else the list reads as empty, with the reason `stale`.
-  `with_published` never publishes such a pair, so the check fails safe.
+- **The list fits the zone.** The decision takes the `Arc<Zone>` and its list from the same `Zones`
+  value, through `Zones::differences`, which gives a list only for that very zone. The SOA of the
+  list must equal the SOA record of the zone in full (`Differences::ends_at`). Else the list reads
+  as empty, with the reason `stale`. `with_published` never publishes such a pair, so the check
+  fails safe. The digest of the list was computed from that zone when the list was set, or from
+  the zone that a freeze copied, whose records are the same, so the decision does not compute it
+  again (ADR-318, as built in task 12b). A zone with no list reads as `empty`.
 - **The descendants, and the owners of the differences.** `02-axfr.md` checks every descendant of
   the zone: each hosted zone of an operator below its apex, at a cut or not (ADR-303). A client
   that one of them refuses gets REFUSED with code 18 and the text of the descendant, before the
@@ -1266,7 +1272,7 @@ A task that needs an ADR says so.
         `apply_strict`. It holds no version of its zone. With a whole version held, a run is
         admitted at a budget of both footprints exactly, and refused one octet below. The gate is
         `Whole` by default.
-- [ ] 12b. `pipeline`: the rows of the decision over TCP (ADR-195, ADR-318).
+- [x] 12b. `pipeline`: the rows of the decision over TCP (ADR-195, ADR-318).
       - The rows of the table of the decision, the check that the list ends at the SOA record of
         its zone in full, and the reasons `undefined`, `empty`, `not-held` and `stale`. A zone with
         no list reads as `empty`.
