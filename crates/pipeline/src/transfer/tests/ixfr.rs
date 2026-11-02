@@ -603,3 +603,6 @@ async fn inside_the_whole_zone_time_every_ixfr_gets_the_whole_zone() {
     let run = transfer(ask_from(&service, CLIENT, 3).await);
     assert_eq!(run.kind(), TransferKind::IxfrIncremental);
 }
+
+// IXFR over UDP (task 14).
+mod udp;
