@@ -796,9 +796,19 @@ holds a difference in a fixed place, and a difference can go across two messages
   answer over UDP is the SOA of Z alone, which tells the client to ask over TCP.
 - The answer is a `Response`, never a `Transfer`. It stays outside the admission of a transfer: it
   takes no place, counts against no start and no octet budget, and reads no retained budget.
-- The path does no work that depends on the differences. It calls nothing of `Differences`, reads
-  no list, and takes no `Arc` of a difference. Its answer is the SOA record and the question, about
-  the size of an SOA answer. Its own allocations are those of an SOA answer.
+- The path does no work that depends on the differences. It calls no `Zones::differences`, walks no
+  difference, prices no run, and keeps no `Arc` of a difference. It may read whether the list of
+  its zone is empty and why it started empty, for the whole-zone time (ADR-318, as built in task
+  14). Its answer is the SOA record and the question, about the size of an SOA answer. Its own
+  allocations are those of an SOA answer.
+- As built in task 14: the path spends no start of a transfer, and counts in no
+  `dns_transfers_total`, because it is no transfer. A stopped zone gets SERVFAIL over UDP too. A
+  refusal after the check of the transport carries the Extended DNS Error of TCP where the query
+  holds an OPT record. The refusal of the transport itself, under the gate `Whole` or for an AXFR,
+  keeps no code, as `02-axfr.md` has it. An SOA that does not fit the size of the client sets TC,
+  as any answer over UDP does. Inside the whole-zone time of its apex, the answer sets TC with no
+  record, whatever the serial of the client, so the client asks over TCP and gets the whole zone
+  there (C-001 of the review). That check reads one reason of the list and no difference.
 
 The trade: a stranger can send IXFR over UDP without spending the starts that TCP counts. Each such
 query gets the one refusal of `02-axfr.md`: REFUSED for every name. So the probe learns nothing that
@@ -1311,7 +1321,7 @@ A task that needs an ADR says so.
         client, gives the reason `child`. No test through the decision reaches it (ADR-303).
       - Test: a list that started empty for the whole-zone time gives `whole-zone-time`, to a
         client behind, at the serial of the zone and ahead of it.
-- [ ] 14. `pipeline`: IXFR over UDP (ADR-195).
+- [x] 14. `pipeline`: IXFR over UDP (ADR-195).
       - The check of the transport behind the gate, the SOA alone in place of a transfer, outside the
         admission of a transfer, and the row of the query log. A refusal over UDP carries the codes
         of TCP where the OPT record of the query allows them (ADR-195 point 10).
@@ -1321,6 +1331,8 @@ A task that needs an ADR says so.
         transfer of the same address over TCP. An AXFR over UDP stays REFUSED.
       - Test of a large SOA over UDP: at 512 octets with no OPT record, and under a payload size of
         512 in the OPT record, the answer sets TC and holds no SOA.
+      - Test: inside the whole-zone time, an IXFR over UDP at the serial of the zone, ahead of it
+        and behind it sets TC with no record.
       - Test of zero work that depends on the differences, over a run of IXFR over UDP. A count of
         the calls of `Zones::differences`, the one accessor that hands out a list, stays at zero.
         The `Arc::strong_count` of each difference of the list is the same before and after the

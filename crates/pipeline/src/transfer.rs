@@ -547,19 +547,33 @@ impl DnsService {
         }
         let question = &request.questions[0];
         let name = &question.name;
+        // An IXFR over UDP behind the gate `Incremental` takes the checks of the shape, the zone,
+        // the client, the state and the descendants of TCP, with the same codes, and gets the SOA
+        // of the zone alone (`03-ixfr.md`, "IXFR over UDP", ADR-195 point 10). `handle` over plain
+        // TCP stays refused: it is the entry of a listener that refuses every transfer until the
+        // binary opens the serial witness.
+        let datagram = entry == Entry::Single
+            && ctx.transport == Transport::Udp
+            && question.qtype == RecordType::IXFR
+            && policy.settings.ixfr == Ixfr::Incremental;
         let refused = |reason: &'static str, text: Option<&'static str>| {
-            Decision::answer(refuse(ctx, name, reason, text))
+            let coded = datagram || !ctx.transport.is_datagram();
+            Decision::answer(refuse(ctx, name, reason, (coded, text)))
         };
-        // 1. Plain TCP through the stream entry alone. Over UDP the refusal carries no code, so it
-        // is no larger than the query of a source that can be forged.
-        if entry != Entry::Stream || ctx.transport != Transport::Tcp {
+        // 1. Plain TCP through the stream entry alone, and the IXFR over UDP above. Over UDP the
+        // refusal of the transport carries no code, so it is no larger than the query of a source
+        // that can be forged.
+        if !datagram && (entry != Entry::Stream || ctx.transport != Transport::Tcp) {
             return refused("transport", None);
         }
         // Every transfer query on plain TCP is a start of its client, a FORMERR and a refusal
         // included. The limit of the starts is enforced after the descendants, so a code decided
-        // before it wins, and a stranger never meets it (AP-001).
+        // before it wins, and a stranger never meets it (AP-001). An IXFR over UDP spends no start,
+        // since it takes no place and no octet of a transfer.
         let now = std::time::Instant::now();
-        self.transfers.start(ctx.client_ip(), now);
+        if !datagram {
+            self.transfers.start(ctx.client_ip(), now);
+        }
         // 2. The shape. Neither query holds a record in its answer section, nor an additional
         // record but its OPT record, which the parse lifts out of the section. So a TSIG record is
         // FORMERR until `05-tsig.md` reads one. The authority section of an AXFR query is empty,
@@ -615,7 +629,9 @@ impl DnsService {
         // with an ANAME stays refused (ADR-068): a secondary cannot read the ANAME, and the set
         // flattened from it changes with no new serial.
         if zone.stopped().is_some() {
-            outcome(kind_of(question.qtype), "failed");
+            if !datagram {
+                outcome(kind_of(question.qtype), "failed");
+            }
             return Decision::answer(Answer::code(Rcode::SERVFAIL));
         }
         if !zone.anames().is_empty() {
@@ -627,6 +643,20 @@ impl DnsService {
             !update::in_query_from(below, &settings.zone_query_from, requester.address())
         }) {
             return refused("descendant", Some(DESCENDANT));
+        }
+        // Over UDP, the SOA alone, whether the client holds the serial of the zone or is behind
+        // it: a client behind asks again over TCP. The answer is no transfer. It calls no
+        // `Zones::differences`, walks no difference, prices no run and keeps no `Arc` of one,
+        // and it takes no place and spends no limit of a transfer (ADR-318 point 3).
+        if datagram {
+            // Inside the whole-zone time of its apex, a client at any serial must take the whole
+            // zone, which never goes over UDP: TC with no record sends it to TCP (C-001 of the
+            // review). The check reads whether the list is empty and why it started empty, and no
+            // difference.
+            return Decision::answer(match zones.in_whole_zone_time(zone) {
+                true => over_tcp(),
+                false => current(zone),
+            });
         }
         // 6. The limits. The starts first, which an IXFR that is current spends too, and then the
         // places, the octets and the versions of a transfer, which such an IXFR takes none of.
@@ -839,6 +869,15 @@ fn current<'a>(zone: &zone::Zone) -> Answer<'a> {
     }
 }
 
+/// The answer that sends a client over UDP to TCP: NOERROR, AA and TC set, and no record.
+fn over_tcp<'a>() -> Answer<'a> {
+    Answer {
+        authoritative: true,
+        truncated: true,
+        ..Answer::code(Rcode::NOERROR)
+    }
+}
+
 /// The text of the refusal of a zone that holds an ANAME.
 pub(crate) const ANAME: &str = "the zone holds an ANAME, which no transfer carries";
 
@@ -851,18 +890,20 @@ fn refuse<'a>(
     ctx: &QueryContext,
     name: &dns_proto::Name<'_>,
     reason: &'static str,
-    text: Option<&'static str>,
+    (coded, text): (bool, Option<&'static str>),
 ) -> Answer<'a> {
     counter!(telemetry::REFUSED, "reason" => telemetry::REFUSED_TRANSFER).increment(1);
     tracing::debug!(%name, client = %ctx.client_ip(), reason, "refused a zone transfer");
-    prohibited(ctx.transport, text)
+    prohibited(coded, text)
 }
 
-/// The refusal of a transfer: REFUSED with Extended DNS Error 18 over a connection, and with no
-/// code over UDP. `text` says why, where the client may learn it.
-fn prohibited<'a>(transport: Transport, text: Option<&'static str>) -> Answer<'a> {
+/// The refusal of a transfer: REFUSED, with Extended DNS Error 18 where `coded`. That is over a
+/// connection, and for an IXFR over UDP past the check of the transport, which takes the codes of
+/// TCP; the refusal of the transport over UDP carries none. `text` says why, where the client may
+/// learn it. The code goes out only where the query carries an OPT record, as everywhere else.
+fn prohibited<'a>(coded: bool, text: Option<&'static str>) -> Answer<'a> {
     let mut refused = Answer::code(Rcode::REFUSED);
-    if !transport.is_datagram() {
+    if coded {
         let error = ExtendedError::new(InfoCode::PROHIBITED);
         refused.extended.push(match text {
             Some(text) => error.with_text(text),
