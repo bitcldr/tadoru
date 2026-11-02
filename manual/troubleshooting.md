@@ -390,27 +390,28 @@ tadoru: ./data/config/zones/home/zone.toml, setting transfer.allow[1].from: name
 
 ## A notify list the server will not take
 
-The list of `notify` in `[zones]` of `server.toml` is checked when the file is read and by
-`tadoru config validate`. A refusal names the entry by its place, counted from 0, and the last good
-configuration keeps serving:
+The list of `notify` in `zone.toml`, or in `[zones]` of `server.toml`, is checked when the file is
+read and by `tadoru config validate`. A refusal names the entry by its place, counted from 0, and
+the last good configuration keeps serving:
 
 ```
 tadoru: ./data/config/server.toml, setting zones.notify[1]: 224.0.0.1 is a multicast address, and a NOTIFY goes to one secondary. Write the address of the secondary
 ```
 
-| The refusal says                                       | What to change                                                 |
-| ------------------------------------------------------ | -------------------------------------------------------------- |
-| `holds 17 entries, and a list notifies 16 secondaries` | Keep 16 secondaries at most                                    |
-| `is not an address`                                    | Write the IP address of the secondary. A name is not accepted  |
-| `is a tls address`, or another scheme                  | Write the address alone: a NOTIFY goes over plain DNS          |
-| `is every address rather than one`                     | Write the address that the secondary listens on                |
-| `is a multicast address`                               | Write the address of one secondary                             |
-| `is the broadcast address`                             | Write the address of one secondary                             |
-| `asks for port zero`                                   | Write the port of the secondary, or leave it out to use 53     |
-| `which the list already names`                         | Delete one of the two. `::ffff:192.0.2.53` is `192.0.2.53`     |
-| `in the old compatible IPv6 form`                      | Write the IPv4 address that the refusal names                  |
-| `is a link-local address with no link`                 | Write the number of the link after a `%`, such as `fe80::53%2` |
-| ``unknown field `notify` ``                            | Move the key above the first `[[zones.transfer.allow]]` block  |
+| The refusal says                                       | What to change                                                   |
+| ------------------------------------------------------ | ---------------------------------------------------------------- |
+| `holds 17 entries, and a list notifies 16 secondaries` | Keep 16 secondaries at most                                      |
+| `is not an address`                                    | Write the IP address of the secondary. A name is not accepted    |
+| `is a tls address`, or another scheme                  | Write the address alone: a NOTIFY goes over plain DNS            |
+| `is every address rather than one`                     | Write the address that the secondary listens on                  |
+| `is a multicast address`                               | Write the address of one secondary                               |
+| `is the broadcast address`                             | Write the address of one secondary                               |
+| `asks for port zero`                                   | Write the port of the secondary, or leave it out to use 53       |
+| `which the list already names`                         | Delete one of the two. `::ffff:192.0.2.53` is `192.0.2.53`       |
+| `in the old compatible IPv6 form`                      | Write the IPv4 address that the refusal names                    |
+| `is a link-local address with no link`                 | Write the number of the link after a `%`, such as `fe80::53%2`   |
+| `is a key of a primary zone` at `notify`               | Delete `notify`, or set `kind = "primary"`: a stub has no serial |
+| ``unknown field `notify` ``                            | Move the key above the first block of rules of the file          |
 
 ## An update that is refused
 

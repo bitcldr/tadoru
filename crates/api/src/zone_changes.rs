@@ -2000,6 +2000,188 @@ mod tests {
         );
     }
 
+    /// `PATCH /api/server` writes `zones.notify` as one key: a list, `[]` and `null`, each read back
+    /// from `GET /api/server` and from the revision that runs. The same list again spends no
+    /// revision, and its control, another list, spends one.
+    #[tokio::test]
+    async fn a_patch_of_the_server_writes_its_notify_list() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let server = |body: &str| {
+            send(
+                "PATCH",
+                "/api/server",
+                &[("content-type", "application/json")],
+                body,
+            )
+        };
+        let list = r#"{"zones.notify": ["192.0.2.53", "[2001:db8::53]:5300"]}"#;
+        for (body, answered, running) in [
+            (
+                list,
+                serde_json::json!(["192.0.2.53:53", "[2001:db8::53]:5300"]),
+                vec!["192.0.2.53:53", "[2001:db8::53]:5300"],
+            ),
+            (r#"{"zones.notify": []}"#, serde_json::json!([]), vec![]),
+            (
+                list,
+                serde_json::json!(["192.0.2.53:53", "[2001:db8::53]:5300"]),
+                vec!["192.0.2.53:53", "[2001:db8::53]:5300"],
+            ),
+            (r#"{"zones.notify": null}"#, serde_json::json!([]), vec![]),
+        ] {
+            let before = manager.generations().current().unwrap().unwrap();
+            let (status, _, answer) = call(&router, server(body)).await;
+            assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+            assert_eq!(
+                manager.generations().current().unwrap(),
+                Some(before + 1),
+                "{body}"
+            );
+            let (status, _, read) = call(&router, get("/api/server")).await;
+            assert_eq!(status, StatusCode::OK, "{read}");
+            let read: serde_json::Value = serde_json::from_str(&read).unwrap();
+            assert_eq!(read["zones"]["notify"], answered, "{body}");
+            let snapshot = manager.live().unwrap().snapshot();
+            let targets: Vec<String> = snapshot
+                .server
+                .zone_defaults()
+                .notify()
+                .targets()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(targets, running, "{body}");
+        }
+        let text =
+            std::fs::read_to_string(manager.roots().config.path.join("server.toml")).unwrap();
+        assert!(
+            !text.contains("\nnotify ="),
+            "null takes the key out: {text}"
+        );
+        // The same list twice: the first write spends a revision, and the second finds the file
+        // as it would leave it.
+        let before = manager.generations().current().unwrap().unwrap();
+        let (status, _, answer) = call(&router, server(list)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let held = manager.generations().current().unwrap();
+        assert_eq!(held, Some(before + 1));
+        let (status, _, answer) = call(&router, server(list)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(manager.generations().current().unwrap(), held);
+        // A read sent back: the file writes each entry without its port, and the read answers it
+        // with its port. The PATCH of that answer leaves the file and the revision as they were
+        // (review R-NT8-002). The control above, another list, spends a revision.
+        let file = manager.roots().config.path.join("server.toml");
+        let text = "[zones]\nnotify = [\"192.0.2.53\", \"2001:db8::53\"]\n";
+        written(&manager, "notify-bare", "server.toml", text);
+        let held = manager.generations().current().unwrap();
+        let (_, _, read) = call(&router, get("/api/server")).await;
+        let read: serde_json::Value = serde_json::from_str(&read).unwrap();
+        let answer = &read["zones"]["notify"];
+        assert_eq!(
+            answer,
+            &serde_json::json!(["192.0.2.53:53", "[2001:db8::53]:53"])
+        );
+        let body = serde_json::json!({ "zones.notify": answer }).to_string();
+        let (status, _, reply) = call(&router, server(&body)).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(manager.generations().current().unwrap(), held);
+    }
+
+    /// `PATCH /api/zones/{id}` writes `notify` as one key. `[zones]` names A. A list names B in
+    /// place of A, `[]` names nobody, and `null` takes the key out, so the zone notifies A again.
+    /// Each is read back from the file and from the revision that runs. The same list again spends
+    /// no revision.
+    #[tokio::test]
+    async fn a_patch_of_a_zone_writes_its_notify_list() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        written(
+            &manager,
+            "notify-table",
+            "server.toml",
+            "[zones]\nnotify = [\"192.0.2.53\"]\n",
+        );
+        let a = "192.0.2.53:53";
+        let b = "198.51.100.53:5300";
+        for (body, line, own, wanted) in [
+            (
+                r#"{"notify": ["198.51.100.53:5300"]}"#,
+                Some("notify = [\"198.51.100.53:5300\"]"),
+                true,
+                vec![b],
+            ),
+            (r#"{"notify": []}"#, Some("notify = []"), true, vec![]),
+            (r#"{"notify": null}"#, None, false, vec![a]),
+        ] {
+            let before = manager.generations().current().unwrap().unwrap();
+            let (status, _, answer) = call(&router, patch("static-zone", body, &[])).await;
+            assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+            assert_eq!(
+                manager.generations().current().unwrap(),
+                Some(before + 1),
+                "{body}"
+            );
+            let file = files_of(&manager, "static-zone").0.unwrap();
+            match line {
+                Some(line) => assert!(file.contains(line), "{body}: {file}"),
+                None => assert!(!file.contains("notify"), "{body}: {file}"),
+            }
+            let snapshot = manager.live().unwrap().snapshot();
+            let zone = snapshot
+                .zones
+                .covering(&dns_proto::Name::from_text("static.test").unwrap())
+                .unwrap();
+            assert_eq!(zone.overrides().notify().is_some(), own, "{body}");
+            let targets: Vec<String> =
+                config::notify::targets_of(zone, snapshot.server.zone_defaults())
+                    .targets()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+            assert_eq!(targets, wanted, "{body}");
+        }
+        let list = r#"{"notify": ["198.51.100.53:5300"]}"#;
+        let before = manager.generations().current().unwrap().unwrap();
+        let (status, _, answer) = call(&router, patch("static-zone", list, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let held = manager.generations().current().unwrap();
+        assert_eq!(held, Some(before + 1));
+        let (status, _, answer) = call(&router, patch("static-zone", list, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(manager.generations().current().unwrap(), held);
+        // The list as the revision gives it, each entry with its port, sent back to a file that
+        // writes the entry without one, leaves the file and the revision as they were (review
+        // R-NT8-002).
+        let text = "name = \"static.test\"\nkind = \"primary\"\nnotify = [\"198.51.100.53\"]\n";
+        written(
+            &manager,
+            "notify-zone-bare",
+            "zones/static-zone/zone.toml",
+            text,
+        );
+        let held = manager.generations().current().unwrap();
+        let snapshot = manager.live().unwrap().snapshot();
+        let zone = snapshot
+            .zones
+            .covering(&dns_proto::Name::from_text("static.test").unwrap())
+            .unwrap();
+        let answer: Vec<String> = zone
+            .overrides()
+            .notify()
+            .unwrap()
+            .targets()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(answer, ["198.51.100.53:53"]);
+        let body = serde_json::json!({ "notify": answer }).to_string();
+        let (status, _, reply) = call(&router, patch("static-zone", &body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(files_of(&manager, "static-zone").0.as_deref(), Some(text));
+        assert_eq!(manager.generations().current().unwrap(), held);
+    }
+
     /// A change of `zone.toml` lands as one revision: a static zone turned off, and a zone with an
     /// update policy whose lifetime moves, which takes the change because its apex stays.
     #[tokio::test]
