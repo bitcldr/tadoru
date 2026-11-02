@@ -112,6 +112,14 @@ pub enum WholeReason {
     NotHeld,
     /// The SOA of the list is not the SOA record of the zone in full.
     Stale,
+    /// The apex is inside its whole-zone time, after a new history: its list started empty for it
+    /// and holds no difference yet. A client at the serial of the zone gets the whole zone too.
+    WholeZoneTime,
+    /// A hosted zone at an owner of an NS or a DS record of the differences refuses the client.
+    /// No client reaches it while the check of the descendants stands (ADR-303).
+    Child,
+    /// The footprint of the differences passes the room left in the retained budget.
+    Budget,
 }
 
 impl WholeReason {
@@ -122,6 +130,9 @@ impl WholeReason {
             Self::Empty => "empty",
             Self::NotHeld => "not-held",
             Self::Stale => "stale",
+            Self::WholeZoneTime => "whole-zone-time",
+            Self::Child => "child",
+            Self::Budget => "budget",
         }
     }
 }
@@ -638,10 +649,15 @@ impl DnsService {
         // serial where the list of the zone holds them, and the whole zone with a reason where it
         // does not (`03-ixfr.md`, "The decision in the pipeline"). Under the gate `Whole` no list
         // is read.
+        // Inside the whole-zone time of its apex, every IXFR gets the whole zone, a client at the
+        // serial of the zone or ahead of it too: a new history can reuse the serial of an old
+        // content that the client still holds (ADR-195 point 6, C-001 of the review).
+        let whole_zone_time = settings.ixfr == Ixfr::Incremental && zones.in_whole_zone_time(zone);
         let kind = match question.qtype {
             RecordType::IXFR => {
                 let serial = zone.soa().serial;
-                if client_serial == serial || dns_proto::is_ahead(client_serial, serial) {
+                let held = client_serial == serial || dns_proto::is_ahead(client_serial, serial);
+                if held && !whole_zone_time {
                     outcome(TransferKind::IxfrWhole.label(), "sent");
                     return Decision::answer(current(zone));
                 }
@@ -656,22 +672,42 @@ impl DnsService {
             Ok(place) => place,
             Err(limit) => return busy(limit),
         };
-        let reason = match (kind, settings.ixfr) {
+        let (place, reason) = match (kind, settings.ixfr) {
+            (TransferKind::IxfrWhole, Ixfr::Incremental) if whole_zone_time => {
+                (place, Some(WholeReason::WholeZoneTime))
+            }
             (TransferKind::IxfrWhole, Ixfr::Incremental) => {
                 match run_of(zones, zone, client_serial) {
+                    // The second guard: a cut that the differences add or remove can sit between
+                    // C and Z alone (`03-ixfr.md`, ADR-303).
+                    Ok(run)
+                        if child_refuses(
+                            zones,
+                            &settings.zone_query_from,
+                            &run.1,
+                            requester.address(),
+                        ) =>
+                    {
+                        (place, Some(WholeReason::Child))
+                    }
                     Ok(run) => {
                         let footprint = run_footprint(&run.0, &run.1);
-                        return match place.with_run(footprint) {
-                            Ok(held) => Decision::Transfer(Transfer::incremental(
-                                zone, run, request, ctx, held,
-                            )),
-                            Err((_, limit)) => busy(limit),
-                        };
+                        match place.with_run(footprint) {
+                            Ok(held) => {
+                                return Decision::Transfer(Transfer::incremental(
+                                    zone, run, request, ctx, held,
+                                ));
+                            }
+                            // The whole zone then takes the place, through the admission of its
+                            // version, which can refuse it in turn (ADR-306).
+                            Err((place, Limit::Budget)) => (place, Some(WholeReason::Budget)),
+                            Err((_, limit)) => return busy(limit),
+                        }
                     }
-                    Err(reason) => Some(reason),
+                    Err(reason) => (place, Some(reason)),
                 }
             }
-            _ => None,
+            _ => (place, None),
         };
         match place.with_version(zone) {
             Ok(held) => {
@@ -751,6 +787,22 @@ fn run_of(
     }
     let run = list.since(client).ok_or(WholeReason::NotHeld)?;
     Ok((list.soa().clone(), run.to_vec()))
+}
+
+/// Whether a hosted zone at an owner below the apex of an NS or a DS record of `run` refuses
+/// `client` by its `query_from`, whose default is `query_from`: then an IXFR gets the whole zone,
+/// with the reason `child`. The descendants of the zone refused such a client already, so this
+/// guard holds the owners of the differences should that check ever change (ADR-303).
+fn child_refuses(
+    zones: &zone::Zones,
+    query_from: &[dns_proto::IpNet],
+    run: &[Arc<Difference>],
+    client: std::net::IpAddr,
+) -> bool {
+    run.iter()
+        .flat_map(|difference| difference.cuts())
+        .filter_map(|owner| zones.at_apex(owner))
+        .any(|below| !update::in_query_from(below, query_from, client))
 }
 
 /// The label of the kind of a query of `qtype`: `axfr`, or `ixfr`.

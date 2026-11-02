@@ -4177,6 +4177,21 @@ impl Zones {
     pub fn differences(&self, zone: &Zone) -> Option<&Differences> {
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         testing::DIFFERENCES_READ.with(|read| read.set(read.get() + 1));
+        self.list_of(zone)
+    }
+
+    /// Whether the apex of `zone` is inside its whole-zone time, after a new history: its list
+    /// started empty for it ([`Emptied::WholeZoneTime`]) and holds no difference yet. Every IXFR
+    /// then gets the whole zone, a client at the serial of the zone too (`03-ixfr.md`, "The
+    /// whole-zone time"). It reads one reason of the list and hands out no difference, so it is not
+    /// a read of a list for [`Zones::differences`].
+    pub fn in_whole_zone_time(&self, zone: &Zone) -> bool {
+        self.list_of(zone)
+            .is_some_and(|list| list.is_empty() && list.started() == Emptied::WholeZoneTime)
+    }
+
+    /// The list beside `zone`, where `zone` is the operator's zone that this set holds at its id.
+    fn list_of(&self, zone: &Zone) -> Option<&Differences> {
         let held = self
             .zones
             .iter()

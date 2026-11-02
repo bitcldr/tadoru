@@ -17,7 +17,7 @@ use dns_proto::{Record, heap_block};
 
 use crate::digest::wire_form;
 use crate::footprint::{sum, table};
-use crate::{ContentDigest, Zone, ZoneId};
+use crate::{ContentDigest, Emptied, Zone, ZoneId};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -54,6 +54,9 @@ pub struct Differences {
     span: u64,
     heap: usize,
     list: Box<[Arc<Difference>]>,
+    /// Why the list last started empty. It stays while the list gains differences, so a reader
+    /// of an empty list can name the reason (`03-ixfr.md`, "The decision in the pipeline").
+    started: Emptied,
 }
 
 /// Why [`Differences::with_difference`] gave no list that holds the new difference.
@@ -132,7 +135,23 @@ impl Differences {
             from += 1;
         }
         let kept = list.split_off(from);
-        Ok(Self::built(soa, digest, whole_octets, kept))
+        let list = Self::built(soa, digest, whole_octets, kept);
+        Ok(list.started_for(self.started))
+    }
+
+    /// This list, which started empty for `reason`.
+    pub(crate) fn started_for(self, reason: Emptied) -> Self {
+        Self {
+            started: reason,
+            ..self
+        }
+    }
+
+    /// Why the list last started empty: the reason of the publish that emptied it, or `Budget`
+    /// where an eviction took its last difference. A reader reads it where the list is empty, so
+    /// an IXFR into a whole-zone time names it (`03-ixfr.md`, task 13).
+    pub fn started(&self) -> Emptied {
+        self.started
     }
 
     fn built(
@@ -158,6 +177,7 @@ impl Differences {
             whole_octets,
             heap,
             list,
+            started: Emptied::Start,
         }
     }
 
@@ -166,7 +186,11 @@ impl Differences {
         #[cfg(test)]
         REBUILDS.with(|rebuilds| rebuilds.set(rebuilds.get() + 1));
         let kept = self.list.get(count..).unwrap_or_default().to_vec();
-        Self::built(self.soa.clone(), self.digest, self.whole_octets, kept)
+        let started = match kept.is_empty() {
+            true => Emptied::Budget,
+            false => self.started,
+        };
+        Self::built(self.soa.clone(), self.digest, self.whole_octets, kept).started_for(started)
     }
 
     /// What one difference of a list holds there, as [`Differences::heap_size`] counts it: its

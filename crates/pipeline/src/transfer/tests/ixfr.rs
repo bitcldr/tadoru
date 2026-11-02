@@ -15,6 +15,11 @@ const CLIENT: &str = "192.0.2.1";
 /// `192.0.2.100` to `192.0.2.123`, each of `moved` at its own last octet in place, and each of
 /// `added` as a new host.
 fn padded(serial: u32, moved: &[(u8, u8)], added: &[&str]) -> zone::Zone {
+    padded_with(serial, moved, added, "")
+}
+
+/// [`padded`], with the lines `tail` after its records.
+fn padded_with(serial: u32, moved: &[(u8, u8)], added: &[&str], tail: &str) -> zone::Zone {
     let mut text = format!(
         "$TTL 300\n@ IN SOA ns.example.test. admin.example.test. ( {serial} 3600 600 604800 300 )\n\
          @ IN NS ns.example.test.\nns IN A 192.0.2.53\n"
@@ -29,6 +34,7 @@ fn padded(serial: u32, moved: &[(u8, u8)], added: &[&str]) -> zone::Zone {
     for name in added {
         text.push_str(&format!("{name} IN A 192.0.2.250\n"));
     }
+    text.push_str(tail);
     zone_of("example.test.", &text, None, None)
 }
 
@@ -44,11 +50,18 @@ fn versions() -> [zone::Zone; 3] {
 /// The set that serves the last of `versions`, with the list that publishing each of them in turn
 /// gives: the first one fresh for `fresh`, each next one a generation over every owner.
 fn listed_from(fresh: Fresh, versions: &[zone::Zone]) -> Arc<zone::Zones> {
+    listed_beside(fresh, versions, &[])
+}
+
+/// [`listed_from`], with the zones `others` in the set beside it.
+fn listed_beside(fresh: Fresh, versions: &[zone::Zone], others: &[zone::Zone]) -> Arc<zone::Zones> {
     let id = versions[0].id().clone();
     let mut before = zone::Zones::new(Vec::new(), zone::Served::Upstream).expect("no zone");
     for (at, version) in versions.iter().enumerate() {
         let after = if at == 0 {
-            zone::Zones::new(vec![version.clone()], zone::Served::Upstream).expect("one zone")
+            let mut zones = vec![version.clone()];
+            zones.extend(others.iter().cloned());
+            zone::Zones::new(zones, zone::Served::Upstream).expect("the zones")
         } else {
             before.with_zone(version.clone()).expect("the same apex")
         };
@@ -228,8 +241,17 @@ async fn the_gate_is_whole_by_default() {
 
 /// A service over `set` with the rules of [`CLIENT`] and the gate `ixfr`.
 fn gated(set: &Arc<zone::Zones>, ixfr: crate::Ixfr) -> DnsService {
+    gated_under(set, ixfr, roomy())
+}
+
+/// [`gated`] under the limits `limits`.
+fn gated_under(
+    set: &Arc<zone::Zones>,
+    ixfr: crate::Ixfr,
+    limits: super::super::TransferLimits,
+) -> DnsService {
     let service = DnsService::new()
-        .with_transfer_limits(roomy())
+        .with_transfer_limits(limits)
         .with_zones(Arc::clone(set));
     let settings = crate::Settings {
         zone_transfer: rules(&[&[CLIENT]]),
@@ -395,4 +417,189 @@ async fn a_client_with_no_place_left_costs_no_read_of_the_list() {
     assert_eq!((reads(), priced()), (read + 1, walked + 1));
     assert_eq!(applied(&run, 2, &versions[0]), Secondary::of(&versions[2]));
     drop((second, run));
+}
+
+/// The delegation of `lab.example.test`, with its glue.
+const CUT: &str = "lab IN NS ns.lab\nns.lab IN A 192.0.2.54\n";
+
+/// (ADR-303) Under the gate, a hosted zone below the zone keeps its secrets from an IXFR as from
+/// an AXFR, at a cut of the zone, below a cut and with no cut: a client outside its `query_from`
+/// gets REFUSED with the text of the descendant, and no list is read for it. The control: a client
+/// that the hosted zone allows gets the run, which applies strictly. Break: the check of the
+/// descendants skipped for an IXFR sends the run.
+#[tokio::test]
+async fn a_descendant_that_refuses_the_client_refuses_an_ixfr_too() {
+    let versions: Vec<zone::Zone> = [(2, vec![]), (3, vec![(3, 203)])]
+        .into_iter()
+        .map(|(serial, moved)| padded_with(serial, &moved, &[], CUT))
+        .collect();
+    for apex in [
+        "lab.example.test.",
+        "x.lab.example.test.",
+        "www.example.test.",
+    ] {
+        for (list, refused) in [(&["10.1.0.0/24"], true), (&["192.0.2.0/24"], false)] {
+            let set = listed_beside(Fresh::Start, &versions, &[hosted(apex, list)]);
+            let service = gated(&set, crate::Ixfr::Incremental);
+            let asked = ask_from(&service, CLIENT, 2).await;
+            match refused {
+                true => assert_eq!(
+                    coded(&asked),
+                    (
+                        Rcode::REFUSED,
+                        vec![(18, super::super::DESCENDANT.to_owned())]
+                    ),
+                    "{apex}"
+                ),
+                false => {
+                    let run = transfer(asked);
+                    assert_eq!(run.kind(), TransferKind::IxfrIncremental, "{apex}");
+                    assert_eq!(applied(&run, 2, &versions[0]), Secondary::of(&versions[1]));
+                }
+            }
+        }
+    }
+}
+
+/// The versions of a cut that only the differences hold: 3 delegates `lab.example.test`, and 4
+/// no longer does.
+fn cut_between() -> [zone::Zone; 3] {
+    [
+        padded(2, &[], &[]),
+        padded_with(3, &[], &[], CUT),
+        padded(4, &[(3, 203)], &[]),
+    ]
+}
+
+/// A hosted zone at a cut that a difference adds and a later one removes is a descendant too: a
+/// client that it refuses gets REFUSED from 2 and from 3, though the zone at 4 holds no cut. The
+/// control: a client that it allows gets the run from 2, whose differences add and remove the NS
+/// of `lab`, and the run applies strictly. Break: the check of the descendants skipped for an
+/// IXFR leaves the second guard alone, which gives the whole zone in place of REFUSED.
+#[tokio::test]
+async fn a_cut_that_only_the_differences_hold_is_a_descendant_too() {
+    let versions = cut_between();
+    for (list, refused) in [(&["10.1.0.0/24"], true), (&["192.0.2.0/24"], false)] {
+        let below = hosted("lab.example.test.", list);
+        let set = listed_beside(Fresh::Start, &versions, &[below]);
+        let service = gated(&set, crate::Ixfr::Incremental);
+        for serial in [2, 3] {
+            let asked = ask_from(&service, CLIENT, serial).await;
+            match refused {
+                true => assert_eq!(coded(&asked).0, Rcode::REFUSED, "{serial}"),
+                false => {
+                    let run = transfer(asked);
+                    let from = &versions[usize::try_from(serial - 2).expect("small")];
+                    assert_eq!(applied(&run, serial, from), Secondary::of(&versions[2]));
+                }
+            }
+        }
+        let cuts: Vec<String> = run_of(&set, 2)
+            .1
+            .iter()
+            .flat_map(|difference| difference.cuts().iter().map(ToString::to_string))
+            .collect();
+        assert_eq!(cuts, ["lab.example.test.", "lab.example.test."]);
+    }
+}
+
+/// The second guard alone (ADR-303): a hosted zone at an owner of an NS record of the run that
+/// refuses the client gives `child`, from the run that adds the cut and from the one that removes
+/// it. The control: the same zone that allows the client, and a run whose cut has no hosted zone,
+/// give nothing. No test through the decision reaches it, since the descendants refuse such a
+/// client first. Break: a guard that never refuses gives nothing for the refused client.
+#[test]
+fn the_check_of_the_owners_alone_gives_child() {
+    let versions = cut_between();
+    let client: IpAddr = CLIENT.parse().expect("an address");
+    for (list, refuses) in [(&["10.1.0.0/24"], true), (&["192.0.2.0/24"], false)] {
+        let set = listed_beside(
+            Fresh::Start,
+            &versions,
+            &[hosted("lab.example.test.", list)],
+        );
+        for serial in [2, 3] {
+            let run = run_of(&set, serial).1;
+            assert_eq!(
+                super::super::child_refuses(&set, &[], &run, client),
+                refuses
+            );
+        }
+    }
+    let alone = listed(&versions);
+    let run = run_of(&alone, 2).1;
+    assert!(!super::super::child_refuses(&alone, &[], &run, client));
+}
+
+/// With the zone held by a whole transfer, differences that fit the room left in the retained
+/// budget exactly go as a run, and one octet less gives the whole zone with the reason `budget`,
+/// which the version already held lets through. The control is the exact boundary. Break: a
+/// refusal of the run answered as a limit gives SERVFAIL in place of the whole zone.
+#[tokio::test]
+async fn a_run_past_the_room_of_the_budget_gets_the_whole_zone() {
+    let versions = versions();
+    let set = listed(&versions);
+    let (soa, run) = run_of(&set, 2);
+    let room = served(&set).footprint() + run_footprint(&soa, &run);
+    for (less, kind) in [
+        (0, TransferKind::IxfrIncremental),
+        (1, TransferKind::IxfrWhole),
+    ] {
+        let limits = super::super::TransferLimits {
+            budget: room - less,
+            ..roomy()
+        };
+        let service = gated_under(&set, crate::Ixfr::Incremental, limits);
+        let held = transfer(ask(&service, &axfr(), context(CLIENT, Transport::Tcp)).await);
+        let asked = transfer(ask_from(&service, CLIENT, 2).await);
+        assert_eq!(asked.kind(), kind, "{less}");
+        match kind {
+            TransferKind::IxfrWhole => {
+                assert_eq!(asked.reason(), Some(WholeReason::Budget));
+                reads_whole_from(&asked, 2, &versions[2]);
+            }
+            _ => assert_eq!(
+                applied(&asked, 2, &versions[0]),
+                Secondary::of(&versions[2])
+            ),
+        }
+        drop((held, asked));
+    }
+}
+
+/// Inside the whole-zone time of its apex, every IXFR over TCP gets the whole zone with the reason
+/// `whole-zone-time`, a client at the serial of the zone and one ahead of it too, since a new
+/// history can reuse the serial of an old content (C-001 of the review). The control: the same
+/// zone after a start answers the client at its serial or ahead with one SOA, and the one behind
+/// with the whole zone and `empty`. Breaks: the check of the whole-zone time after the check of a
+/// current serial gives one SOA, and a reason that does not read why the list started empty gives
+/// `empty`.
+#[tokio::test]
+async fn inside_the_whole_zone_time_every_ixfr_gets_the_whole_zone() {
+    let versions = versions();
+    let at = versions[1].soa().serial;
+    for (fresh, quarantined) in [(Fresh::WholeZoneTime, true), (Fresh::Start, false)] {
+        let service = gated(
+            &listed_from(fresh, &versions[1..2]),
+            crate::Ixfr::Incremental,
+        );
+        for serial in [at, at + 5, at - 1] {
+            let asked = ask_from(&service, CLIENT, serial).await;
+            match (quarantined, serial < at) {
+                (true, _) => {
+                    let whole = transfer(asked);
+                    assert_eq!(whole.reason(), Some(WholeReason::WholeZoneTime), "{serial}");
+                    reads_whole_from(&whole, serial, &versions[1]);
+                }
+                (false, true) => assert_eq!(transfer(asked).reason(), Some(WholeReason::Empty)),
+                (false, false) => assert_eq!(single(&asked).0.answers.len(), 1, "{serial}"),
+            }
+        }
+    }
+    // The first change after the whole-zone time adds a difference, and the time is over.
+    let set = listed_from(Fresh::WholeZoneTime, &versions[1..]);
+    assert!(!set.in_whole_zone_time(served(&set)));
+    let service = gated(&set, crate::Ixfr::Incremental);
+    let run = transfer(ask_from(&service, CLIENT, 3).await);
+    assert_eq!(run.kind(), TransferKind::IxfrIncremental);
 }
