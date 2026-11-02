@@ -2722,9 +2722,21 @@ sees. Its line says so with "(ADR-194)".
         and after it. The actor is `uid:<n>` from `getuid`. `accept` that left a zone out ends with
         an error line, so it exits 1. `manual/cli.md` has the four commands, `--max-expire`, the
         rows of "Which commands need the server stopped", and the rollback and thaw text of task 10.
-- [ ] 13h. `tadoru`: a test of the built binary, after the call: delete the file, start, `raise`
+- [x] 13h. `tadoru`: a test of the built binary, after the call: delete the file, start, `raise`
       one apex, and the other zones still answer SERVFAIL. `accept` lifts the rest, and the start
       after it moves nothing.
+      - What it built (`tests/witness_commands.rs`, with the helpers of `tests/witness/mod.rs`).
+        Three zones at 7: after the file is deleted, each answers SERVFAIL. `raise lab.test 10`
+        serves `lab.test` past 10 at the next start, and the other two still answer SERVFAIL.
+        `accept` writes those two alone and exits 0, and the start after it serves all three. A
+        further start keeps the serials, the lines of `list` and the revision. The same file holds
+        the tests of 13g through the binary: each of the four commands and `settle-freeze` refuses
+        while the server runs, with the control of the same `raise` once it stopped; the audit row
+        of a `raise` names `uid:<n>` with `USER` and `LOGNAME` set to another name; and an `accept`
+        that leaves out a zone whose fenced row names other records exits 1, with the control of
+        exit 0 where the other zone alone is fenced. Breaks run: an `accept` that also takes a
+        served row, a command that does not refuse a held state root, the actor from `$USER`, and
+        exit 0 where a zone is left out.
 - [x] 13i. `manual/troubleshooting.md`, in the commit of the call (decision 91): the stop `witness`
       of a rollback, the refused plain thaw, a thaw refused with the reset where the history of the
       apex is spent, and a thaw that no frame reaches with its way out, without a cut or a remake
