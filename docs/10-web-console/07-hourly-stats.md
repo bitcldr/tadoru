@@ -312,7 +312,7 @@ a route or a field of the OpenAPI document". Each task that adds a route or a fi
 `manual/api.md` again, in the same commit: `TADORU_WRITE_API_REFERENCE=1 cargo test -p api
 reference`. It changes `manual/query-log.md`, where the statistics are, for what it adds too.
 
-- [ ] Migration 14: `transport` and `authoritative`, written by `row_for` and `update::row`.
+- [x] Migration 14: `transport` and `authoritative`, written by `row_for` and `update::row`.
       `Query` gains both.
 - [ ] `bucket_of` and `top_of`, read-only, and `fold_hours` rebuilt on them. The tests of
       `13-stats.md` pass unchanged, which is the proof that the folding did not move.

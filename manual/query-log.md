@@ -19,7 +19,7 @@ its names written in lower case. The server checks the free space for that befor
 asks for at most about twice the size of the log. The upgrade also builds an index for the sort
 by time taken. It checks for free space of about 128 bytes for each row first, and the sort that
 builds the index needs temporary room too, which the server does not check. Then it adds the
-column of the path of an answer, which changes no row and needs no free space. Until it ends, the routes of the log answer 503
+column of the path of an answer, and the columns of the transport and of the AA bit, which change no row and need no free space. Until it ends, the routes of the log answer 503
 `query-log-starting`, and the rows of the queries wait in memory, 4096 of them at most. Past
 that, a row is lost and counted. A crash, or a stop that comes while the log still opens, loses
 the rows that wait. [When something is refused](troubleshooting.md) has more, under "The query
@@ -153,6 +153,18 @@ failed shows the path of that refresh. A stale answer that went out while its re
 one whose refresh did not start, and one held after a failure have no path. An answer from the cache or from a zone of this server has no path, and neither do
 rows that an older build wrote. Turning `store_names` off also stops the server from building a
 path at all.
+
+`transport` says how the query came: `udp`, `tcp`, `tls` for DNS over TLS, `https` for DNS over
+HTTPS, or `quic` for DNS over QUIC. A query that a proxy sent on the local socket of DNS over
+HTTPS is `https`. `store_clients` covers it, because on a network with one client of DNS over
+HTTPS, `https` names that machine.
+
+`authoritative` is `true` where the answer has the AA bit, which a zone of this server sets. An
+alias in a zone that leads to a name outside it keeps the bit, though an upstream answered the
+rest: that row is `forwarded` or `recursed` and `authoritative`. It is `false` for an answer from
+the cache or from upstream alone, though the upstream set the bit, for a failure or a refusal that
+this server wrote, and for an update. Neither privacy setting clears it. Rows that an older build
+wrote have neither field.
 
 ## Updates
 
@@ -296,8 +308,9 @@ the names the house asked. When the setting comes back on, the next snapshot lea
 answer that arrived while it was off.
 
 Each of the two covers every column that holds the same fact. `store_clients` off leaves out
-the address, the client name, `via` and the group together. The address of a load balancer can
-name one machine as well. A row that says `kids-tablet` still says
+the address, the client name, `via`, the group and the transport together. The address of a load
+balancer can name one machine as well, and so can `https` on a network with one client of DNS
+over HTTPS. A row that says `kids-tablet` still says
 which machine asked, and a group of one machine says it again. `store_names` off leaves out
 the name asked for, the rule that matched it, the upstream that answered, and the path of the
 answer. A `[[forward]]` sends one suffix, such as `home.lan`, to its own servers, so its address

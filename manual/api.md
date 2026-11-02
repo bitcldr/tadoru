@@ -4384,6 +4384,7 @@ One row of the query log, as the API answers it.
 | --- | --- | --- | --- |
 | `answers` | integer | yes | How many records the answer carried. |
 | `at` | integer | yes | When the query arrived, in milliseconds since the Unix epoch. |
+| `authoritative` | boolean | no | Whether the response that the client got has the AA bit. A zone of this server sets it, also where an alias in the zone leads to a name outside it that an upstream answered: such a row is `forwarded` or `recursed` and still has the bit. `false` for an answer from the cache or from upstream alone, for a failure or a refusal that this server wrote, and for an update. Absent for a row an older build wrote. Neither privacy setting clears it. |
 | `block_group` | string | no | Which group's policy applied to a blocked query, and `default` where no group claims the client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a group of one machine is that machine's name. |
 | `block_list` | string | no | The source that holds the rule that blocked it. Absent for an operator's own entry and for a pattern rule, because neither belongs to a list. |
 | `block_name` | string | no | Which name matched, where that is not the name in the question. A query for one name can come back as an alias chain that ends at a blocked name, and this says which name that was. Absent for a query the question's own name blocked, and for a row written with `store_names` off. |
@@ -4403,6 +4404,7 @@ One row of the query log, as the API answers it.
 | `qtype` | integer | yes | The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX. |
 | `rcode` | integer | yes | The response code answered: 0 is NOERROR, 2 is SERVFAIL, 3 is NXDOMAIN. |
 | `source` | string | yes | `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`. |
+| `transport` | [`QueryTransport`](#schema-querytransport) | no | The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS), `https` (DNS over HTTPS, `doh.sock` included) or `quic` (DNS over QUIC). Absent for a row written with `store_clients` off, and for a row an older build wrote. It follows `store_clients`, because on a network with one client of DNS over HTTPS it names that machine, and the redaction of `client` clears it. |
 | `upstream` | string | no | Which upstream answered a forwarded or a recursed query: the address and port of the server whose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed query it is the server whose reply ended the walk, not one that referred the walk on. Absent where no upstream replied, for an answer this server gave from its cache or its zones, for a failure that this server wrote, for a walk with more steps than its path keeps, for a row written with `store_names` off, and for a row an older build wrote. It follows `store_names`, because the servers of a `[[forward]]` name the suffix that the name is under, and the redaction of `name` clears it. |
 | `via` | string | no | The machine that relayed the query, where a load balancer or a proxy named the client in `client`. Absent for a query that came from its client, for a row written with `store_clients` off, and for a row an older build wrote. |
 
@@ -4493,6 +4495,14 @@ name server, `chain` for a question of the chain of trust, `probe` for the serve
 of an upstream at rest.
 
 One of `answer`, `lookup`, `chain`, `probe`.
+
+<a id="schema-querytransport"></a>
+
+### QueryTransport
+
+The transport that a query came over, as the `transport` of a row of the query log holds it.
+
+One of `udp`, `tcp`, `tls`, `https`, `quic`.
 
 <a id="schema-rank"></a>
 
