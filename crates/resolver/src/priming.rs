@@ -24,8 +24,10 @@ use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
 use crate::inflight::{InFlight, Joined};
-use crate::iterate::{Iteration, chain_fault};
+use crate::iterate::{Exchanged, Iteration, chain_fault};
+use crate::path::{Outcome, Purpose};
 use crate::request::{Recursion, Request};
+use crate::resolution::error_outcome;
 use crate::signature::CryptoBudget;
 use crate::step::{Asked, Query, glue, is_alias};
 use crate::telemetry::{PRIMING_FAILURES, PRIMINGS};
@@ -544,6 +546,18 @@ impl Iteration {
                 )
                 .await;
             tried.push(hint);
+            // The step of this question, a lookup of the servers of the root: no part of the
+            // question the walk asks, whatever it is (`10-web-console/06-query-log.md`).
+            let root = Name::root();
+            let step = Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, now.elapsed());
+            let record = |walk: &mut Walk, outcome| {
+                if let Some(step) = step {
+                    step.record_as(walk, &root, &request, outcome, Purpose::Lookup);
+                }
+            };
+            if let Err(error) = &exchange.reply {
+                record(walk, error_outcome(error));
+            }
             let reply = match exchange.reply {
                 Ok(reply) => reply,
                 Err(UpstreamError::NoSocketsLeft { limit }) => {
@@ -569,8 +583,12 @@ impl Iteration {
             };
             let arrived = std::time::Instant::now();
             let mut delegation = match primed(&reply, arrived) {
-                Ok(delegation) => delegation,
+                Ok(delegation) => {
+                    record(walk, Outcome::Answer);
+                    delegation
+                }
                 Err(reason) => {
+                    record(walk, Outcome::Unusable);
                     tracing::debug!(?reason, address = %hint, "a root hint's answer was refused");
                     walk.refuse().map_err(PrimingError::Spent)?;
                     continue;
@@ -762,6 +780,13 @@ impl Iteration {
                     &Sends::within(Allowance::FULL).spending(walk.budget()),
                 )
                 .await;
+            // A question of the chain of the root's NS set, a chain step of the path.
+            let step = Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, now.elapsed());
+            let record = |walk: &mut Walk, outcome| {
+                if let Some(step) = step {
+                    step.record_as(walk, &root, &request, outcome, Purpose::Chain);
+                }
+            };
             match exchange.reply {
                 Ok(keys) => {
                     let read = Asked {
@@ -771,14 +796,22 @@ impl Iteration {
                         query: Query::Whole,
                     };
                     if chain_fault(&keys, read).is_some() {
+                        record(walk, Outcome::Unusable);
                         return (chase, Ok(RootVerdict::Unwalkable));
                     }
+                    record(
+                        walk,
+                        Outcome::of_reply(keys.rcode(), !keys.answers.is_empty()),
+                    );
                     chase.hear(&asked, Some(&keys));
                 }
                 Err(UpstreamError::NoSocketsLeft { limit }) => {
                     return (chase, Err(PrimingError::NoSocketsLeft { limit }));
                 }
-                Err(_) => chase.hear(&asked, None),
+                Err(error) => {
+                    record(walk, error_outcome(&error));
+                    chase.hear(&asked, None);
+                }
             }
         }
     }
@@ -847,6 +880,16 @@ impl Iteration {
                     )
                     .await;
                 sent += exchange.queries;
+                // The address of a server of the root, a lookup step of the path.
+                if let Some(step) =
+                    Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, now.elapsed())
+                {
+                    let outcome = match &exchange.reply {
+                        Ok(reply) => Outcome::of_reply(reply.rcode(), !reply.answers.is_empty()),
+                        Err(error) => error_outcome(error),
+                    };
+                    step.record_as(walk, &Name::root(), &request, outcome, Purpose::Lookup);
+                }
                 let reply = match exchange.reply {
                     Ok(reply) => reply,
                     Err(UpstreamError::NoSocketsLeft { limit }) => {

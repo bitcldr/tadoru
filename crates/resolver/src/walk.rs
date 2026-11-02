@@ -13,6 +13,7 @@ use std::time::Instant;
 use dns_proto::{Class, Name, Question, Record, RecordType};
 
 use crate::allowance::{Allowance, Budget, Used};
+use crate::path::{Path, Purpose};
 
 /// The bounds of one resolution.
 ///
@@ -129,6 +130,13 @@ pub struct Walk {
     /// is not used (RFC 2181 section 10.3). Each is a name that went out, so the bound on queries
     /// bounds the list.
     aliased: Vec<Name<'static>>,
+    /// The exchanges of this resolution and of its nested lookups, for the query log
+    /// (`10-web-console/06-query-log.md`, "The path of an answer"). [`Path::off`] for a walk whose
+    /// caller writes no row.
+    path: Path,
+    /// Why the exchanges asked now are asked: the question, or a lookup or a chain question nested
+    /// in it. Each step of the walk takes it.
+    purpose: Purpose,
 }
 
 impl Walk {
@@ -145,7 +153,31 @@ impl Walk {
             arrived: None,
             seen: None,
             aliased: Vec::new(),
+            path: Path::off(),
+            purpose: Purpose::Answer,
         }
+    }
+
+    /// The same walk, recording its exchanges in `path`, a child of the path of its caller.
+    #[must_use]
+    pub fn tracing(mut self, path: Path) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// The path this walk records into.
+    pub(crate) fn path_mut(&mut self) -> &mut Path {
+        &mut self.path
+    }
+
+    /// The path of this walk, taken for its caller to absorb. An off path stays behind.
+    pub(crate) fn take_path(&mut self) -> Path {
+        std::mem::replace(&mut self.path, Path::off())
+    }
+
+    /// Why the exchanges asked now are asked.
+    pub(crate) const fn purpose(&self) -> Purpose {
+        self.purpose
     }
 
     /// The same, started under the count of flushes `seen`.

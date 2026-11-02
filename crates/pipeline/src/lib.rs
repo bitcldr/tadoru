@@ -3937,6 +3937,11 @@ pub enum Lookup {
     Skipped,
 }
 
+/// How long past the deadline of a chase the cut from outside waits for a walk of a chain question,
+/// so the walk ends at its own deadline with its steps, rather than a tie of the two timers
+/// dropping them (`10-web-console/06-query-log.md`, "The path of an answer").
+const CUT_GRACE: Duration = Duration::from_millis(50);
+
 impl Default for DnsService {
     fn default() -> Self {
         Self::new()
@@ -8386,8 +8391,10 @@ impl DnsService {
         // Read before the resolution starts, so a flush while it runs drops what it stores below
         // (`06-advanced-cache/04-cache-api.md`). The walk reads the same count at its own start.
         let seen = self.flushes.seen();
+        // The path of the answer, where the query log will store it (`10-web-console/06-query-log.md`).
+        let traced = self.queries.is_some() && policy.settings.store_names;
         let answer = forwarder
-            .forward(request, &policy, Some((seen, &self.flushes)), spend)
+            .forward(request, &policy, Some((seen, &self.flushes)), spend, traced)
             .await;
         // The rebinding check reads the answer as it arrived, because a volunteered record with a
         // private address in it is what says this upstream is hostile. A refusal for the whole
@@ -8848,25 +8855,37 @@ impl Forwarder {
     /// `spend` is the deadline and the budget of the client question this resolution answers a
     /// part of, where it can cross routes (ADR-179). Its chase spends from that budget. A later half
     /// ends at that deadline at the latest, as an upper bound of the resolution's own clock.
+    ///
+    /// `traced` says whether the query log will store the path of this answer: the log is on and
+    /// `store_names` is on. Otherwise the path is off, and records nothing and costs nothing.
     async fn forward(
         &self,
         request: &Request<'_>,
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         spend: Option<&Spend>,
+        traced: bool,
     ) -> Answer<'static> {
+        let path = || match traced {
+            true => resolver::Path::new(),
+            false => resolver::Path::off(),
+        };
         if let Some(walk) = &self.walk {
             // The deadline of the question, where this is a later half of it.
             let until = spend
                 .filter(|spend| spend.later())
                 .map(|spend| spend.deadline);
-            return self
-                .recurse(walk, request, policy, seen, spend, until)
+            // The path of the walk, and of the chase of a stub's reply, as for a forward. Which
+            // server answered a recursed row is a later task of `10-web-console/06-query-log.md`.
+            let mut path = path();
+            let answer = self
+                .recurse(walk, request, policy, seen, (spend, until), &mut path)
                 .await;
+            return answer.with_path(path);
         }
         // The path of this query: each attempt, and each chain question of the chase, whatever the
         // answer is, a failure included (`10-web-console/06-query-log.md`, "The path of an answer").
-        let mut path = resolver::Path::new();
+        let mut path = path();
         let answer = self
             .forward_traced(request, policy, seen, spend, &mut path)
             .await;
@@ -9354,8 +9373,8 @@ impl Forwarder {
     ///
     /// It ends at `until` at the latest. The upstreams take it as the bound of their resolution, so
     /// an attempt that it cuts ends with its error and its sample, as a later half of a chase across
-    /// routes ends (ADR-179), and records its step in `path`. The walk is cut from outside. It
-    /// records its steps in a later task of `10-web-console/06-query-log.md`.
+    /// routes ends (ADR-179), and records its step in `path`. The walk takes it as its deadline, and
+    /// records its steps in `path` too.
     async fn ask_unjudged(
         &self,
         question: &Question<'static>,
@@ -9368,16 +9387,28 @@ impl Forwarder {
             ..Request::new(question.clone())
         };
         match &self.walk {
+            // The walk ends at `until` itself, so its steps come back with it. The cut from
+            // outside is the net under a step of the walk that does not look at the deadline,
+            // such as a check of signatures, and it loses the steps of that walk. It waits
+            // `CUT_GRACE` past `until`, so the walk's own deadline wins where both fall at once.
             Some(RouteWalk::Root(walk)) => {
-                let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-                tokio::time::timeout_at(until, walk.resolve_unjudged(&request, deadline))
-                    .await
-                    .unwrap_or(Err(resolver::IterationError::DeadlineSpent))
-                    .map_err(|_| Unjudged::Unknown)
+                let deadline = until.min(tokio::time::Instant::now() + self.resolution.deadline());
+                tokio::time::timeout_at(
+                    until + CUT_GRACE,
+                    walk.resolve_unjudged(&request, deadline, path),
+                )
+                .await
+                .unwrap_or(Err(resolver::IterationError::DeadlineSpent))
+                .map_err(|_| Unjudged::Unknown)
             }
             Some(RouteWalk::Stub(walk)) => {
-                let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-                match tokio::time::timeout_at(until, walk.resolve(&request, deadline)).await {
+                let deadline = until.min(tokio::time::Instant::now() + self.resolution.deadline());
+                match tokio::time::timeout_at(
+                    until + CUT_GRACE,
+                    walk.resolve_traced(&request, deadline, path),
+                )
+                .await
+                {
                     Ok(Ok(walked)) => Ok(walked.reply),
                     Ok(Err(resolver::IterationError::StubExpired { .. })) => {
                         Err(Unjudged::StubExpired)
@@ -9503,14 +9534,17 @@ impl Forwarder {
     ///
     /// `spend` and `until` are those of [`Forwarder::forward`]: the walk ends at `until` at the
     /// latest, and the chase of a stub's reply spends from `spend` (ADR-179).
+    ///
+    /// Each exchange of the walk, and each chain question of the chase of a stub's reply, is
+    /// recorded in `path`.
     async fn recurse(
         &self,
         walk: &RouteWalk,
         request: &Request<'_>,
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
-        spend: Option<&Spend>,
-        until: Option<tokio::time::Instant>,
+        (spend, until): (Option<&Spend>, Option<tokio::time::Instant>),
+        path: &mut resolver::Path,
     ) -> Answer<'static> {
         let own = tokio::time::Instant::now() + self.resolution.deadline();
         let deadline = until.map_or(own, |until| until.min(own));
@@ -9521,12 +9555,14 @@ impl Forwarder {
             // question for its own chases and gives back the rest (ADR-179). Review found it
             // starting each later half on a fresh budget.
             (RouteWalk::Root(walk), Some(spend)) => {
-                let (walked, left) = walk.resolve_sharing(request, deadline, spend.take()).await;
+                let (walked, left) = walk
+                    .resolve_sharing(request, deadline, spend.take(), path)
+                    .await;
                 spend.give_share(left);
                 walked
             }
-            (RouteWalk::Root(walk), None) => walk.resolve(request, deadline).await,
-            (RouteWalk::Stub(walk), _) => walk.resolve(request, deadline).await,
+            (RouteWalk::Root(walk), None) => walk.resolve_traced(request, deadline, path).await,
+            (RouteWalk::Stub(walk), _) => walk.resolve_traced(request, deadline, path).await,
         };
         // A later half whose walk ran out of what an earlier half left of the budget of its
         // question fails for that question alone (ADR-179 point 6). A whole budget run out is a
@@ -9573,14 +9609,7 @@ impl Forwarder {
                         };
                         match self
                             .chase(
-                                validator,
-                                chase,
-                                request,
-                                policy,
-                                seen,
-                                deadline,
-                                spend,
-                                &mut resolver::Path::off(),
+                                validator, chase, request, policy, seen, deadline, spend, path,
                             )
                             .await
                         {
@@ -22983,7 +23012,7 @@ mod tests {
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let before = Instant::now();
-        let answer = forwarder.forward(&request, &policy, None, None).await;
+        let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
         // Taken when the reply came, before the chase asked its three questions.
         assert!(answer.arrived.is_some_and(|arrived| arrived >= before));
@@ -23005,7 +23034,7 @@ mod tests {
         .await;
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
-        let answer = forwarder.forward(&request, &policy, None, None).await;
+        let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(
             answer.validation(),
             tadoru_core::Validation::Bogus(tadoru_core::Fault::Signature)
@@ -23081,7 +23110,7 @@ mod tests {
             signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
-        let answer = forwarder.forward(&request, &policy, None, None).await;
+        let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
         let heard: Vec<(String, RecordType, resolver::path::Purpose)> = asked
             .lock()
@@ -23097,7 +23126,7 @@ mod tests {
         assert!(path.steps().iter().all(|step| step.server == server));
         assert_eq!(path.answered().map(|step| step.qtype), Some(RecordType::A));
 
-        let again = forwarder.forward(&request, &policy, None, None).await;
+        let again = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(
             path_of(&again),
             vec![("www.example.".to_string(), RecordType::A, Asked)]
@@ -23121,8 +23150,8 @@ mod tests {
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let (first, second) = tokio::join!(
-            forwarder.forward(&request, &policy, None, None),
-            forwarder.forward(&request, &policy, None, None),
+            forwarder.forward(&request, &policy, None, None, true),
+            forwarder.forward(&request, &policy, None, None, true),
         );
         let mut chained: Vec<(String, RecordType)> = [&first, &second]
             .into_iter()
@@ -23177,7 +23206,7 @@ mod tests {
             qtype: RecordType::A,
             qclass: Class::IN,
         });
-        let answer = forwarder.forward(&request, &policy, None, None).await;
+        let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(answer.rcode, Rcode::REFUSED);
         let path = answer.path.as_deref().expect("the failure has its path");
         assert!(!path.steps().is_empty());
@@ -23189,6 +23218,22 @@ mod tests {
     /// that reads what the query log is handed, such as the path. It asks as the server's own
     /// lookup does, under a group that tests nothing.
     pub(crate) async fn answer_inside(service: &DnsService, query: &[u8]) -> Answer<'static> {
+        answer_logged(service, query, true).await
+    }
+
+    /// [`answer_inside`], with a query log where `logged`, so the answer carries its path where
+    /// the log stores it.
+    pub(crate) async fn answer_logged(
+        service: &DnsService,
+        query: &[u8],
+        logged: bool,
+    ) -> Answer<'static> {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = &match logged {
+            true => service.clone().with_query_log(telemetry.log.clone()),
+            false => service.clone(),
+        };
         let policy = service.policy.load_full();
         let request = Message::parse(query).unwrap().into_owned();
         let held = service.sources.load_full();
@@ -23289,7 +23334,7 @@ mod tests {
                 qtype: RecordType::A,
                 qclass: Class::IN,
             });
-            let answer = forwarder.forward(&request, &policy, None, None).await;
+            let answer = forwarder.forward(&request, &policy, None, None, true).await;
             let path = answer.path.as_deref().expect("a path");
             let timed_out: Vec<_> = path
                 .steps()
@@ -23327,7 +23372,7 @@ mod tests {
             qclass: Class::IN,
         });
         let answer = forwarder
-            .forward(&request, &policy, None, Some(&spend))
+            .forward(&request, &policy, None, Some(&spend), true)
             .await;
         assert_eq!(answer.rcode, Rcode::NOERROR);
         let servers: Vec<_> = answer
@@ -23522,7 +23567,7 @@ mod tests {
                 qtype: RecordType::A,
                 qclass: Class::IN,
             });
-            let answer = forwarder.forward(&request, &policy, None, None).await;
+            let answer = forwarder.forward(&request, &policy, None, None, true).await;
             assert!(answer.path.is_some(), "refuses {refuses_dnskey}");
             match refuses_dnskey {
                 true => {
@@ -23614,7 +23659,7 @@ mod tests {
         ]));
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
-        let answer = forwarder.forward(&request, &policy, None, None).await;
+        let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(answer.rcode, Rcode::REFUSED);
         assert_eq!(answer.upstream, Some(refusing.to_string()));
         let last = answer
@@ -23630,7 +23675,7 @@ mod tests {
         let service = DnsService::new().built_with(fast(vec![Upstream::udp([silent_at])]));
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
-        let answer = forwarder.forward(&request, &policy, None, None).await;
+        let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(answer.upstream, None);
         drop(silent);
     }
@@ -33404,6 +33449,93 @@ mod tests {
             service
         }
 
+        /// A root on loopback that primes with one server at [`ROOT`] and stays silent to every
+        /// other question.
+        async fn primed_but_silent_root() -> SocketAddr {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let question = &query.questions[0];
+                    if !(question.name.is_root() && question.qtype == RecordType::NS) {
+                        continue;
+                    }
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    reply.flags = reply.flags.with_authoritative(true);
+                    let ttl = Ttl::new(300).unwrap();
+                    reply.answers.push(Record::new(
+                        Name::root(),
+                        Class::IN,
+                        ttl,
+                        RData::Ns(name("a.root-servers.net")),
+                    ));
+                    reply.additionals.push(Record::new(
+                        name("a.root-servers.net"),
+                        Class::IN,
+                        ttl,
+                        RData::A(ROOT),
+                    ));
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            local
+        }
+
+        /// A chain question that the walk asks for a chase, cut by the deadline of the chase,
+        /// keeps the step of its attempt: the walk takes that deadline as its own and ends with
+        /// a timeout, inside the grace of the cut from outside. The answer is no reply, at the
+        /// deadline and not later. Break: make the grace zero and the deadline of the walk its
+        /// own, and the cut from outside drops the walk with its steps.
+        #[tokio::test]
+        async fn a_chain_question_cut_at_the_deadline_keeps_its_timeout() {
+            let service = recursing(primed_but_silent_root().await);
+            let policy = service.policy.load_full();
+            let forwarder = policy.forwarder.clone().expect("the route of the walk");
+            let question = Question {
+                name: name("example"),
+                qtype: RecordType::DS,
+                qclass: Class::IN,
+            };
+            let mut path = resolver::Path::new();
+            let started = tokio::time::Instant::now();
+            let until = started + Duration::from_millis(150);
+            let asked = forwarder.ask_unjudged(&question, until, &mut path).await;
+            assert!(matches!(asked, Err(Unjudged::Unknown)), "{asked:?}");
+            assert!(started.elapsed() < Duration::from_millis(600));
+            let timed_out = path
+                .steps()
+                .iter()
+                .filter(|step| step.outcome == resolver::path::Outcome::Timeout)
+                .count();
+            assert_eq!(timed_out, 1, "{:?}", path.steps());
+        }
+
+        /// A recursed answer carries its path only where the query log will store it: with the
+        /// log on and `store_names` on. With the log off, or with names off, the path is off and
+        /// the answer has none. Break: build the path whatever the settings say.
+        #[tokio::test]
+        async fn a_recursed_answer_has_a_path_only_where_the_log_stores_it() {
+            let (root, _) = fake_root().await;
+            let www = query("www.example");
+            let service = recursing(root);
+            assert!(answer_logged(&service, &www, true).await.path.is_some());
+            let service = recursing(root);
+            assert!(answer_logged(&service, &www, false).await.path.is_none());
+            let service = recursing(root);
+            service.reload(
+                2,
+                Settings {
+                    store_names: false,
+                    ..settings_of(&service)
+                },
+            );
+            assert!(answer_logged(&service, &www, true).await.path.is_none());
+        }
+
         fn query(text: &str) -> Vec<u8> {
             let mut wire = Vec::new();
             name(text).write(&mut wire);
@@ -33452,7 +33584,7 @@ mod tests {
             });
 
             let before = Instant::now();
-            let answer = forwarder.forward(&request, &policy, None, None).await;
+            let answer = forwarder.forward(&request, &policy, None, None, true).await;
             let ended = Instant::now();
 
             assert!(
@@ -40756,6 +40888,100 @@ mod tests {
                     signed_settings(&root, &public, &[("corp", &[&dc])], rules, Arc::default())
                         .await;
                 (corp, public, dc, settings)
+            }
+
+            /// The steps of `answer`'s path as zone, name and purpose, in order.
+            fn path_steps(answer: &Answer<'_>) -> Vec<(String, String, resolver::path::Purpose)> {
+                answer
+                    .path
+                    .as_deref()
+                    .map(|path| {
+                        path.steps()
+                            .iter()
+                            .map(|step| {
+                                let zone = step
+                                    .zone
+                                    .as_ref()
+                                    .map(ToString::to_string)
+                                    .unwrap_or_default();
+                                (zone, step.name.to_string(), step.purpose)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+
+            /// The answer of a validating stub carries the steps of its walk, each with the zone
+            /// asked, and the chain questions of the chase of its reply, marked `chain`. Breaks:
+            /// walk the stub untraced, and the walk's steps are gone. Chase its reply untraced, and
+            /// the chain steps are gone.
+            #[tokio::test]
+            async fn a_stub_answer_carries_its_walk_and_its_chain_questions() {
+                use resolver::path::Purpose;
+                let (_corp, _public, _dc, settings) = one_stub(Vec::new()).await;
+                let service = DnsService::new().built_with(settings);
+                let answer = answer_inside(&service, &www_corp(true, false)).await;
+                assert_eq!(answer.rcode, Rcode::NOERROR);
+                let steps = path_steps(&answer);
+                assert!(
+                    steps.contains(&(
+                        "corp.".to_string(),
+                        "www.corp.".to_string(),
+                        Purpose::Answer
+                    )),
+                    "{steps:?}"
+                );
+                assert!(
+                    steps
+                        .iter()
+                        .any(|(_, _, purpose)| *purpose == Purpose::Chain),
+                    "{steps:?}"
+                );
+            }
+
+            /// A chain from a stub into a zone of this server keeps the path of the stub: the zone
+            /// answers the end of the chain from memory, and the walk of the stub is what reached
+            /// it. Found by review of the path of a forward, and testable once a stub records its
+            /// walk. Break: take the path of the zone's answer alone in `follow_target`.
+            #[tokio::test]
+            async fn a_chain_from_a_stub_into_a_local_zone_keeps_the_path_of_the_stub() {
+                let (corp, _public, dc, settings) = one_stub(Vec::new()).await;
+                dc.remove("www.corp", RecordType::A);
+                dc.put(corp.sign(vec![record(
+                    "www.corp",
+                    RData::Cname(name("nas.example.test")),
+                )]));
+                // The check of rebinding on, with `www.corp` in its allow list, so the alias into
+                // the zone is followed rather than refused.
+                let service = DnsService::new().built_with(Settings {
+                    zones: zoned(),
+                    rebinding: tadoru_core::Rebinding::new(
+                        true,
+                        vec![name("www.corp")],
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    ..settings
+                });
+                let answer = answer_inside(&service, &www_corp(true, false)).await;
+                assert_eq!(answer.rcode, Rcode::NOERROR);
+                assert!(
+                    answer
+                        .records
+                        .iter()
+                        .any(|record| record.name.to_string() == "nas.example.test."),
+                    "the zone answered the end of the chain"
+                );
+                let steps = path_steps(&answer);
+                assert!(
+                    steps.contains(&(
+                        "corp.".to_string(),
+                        "www.corp.".to_string(),
+                        resolver::path::Purpose::Answer
+                    )),
+                    "{:?} {steps:?}",
+                    answer.rcode
+                );
             }
 
             fn insecure(apex: &str) -> tadoru_core::StubRule {
