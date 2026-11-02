@@ -1778,8 +1778,8 @@ sees. Its line says so with "(ADR-194)".
       and 17 on 2026-10-29, and 15 with D5 of task 12: once the binary opens the witness,
       `freeze-uncertain` stops zones, and only `settle-freeze` lifts it. 11g2 came with the plan
       pass of task 13 (W13P-001): without its mark, a restart serves a zone that a writer stopped
-      at the end of its history. The tests after the call stay open in their own lines: 13h and
-      14, 16c, 17e2 and 17f, and those of 18b. Decision 91 of 2026-11-02 (BP-001, BP-002): the
+      at the end of its history. The tests after the call are in their own lines: 13h, 16c, 17e2,
+      17f and those of 18b came in the commits after it, and 14 stays open. Decision 91 of 2026-11-02 (BP-001, BP-002): the
       commit of the call
       also adds the commands of tasks 13 and 15, the copy of task 17d and the restore of tasks 17e1
       and 18b, with each manual page and troubleshooting row that they change. Each of those tasks
@@ -3145,7 +3145,16 @@ sees. Its line says so with "(ADR-194)".
         carries no copy and no mark, and on an empty data directory the restore says that the next
         start is a first start, which serves each zone at once. Break run: a store made again with
         no mark of a lost history.
-- [ ] 18. The preflight of a restore for frozen journals (ADR-194). It reads the merged W of the
+- [ ] 17g. `tadoru`: the dry run of a restore says what `--yes` does with each frozen journal here.
+      `frozen_preview` (`cli.rs`) reads the files alone, so it says "with --yes, this restore is
+      refused while zone X is frozen" for every whole frozen journal. With `--yes`, the orphan kind
+      and the waiting kind of 18b only give a warning, and the restore goes on. It also prints with
+      `println!`, not to the report of the restore. Judge the frozen preview with the manager over
+      the scratch copy of the ledger that the dry run already opens, as the run judges it, and
+      write each line to the report. Found by the review r-b9 (F4), older than the call.
+      - Tests: the dry runs of the orphan kind and of the waiting kind say that the restore goes
+        on, with the held kind as the control, which says that `--yes` refuses.
+- [x] 18. The preflight of a restore for frozen journals (ADR-194). It reads the merged W of the
       preflight of 17b (W17P-004). Its check lands before the call (18a), and its call in the
       restore in the commit of the call (18b, decision 91).
 - [x] 18a. `config`: the check. The zone id of the header, H from the freeze frame, the apex from
@@ -3183,7 +3192,7 @@ sees. Its line says so with "(ADR-194)".
         the control; a zone id that the restored revision does not hold; and a journal that does not
         read, with the controls of no row, no witness and no journal. The four kinds of 18b and the
         state root whose manager does not open are tests of 18b, through `tadoru restore`.
-- [ ] 18b. `tadoru`, in the commit of the call: the restore runs the check of 18a under the lock
+- [x] 18b. `tadoru`, in the commit of the call: the restore runs the check of 18a under the lock
       with `--yes` before its mark, and its dry run says what `--yes` refuses. The call wired it:
       with `--yes`, the check runs after the preflight with the manager of `open_beside` where it
       opens, before the check of the frozen zones of the running configuration, so a warning that
@@ -3194,6 +3203,18 @@ sees. Its line says so with "(ADR-194)".
       - Tests: the restore fails before any change for each of the four kinds of frozen journal that
         a restore meets (held, orphan, damaged and waiting), one of them from a state root whose
         manager does not open, each with its control inside the bound.
+      - What came after the call. `cli/tests/restore_frozen.rs` freezes `home-arpa` at 1 after
+        the backup, as each kind: held; orphan, thawed, rolled back to the revision before the zone
+        and its frozen journal put back by hand, since no command deletes a frozen zone; damaged,
+        with 64 octets after the freeze; and waiting, a thaw whose append failed. The row of the
+        apex lies 2^31 - 1 past 1. The dry run says that `--yes` refuses, and `--yes` refuses with
+        the zone, before the mark, with the pointer, the journal and the config root as they were;
+        the damaged one names the cut and `--frozen-at 1`. The orphan runs where the manager of the
+        check does not open, through a hook of the tests (`restore_witness::NO_MANAGER`): in the
+        binary that manager opens the ledger that the preflight opened just before it. The control,
+        2^31 - 2 past 1: the held zone meets the refusal of a zone frozen here, and the others
+        restore. `tests/witness_restore.rs` runs the held kind through the built binary, with the
+        same control. Breaks run: no check with `--yes`, and a check only where the manager opens.
 - [ ] 19. What an operator sees (ADR-194).
       - The log lines, the health report, the five metrics, and `served_serial` and `first_serial`
         with the state of `GET /api/zones/{id}`.

@@ -9151,6 +9151,8 @@ mod tests {
     mod restore_accounts;
     /// The era of record changes that a restore moves (ADR-095 Decision 10).
     mod restore_era;
+    /// The frozen journals here held to the rows of the serial witness after a restore (18b).
+    mod restore_frozen;
     mod restore_ledger;
     /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
     #[cfg(debug_assertions)]
