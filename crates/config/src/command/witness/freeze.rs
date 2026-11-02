@@ -9,7 +9,10 @@
 //! journal again. Where the process holds the witness, every publish stops a zone in doubt with
 //! [`STOP_FREEZE_UNCERTAIN`] until the process ends, by its id, so no serve gate judges it and no
 //! `SerialMove` writes into a zone that an operator froze. `tadoru zone journal settle-freeze` is
-//! the way out (task 15).
+//! the way out: a statement of the operator that binds a journal of the zone (ADR-315). A start
+//! trusts the reading of a journal that an activated statement binds, and a cut or a remake
+//! carries the statement where it records `read`, since the statement makes the journal that it
+//! replaced certain.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -78,20 +81,23 @@ impl FreezeDoubt {
         }
     }
 
-    /// The reason of the stop of zone `id`, with its way out. The command and its flags are task
-    /// 15, which sets the words of the way out as it builds it.
+    /// The reason of the stop of zone `id`, with its way out: `tadoru zone journal settle-freeze`
+    /// with its flags. A gone journal takes `--not-frozen` alone (ADR-315).
     pub(in crate::command) fn reason(&self, id: &zone::ZoneId) -> String {
-        let state = format!("tadoru zone journal settle-freeze {id}");
+        let command = format!("tadoru zone journal settle-freeze {id}");
+        let both = format!(
+            "`{command} --not-frozen`, or `{command} --frozen-at <serial>` with the serial at the \
+             head of its journal where it was frozen"
+        );
         match self {
             Self::Unread => format!(
                 "{STOP_FREEZE_UNCERTAIN}: the journal of zone {id} does not read to its end, so a \
-                 freeze in it can be lost. Stop the server, cut or remake the journal, and state \
-                 the freeze state of the zone with `{state}`"
+                 freeze in it can be lost. Stop the server, cut or remake the journal, and then \
+                 state the freeze state of the zone with {both}"
             ),
             Self::Gone => format!(
                 "{STOP_FREEZE_UNCERTAIN}: the journal of zone {id} is gone, and it can have held a \
-                 freeze. Stop the server, and state the freeze state of the zone with `{state}`, \
-                 or restore a backup"
+                 freeze. Stop the server, and state `{command} --not-frozen`, or restore a backup"
             ),
             Self::Replaced { journal, by } => {
                 let journal = super::super::remake::hex(journal);
@@ -113,7 +119,7 @@ impl FreezeDoubt {
                 format!(
                     "{STOP_FREEZE_UNCERTAIN}: journal {journal} of zone {id} {made}, so a freeze \
                      can be lost. Stop the server, and state the freeze state of the zone with \
-                     `{state}`"
+                     {both}"
                 )
             }
         }
@@ -177,8 +183,18 @@ impl ConfigManager {
         id: &zone::ZoneId,
         current: [u8; 16],
     ) -> Option<FreezeDoubt> {
+        self.replacement_walk(id, current).err()
+    }
+
+    /// The walk of [`ConfigManager::replacement_doubt`]: the statement that ended it, where one
+    /// did, or the doubt.
+    fn replacement_walk(
+        &self,
+        id: &zone::ZoneId,
+        current: [u8; 16],
+    ) -> Result<Option<state::FreezeStatement>, FreezeDoubt> {
         let unknown = |journal: [u8; 16], why: String| {
-            Some(FreezeDoubt::Replaced {
+            Err(FreezeDoubt::Replaced {
                 journal,
                 by: ReplacedBy::Unknown(why),
             })
@@ -211,12 +227,17 @@ impl ConfigManager {
                 }
                 Some(_) | None => {}
             }
+            // A statement of the operator that binds this journal makes its reading certain, and
+            // the walk reached it over writers that read what they replaced (ADR-315).
+            if let Some(statement) = self.statement_binding(id, Some(journal), false) {
+                return Ok(Some(statement));
+            }
             let replacement = match self.control.replacement(journal) {
                 Ok(replacement) => replacement,
                 Err(error) => return unknown(journal, error.to_string()),
             };
             let (cut, from) = match replacement {
-                None => return None,
+                None => return Ok(None),
                 Some(state::Replacement::Remake { .. }) => (false, None),
                 Some(state::Replacement::Cut { from, .. }) => (true, Some(from)),
             };
@@ -227,11 +248,110 @@ impl ConfigManager {
                 (None, _) => Some(ReplacedBy::OlderBuild),
             };
             if let Some(by) = by {
-                return Some(FreezeDoubt::Replaced { journal, by });
+                return Err(FreezeDoubt::Replaced { journal, by });
             }
             // A remake begins a numbering of its own, and a cut keeps the frames of the journal
             // that it cut, so the walk goes on to that journal.
-            journal = from?;
+            let Some(from) = from else {
+                return Ok(None);
+            };
+            journal = from;
+        }
+    }
+
+    /// The doubt of the freeze state of zone `id` that a reading `reader` gives: a journal that is
+    /// `gone`, or the walk back from `journal`, the journal that it read whole (ADR-309 point 4),
+    /// each with the statements of the operator (ADR-315). Every reader takes it: the start, a
+    /// generation of an id that the process did not read, and a command with the server stopped.
+    /// Where a statement settles a doubt, the start logs it.
+    pub(in crate::command) fn doubt_of_reading(
+        &self,
+        id: &zone::ZoneId,
+        gone: bool,
+        journal: Option<[u8; 16]>,
+        reader: super::super::updates::ReadFor,
+    ) -> Option<FreezeDoubt> {
+        let (doubt, statement) = match (gone, journal) {
+            (true, _) => match self.statement_binding(id, self.gone_journal(id), true) {
+                Some(statement) => (None, Some(statement)),
+                None => (Some(FreezeDoubt::Gone), None),
+            },
+            (false, Some(journal)) => match self.replacement_walk(id, journal) {
+                Ok(statement) => (None, statement),
+                Err(doubt) => (Some(doubt), None),
+            },
+            (false, None) => (None, None),
+        };
+        if let Some(statement) = statement
+            && reader == super::super::updates::ReadFor::Start
+        {
+            let journal = statement
+                .journal
+                .map(|journal| super::super::remake::hex(&journal))
+                .unwrap_or_default();
+            let (stated, serial) = match statement.stated {
+                state::Stated::NotFrozen => ("not-frozen", None),
+                state::Stated::FrozenAt(serial) => ("frozen-at", Some(serial)),
+            };
+            let line = "the freeze state of a zone is certain by the statement of an operator";
+            match self.witness_lock().is_some() {
+                true => tracing::info!(
+                    zone = %id,
+                    journal,
+                    statement = stated,
+                    serial,
+                    command = %statement.command,
+                    actor = statement.actor,
+                    "{line}"
+                ),
+                false => tracing::debug!(
+                    zone = %id,
+                    journal,
+                    statement = stated,
+                    serial,
+                    command = %statement.command,
+                    actor = statement.actor,
+                    "{line}"
+                ),
+            }
+        }
+        doubt
+    }
+
+    /// The activated statement of zone `id` that binds `journal`, where the ledger holds one
+    /// (ADR-315). With `gone`, only a statement made over a gone journal counts: a statement over
+    /// a journal that read says nothing of the frames that the journal took after it and then
+    /// lost with its file. A ledger that cannot be read gives none, so the doubt stands.
+    pub(in crate::command) fn statement_binding(
+        &self,
+        id: &zone::ZoneId,
+        journal: Option<[u8; 16]>,
+        gone: bool,
+    ) -> Option<state::FreezeStatement> {
+        self.control
+            .freeze_statements_of(id.as_str())
+            .ok()?
+            .into_iter()
+            .rev()
+            .find(|statement| {
+                statement.state == tadoru_core::CommandState::Activated
+                    && statement.journal == journal
+                    && (!gone || statement.on == state::StatedOn::Gone)
+            })
+    }
+
+    /// The journal that a statement of a gone journal of zone `id` binds: the journal of the zone
+    /// that the ledger records last, or `None` where it records none (ADR-315). Any journal that a
+    /// writer records for the zone after the statement is another, so the statement then binds
+    /// nothing. A ledger that cannot be read gives the id of zeros, which no statement binds.
+    pub(in crate::command) fn gone_journal(&self, id: &zone::ZoneId) -> Option<[u8; 16]> {
+        match self.control.journals_of(id.as_str(), &[]) {
+            Ok(journals) => journals
+                .iter()
+                .rev()
+                .find(|journal| journal.row.zone.as_deref() == Some(id.as_str()))
+                .map(|journal| journal.journal),
+            Err(_) => Some([0; 16]),
         }
     }
 

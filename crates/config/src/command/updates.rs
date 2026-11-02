@@ -2092,11 +2092,7 @@ impl ConfigManager {
                     // A journal that is gone, or one that a cut or a remake made and did not read
                     // what it replaced (ADR-309). A command of the command line reads the doubt
                     // too, as `accept` and `raise` read the freeze state of a zone (task 13d).
-                    let doubt = match (one.gone, one.journal) {
-                        (true, _) => Some(super::witness::FreezeDoubt::Gone),
-                        (false, Some(journal)) => self.replacement_doubt(&id, journal),
-                        (false, None) => None,
-                    };
+                    let doubt = self.doubt_of_reading(&id, one.gone, one.journal, reader);
                     if let Some(doubt) = doubt {
                         replayed.doubts.push((id.clone(), doubt));
                     }
@@ -2375,10 +2371,9 @@ impl ConfigManager {
             // that the start read keeps its answer: only this process wrote its journal since.
             if !self.freeze_state_read(id) {
                 let doubt = match &reading {
-                    Ok(one) if one.gone => Some(super::witness::FreezeDoubt::Gone),
-                    Ok(one) => one
-                        .journal
-                        .and_then(|journal| self.replacement_doubt(id, journal)),
+                    Ok(one) => {
+                        self.doubt_of_reading(id, one.gone, one.journal, ReadFor::Generation)
+                    }
                     Err(_) => Some(super::witness::FreezeDoubt::Unread),
                 };
                 out.fresh.push((id.clone(), doubt));
