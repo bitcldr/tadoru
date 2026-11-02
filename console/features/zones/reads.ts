@@ -5,9 +5,10 @@ import type { MutationFunctionContext, QueryClient, QueryFunctionContext, QueryK
 
 import { unwrap } from "../../lib/api/client.ts"
 import type { Problem } from "../../lib/api/problem.ts"
-import { keys, startChange } from "../../lib/api/keys.ts"
+import { type Change, keys, startChange } from "../../lib/api/keys.ts"
 import {
   changeRecords,
+  exportZone,
   type RecordChange,
   type RecordLine,
   type RecordsChanged,
@@ -20,6 +21,7 @@ import {
 import { sendKeyed, type SentOutcome } from "../../lib/drafts/save.ts"
 import type { ReadZone } from "./change.ts"
 import type { Phrase } from "../../lib/phrase.ts"
+import type { ZoneAction } from "./outcome.ts"
 import { firstPage, nextPage, recordsMoved } from "./paging.ts"
 
 // send and now are the fetch and the clock of a test. They do not change what a read means, so
@@ -126,4 +128,82 @@ export function recordsChange(id: string, send?: typeof fetch) {
       if (settle(outcome) && apply) void apply({ kind: "records", id })
     },
   }
+}
+
+// One action of a zone: the change of keys.ts that it makes, and its send with the key of the
+// action (sendKeyed), which never throws.
+export type ZoneSend = { change: Change; send: () => Promise<SentOutcome<unknown>> }
+
+// Whether an outcome reads again what the action changed: each answer but a page that closed. A
+// refusal reads too, so a stale tag gets the tag of the new revision, and an answer that never
+// came may have applied. A zone that is gone (404) reads the list, which drops its row, but not the
+// zone, whose page goes back to the list.
+export function readsAfter(change: Change, outcome: SentOutcome<unknown>): boolean {
+  if (outcome.kind === "aborted") return false
+  return outcome.kind === "saved" || outcome.problem.status !== 404 || change.kind === "zone-list"
+}
+
+// The change of keys.ts of each action. An add or a removal from the list changes the list. Each
+// action of the page of a zone changes the list and the zone, so a stale tag reads the zone again,
+// also for a removal. A thaw loads the zone file again and a replace writes it, so both reset the
+// records too.
+export function changeOf(action: ZoneAction, id: string, place: "list" | "page"): Change {
+  switch (action) {
+    case "add":
+      return { kind: "zone-list" }
+    case "remove":
+      return place === "list" ? { kind: "zone-list" } : { kind: "zone", id }
+    case "turnOff":
+    case "turnOn":
+    case "freeze":
+      return { kind: "zone", id }
+    case "thaw":
+    case "replace":
+      return { kind: "zone-file", id }
+  }
+}
+
+// Whether the outcome resets the records, so the page drops its line about a move of the records.
+export function resetsRecords(change: Change, outcome: SentOutcome<unknown>): boolean {
+  return change.kind === "zone-file" && readsAfter(change, outcome)
+}
+
+// Runs one action through the mutation, and gives its outcome as the send gave it. `reset` then
+// lets the mutation go, so its variables (the text of a zone file) and its answer leave the cache.
+export async function runZoneChange<T>(
+  mutate: (variables: ZoneSend) => Promise<unknown>,
+  change: Change,
+  send: () => Promise<SentOutcome<T>>,
+  reset: () => void = () => undefined,
+): Promise<SentOutcome<T>> {
+  let outcome: SentOutcome<T> | undefined
+  await mutate({ change, send: async () => (outcome = await send()) })
+  reset()
+  return outcome ?? { kind: "aborted" }
+}
+
+// The mutation of the actions of a zone: add, import, remove, turn, freeze, thaw and replace. It
+// keeps the session of its start (startChange), then marks the keys of its change stale once, so
+// each action reads the zone and its records once. The variables can hold the text of a zone file,
+// so the mutation leaves the cache as soon as no page watches it (gcTime 0).
+export function zoneChange() {
+  return {
+    mutationFn: ({ send }: ZoneSend) => send(),
+    gcTime: 0,
+    onMutate: (_send: ZoneSend, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (
+      outcome: SentOutcome<unknown>,
+      { change }: ZoneSend,
+      apply: ReturnType<typeof startChange> | undefined,
+    ) => {
+      if (apply && readsAfter(change, outcome)) void apply(change)
+    },
+  }
+}
+
+// "Download zone file": the zone as the text of a master file. It changes nothing on the server,
+// so it has no action. The answer holds the whole zone, so it leaves the cache when the download
+// lets it go (gcTime 0).
+export function exportChange(id: string, send?: typeof fetch) {
+  return { mutationFn: () => exportZone(id, undefined, send), gcTime: 0 }
 }

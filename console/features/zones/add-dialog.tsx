@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -32,6 +33,7 @@ import {
 } from "@/features/zones/add"
 import { type FileError, fileTooLarge, importProblem, importText } from "@/features/zones/import"
 import { zoneOutcome } from "@/features/zones/outcome"
+import { changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 import { needsAddresses } from "@/features/zones/view"
 
 const PROBLEM_ID = "add-zone-problem"
@@ -82,6 +84,7 @@ type FormProps = Omit<AddZoneProps, "open" | "onOpenChange"> & {
 
 function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: FormProps) {
   const { t } = useTranslation()
+  const { mutateAsync, reset } = useMutation(zoneChange())
   const [draft, setDraftState] = useState(EMPTY_ADD)
   const [problem, setProblem] = useState<Problem | null>(null)
   // The words of the server under Id.
@@ -148,12 +151,15 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
     setIdError(null)
     setUnknown(false)
     setFileError(null)
-    const outcome = await sendKeyed(
-      (guard) => (fromFile ? importZone(body.id, body.name, text, guard) : addZone(addBody(draft), guard)),
-      undefined,
-      sent.key,
-      { signal: signal() },
-    )
+    // The add reads the list again after its outcome (zoneChange).
+    const send = () =>
+      sendKeyed(
+        (guard) => (fromFile ? importZone(body.id, body.name, text, guard) : addZone(addBody(draft), guard)),
+        undefined,
+        sent.key,
+        { signal: signal() },
+      )
+    const outcome = await runZoneChange(mutateAsync, changeOf("add", "", "list"), send, reset)
     pendingRef.current = keepPending(pendingRef.current, "add", "", sent, outcome)
     working.current = false
     setBusy(false)

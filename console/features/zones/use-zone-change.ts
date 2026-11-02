@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -16,6 +17,7 @@ import type { ZoneAction } from "@/features/zones/outcome"
 import { importProblem } from "@/features/zones/import"
 import { noTagProblem } from "@/features/zones/remove"
 import { type PageStep, pageStep, replaceDialogCloses, type Question } from "@/features/zones/change"
+import { changeOf, resetsRecords, runZoneChange, zoneChange } from "@/features/zones/reads"
 
 type Options = {
   id: string
@@ -23,8 +25,8 @@ type Options = {
   name: string
   tag: string | undefined
   pendingRef: React.RefObject<ZonePending>
-  // Reads the zone and its records again.
-  reload: () => void
+  // A thaw or a replace reset the records: the page drops its line about a move.
+  onRecordsReset: () => void
 }
 
 export type ReplaceShown = {
@@ -37,12 +39,16 @@ const NO_REPLACE: ReplaceShown = { problem: null, line: null, count: 0 }
 
 // The changes of the page of one zone: "Turn off", "Turn on", "Freeze",
 // "Thaw", "Replace records" and "Remove zone". `pendingRef` keeps the key of a change with no
-// known outcome, so the same action of the same zone sends it again.
-export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
+// known outcome, so the same action of the same zone sends it again. Each change
+// is the mutation of zoneChange, which reads the zone and its records once,
+// after the outcome: a turn and a freeze the zone, a thaw and a replace the
+// records too, and a removal the list.
+export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset }: Options) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const alive = useUnmountSignal()
-  const savedToast = useSavedToast(reload)
+  const savedToast = useSavedToast()
+  const { mutateAsync, reset } = useMutation(zoneChange())
   const [asked, setAsked] = useState<Question | null>(null)
   const [open, setOpen] = useState(false)
   const [thawOpen, setThawOpen] = useState(false)
@@ -78,7 +84,8 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
   ): Promise<SentOutcome<T>> {
     const sent = sentFor(pendingRef.current, action, id, body)
     pendingRef.current = startPending(pendingRef.current, action, id, sent)
-    const outcome = await change(sent.key)
+    const outcome = await runZoneChange(mutateAsync, changeOf(action, id, "page"), () => change(sent.key), reset)
+    if (resetsRecords(changeOf(action, id, "page"), outcome)) onRecordsReset()
     pendingRef.current = keepPending(pendingRef.current, action, id, sent, outcome)
     return outcome
   }
@@ -98,15 +105,13 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
 
   function show(step: PageStep) {
     switch (step.kind) {
+      // The mutation reads the zone again where a step asks for it.
       case "none":
-        break
       case "reload":
-        reload()
         break
       case "toast":
         notify([step.notice], t)
         if (step.leave) void navigate({ to: "/zones/", ignoreBlocker: true })
-        else if (step.reload) reload()
         break
       case "failed":
         failed(step.problem, t)
@@ -149,7 +154,6 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
     )
     if (outcome.kind === "saved") {
       saved(t("zones.frozen", { name, serial: outcome.answer.serial }))
-      reload()
       return
     }
     show(pageStep("freeze", outcome, name))
@@ -170,7 +174,6 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
     if (step.kind === "dialog") {
       setThawProblem(step.problem)
       setThawUnknown(step.line === "unknown")
-      if (step.reload) reload()
       return
     }
     setThawOpen(false)
@@ -192,7 +195,6 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
     if (step.kind === "dialog") {
       const problem = step.problem === null ? null : importProblem(step.problem, fileName)
       setReplaceShown((shown) => ({ problem, line: step.line, count: shown.count + 1 }))
-      if (step.reload) reload()
       return
     }
     // A gone or frozen zone has nothing to replace. Any other failure keeps

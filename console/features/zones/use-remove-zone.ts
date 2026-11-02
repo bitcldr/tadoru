@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -9,13 +10,15 @@ import { historyHref } from "@/lib/drafts/form"
 import { sendKeyed } from "@/lib/drafts/save"
 import { keepPending, sentFor, startPending, type ZonePending } from "@/features/zones/add"
 import { zoneOutcome } from "@/features/zones/outcome"
+import { changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 import { afterZoneRead } from "@/features/zones/remove"
 
 // The zone that the question asks about, with the tag of its read.
 export type AskedZone = { id: string; name: string; tag: string }
 
-// The toast of a change that landed, with the link to its revision.
-export function useSavedToast(readAgain: () => void) {
+// The toast of a change that landed, with the link to its revision. The
+// mutation of the change reads what it changed.
+export function useSavedToast() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   return (key: string, name: string, revision: number, values: Record<string, unknown> = {}) => {
@@ -23,16 +26,18 @@ export function useSavedToast(readAgain: () => void) {
       label: t("settings.showInHistory"),
       onClick: () => void navigate(historyHref(revision)),
     })
-    readAgain()
   }
 }
 
 // "Remove zone" from the list: read the zone for its tag, ask, then send the
-// removal. `pendingRef` keeps the key of a removal with no known outcome.
+// removal. `pendingRef` keeps the key of a removal with no known outcome. The
+// removal reads the list again after its outcome (zoneChange). `readAgain`
+// reads it where the zone was gone before the question.
 export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgain: () => void) {
   const { t } = useTranslation()
   const alive = useUnmountSignal()
-  const savedToast = useSavedToast(readAgain)
+  const savedToast = useSavedToast()
+  const { mutateAsync, reset } = useMutation(zoneChange())
   const [asked, setAsked] = useState<AskedZone | null>(null)
   const [open, setOpen] = useState(false)
   // A second click while the zone reads does nothing.
@@ -64,7 +69,8 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
     const { id, name, tag } = asked
     const sent = sentFor(pendingRef.current, "remove", id, tag)
     pendingRef.current = startPending(pendingRef.current, "remove", id, sent)
-    const outcome = await sendKeyed((guard) => removeZone(id, guard), tag, sent.key, { signal: alive() })
+    const send = () => sendKeyed((guard) => removeZone(id, guard), tag, sent.key, { signal: alive() })
+    const outcome = await runZoneChange(mutateAsync, changeOf("remove", id, "list"), send, reset)
     pendingRef.current = keepPending(pendingRef.current, "remove", id, sent, outcome)
     if (outcome.kind === "saved") {
       savedToast("zones.removed", name, outcome.answer.revision)
@@ -73,15 +79,10 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
     const result = zoneOutcome("remove", outcome, name)
     switch (result.kind) {
       case "toast":
-        notify([result.notice], t)
-        if (result.reload) readAgain()
-        break
       case "gone":
         notify([result.notice], t)
-        readAgain()
         break
       case "reload":
-        readAgain()
         break
       case "unknown":
       case "field":
