@@ -320,7 +320,7 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
       at `crates/pipeline/src/rate.rs:818` is deprecated, in favor of
       `try_update`. Move to it once the toolchain of `rust-toolchain.toml` has
       it. Found by the same review.
-- [ ] The same warning holds for the other 16 calls of `fetch_update` in `cache` (`sketch.rs`,
+- [x] The same warning held for the other 16 calls of `fetch_update` in `cache` (`sketch.rs`,
       `spans.rs`) and `resolver` (`allowance.rs`, `budget.rs`, `client.rs`, `health.rs`). The
       toolchain of `rust-toolchain.toml` has `try_update`, so each moves with the same orderings.
 

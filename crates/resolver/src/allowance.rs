@@ -177,7 +177,7 @@ impl Budget {
         let _ = self
             .0
             .spent
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
                 Some(spent.saturating_add(queries))
             });
     }
@@ -187,7 +187,7 @@ impl Budget {
         let limit = self.0.limit;
         self.0
             .spent
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
                 (spent < limit).then_some(spent + 1)
             })
             .is_ok()
@@ -198,7 +198,7 @@ impl Budget {
         let _ = self
             .0
             .spent
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
                 spent.checked_sub(1)
             });
     }

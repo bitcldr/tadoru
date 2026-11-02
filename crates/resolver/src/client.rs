@@ -245,7 +245,7 @@ impl Sends {
         let room = self.allowance.left(protocol);
         let slot = &self.used[crate::allowance::slot_of(protocol)];
         if slot
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 (used < room).then_some(used + 1)
             })
             .is_err()
@@ -256,7 +256,7 @@ impl Sends {
         if let Some(budget) = &self.budget
             && !budget.take()
         {
-            let _ = slot.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            let _ = slot.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 used.checked_sub(1)
             });
             return Err(Ceiling::Resolution);
@@ -299,7 +299,7 @@ impl Sends {
         }
         let _ = self
             .charged
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |charged| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |charged| {
                 charged.checked_sub(1)
             });
     }
@@ -309,7 +309,7 @@ impl Sends {
     /// give back and a charge after it once left a moment where another exchange of the walk could
     /// take the place, and the charge then passed the bound. Found by review.
     fn give_back_allowance(&self, protocol: UpstreamProtocol) {
-        let _ = self.used[crate::allowance::slot_of(protocol)].fetch_update(
+        let _ = self.used[crate::allowance::slot_of(protocol)].try_update(
             Ordering::Relaxed,
             Ordering::Relaxed,
             |used| used.checked_sub(1),
