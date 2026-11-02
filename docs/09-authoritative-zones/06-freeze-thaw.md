@@ -683,6 +683,10 @@ update between the two.
       for a damaged tail after its freeze has a way back. Test: freeze, a damaged tail, a
       restart that stops the zone, a cut at the freeze, a restart that finds the zone frozen,
       then a thaw (review HE2-003).
+- [ ] The refusal of a freeze of a zone whose journal is missing, while it serves its files, names
+      `tadoru zone journal remake`, which refuses such a zone (`remake.rs`): name the first update,
+      which makes the journal again, and then the freeze (C-004 of the review of task 15 of
+      `12-zone-replication/01-serial-witness.md`).
 - [ ] A typed witness of each freeze and thaw, so that no cut, remake or restore drops a freeze
       that the journal no longer shows. A table of `control.sqlite` holds each freeze and thaw place
       per zone journal: the zone, the journal id, the sequence, the serial and the kind. The freeze
