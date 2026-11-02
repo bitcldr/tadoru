@@ -1903,3 +1903,120 @@ client past its starts or its places costs none.
 
 Not measured: a version that shares its glue with the one before, as a copy of `Zones::with_frozen`
 does, whose marginal cost is below its charge, and allocators other than glibc.
+
+## The lists of differences: the walk, the publish and the eviction
+
+Measured 2026-11-02 in release mode, on the machine of the sections above (16 cores of an AMD EPYC
+9R14, glibc 2.26, Linux 5.10). Other builds ran on it, at a load average of 7 to 25. So each case
+gives the lowest of three runs, and each run gives the median estimate of criterion. The runs were
+made on the tree of `b11d1281`, on top of `9b6514ab`, before one check outside the time was added
+to the benchmark. No code of `zone` or `config` changed from there to the commit that records this
+section. The lists are those of `12-zone-replication/03-ixfr.md`, task 19.
+
+The time comes from `crates/zone/benches/differences.rs`: `cargo bench -p zone --bench
+differences`. Every publish of zones runs under the lock of the applier, so the time of
+`Zones::with_published` is the time that the lists add to that lock. The zones of 1,000, 10,000
+and 100,000 records are those of the digest above. The update moves the address of one host.
+
+- `difference/of`: `Zone::difference` at the owners of the update, as a journal publish walks it.
+- `difference/all`: the same over every owner, as a generation walks it.
+- `publish/journal` and `publish/generation`: `with_published` of the update onto an empty list.
+- `publish/digest`: `Zone::digest` of the zone after, which both publishes compute (ADR-311).
+
+| Case                      | Run 1    | Run 2    | Run 3    | Lowest   |
+| ------------------------- | -------- | -------- | -------- | -------- |
+| `difference/of/1k`        | 1.705 µs | 1.704 µs | 1.706 µs | 1.704 µs |
+| `difference/of/10k`       | 1.760 µs | 1.770 µs | 1.749 µs | 1.749 µs |
+| `difference/of/100k`      | 2.118 µs | 2.088 µs | 2.125 µs | 2.088 µs |
+| `difference/all/1k`       | 346.0 µs | 356.5 µs | 347.4 µs | 346.0 µs |
+| `difference/all/10k`      | 7.589 ms | 6.585 ms | 6.507 ms | 6.507 ms |
+| `difference/all/100k`     | 233.2 ms | 232.0 ms | 228.0 ms | 228.0 ms |
+| `publish/journal/1k`      | 296.3 µs | 368.5 µs | 271.0 µs | 271.0 µs |
+| `publish/journal/10k`     | 4.939 ms | 5.182 ms | 4.885 ms | 4.885 ms |
+| `publish/journal/100k`    | 111.3 ms | 115.1 ms | 98.68 ms | 98.68 ms |
+| `publish/generation/1k`   | 677.0 µs | 678.6 µs | 651.1 µs | 651.1 µs |
+| `publish/generation/10k`  | 14.01 ms | 15.23 ms | 11.35 ms | 11.35 ms |
+| `publish/generation/100k` | 354.2 ms | 345.4 ms | 329.7 ms | 329.7 ms |
+| `publish/digest/1k`       | 276.9 µs | 263.0 µs | 274.2 µs | 263.0 µs |
+| `publish/digest/10k`      | 5.412 ms | 6.213 ms | 5.042 ms | 5.042 ms |
+| `publish/digest/100k`     | 118.3 ms | 84.63 ms | 108.4 ms | 84.63 ms |
+
+The load makes these times high. The digest of 100,000 records took 85 ms here, and 54 ms on a
+quiet machine (the digest above), so a case of 100,000 records can read up to 1.6 times high.
+
+The walk of a journal publish costs about 2 µs at every size, because it walks only the owners of
+the change and the apex. So a journal publish costs about its digest alone: 99 ms against 85 ms
+for 100,000 records. That is the second digest of ADR-311, beside the one of the serial witness.
+An update of a zone of 100,000 records in a set of one million holds the lock for about 1.8 s, so
+the digest adds about 3 to 6 percent to it.
+
+The walk over every owner grows faster than the records: 0.35 ms, 6.5 ms and 228 ms. A generation
+that changes a zone of 100,000 records adds about 330 ms to its lock: the digest, the walk and one
+pass for the octets of a whole answer. A generation reads every zone again, so each zone is a new
+`Arc`, and each zone that did not change still costs its digest before rule 3 keeps its list.
+
+The eviction comes from the same benchmark, on 200 zones, `zone::MAX_ZONES` (task 19a). Each zone
+holds four TXT records of 60,000 octets, so a whole answer leaves room for a long list. Rounds of
+one update for each zone, which moves the address of one host, fill the lists. After 439 rounds,
+in about 34 s, the lists hold 87,800 differences, 66,789,910 octets of the 67,108,864 of
+`DIFFERENCES_BUDGET`, about 760 octets a difference. The fill stops below the budget, with room
+for one more small difference. Then:
+
+- `evict/large`: the worst case of one difference. A generation adds 16,777 TXT records of about
+  1,000 octets to one zone, a difference that holds 19,171,616 octets by `heap_size`.
+- `evict/none`: the same generation onto the 200 zones with empty lists, which evicts nothing.
+- `evict/small`: one more update of one zone onto the full lists, named alone. It evicts nothing,
+  because the fill left room for it.
+- `evict/unchanged`: a publish that names the 200 zones as they serve, the same `Arc` each, so rule
+  3 keeps each list. That is what a journal publish pays for the other 199 zones that it names
+  (ADR-316). It is not a generation, which reads every zone again.
+- `evict/whole-zone-time`: `Zones::in_whole_zone_time` for each of the 200 zones, which
+  `ConfigManager::with_lists` asks for each zone of a publish inside a whole-zone time (task 11a).
+
+| Case                    | Run 1    | Run 2    | Run 3    | Lowest   |
+| ----------------------- | -------- | -------- | -------- | -------- |
+| `evict/large`           | 90.31 ms | 86.67 ms | 92.34 ms | 86.67 ms |
+| `evict/none`            | 89.64 ms | 81.46 ms | 86.43 ms | 81.46 ms |
+| `evict/small`           | 115.1 µs | 114.1 µs | 115.9 µs | 114.1 µs |
+| `evict/unchanged`       | 351.6 µs | 352.9 µs | 356.7 µs | 351.6 µs |
+| `evict/whole-zone-time` | 58.67 µs | 58.90 µs | 58.76 µs | 58.67 µs |
+
+The eviction adds about 5 ms to the publish of the large difference, against 81 ms for the same
+publish that evicts nothing, and the two overlap in their runs. The large difference does not
+empty many lists, as the plan expected. Its own list is the largest by far, so the eviction drops
+the 439 small differences of that list and then the large one, and every other list keeps all of
+its differences. The benchmark checks that. A publish of one small difference onto the full lists
+costs 114 µs, with the copy of the tables of 200 lists. The other 199 zones of a journal publish
+cost 0.35 ms more, so a journal publish onto the full lists costs about 0.47 ms. A generation also
+pays the digest of each zone that it reads again, which is not measured here. The check of the
+whole-zone time of all 200 zones costs 59 µs.
+
+The memory comes from `crates/zone/tests/list_memory.rs`: `cargo test -p zone --release --test
+list_memory -- --ignored --nocapture`. A child process builds a full list, from generations that
+each move the address of some hosts. It then copies the list in eight steps that it keeps, each of
+32 MiB or more by `heap_size`. The peak measure of `tests/support/peak.rs` reads each step, and the
+child gives the largest. The first steps take the blocks that the build freed again, so they read
+low.
+
+- `1k`: one host a version, until the octets of a whole answer bound the list.
+- `10k`: one host a version, up to `MAX_DIFFERENCES`.
+- `100k`: 10,000 hosts a version, until the octets of a whole answer bound the list.
+
+| Case   | Differences | Octets    | `heap_size` | Allocated  | Ratio |
+| ------ | ----------- | --------- | ----------- | ---------- | ----- |
+| `1k`   | 185         | 40,700    | 144,582     | 174,036    | 1.20  |
+| `10k`  | 1,000       | 220,000   | 780,282     | 940,032    | 1.20  |
+| `100k` | 5           | 4,179,620 | 16,381,482  | 18,472,960 | 1.13  |
+
+The three runs gave the same numbers. The allocator gives a list 13 to 20 percent more than
+`heap_size` counts, about as the cache measures above. So a budget of 64 MiB by `heap_size` is
+about 72 to 77 MiB of memory. A list holds 3.5 to 4 times its octets on the wire.
+
+Not measured:
+
+- A generation on a set of 1,000,000 records, which costs the digest of each zone that it reads
+  again and the walk of each changed zone.
+- A generation that changes many zones at once on the full lists.
+- The steady eviction of one difference at each publish, on lists at the budget. `evict/small`
+  evicts nothing.
+- Allocators other than glibc.

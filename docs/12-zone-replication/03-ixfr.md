@@ -698,9 +698,12 @@ So one publish costs:
 e is at most the count of differences of all lists, and in the common case it is 0 or 1. The set
 is part of the `Zones` value, so each publish copies it, as it copies the map of lists. The
 benchmark of task 19 measures the worst case: many zones full of small differences, and one
-publish of one large difference that empties many of them. The plan first had the eviction drop
-from one list until it was no longer the largest and rebuild it each time it came back. Two lists
-of one size then took turns, one rebuild for each difference (A-002 of the review).
+publish of one large difference. The plan expected that difference to empty many lists. It
+empties its own list alone, because that list is then the largest by far. The eviction drops the
+small differences of that list, then the large one. The other lists keep every difference (task
+19). The plan first had the eviction drop from one list until it was no longer the largest and
+rebuild it each time it came back. Two lists of one size then took turns, one rebuild for each
+difference (A-002 of the review).
 
 The budget counts the live lists. A transfer that holds differences that the live lists dropped
 counts them against `RETAINED_BUDGET` of `02-axfr.md`.
@@ -1431,7 +1434,7 @@ A task that needs an ADR says so.
         dropped (R-IX14A-001 and R-IX14A-002 of the review). Each check has a break in
         `each_check_has_a_break` or `a_query_that_the_fixture_does_not_answer_gets_a_refusal`,
         and 24 seeds hold the rows.
-- [ ] 19. Benchmarks of the cost.
+- [x] 19. Benchmarks of the cost.
       - `Zone::difference` with `Owners::Of` for one update, and with `Owners::All` for one
         generation, on zones of 1,000, 10,000 and 100,000 records. How long a generation holds the
         lock of the publish with it.
@@ -1439,10 +1442,16 @@ A task that needs an ADR says so.
       - The worst case of the eviction: 200 zones whose lists hold small differences up to the
         budget, then one publish of one difference of 16 MiB. The time of that publish and of the
         lock that it holds, against a publish that evicts nothing.
-- [ ] 19a. The benchmark of the eviction in task 19 runs on 200 real zones, the most that
+- [x] 19a. The benchmark of the eviction in task 19 runs on 200 real zones, the most that
       `MAX_ZONES` allows. The 10,000 zones that this line first named cannot be built. A
       benchmark of the ordered set alone can take more lists (the plan pass of tasks 5 to 8).
       - `docs/99-reference/benchmarks.md` records them with the commit hash.
+      - What it measured: `crates/zone/benches/differences.rs` times the walks, the publishes,
+        their digest and the eviction, and `crates/zone/tests/list_memory.rs` measures the memory
+        of a full list. A journal publish costs about its digest, and the eviction adds about 5 ms
+        to a publish of 81 ms. The large difference empties its own list alone, not many, so
+        "The bounds" now says so. The allocator gives a list 13 to 20 percent more than
+        `heap_size`. No number breaks a bound of the design.
 
 ## Testing
 
