@@ -1926,6 +1926,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // No rule by default, so no client can, loopback included. The listeners refuse every
         // transfer until the binary opens the serial witness, so these rules open nothing yet.
         zone_transfer: settings.zone_defaults().transfer().clone(),
+        // The answers of `02-axfr.md` to every IXFR, until incremental answers open for a server
+        // of one node (`12-zone-replication/03-ixfr.md`, task 15).
+        ixfr: pipeline::Ixfr::Whole,
         // The built-in zones alone, for a client outside that list: no zone of an operator
         // shadows them here. A set of no zone of an operator is never refused.
         built_in_zones: std::sync::Arc::new(
