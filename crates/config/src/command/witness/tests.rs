@@ -963,6 +963,8 @@ mod moves;
 // The tests of a restore reach the seams of a hand-written row and of a crashed command, which
 // build with debug assertions.
 #[cfg(debug_assertions)]
+mod restored;
+#[cfg(debug_assertions)]
 mod restores;
 // The rows that a test of a rollback sets go through a seam that builds with debug assertions.
 #[cfg(debug_assertions)]

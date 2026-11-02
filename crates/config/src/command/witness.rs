@@ -45,8 +45,9 @@ use gate::{Wait, WaitKind};
 pub(super) use gate::{judged_stop_reason, move_reason, reason_word, system_time, witnessed_of};
 pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
 pub use restore::{
-    RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight, WitnessRestore,
-    WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, restore_settle_line,
+    RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight,
+    WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, restore_judgments,
+    restore_settle_line,
 };
 pub use serial_move::MoveOutcome;
 pub(super) use thaw::{ThawCause, ThawJudged};

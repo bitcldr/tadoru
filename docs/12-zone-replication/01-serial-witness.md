@@ -2835,7 +2835,7 @@ sees. Its line says so with "(ADR-194)".
         over an archive with no mark and no copy stays lost, with a node with no mark as the
         control; the settles before a refusal come with it in the preflight and in the merge, with
         a copy that merges as the control; and the way out of each stage.
-- [ ] 17c. `config`: the revision of a restore over the merged rows, and the judgments of its preview.
+- [x] 17c. `config`: the revision of a restore over the merged rows, and the judgments of its preview.
       - The test of the exit criterion in `config`: a zone backed up at 100 serves 105, and is
         restored on the same node. The text of the revision holds 106, and a start serves it with no
         frame. Its control: no change since the backup moves nothing.
@@ -2849,6 +2849,20 @@ sees. Its line says so with "(ADR-194)".
         `until` stays. The preview names each move, each fence, each lost history and each mark of
         a spent history (ADR-308). A property over a seeded sample: no restored zone serves behind
         the local W or at it with other records.
+      - What it built. `config::restore_judgments` judges each zone of the revision that a restore puts
+        back against the rows of `WitnessPreflight`, with `zone::Witnessed::judge` and the scheme of
+        the zone, and gives a `RestoreJudgment` for each zone that moves (`RestoreOutcome::Moves`,
+        with the old serial, the new one and the W that it passes) or stops, with the words of the
+        gate for a fence, a lost history and the bound. A mark of a spent history gets a note of its
+        own and no stop, because the gate of this build serves such a zone until task 11g2 (C-002). The revision itself needs no code: the gate of task 9 judges `Payload::Adopt` once
+        the process holds the witness, which task 17e gives the restore. The tests
+        (`witness/tests/restored.rs`) run the order of a restore over copies of the files: the exit
+        criterion with its control, the digests and a row with no digest, a newer archive before
+        `accept` with the control of an archive of this node, a lost witness with its control, a zone
+        made again at a fenced apex with its control, the later whole-zone time, and a seeded
+        property that the rows of a restore never lower a row of this node, and a row with the mark of
+        a spent history, written by hand until task 11g2 writes it, that the preview names while the
+        start serves it, with its control.
 - [ ] 17d. `state` and `tadoru`: the copy in the archive, `witness-copy/serials.sqlite`, copied after
       the generations, put in no place, and `manual/backup.md` for what an archive holds.
       - The restore takes the copy only from the manifest entry `witness-copy/serials.sqlite`, and
