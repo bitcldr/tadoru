@@ -7,13 +7,20 @@ import { InfiniteQueryObserver, MutationObserver, QueryObserver } from "@tanstac
 import { recordsMoved } from "../../../features/zones/paging.ts"
 import { PAGE_SIZES, pagePlace, pagerShows, placePhrase } from "../../../features/zones/record-pages.ts"
 import {
+  changeOf,
+  exportChange,
   loadNextRecords,
   recordsChange,
   recordsQuery,
   recordsView,
+  resetsRecords,
+  runZoneChange,
+  zoneChange,
   zoneQuery,
   zonesQuery,
 } from "../../../features/zones/reads.ts"
+import type { Change } from "../../../lib/api/keys.ts"
+import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import type { RecordLine, ZoneRow } from "../../../lib/api/zones.ts"
 import * as session from "../../../lib/session/store.ts"
@@ -240,5 +247,169 @@ test("a reset while a next page reads drops that page when it answers late", asy
   release()
   await pause()
   assert.deepEqual(recordsView(records.getCurrentResult().data).records, [line("new")])
+  stop()
+})
+
+// The list, one zone and its records, watched and read once, on a server that answers each change
+// with `answers` and each read again with an empty answer.
+async function zoneWatched(...answers: (() => Response)[]) {
+  session.set(ADMIN)
+  const { lines, send } = server(
+    () => json([ROW]),
+    () => json(ROW, 200, { etag: '"7.a"' }),
+    () => json({ records: [line("a")], version: "v1", zone: "home" }, 200, { etag: '"v1"' }),
+    ...answers,
+  )
+  const client = makeQueryClient()
+  const stops = [
+    new QueryObserver(client, zonesQuery(send)).subscribe(() => undefined),
+    new QueryObserver(client, zoneQuery("home", send)).subscribe(() => undefined),
+    new InfiniteQueryObserver(client, recordsQuery("home", send)).subscribe(() => undefined),
+  ]
+  await pause()
+  const after = () =>
+    lines()
+      .slice(3 + answers.length)
+      .sort()
+  return { client, after, stop: () => stops.forEach((end) => end()) }
+}
+
+const LIST = "GET /api/zones"
+const ZONE = "GET /api/zones/home"
+const RECORDS = "GET /api/zones/home/records"
+const saved = { kind: "saved", answer: { revision: 8, command: "c" } } as const
+const stale = { type: "/problems/stale-revision", title: "Stale", status: 409 }
+const offline = { type: "console/network", title: "No answer", status: 0 }
+const gone = {
+  kind: "refused",
+  problem: { type: "/problems/zone-not-found", title: "Gone", status: 404 },
+  replay: false,
+}
+
+// Each action reads once what it changed: a turn or a freeze the zone and the list, a thaw or a
+// replace the records too, an add or a removal the list alone. A zone that is gone, and a page
+// that closed, read nothing.
+const ACTIONS: [string, Change, SentOutcome<unknown>, string[]][] = [
+  ["a turn", { kind: "zone", id: "home" }, saved, [LIST, ZONE]],
+  ["a thaw", { kind: "zone-file", id: "home" }, saved, [LIST, ZONE, RECORDS]],
+  ["a removal", { kind: "zone-list" }, saved, [LIST]],
+  ["a refusal of a stale tag", { kind: "zone", id: "home" }, { kind: "conflict", problem: stale }, [LIST, ZONE]],
+  ["a turn with no known outcome", { kind: "zone", id: "home" }, { kind: "unknown", problem: offline }, [LIST, ZONE]],
+  ["a change of a zone that is gone", { kind: "zone", id: "home" }, gone as SentOutcome<unknown>, []],
+  ["a removal from the list of a zone that is gone", { kind: "zone-list" }, gone as SentOutcome<unknown>, [LIST]],
+  ["a change of a page that closed", { kind: "zone", id: "home" }, { kind: "aborted" }, []],
+]
+
+for (const [name, change, outcome, reads] of ACTIONS) {
+  test(`${name} reads ${reads.length === 0 ? "nothing" : reads.join(", ")}`, async () => {
+    const { client, after, stop } = await zoneWatched()
+    const observer = new MutationObserver(client, zoneChange())
+    assert.deepEqual(await observer.mutate({ change, send: async () => outcome }), outcome)
+    await pause()
+    assert.deepEqual(after(), reads)
+    stop()
+  })
+}
+
+test("a change that answers after the end of the session reads nothing", async () => {
+  const { client, after, stop } = await zoneWatched()
+  const observer = new MutationObserver(client, zoneChange())
+  await observer.mutate({
+    change: { kind: "zone", id: "home" },
+    send: async () => {
+      session.clear()
+      session.set(ADMIN)
+      return saved
+    },
+  })
+  await pause()
+  assert.deepEqual(after(), [])
+  stop()
+})
+
+test("a change leaves the cache as soon as no page watches it", async () => {
+  const { client, stop } = await zoneWatched()
+  const observer = new MutationObserver(client, zoneChange())
+  const watching = observer.subscribe(() => undefined)
+  await observer.mutate({ change: { kind: "zone-list" }, send: async () => saved })
+  watching()
+  await pause()
+  assert.equal(client.getMutationCache().getAll().length, 0)
+  stop()
+})
+
+test("runZoneChange gives the outcome of the send, and aborted where the send never ran", async () => {
+  const { client, stop } = await zoneWatched()
+  const observer = new MutationObserver(client, zoneChange())
+  const mutate = (variables: Parameters<typeof observer.mutate>[0]) => observer.mutate(variables)
+  assert.deepEqual(await runZoneChange(mutate, { kind: "zone-list" }, async () => saved), saved)
+  assert.deepEqual(
+    await runZoneChange(
+      async () => undefined,
+      { kind: "zone-list" },
+      async () => saved,
+    ),
+    { kind: "aborted" },
+  )
+  stop()
+})
+
+test("the download gives the text of the zone file and keeps nothing in the cache", async () => {
+  const text = "home.arpa. 3600 IN SOA ns.home.arpa. hostmaster.home.arpa. 1 3600 900 1209600 300\n"
+  const { calls, send } = stubFetch(() => new Response(text, { headers: { "content-type": "text/dns" } }))
+  const client = makeQueryClient()
+  const observer = new MutationObserver(client, exportChange("home", send))
+  const result = await observer.mutate()
+  assert.deepEqual(result, { ok: true, data: text, etag: undefined })
+  assert.equal(calls[0]?.url, "/api/zones/home/export")
+  observer.reset()
+  await pause()
+  assert.equal(client.getMutationCache().getAll().length, 0)
+})
+
+test("the change of each action: the page changes the zone, the list changes the list", () => {
+  const zone = { kind: "zone", id: "home" }
+  const file = { kind: "zone-file", id: "home" }
+  const list = { kind: "zone-list" }
+  assert.deepEqual(changeOf("add", "home", "list"), list)
+  assert.deepEqual(changeOf("remove", "home", "list"), list)
+  assert.deepEqual(changeOf("remove", "home", "page"), zone)
+  for (const action of ["turnOff", "turnOn", "freeze"] as const)
+    assert.deepEqual(changeOf(action, "home", "page"), zone)
+  for (const action of ["thaw", "replace"] as const) assert.deepEqual(changeOf(action, "home", "page"), file)
+})
+
+test("a stale removal from the page of the zone reads the zone, so the next try sends the new tag", async () => {
+  const { client, after, stop } = await zoneWatched()
+  const observer = new MutationObserver(client, zoneChange())
+  const outcome = { kind: "conflict", problem: stale } as const
+  await observer.mutate({ change: changeOf("remove", "home", "page"), send: async () => outcome })
+  await pause()
+  assert.deepEqual(after(), [LIST, ZONE])
+  stop()
+})
+
+test("only a thaw or a replace that reads again resets the records, and with them the line of a move", () => {
+  const file = changeOf("thaw", "home", "page")
+  assert.equal(resetsRecords(file, saved), true)
+  assert.equal(resetsRecords(changeOf("replace", "home", "page"), { kind: "conflict", problem: stale }), true)
+  assert.equal(resetsRecords(file, gone as SentOutcome<unknown>), false)
+  assert.equal(resetsRecords(file, { kind: "aborted" }), false)
+  assert.equal(resetsRecords(changeOf("turnOn", "home", "page"), saved), false)
+})
+
+test("a replace keeps no text of its file in the cache once the page takes its outcome", async () => {
+  const { client, stop } = await zoneWatched()
+  const observer = new MutationObserver(client, zoneChange())
+  const watching = observer.subscribe(() => undefined)
+  await runZoneChange(
+    (variables) => observer.mutate(variables),
+    changeOf("replace", "home", "page"),
+    async () => saved,
+    () => observer.reset(),
+  )
+  await pause()
+  assert.equal(client.getMutationCache().getAll().length, 0)
+  watching()
   stop()
 })

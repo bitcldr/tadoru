@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useParams } from "@tanstack/react-router"
 import { RiAddLine, RiDownloadLine, RiRefreshLine } from "@remixicon/react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -24,9 +24,9 @@ import { useSession } from "@/contexts/session"
 import { useUnsaved } from "@/contexts/unsaved"
 import { useRecordsSave } from "@/features/zones/use-records-save"
 import { useZoneChange } from "@/features/zones/use-zone-change"
-import { loadNextRecords, recordsQuery, recordsView, zoneQuery } from "@/features/zones/reads"
+import { exportChange, loadNextRecords, recordsQuery, recordsView, zoneQuery } from "@/features/zones/reads"
 import { keys as cacheKeys } from "@/lib/api/keys"
-import { exportZone, type RecordLine } from "@/lib/api/zones"
+import type { RecordLine } from "@/lib/api/zones"
 import { failed } from "@/lib/feedback/toast"
 import { type Phrase, textOf } from "@/lib/phrase"
 import type { ZonePending } from "@/features/zones/add"
@@ -95,7 +95,7 @@ function ZoneBody({ id }: { id: string }) {
     name: withoutFinalDot(zone?.data.name ?? id),
     tag: zone?.etag,
     pendingRef: pending,
-    reload,
+    onRecordsReset: () => setRecordsNotice(null),
   })
   // The changes of the records that the review sends as one request
   // (ADR-038), and the dialog that adds or edits one record.
@@ -410,11 +410,11 @@ function Records({ id, apex, editing, size, onSize, onTag, onRead, notice, onNot
 // of the server (default-src 'self') does not meet it.
 function Download({ id, name, variant = "default" }: { id: string; name: string; variant?: "default" | "outline" }) {
   const { t } = useTranslation()
-  const [busy, setBusy] = useState(false)
+  const { mutateAsync, isPending: busy, reset } = useMutation(exportChange(id))
   const save = async () => {
-    setBusy(true)
-    const result = await exportZone(id)
-    setBusy(false)
+    const result = await mutateAsync()
+    // The text goes to the file alone, not the cache.
+    reset()
     if (!result.ok) return failed(result.problem, t)
     const url = URL.createObjectURL(new Blob([result.data], { type: "text/plain" }))
     const link = document.createElement("a")

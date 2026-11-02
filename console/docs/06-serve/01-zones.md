@@ -378,7 +378,17 @@ The code is `zoneMenu(zone, role)` in `features/zones/view.ts`, `features/zones/
   A 422 of a thaw and an unknown thaw stay in the dialog, the second with the line
   `zones.thawUnknown`. Every other 422 and unknown outcome shows the `failed` toast. The replace of a zone follows a thaw
   here: see `02-zone-files-and-stubs.md`.
-- After a landed change the page reads the zone and its records again.
+- Each action is the mutation `zoneChange()` of `features/zones/reads.ts`, with the change of
+  `lib/api/keys.ts` that `changeOf(action, id, place)` gives. After the outcome it reads once
+  what the action changed (`readsAfter`). On the page, a turn, a freeze and a removal read the
+  zone and the list, and not the records. A thaw and a replace read the records too, from the
+  first page, and drop the line about a move of the records (`resetsRecords`). From the list, an
+  add and a removal read the list alone.
+- A refusal and an answer that never came read too, so a stale tag gets the tag of the new
+  revision. A 404 of the zone on its page reads nothing, because the page goes back to the list.
+  A 404 of a removal from the list reads the list, so the row goes. After each outcome the
+  mutation lets its variables go (`reset`), so no text of a zone file stays in the cache.
+- "Download zone file" is the mutation `exportChange(id)`, which keeps no text in the cache.
 - One change at a time: `useZoneChange` keeps a `busy` state from the send to the outcome. The
   menu button is off while a change or a read of the page is in flight, and a click that comes
   anyway does nothing.

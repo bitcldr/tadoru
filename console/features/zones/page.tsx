@@ -33,7 +33,7 @@ export function Zones() {
   const pending = useRef<ZonePending>(new Map())
   const [adding, setAdding] = useState(false)
   const alive = useUnmountSignal()
-  const savedToast = useSavedToast(readAgain)
+  const savedToast = useSavedToast()
   const remove = useRemoveZone(pending, readAgain)
   const addButton = writer ? (
     <Button size="sm" onClick={() => setAdding(true)}>

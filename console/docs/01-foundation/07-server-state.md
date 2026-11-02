@@ -391,9 +391,11 @@ whether the key matches exactly or as a prefix:
 | Account added, changed, removed, a password set     | invalidate `["accounts", "list"]` and `["tokens"]` exact, restart `["accounts", "history"]`                                                           |
 | Token added, revoked                                | the same: the history holds each change of a token                                                                                                    |
 | Account removed or token revoked: 404 or no answer  | the same, because the row is gone or may be. A refusal changes nothing                                                                                |
-| Zone added or removed                               | invalidate `["zones", "list"]` exact, restart `["revisions", "list"]`                                                                                 |
-| Zone turned, frozen, thawed                         | invalidate `["zones", "list"]` and `["zones", "one", id]` exact, restart `["revisions", "list"]`                                                      |
-| Zone imported or replaced                           | the same, and reset `["zones", "records", id]`                                                                                                        |
+| Zone added, made from a file, removed from the list | invalidate `["zones", "list"]` exact, restart `["revisions", "list"]`                                                                                 |
+| Zone turned, frozen, or removed on its page         | invalidate `["zones", "list"]` and `["zones", "one", id]` exact, restart `["revisions", "list"]`                                                      |
+| Zone thawed, or its records replaced                | the same, and reset `["zones", "records", id]`                                                                                                        |
+| A zone action refused, or with no answer            | the actions of its change, so a stale tag reads the zone again                                                                                        |
+| A zone action that gets 404                         | nothing on the page of the zone, which goes back to the list. From the list, its actions                                                              |
 | Records of a zone                                   | invalidate `["zones", "one", id]` and `["zones", "list"]` exact, reset `["zones", "records", id]`                                                     |
 | Login, setup, log out                               | "The end of a session"                                                                                                                                |
 
@@ -603,7 +605,7 @@ gives the new path of each file.
       `features/zones/reads.ts`, with the time of each read. (about 115)
 - [x] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
       draft. (about 380)
-- [ ] Move the actions of a zone onto mutations: add, remove, turn, freeze, thaw, import, replace
+- [x] Move the actions of a zone onto mutations: add, remove, turn, freeze, thaw, import, replace
       and export. The changes of the page read the records again, so they follow the records.
       (about 330)
 - [ ] Remove `request`, `nextPanel` and the reads that no page uses. Move the read of the devices in
@@ -643,6 +645,10 @@ gives the new path of each file.
   with `from` is read after the save. A save that asks for a read reads the zone and the first page of the records again after
   the page takes the outcome. One that asks for none, or that answers after the end of the
   session, reads nothing.
+- `tests/features/zones/reads.test.ts` holds the actions of a zone too: each reads once what it
+  changed (a turn the zone and the list, a thaw the records too, a removal the list), a refusal
+  and an answer that never came read too, a zone that is gone and a closed page read nothing, and
+  the download keeps nothing in the cache.
 - `tests/features/history/reads.test.ts`: the pages of the list until the end, a server with no
   pages, each outcome of a rollback and what it reads again, "Read again" with the rows on the
   screen, a failed read again that keeps the rows, a late older page that a rollback drops, and a
