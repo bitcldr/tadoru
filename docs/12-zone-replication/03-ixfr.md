@@ -406,6 +406,13 @@ Every other setter of `Zones` that replaces or stops a zone drops its list: `wit
 `with_zones`, `with_zones_from` and `with_stopped`. `with_frozen` keeps it, because a freeze changes
 no record. A zone that leaves the set takes its list with it. So no path keeps a stale list.
 
+The lists sit in a private field of `Zones`, by `ZoneId`, each behind an `Arc`, so a set built for
+one change shares the list of each zone that it leaves alone. A set that `Zones::new`,
+`Zones::unchecked` and `UncheckedZones::check` build has no list: a generation, a start and a check
+build one so. `Zones::differences(zone)` reads the list beside a zone, through the zone that the
+set holds and not through its id. A zone that this build serves itself never has one, even where an
+operator's zone carries its id, and neither has a zone of another set (C-001 of the review).
+
 The decision in the pipeline checks the list again: its SOA must equal the SOA of the zone in full,
 and its digest the digest beside the zone ("The decision in the pipeline").
 
@@ -1076,12 +1083,12 @@ A task that needs an ADR says so.
         wrap of 2^32. A list whose serials would pass half the circle drops its oldest difference.
       - The octet bound holds at the exact cost of the list, and one octet less drops the oldest
         difference (IX2P-005 of the plan pass).
-- [ ] 7a1. `zone`: the lists beside the zones in `Zones`, and what each setter does to them
+- [x] 7a1. `zone`: the lists beside the zones in `Zones`, and what each setter does to them
       (ADR-195).
       - `with_zone`, `with_zones`, `with_zones_from` and `with_stopped` drop the list of each zone
         that they replace or stop, and keep the others. `with_frozen` keeps them all.
         `Zones::new`, `Zones::unchecked` and `UncheckedZones::check` start with none.
-        `Zones::differences` reads one.
+        `Zones::differences` reads one, through its zone.
       - Tests: each setter with its control.
 - [ ] 7a2. `zone`: `Zones::with_published`, `Published`, `Publish`, `Fresh` and the rules of
       precedence (ADR-195, ADR-311).
