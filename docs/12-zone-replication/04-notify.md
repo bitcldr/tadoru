@@ -1261,7 +1261,7 @@ no datagram of the binary changes.
         of NOTIMP by what the target said last, the error with `?`, count the cancel at the
         abort, leave the serial behind a round out of `Rounds::pending`, and a round that
         does not call `sent` (the resolver tests).
-- [ ] `tadoru`: the tests of the task against transfers, which a fake secondary starts through
+- [x] `tadoru`: the tests of the task against transfers, which a fake secondary starts through
       `DnsService::handle_stream`.
       - Test of the places (NT1P-004, A-003): three zones change at once. For each NOTIFY, the fake
         secondary at `127.0.0.1` starts an AXFR through `DnsService::handle_stream` and holds it.
@@ -1273,8 +1273,34 @@ no datagram of the binary changes.
       - Test of best effort (R-NT-001): the target listens at `127.0.0.1`, and its transfers come
         from `127.0.0.2`, which made six starts in the last minute. The round ends `answered`, the
         transfer gets SERVFAIL, and the debug line of the transfer names `127.0.0.2` and the limit
-        `starts`. The next change after the minute notifies again, and its transfer is admitted.
-        Control: the same with no prior starts, where the first transfer is admitted.
+        `starts`. The plan holds the target for none of it: the next change notifies again, and
+        the transfer that it leads to, which the secondary asks from `127.0.0.3`, a new address
+        inside the 12 starts of the prefix, is admitted. Control: the same with no prior starts,
+        where the first transfer is admitted.
+      - What it built. The tests are in `tadoru/src/notify/task/tests/transfers.rs`, under the
+        paused clock and the beat of the task tests. The fake secondary answers each NOTIFY with
+        NOERROR. For a serial newer than the one it holds, it asks for the AXFR through
+        `DnsService::handle_stream` of the service that the task reads, so the places that its
+        transfers hold are the places that the plan reads. The service runs the settings that
+        `build_settings` makes of each revision, and `[zones]` lets `127.0.0.0/8` transfer. Three
+        things differ from the plan above:
+        - In the test of the places, the secondary holds serial 1, so the start rounds lead to no
+          transfer, and the three zones change to serial 2 at 200 seconds. The third NOTIFY has
+          not come at `NOTIFY_CLAIM` + 2 x `NOTIFY_JITTER` + 1 second, nor at 90 seconds. With the
+          break, no read of `transfer_places`, it comes before the first of these checks in every
+          run: a claim ends at most one jitter after 30 seconds, and the third round sends at most
+          one jitter after that. The control ends both transfers at once: the third NOTIFY has
+          not come at 29 seconds, inside the claims, and comes once they end.
+        - The unrelated client is `127.0.1.2`, not `127.0.0.2`. The prefix of a transfer is a
+          `/24`, so `127.0.0.2` shares the places of the prefix of the secondary, and its first
+          transfer would be refused. It holds two transfers beside the two of the secondary, and
+          gets SERVFAIL for a third, with the debug line of the limit `places`.
+        - The test of best effort waits for no minute. The plan never reads the starts of a
+          transfer, and the pipeline tests the roll of their window, so a wait of a minute of the
+          system clock proved nothing about the task. The transfer of the next change comes from
+          `127.0.0.3` instead. Its break: a reply claims both places of its target. The NOTIFY of
+          the next change then waits 30 seconds for the claim, and the test and its control both
+          fail.
 - [ ] `tadoru`: open NOTIFY in the binary (needs the task of `02-axfr.md` that opens zone
       transfers).
       - The binary starts the task.
