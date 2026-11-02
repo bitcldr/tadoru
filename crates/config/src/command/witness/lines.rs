@@ -17,6 +17,8 @@ use super::{WitnessAccepted, WitnessCommandDone, WitnessListing};
 pub(super) enum Settler {
     /// A restore, after its files or in its preflight.
     Restore,
+    /// The dry run of a restore, or the preview of its merge, which settles what the run settles.
+    DryRun,
     /// `accept`, `raise` or `reset`, as it opens the witness.
     Command,
 }
@@ -26,6 +28,7 @@ impl Settler {
     fn settled(self) -> &'static str {
         match self {
             Self::Restore => "the restore settled",
+            Self::DryRun => "the restore would settle",
             Self::Command => "this command settled",
         }
     }
@@ -33,7 +36,7 @@ impl Settler {
     /// When to read the rows of the witness, for an entry whose audit row is gone.
     fn read_after(self) -> &'static str {
         match self {
-            Self::Restore => " after the restore",
+            Self::Restore | Self::DryRun => " after the restore",
             Self::Command => " with `tadoru zone witness list`",
         }
     }
@@ -75,13 +78,13 @@ pub fn command_settle_line(settled: &SettledCommand) -> String {
 }
 
 /// The octets as lowercase hexadecimal.
-fn hex(octets: &[u8]) -> String {
+pub(super) fn hex(octets: &[u8]) -> String {
     octets.iter().map(|octet| format!("{octet:02x}")).collect()
 }
 
 /// The apex in lowercased wire form as text with its root dot, or in hexadecimal where it reads as
 /// no name, which no write of the store makes.
-fn apex_shown(apex: &[u8]) -> String {
+pub(super) fn apex_shown(apex: &[u8]) -> String {
     match dns_proto::Name::parse(apex, 0) {
         Ok((name, end)) if end == apex.len() => name.to_string(),
         _ => format!("apex {}", hex(apex)),
@@ -120,7 +123,7 @@ fn state_word(state: WitnessState) -> &'static str {
 }
 
 /// F, W and the state of a row, as a command prints them.
-fn content_words(content: &WitnessContent) -> String {
+pub(super) fn content_words(content: &WitnessContent) -> String {
     format!(
         "first {}, serial {}, {}",
         content.first,
