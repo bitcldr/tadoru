@@ -69,7 +69,7 @@ pub use search::{
 };
 #[cfg(fuzzing)]
 pub use transfer::fuzzing::{answer_for_fuzzing, padding_for_fuzzing, stream_for_fuzzing};
-pub use transfer::{CutReason, Ended, Stop, Transfer, TransferKind};
+pub use transfer::{CutReason, Ended, Ixfr, Stop, Transfer, TransferKind};
 
 /// What a transport knows about a query before anything parses it.
 #[derive(Debug, Clone)]
@@ -599,6 +599,9 @@ pub struct Settings {
     /// zone that names rules of its own carries them in its `Overrides`, and they replace these
     /// whole. No rule by default, so no client can transfer any zone, loopback included.
     pub zone_transfer: zone::TransferRules,
+    /// How an IXFR is answered (`12-zone-replication/03-ixfr.md`, ADR-195 point 7). `Whole` by
+    /// default, the answers of `02-axfr.md`; a server of one node opens `Incremental`.
+    pub ixfr: Ixfr,
     /// The zones this build serves itself, alone: [`zone::Zones::new`] of no zone, under the
     /// `local_zones` of the revision. [`Settings::zones`] leaves out a built-in zone whose apex a
     /// zone of an operator holds, and a client outside `query_from` of that zone is answered from
@@ -912,6 +915,7 @@ impl Default for Settings {
                 .filter_map(|range| dns_proto::IpNet::parse(range))
                 .collect(),
             zone_transfer: zone::TransferRules::default(),
+            ixfr: Ixfr::Whole,
             built_in_zones: Arc::default(),
             dnssec: None,
             negative_anchors: tadoru_core::NegativeAnchors::default(),

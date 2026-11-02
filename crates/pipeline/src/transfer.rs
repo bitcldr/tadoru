@@ -11,9 +11,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use dns_proto::transfer::{Oversized, Pack};
+use dns_proto::transfer::{Difference, Oversized, Pack};
 
-use dns_proto::{Edns, ExtendedError, InfoCode, Message, Opcode, Question, RecordType};
+use dns_proto::{
+    Edns, ExtendedError, InfoCode, Message, Name, Opcode, Question, Record, RecordType,
+};
 use metrics::{counter, histogram};
 use state::telemetry::Source;
 
@@ -62,6 +64,19 @@ impl<'a> Decision<'a> {
     }
 }
 
+/// How this server answers an IXFR (`12-zone-replication/03-ixfr.md`, "One node", ADR-195 point
+/// 7). [`crate::Settings::ixfr`] carries it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Ixfr {
+    /// Every IXFR gets the answers of `02-axfr.md`: the whole zone, or one SOA over TCP, and
+    /// REFUSED over UDP. No list of differences is read.
+    #[default]
+    Whole,
+    /// The answers of `03-ixfr.md`: the differences from the serial of the client where the list
+    /// of the zone holds them.
+    Incremental,
+}
+
 /// What a transfer sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferKind {
@@ -69,16 +84,84 @@ pub enum TransferKind {
     Axfr,
     /// An IXFR query answered with the whole zone in the form of AXFR (RFC 1995 section 4).
     IxfrWhole,
+    /// An IXFR query answered with the differences from the serial of the client (RFC 1995
+    /// section 4).
+    IxfrIncremental,
 }
 
 impl TransferKind {
-    /// The label of the metrics and the log lines.
+    /// The label of the metrics and the log lines. Both kinds of IXFR keep the label `ixfr` of
+    /// `02-axfr.md` until the gate opens (task 15 of `03-ixfr.md`).
     pub const fn label(self) -> &'static str {
         match self {
             Self::Axfr => "axfr",
-            Self::IxfrWhole => "ixfr",
+            Self::IxfrWhole | Self::IxfrIncremental => "ixfr",
         }
     }
+}
+
+/// What the messages of a transfer carry.
+#[derive(Debug)]
+enum Body {
+    /// The version of the zone that answered at the decision, in the order of
+    /// [`zone::Zone::transfer_order`].
+    Whole(Arc<zone::Zone>),
+    /// The differences from the serial of the client, oldest first. It holds no version of the
+    /// zone (ADR-195 point 9). Boxed, so a transfer stays as small as one of the whole zone.
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 12b"))]
+    Incremental(Box<Run>),
+}
+
+/// The run of differences of an incremental transfer.
+#[derive(Debug)]
+struct Run {
+    /// The SOA record of the zone, which opens and closes the answer and ends the run.
+    soa: Record<'static>,
+    run: Vec<Arc<Difference>>,
+    /// The id, the apex and the serial of the zone, for the lines of the transfer.
+    zone: zone::ZoneId,
+    apex: Name<'static>,
+    serial: u32,
+}
+
+impl Body {
+    fn zone(&self) -> &zone::ZoneId {
+        match self {
+            Self::Whole(zone) => zone.id(),
+            Self::Incremental(run) => &run.zone,
+        }
+    }
+
+    fn apex(&self) -> &Name<'static> {
+        match self {
+            Self::Whole(zone) => zone.apex(),
+            Self::Incremental(run) => &run.apex,
+        }
+    }
+
+    fn serial(&self) -> u32 {
+        match self {
+            Self::Whole(zone) => zone.soa().serial,
+            Self::Incremental(run) => run.serial,
+        }
+    }
+}
+
+/// What a run of differences holds against the retained budget of `02-axfr.md`: each difference
+/// by [`Difference::heap_bound`] and the block of its `Arc`, the slots of the vector, and the SOA
+/// record. A difference that the live list shares counts whole, which over-counts and so fails
+/// safe (`03-ixfr.md`, "The decision in the pipeline").
+#[cfg_attr(not(test), expect(dead_code, reason = "task 12b"))]
+pub(crate) fn run_footprint(soa: &Record<'static>, run: &[Arc<Difference>]) -> usize {
+    let block = dns_proto::heap_block(2 * size_of::<usize>() + size_of::<Difference>());
+    let each = run
+        .iter()
+        .map(|difference| difference.heap_bound().saturating_add(block));
+    let slots = dns_proto::heap_block(run.len().saturating_mul(size_of::<Arc<Difference>>()));
+    each.fold(
+        slots.saturating_add(soa.heap_bound()),
+        usize::saturating_add,
+    )
 }
 
 /// One zone transfer that the decision admitted (ADR-193 point 2). It owns what the stream needs:
@@ -86,7 +169,7 @@ impl TransferKind {
 /// the query, the DO bit of its OPT record, the deadline and the gate of its connection.
 #[derive(Debug)]
 pub struct Transfer {
-    zone: Arc<zone::Zone>,
+    body: Body,
     id: u16,
     /// The question as the query wrote it, which the first message copies.
     question: Question<'static>,
@@ -163,15 +246,46 @@ fn outcome(kind: &'static str, outcome: &'static str) {
 }
 
 impl Transfer {
+    /// The whole zone `zone`, for an AXFR or an IXFR of the kind `kind`.
+    fn whole(
+        zone: &Arc<zone::Zone>,
+        request: &Message<'_>,
+        ctx: &QueryContext,
+        kind: TransferKind,
+        held: Held,
+    ) -> Self {
+        Self::new(Body::Whole(Arc::clone(zone)), request, ctx, kind, held)
+    }
+
+    /// The differences `run` of `zone` from the serial of the client, which end at `soa`, the SOA
+    /// record of `zone`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 12b"))]
+    fn incremental(
+        zone: &zone::Zone,
+        (soa, run): (Record<'static>, Vec<Arc<Difference>>),
+        request: &Message<'_>,
+        ctx: &QueryContext,
+        held: Held,
+    ) -> Self {
+        let body = Body::Incremental(Box::new(Run {
+            soa,
+            run,
+            zone: zone.id().clone(),
+            apex: zone.apex().clone(),
+            serial: zone.soa().serial,
+        }));
+        Self::new(body, request, ctx, TransferKind::IxfrIncremental, held)
+    }
+
     fn new(
-        zone: Arc<zone::Zone>,
+        body: Body,
         request: &Message<'_>,
         ctx: &QueryContext,
         kind: TransferKind,
         held: Held,
     ) -> Self {
         Self {
-            zone,
+            body,
             id: request.id,
             question: request.questions[0].clone().into_owned(),
             recursion_desired: request.flags.recursion_desired(),
@@ -188,7 +302,9 @@ impl Transfer {
     }
 
     /// Each message of the transfer, whole and without the two-octet length of TCP, the first
-    /// included: `Pack` over [`zone::Zone::transfer_order`] of the version that the decision took.
+    /// included: `Pack` over [`zone::Zone::transfer_order`] of the version that the decision took,
+    /// or over the SOA of the zone, the records of each difference of its run in the order of RFC
+    /// 1995 section 4, and the SOA again (`03-ixfr.md`, "The messages of an incremental answer").
     ///
     /// Each message is charged to the octets of the hour of the client before it is given, so the
     /// limit is a bound, two transfers of one client together included (ADR-306). A message that
@@ -201,13 +317,21 @@ impl Transfer {
             edns
         });
         let mut stopped = false;
+        let records: Box<dyn Iterator<Item = &Record<'static>> + Send + '_> = match &self.body {
+            Body::Whole(zone) => Box::new(zone.transfer_order()),
+            Body::Incremental(run) => Box::new(
+                std::iter::once(&run.soa)
+                    .chain(run.run.iter().flat_map(|difference| difference.records()))
+                    .chain(std::iter::once(&run.soa)),
+            ),
+        };
         Pack::new(
             self.id,
             self.question.clone(),
             self.recursion_desired,
             edns.as_ref(),
             self.payload_size,
-            self.zone.transfer_order(),
+            records,
         )
         .map_while(move |message| {
             if stopped {
@@ -229,7 +353,7 @@ impl Transfer {
                     false => Err(Stop::Octets),
                 },
                 Err(oversized) => {
-                    tracing::warn!(zone = %self.zone.id(), owner = %oversized.owner,
+                    tracing::warn!(zone = %self.body.zone(), owner = %oversized.owner,
                         rtype = %oversized.rtype, length = oversized.len,
                         "a record is too large for a zone transfer");
                     Err(Stop::Oversized(oversized))
@@ -271,11 +395,11 @@ impl Transfer {
             .sent
             .each_ref()
             .map(|sent| sent.load(Ordering::Relaxed));
-        let (zone, serial, client) = (self.zone.id(), self.zone.soa().serial, self.client());
+        let (zone, serial, client) = (self.body.zone(), self.body.serial(), self.client());
         match ended {
             Ended::Sent => {
                 outcome(self.kind.label(), "sent");
-                tracing::info!(%zone, apex = %self.zone.apex(), serial, %client,
+                tracing::info!(%zone, apex = %self.body.apex(), serial, %client,
                     kind = self.kind.label(), records, messages, octets,
                     seconds = self.started.elapsed().as_secs_f64(), "sent a zone transfer");
             }
@@ -311,9 +435,19 @@ impl Transfer {
         self.held.client()
     }
 
-    /// The version of the zone that the transfer sends.
-    pub fn zone(&self) -> &Arc<zone::Zone> {
-        &self.zone
+    /// The apex of the zone that the transfer sends.
+    pub fn apex(&self) -> &Name<'static> {
+        self.body.apex()
+    }
+
+    /// The version of the zone that a whole transfer sends, for a test. An incremental transfer
+    /// holds none.
+    #[cfg(test)]
+    pub(crate) fn zone(&self) -> &Arc<zone::Zone> {
+        match &self.body {
+            Body::Whole(zone) => zone,
+            Body::Incremental(_) => panic!("an incremental transfer holds no zone"),
+        }
     }
 }
 
@@ -464,9 +598,7 @@ impl DnsService {
             _ => TransferKind::Axfr,
         };
         match self.transfers.admit(requester.address(), zone, now) {
-            Ok(held) => {
-                Decision::Transfer(Transfer::new(Arc::clone(zone), request, ctx, kind, held))
-            }
+            Ok(held) => Decision::Transfer(Transfer::whole(zone, request, ctx, kind, held)),
             Err(limit) => busy(limit),
         }
     }

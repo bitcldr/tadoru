@@ -15,6 +15,10 @@ use dns_proto::{
 
 use crate::{DnsService, QueryContext, Relays, Response, Streamed, Transfer, Transport};
 
+// The incremental answers of `03-ixfr.md`, read back through the strict apply of `zone::testing`,
+// which builds with debug assertions alone.
+#[cfg(debug_assertions)]
+mod ixfr;
 // The place of a transfer and the runs in the retained budget, which read the counts of
 // `Transfers::reserved`, a hook of the tests with debug assertions.
 #[cfg(debug_assertions)]
@@ -195,7 +199,7 @@ pub(super) fn read_back(transfer: &Transfer, mode: Mode) -> Transferred {
         messages: 100_000,
         octets: 1 << 30,
     };
-    let apex = transfer.zone().apex().clone();
+    let apex = transfer.apex().clone();
     let mut reader = Reader::new(transfer.id(), apex, mode, limits);
     for message in transfer.messages() {
         match reader.read(&message.expect("no record too large")) {
