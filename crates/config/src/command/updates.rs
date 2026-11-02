@@ -2089,17 +2089,16 @@ impl ConfigManager {
             }
             match self.replay_one(&zones_dir, served, recorded, revision, reader) {
                 Ok(one) => {
-                    if reader == ReadFor::Start {
-                        // A journal that is gone, or one that a cut or a remake made and did not
-                        // read what it replaced (ADR-309).
-                        let doubt = match (one.gone, one.journal) {
-                            (true, _) => Some(super::witness::FreezeDoubt::Gone),
-                            (false, Some(journal)) => self.replacement_doubt(&id, journal),
-                            (false, None) => None,
-                        };
-                        if let Some(doubt) = doubt {
-                            replayed.doubts.push((id.clone(), doubt));
-                        }
+                    // A journal that is gone, or one that a cut or a remake made and did not read
+                    // what it replaced (ADR-309). A command of the command line reads the doubt
+                    // too, as `accept` and `raise` read the freeze state of a zone (task 13d).
+                    let doubt = match (one.gone, one.journal) {
+                        (true, _) => Some(super::witness::FreezeDoubt::Gone),
+                        (false, Some(journal)) => self.replacement_doubt(&id, journal),
+                        (false, None) => None,
+                    };
+                    if let Some(doubt) = doubt {
+                        replayed.doubts.push((id.clone(), doubt));
                     }
                     if let Some(reason) = one.at_files {
                         tracing::warn!(
@@ -2136,7 +2135,7 @@ impl ConfigManager {
                     // A thaw of the running generation that the start could not append holds the
                     // freeze state of the zone, thawed, so that stop alone is no doubt (ADR-309
                     // point 4, D12 of task 12).
-                    if reader == ReadFor::Start && !stop.is_thaw_not_appended() {
+                    if !stop.is_thaw_not_appended() {
                         replayed
                             .doubts
                             .push((id.clone(), super::witness::FreezeDoubt::Unread));
@@ -4753,7 +4752,8 @@ pub struct Replayed {
     pub frozen: Vec<(zone::ZoneId, zone::journal::Frozen)>,
     /// Each zone that the reading of the start read, for the freeze state of each (ADR-309).
     pub(super) read: Vec<zone::ZoneId>,
-    /// Each zone whose freeze state the reading of the start found not certain, with why.
+    /// Each zone whose freeze state the reading found not certain, with why. Every reader finds
+    /// it, and the start keeps it.
     pub(super) doubts: Vec<(zone::ZoneId, super::witness::FreezeDoubt)>,
 }
 

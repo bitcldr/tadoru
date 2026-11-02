@@ -182,6 +182,31 @@ fn stop_here(point: CommandStop) -> bool {
     })
 }
 
+/// A zone of the running revision as the next start serves it, read with the server stopped.
+#[derive(Debug)]
+pub(in crate::command) struct ZoneAtHead {
+    /// The zone at its head: its files with its journal replayed, or its files.
+    pub zone: zone::Zone,
+    /// The freeze of the zone as `accept` and `raise` hold it to the bound from H.
+    pub head: state::FreezeHead,
+}
+
+/// The freeze of a zone for the bound from H: frozen at H by its journal, in doubt with H the
+/// serial at the head of its journal, or in doubt with a head that does not read.
+fn freeze_head(
+    zone: &zone::Zone,
+    frozen: Option<u32>,
+    doubted: bool,
+    stopped: bool,
+) -> state::FreezeHead {
+    match (frozen, doubted, stopped) {
+        (Some(head), _, _) => state::FreezeHead::FrozenAt(head),
+        (None, true, true) => state::FreezeHead::Unknown,
+        (None, true, false) => state::FreezeHead::FrozenAt(zone.soa().serial),
+        (None, false, _) => state::FreezeHead::NotFrozen,
+    }
+}
+
 /// The lowercased wire form of the apex `text`, or the refusal of a text that is no name.
 fn apex_of_text(text: &str) -> Result<(Vec<u8>, dns_proto::Name<'static>), WitnessCommandError> {
     let name = dns_proto::Name::from_text(text)
@@ -263,6 +288,16 @@ pub struct OpenedWitness {
     pub settled: Vec<SettledCommand>,
 }
 
+/// The refusal of a write on zone `id` whose freeze state is not certain and whose head does not
+/// read (RVA-007). It is about reading H, and names no way out of a thaw.
+fn unknown_head(id: &str) -> WitnessCommandError {
+    WitnessCommandError::Refused(format!(
+        "the freeze state of zone {id} is not certain, and the head of its journal does not read, \
+         so nothing says how far its serial can move. Cut or remake its journal with the server \
+         stopped, then run this again"
+    ))
+}
+
 impl ConfigManager {
     /// `reset <apex>` at `now` by `actor`: the history of the apex starts again on purpose. With a
     /// zone of the running revision at the apex, turned on or off and of any id, F becomes W
@@ -332,6 +367,153 @@ impl ConfigManager {
             return Err(next_start(format!("{why} of zone {zone}")));
         }
         Ok(())
+    }
+
+    /// `raise <apex> <serial>` at `now` by `actor`, with the largest EXPIRE that a secondary can
+    /// hold, `max_expire`, or the EXPIRE of the SOA of the zone at the apex where it is left out.
+    /// A new row takes F and W at `serial`. A row that exists keeps F, and takes W at `serial`,
+    /// with W plus 1 still inside the bound. On a zone that is frozen or `freeze-uncertain`,
+    /// `serial` stays less than 2^31 - 1 ahead of H (SWE-003).
+    ///
+    /// # Errors
+    ///
+    /// [`WitnessCommandError::Refused`] before any audit row, each with its way out: a text that is
+    /// no name, a row past the bound, a serial past the bound from H, which names the thaw and no
+    /// reset, a serial that is not ahead of W, a serial with no room after it, a head that does
+    /// not read, and an apex that no zone serves with no `max_expire`.
+    pub fn raise_witness(
+        &self,
+        apex: &str,
+        serial: u32,
+        max_expire: Option<u32>,
+        actor: &str,
+        now: i64,
+    ) -> Result<WitnessCommandDone, WitnessCommandError> {
+        let (wire, name) = apex_of_text(apex)?;
+        self.next_start_decides()?;
+        let opened = self.open_for_command("raise", now)?;
+        let heads = self.zones_at_head()?;
+        let at_apex = heads
+            .iter()
+            .find(|held| super::witnessed(&held.zone) && super::apex_of(&held.zone) == wire);
+        let rows = opened.store.read_all()?;
+        if let Some(past) = rows.past_bound.iter().find(|row| row.apex == wire) {
+            return Err(WitnessCommandError::Refused(format!(
+                "the serial witness holds serial {} for {name}, at or past 2^31 from its first \
+                 serial {}. Run `tadoru zone witness reset {name}` first",
+                past.serial, past.first
+            )));
+        }
+        let head = at_apex.map_or(state::FreezeHead::NotFrozen, |held| held.head);
+        let id = at_apex.map(|held| held.zone.id().to_string());
+        let zone_word = id.clone().unwrap_or_default();
+        match head {
+            state::FreezeHead::FrozenAt(frozen) if !zone::thaws_past(frozen, serial) => {
+                return Err(WitnessCommandError::Refused(format!(
+                    "zone {zone_word} is frozen at serial {frozen}, and {serial} is too far past it \
+                     for a thaw to move past it in one step. Thaw the zone first, then raise. While \
+                     it is frozen, the highest serial that raise takes is {}",
+                    frozen.wrapping_add((1 << 31) - 2)
+                )));
+            }
+            state::FreezeHead::Unknown => return Err(unknown_head(&zone_word)),
+            state::FreezeHead::FrozenAt(_) | state::FreezeHead::NotFrozen => {}
+        }
+        let row = rows.rows.iter().find(|row| row.apex == wire);
+        let first = match row {
+            Some(row) => {
+                if !zone::is_ahead(serial, row.serial) {
+                    return Err(WitnessCommandError::Refused(format!(
+                        "{name} served serial {}, and {serial} is not ahead of it. Raise it to a \
+                         serial ahead of {}",
+                        row.serial, row.serial
+                    )));
+                }
+                if !zone::is_inside_bound(serial.wrapping_add(1), row.first) {
+                    return Err(WitnessCommandError::Refused(format!(
+                        "{serial} leaves no room past it inside 2^31 from the first serial {} of \
+                         {name}. The highest serial that raise takes for {name} is {}",
+                        row.first,
+                        row.first.wrapping_add((1 << 31) - 2)
+                    )));
+                }
+                row.first
+            }
+            None => serial,
+        };
+        let stated = match (max_expire, at_apex) {
+            (Some(stated), _) => stated,
+            (None, Some(held)) => held.zone.soa().expire,
+            (None, None) => {
+                return Err(WitnessCommandError::Refused(format!(
+                    "no zone of the running revision serves {name}, so nothing gives the largest \
+                     EXPIRE that its secondaries can hold. Give it with --max-expire <seconds>"
+                )));
+            }
+        };
+        let write = WitnessWrite::Raise {
+            row: state::WitnessRow {
+                apex: wire,
+                first,
+                serial,
+                digest: None,
+                digest_version: zone::ContentDigest::VERSION,
+                state: state::WitnessState::Served,
+                zone_id: id,
+                served_at: now,
+                max_expire: None,
+                spent_at: None,
+            },
+            head,
+            stated_expire: Some(stated),
+        };
+        self.audited(opened, WitnessCommandKind::Raise, &[write], actor, now)
+    }
+
+    /// Each zone of the operator of the running revision as the next start serves it, read with
+    /// the server stopped and nothing written, as `tadoru zone export` reads one, with its freeze
+    /// for the bound from H. The freeze state of a zone in doubt comes from the reading of task 12.
+    ///
+    /// # Errors
+    ///
+    /// [`WitnessCommandError::Refused`] where the next start decides what a zone serves first: a
+    /// command of the last run that did not finish, or a thaw that waits for its append. An
+    /// unreadable revision, too.
+    pub(in crate::command) fn zones_at_head(&self) -> Result<Vec<ZoneAtHead>, WitnessCommandError> {
+        let refused =
+            |error: super::super::CommandError| WitnessCommandError::Refused(error.to_string());
+        self.next_start_decides()?;
+        let Some(revision) = self
+            .generations
+            .current()
+            .map_err(|error| WitnessCommandError::Refused(error.to_string()))?
+        else {
+            return Ok(Vec::new());
+        };
+        self.verified_base(revision).map_err(refused)?;
+        let unserved = self.snapshot_of(revision).map_err(refused)?;
+        let (snapshot, replayed) = self
+            .replay_journals_as(unserved, super::super::updates::ReadFor::Generation)
+            .map_err(refused)?;
+        Ok(snapshot
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == zone::Origin::Operator)
+            .map(|zone| {
+                let id = zone.id();
+                let stopped = replayed.stopped.iter().any(|(stopped, _)| stopped == id);
+                let frozen = replayed
+                    .frozen
+                    .iter()
+                    .find(|(frozen, _)| frozen == id)
+                    .map(|(_, frozen)| frozen.serial);
+                let doubted = replayed.doubts.iter().any(|(doubted, _)| doubted == id);
+                ZoneAtHead {
+                    head: freeze_head(zone, frozen, doubted, stopped),
+                    zone: zone.clone(),
+                }
+            })
+            .collect())
     }
 
     /// Whether a zone of the operator in the running revision serves the apex `wire`, turned on or
