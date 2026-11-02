@@ -31,15 +31,108 @@ pub enum Cursor {
     After(i64),
 }
 
-/// Where a walk to older rows stands: the last row that it gave, and its ceiling.
+/// The column that a page sorts its rows by (`06-query-log.md`, "The sort").
 ///
-/// The walk goes newest first by `at` and then by `id`, and holds `id <= ceiling` from its first
-/// page on. So a row written since, whatever its `at`, is left to the newer reads.
+/// Each one has a key that orders every row once: `(at, id)` for `Time`, and
+/// `(elapsed_us, at, id)` for `Duration`. Neither column changes after the write, so a row keeps
+/// its place in the order across the pages of a walk. A column that a redaction clears could not
+/// promise that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    /// The time the query arrived, along the index of the filter.
+    Time,
+    /// The time the answer took, along `queries_by_duration`.
+    Duration,
+}
+
+/// Which way every part of the key of a [`Sort`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// The largest key first: the newest, or the slowest and then the newest.
+    Descending,
+    /// The smallest key first: the oldest, or the fastest and then the oldest.
+    Ascending,
+}
+
+/// The order of a page. Every part of the key runs one way, so one index serves it with no sort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Order {
+    pub sort: Sort,
+    pub direction: Direction,
+}
+
+impl Order {
+    /// The order of [`Reader::filtered`] and of every page before the sort.
+    pub const NEWEST_FIRST: Self = Self {
+        sort: Sort::Time,
+        direction: Direction::Descending,
+    };
+}
+
+/// Where a walk in one order stands: the last row that it gave or read, and its ceiling.
+///
+/// The walk goes in `order`, and holds `id <= ceiling` from its first page on. So a row written
+/// since, whatever its key, is left to the newer reads. A page refuses a position of another
+/// order, so a cursor is never read under an order that it was not made in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
+    pub order: Order,
+    /// The value of the column of the sort: `elapsed_us` for [`Sort::Duration`], and `at` again
+    /// for [`Sort::Time`], where a page reads `at` alone.
+    pub value: i64,
     pub at: i64,
     pub id: i64,
     pub ceiling: i64,
+}
+
+impl Position {
+    /// A position of the walk newest first, the walk of every page before the sort.
+    pub const fn newest_first(at: i64, id: i64, ceiling: i64) -> Self {
+        Self {
+            order: Order::NEWEST_FIRST,
+            value: at,
+            at,
+            id,
+            ceiling,
+        }
+    }
+
+    /// The place before every row of `order`, under `ceiling`: the start of a first read.
+    const fn first(order: Order, ceiling: i64) -> Self {
+        let end = match order.direction {
+            Direction::Descending => i64::MAX,
+            Direction::Ascending => i64::MIN,
+        };
+        Self {
+            order,
+            value: end,
+            at: end,
+            id: end,
+            ceiling,
+        }
+    }
+
+    /// The same place, with a time sort's `value` read from `at`, so a caller's `value` there
+    /// cannot move the walk.
+    const fn canonical(self) -> Self {
+        match self.order.sort {
+            Sort::Time => Self {
+                value: self.at,
+                ..self
+            },
+            Sort::Duration => self,
+        }
+    }
+
+    /// The position of `edge`, a row of this walk, in the same order and under the same ceiling.
+    const fn at_edge(self, edge: Edge) -> Self {
+        Self {
+            value: edge.value,
+            at: edge.at,
+            id: edge.id,
+            ..self
+        }
+    }
 }
 
 /// A row as the log holds it, with the identifier that the database never gives twice.
@@ -52,7 +145,8 @@ pub struct Logged {
 /// What one page answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
-    /// Newest first by `at` and then by `id`, in every direction.
+    /// In the order that the page was asked for, a newer read too: newest first by `at` and then
+    /// by `id` before the sort.
     pub rows: Vec<Logged>,
     /// Where the walk to older rows goes on. `None` where it reached `from`, and after a newer
     /// read.
@@ -117,9 +211,35 @@ impl Reader {
         cursor: Cursor,
         limit: usize,
     ) -> Result<Page, StoreError> {
-        self.bounded(from, to, filter, cursor, limit, BOUND)
+        self.sorted(from, to, filter, Order::NEWEST_FIRST, cursor, limit)
     }
 
+    /// One page of the rows of `from..=to` that `filter` matches, in `order`, from `cursor`
+    /// (`06-query-log.md`, "The sort"). The rules of [`Reader::filtered`] hold in every order.
+    ///
+    /// A `Before` position of another order is refused, because its place means nothing in this
+    /// one. An `After` is an `id`, the same in every order: the newer read takes the rows past
+    /// it, and only their order on the page follows `order`.
+    ///
+    /// A time sort walks the index of the filter. A duration sort walks `queries_by_duration`,
+    /// and the range and every filter apply inside the walk. Its bound counts every entry that it
+    /// reads, those outside the range too, so a narrow range in a large log can give a page with
+    /// few rows, or none, and a `before`. Each such page moves the walk past the entries that it
+    /// read, so a walk of `before` cursors reaches every row and ends.
+    pub fn sorted(
+        &self,
+        from: i64,
+        to: i64,
+        filter: &Filter,
+        order: Order,
+        cursor: Cursor,
+        limit: usize,
+    ) -> Result<Page, StoreError> {
+        self.walked(Range { from, to }, filter, order, cursor, limit, BOUND)
+    }
+
+    /// The page of [`Reader::filtered`] under a bound of the test's own.
+    #[cfg(test)]
     fn bounded(
         &self,
         from: i64,
@@ -129,6 +249,27 @@ impl Reader {
         limit: usize,
         bound: Bound,
     ) -> Result<Page, StoreError> {
+        let range = Range { from, to };
+        self.walked(range, filter, Order::NEWEST_FIRST, cursor, limit, bound)
+    }
+
+    fn walked(
+        &self,
+        range: Range,
+        filter: &Filter,
+        order: Order,
+        cursor: Cursor,
+        limit: usize,
+        bound: Bound,
+    ) -> Result<Page, StoreError> {
+        if let Cursor::Before(position) = cursor
+            && position.order != order
+        {
+            return Err(StoreError::Refused {
+                problem: String::from("the cursor is of another order: start again without it"),
+            });
+        }
+        let Range { from, to } = range;
         let limit = limit.clamp(1, MAX_PAGE);
         // One snapshot for the ids, the rows and the drops, as `between` takes it.
         let snapshot = self
@@ -146,7 +287,6 @@ impl Reader {
             .map_err(|error| failed(&error))?;
         // Where a table is copied by hand, the sequence can be behind its rows.
         let given = given.max(newest);
-        let range = Range { from, to };
 
         let (mut read, before, after) = match cursor {
             Cursor::After(after) => {
@@ -156,7 +296,7 @@ impl Reader {
                 let after = match reached {
                     Reached::Full => {
                         read.truncate(limit);
-                        read.last().map_or(after, |last| last.id)
+                        read.last().map_or(after, |last| last.edge.id)
                     }
                     Reached::Bound(edge) => edge.id,
                     // Every row past `after` came, so the next read starts at the last id given.
@@ -166,39 +306,34 @@ impl Reader {
             }
             Cursor::Newest | Cursor::Before(_) => {
                 let start = match cursor {
-                    Cursor::Before(position) if position.ceiling <= given => position,
-                    _ => Position {
-                        at: i64::MAX,
-                        id: i64::MAX,
-                        ceiling: given,
-                    },
+                    Cursor::Before(position) if position.ceiling <= given => position.canonical(),
+                    _ => Position::first(order, given),
                 };
                 let (mut read, reached) =
                     self.walk(Walk::Older(start), range, filter, limit, bound)?;
-                let ceiling = start.ceiling;
                 let before = match reached {
                     Reached::Full => {
                         read.truncate(limit);
-                        read.last().map(|last| Position {
-                            at: last.at,
-                            id: last.id,
-                            ceiling,
-                        })
+                        read.last().map(|last| start.at_edge(last.edge))
                     }
-                    Reached::Bound(edge) => Some(Position {
-                        at: edge.at,
-                        id: edge.id,
-                        ceiling,
-                    }),
+                    Reached::Bound(edge) => Some(start.at_edge(edge)),
                     Reached::End => None,
                 };
-                (read, before, ceiling)
+                (read, before, start.ceiling)
             }
         };
-        read.sort_by_key(|entry| std::cmp::Reverse((entry.at, entry.id)));
+        let key = |entry: &Read| match order.sort {
+            Sort::Time => (entry.edge.at, entry.edge.at, entry.edge.id),
+            Sort::Duration => (entry.elapsed_us, entry.edge.at, entry.edge.id),
+        };
+        match order.direction {
+            Direction::Descending => read.sort_by_key(|entry| std::cmp::Reverse(key(entry))),
+            Direction::Ascending => read.sort_by_key(key),
+        }
         let mut rows = Vec::with_capacity(read.len());
         let mut unreadable = 0;
-        for Read { id, row, .. } in read {
+        for Read { edge, row, .. } in read {
+            let id = edge.id;
             match row {
                 Ok(row) => rows.push(Logged { id, row }),
                 Err(error) => {
@@ -240,6 +375,10 @@ impl Reader {
         let mut found = Vec::new();
         let mut examined = 0;
         let mut size = (limit + 1).max(bound.first).min(bound.step);
+        let sort = match walk {
+            Walk::Older(position) => position.order.sort,
+            Walk::Newer { .. } => Sort::Time,
+        };
         loop {
             let step = size.min(bound.most - examined);
             size = size.saturating_mul(2).min(bound.step);
@@ -250,9 +389,17 @@ impl Reader {
                 .and_then(|mut statement| {
                     statement
                         .query_row(rusqlite::params_from_iter(&edge.values), |row| {
-                            Ok(Edge {
-                                at: row.get(0)?,
-                                id: row.get(1)?,
+                            Ok(match sort {
+                                Sort::Time => Edge {
+                                    value: row.get(0)?,
+                                    at: row.get(0)?,
+                                    id: row.get(1)?,
+                                },
+                                Sort::Duration => Edge {
+                                    value: row.get(0)?,
+                                    at: row.get(1)?,
+                                    id: row.get(2)?,
+                                },
                             })
                         })
                         .optional()
@@ -270,7 +417,7 @@ impl Reader {
                 if !filter.keeps(row).map_err(|error| failed(&error))? {
                     continue;
                 }
-                found.push(read_row(row).map_err(|error| failed(&error))?);
+                found.push(read_row(row, sort).map_err(|error| failed(&error))?);
                 if found.len() > limit {
                     return Ok((found, Reached::Full));
                 }
@@ -283,11 +430,7 @@ impl Reader {
                 return Ok((found, Reached::Bound(edge)));
             }
             walk = match walk {
-                Walk::Older(position) => Walk::Older(Position {
-                    at: edge.at,
-                    id: edge.id,
-                    ceiling: position.ceiling,
-                }),
+                Walk::Older(position) => Walk::Older(position.at_edge(edge)),
                 Walk::Newer { .. } => Walk::Newer { after: edge.id },
             };
         }
@@ -309,6 +452,35 @@ impl Reader {
 fn edge(walk: Walk, range: Range, filter: &Filter, step: usize) -> Sql {
     let offset = Value::from(i64::try_from(step.saturating_sub(1)).unwrap_or(i64::MAX));
     match walk {
+        Walk::Older(start) if start.order.sort == Sort::Duration => {
+            let mut sql = Sql::new(&format!(
+                "SELECT elapsed_us, at, id FROM queries INDEXED BY {DURATION_INDEX} WHERE {}",
+                past(start)
+            ));
+            sql.values
+                .extend([start.value, start.at, start.id].map(Value::from));
+            sql.push(&format!(
+                " ORDER BY {} LIMIT 1 OFFSET ?",
+                key_order(start.order)
+            ));
+            sql.values.push(offset);
+            sql
+        }
+        Walk::Older(start) if start.order.direction == Direction::Ascending => {
+            let along = filter.along();
+            let mut sql = Sql::new(&format!(
+                "SELECT at, id FROM queries INDEXED BY {} WHERE at <= ?",
+                along.index()
+            ));
+            sql.values.push(Value::from(range.to));
+            newer_lower(&mut sql, start, range);
+            if let Some((key, value)) = filter.key(along) {
+                sql.and(key, [value]);
+            }
+            sql.push(" ORDER BY at, id LIMIT 1 OFFSET ?");
+            sql.values.push(offset);
+            sql
+        }
         Walk::Older(start) => {
             let along = filter.along();
             let mut sql = Sql::new(&format!(
@@ -338,9 +510,54 @@ fn edge(walk: Walk, range: Range, filter: &Filter, step: usize) -> Sql {
 /// range where the step has no far end. Every filter is a fixed fragment with bound values.
 fn rows(walk: Walk, edge: Option<Edge>, range: Range, filter: &Filter) -> Sql {
     match walk {
+        Walk::Older(start) if start.order.sort == Sort::Duration => {
+            let mut sql = Sql::new(&format!(
+                "SELECT {COLUMNS} FROM queries INDEXED BY {DURATION_INDEX} WHERE {}",
+                past(start)
+            ));
+            sql.values
+                .extend([start.value, start.at, start.id].map(Value::from));
+            // The far end is in the step. Without one, the step reads to the end of the index.
+            if let Some(edge) = edge {
+                let within = match start.order.direction {
+                    Direction::Descending => "(elapsed_us, at, id) >= (?, ?, ?)",
+                    Direction::Ascending => "(elapsed_us, at, id) <= (?, ?, ?)",
+                };
+                sql.and(within, [edge.value, edge.at, edge.id].map(Value::from));
+            }
+            sql.and(
+                "at >= ? AND at <= ? AND id <= ?",
+                [range.from, range.to, start.ceiling].map(Value::from),
+            );
+            filter.conditions(&mut sql);
+            sql.push(&format!(" ORDER BY {}", key_order(start.order)));
+            sql
+        }
+        Walk::Older(start) if start.order.direction == Direction::Ascending => {
+            // The far end is in the step, and the place where the next step starts above it.
+            let upper = edge.unwrap_or(Edge {
+                value: range.to,
+                at: range.to,
+                id: i64::MAX,
+            });
+            let mut sql = Sql::new(&format!(
+                "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE at <= ?",
+                filter.along().index()
+            ));
+            sql.values.push(Value::from(upper.at));
+            newer_lower(&mut sql, start, range);
+            sql.and(
+                "(at < ? OR id <= ?) AND id <= ?",
+                [upper.at, upper.id, start.ceiling].map(Value::from),
+            );
+            filter.conditions(&mut sql);
+            sql.push(" ORDER BY at, id");
+            sql
+        }
         Walk::Older(start) => {
             // The far end is in the step, and the place where the next step starts below it.
             let lower = edge.unwrap_or(Edge {
+                value: range.from,
                 at: range.from,
                 id: i64::MIN,
             });
@@ -388,6 +605,41 @@ fn older_upper(sql: &mut Sql, start: Position, range: Range) {
     );
 }
 
+/// The lower end of the walk oldest first: strictly above its position, and at `from` at least.
+/// It mirrors [`older_upper`], with one lower end on `at`, so SQLite starts the range there.
+fn newer_lower(sql: &mut Sql, start: Position, range: Range) {
+    let (lower, above) = if start.at >= range.from {
+        (start.at, start.id)
+    } else {
+        (range.from, i64::MIN)
+    };
+    sql.and(
+        "at >= ? AND (at > ? OR id > ?)",
+        [lower, lower, above].map(Value::from),
+    );
+}
+
+/// The index of the duration sort. It holds `(elapsed_us, at, id)`, the key of the sort, so the
+/// walk reads it in order with no sort, and checks the range on `at` before it reads a row.
+const DURATION_INDEX: &str = "queries_by_duration";
+
+/// The rows strictly past `start` in the order of the duration sort, as one comparison of row
+/// values, which SQLite reads as a range of the index.
+const fn past(start: Position) -> &'static str {
+    match start.order.direction {
+        Direction::Descending => "(elapsed_us, at, id) < (?, ?, ?)",
+        Direction::Ascending => "(elapsed_us, at, id) > (?, ?, ?)",
+    }
+}
+
+/// The `ORDER BY` of the duration sort, every part of the key in one direction.
+const fn key_order(order: Order) -> &'static str {
+    match order.direction {
+        Direction::Descending => "elapsed_us DESC, at DESC, id DESC",
+        Direction::Ascending => "elapsed_us, at, id",
+    }
+}
+
 /// How many rows one page reads along its index at most, and in steps of how many.
 #[derive(Debug, Clone, Copy)]
 struct Bound {
@@ -425,9 +677,11 @@ enum Walk {
     Newer { after: i64 },
 }
 
-/// A row that a walk read along its index, by its place in the order of the walk.
+/// A row that a walk read along its index, by its place in the order of the walk. `value` is the
+/// column of the sort, and `at` again for a time sort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Edge {
+    value: i64,
     at: i64,
     id: i64,
 }
@@ -445,15 +699,29 @@ enum Reached {
 
 /// One row that a walk passed, read or not, with the place that the cursors move past.
 struct Read {
-    at: i64,
-    id: i64,
+    /// The place of the row in the walk that read it.
+    edge: Edge,
+    /// The column of the duration sort, for the order of a page of the newer read too, which
+    /// walks `id`.
+    elapsed_us: i64,
     row: Result<QueryRow, StoreError>,
 }
 
-fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Read> {
+/// One row of [`COLUMNS`]: `at` is column 0, `elapsed_us` column 6, and `id` column 22.
+fn read_row(row: &rusqlite::Row<'_>, sort: Sort) -> rusqlite::Result<Read> {
+    let at = row.get(0)?;
+    let elapsed_us = row.get(6)?;
+    let value = match sort {
+        Sort::Time => at,
+        Sort::Duration => elapsed_us,
+    };
     Ok(Read {
-        at: row.get(0)?,
-        id: row.get(22)?,
+        edge: Edge {
+            value,
+            at,
+            id: row.get(22)?,
+        },
+        elapsed_us,
         row: read_query_row(row)?,
     })
 }
