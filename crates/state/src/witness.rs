@@ -32,6 +32,7 @@ mod audit;
 mod intent;
 mod merge;
 mod quarantine;
+mod restore;
 mod start;
 
 pub use intent::{
@@ -40,6 +41,7 @@ pub use intent::{
 };
 pub use merge::{MergeKind, MergedRow, WitnessMerge};
 pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
+pub use restore::WitnessHere;
 pub use start::{
     ASIDE_FILE, DAMAGED_FILE, MAX_FILE_BYTES, NEW_FILE, WitnessFound, WitnessLook, WitnessStart,
 };
