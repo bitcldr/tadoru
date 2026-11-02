@@ -2703,7 +2703,7 @@ sees. Its line says so with "(ADR-194)".
       witness (task 7).
 - [ ] 16. `tadoru`: the crashes and the journal commands around `settle-freeze` (ADR-194,
       ADR-315). It waits for 16c and 16d.
-- [ ] 16a. `config`: the crashes of a statement.
+- [x] 16a. `config`: the crashes of a statement.
       - Tests: a crash after the row and before the append settles `failed` at the next start, and
         a run again settles it first and states afresh. A torn frame settles `failed`. A crash
         after the append settles `activated` at the next start, which serves the zone frozen and
