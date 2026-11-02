@@ -465,9 +465,14 @@ impl Task {
 /// The task takes over from `start` with the stubs of the last commit, so a revision that lands
 /// after it is followed from what the start loaded. Gives the count of the refreshes that ended,
 /// which a test waits on.
+///
+/// The task holds `live` weakly, so the signal of revisions closes when the last owner drops it.
+/// The task then ends, and the refreshes in flight go with it, because the end drops their set.
+/// A strong hold would own the sender of the signal, and the arm for a closed signal could never
+/// run.
 pub(crate) fn watch(
     service: pipeline::DnsService,
-    live: Arc<config::Live>,
+    live: &Arc<config::Live>,
     start: &Start,
     client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
 ) -> Arc<AtomicUsize> {
@@ -475,6 +480,7 @@ pub(crate) fn watch(
     let counted = Arc::clone(&ended);
     let mut revisions = live.changed();
     let known = live.while_current(|_| start.take());
+    let live = Arc::downgrade(live);
     let (held, state_root) = (Arc::clone(&start.held), start.state_root.clone());
     tokio::spawn(async move {
         let mut task = Task {
@@ -482,10 +488,17 @@ pub(crate) fn watch(
             ..Task::default()
         };
         loop {
-            let snapshot = live.snapshot();
+            // Held for this turn and let go before the wait, so the task never keeps `Live`.
+            let Some(owner) = live.upgrade() else {
+                tracing::info!(
+                    "the refresh task of the stub zones stopped: the revisions are gone"
+                );
+                return;
+            };
+            let snapshot = owner.snapshot();
             task.follow(&snapshot);
             if task.remove(&state_root, &held) {
-                publish(&service, &live);
+                publish(&service, &owner);
             }
             if task
                 .client
@@ -497,6 +510,7 @@ pub(crate) fn watch(
             let now = SystemTime::now();
             task.start_due(&held, now);
             let sleep = task.sleep(&held, now);
+            drop(owner);
             tokio::select! {
                 () = tokio::time::sleep(sleep) => {}
                 Some(joined) = task.running.join_next_with_id(), if !task.running.is_empty() => {
@@ -507,7 +521,10 @@ pub(crate) fn watch(
                     task.in_flight.remove(&task_id);
                     if let Some((id, identity, refreshed)) = outcome {
                         let settled = refreshed.and_then(|learned| {
-                            settle(&state_root, &id, &identity, learned, &held, &service, &live)
+                            let owner = live.upgrade().ok_or_else(|| {
+                                String::from("the revisions are gone")
+                            })?;
+                            settle(&state_root, &id, &identity, learned, &held, &service, &owner)
                         });
                         if let Some(followed) = task
                             .followed
@@ -711,7 +728,7 @@ pub(crate) mod tests {
             start.commit(&snapshot.stubs);
             service.reload_learned_stubs();
         });
-        let ended = watch(service, Arc::clone(live), &start, client_of);
+        let ended = watch(service, live, &start, client_of);
         (held, ended)
     }
 
@@ -1122,10 +1139,44 @@ pub(crate) mod tests {
         assert!(held.get(&corp()).is_some());
         let primaries = [silent.socket];
         live.publish(revision(2, &[("corp", "corp.example", &primaries, true)]));
-        let ended = watch(service, Arc::clone(&live), &start, |_| client());
+        let ended = watch(service, &live, &start, |_| client());
         until_done(|| ended.load(Ordering::SeqCst) >= 1).await;
         assert!(held.get(&corp()).is_none(), "the start's servers stayed");
         assert!(!config::learned_stubs::path(dir.path(), &corp()).exists());
+    }
+
+    /// The task ends when the last `Live` goes, because it holds `Live` weakly. The count that
+    /// `watch` gives is shared with the task, so it is the only holder once the task has ended.
+    /// Control: while `Live` stays, the task runs. Break: hold `Live` strongly in `watch`, and the
+    /// task owns the sender of its own wake signal and never ends.
+    #[tokio::test]
+    async fn the_task_ends_when_the_last_live_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = Arc::new(config::Live::starting());
+        let (_held, ended) = started(dir.path(), &live, |_| client());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            Arc::strong_count(&ended),
+            2,
+            "the task stopped with Live held"
+        );
+        live.publish(revision(2, &[]));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            Arc::strong_count(&ended),
+            2,
+            "the task stopped on a revision"
+        );
+        drop(live);
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&ended) > 1 && std::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            Arc::strong_count(&ended),
+            1,
+            "the task outlived the last Live"
+        );
     }
 
     /// A start from a `stub.zone` past its expire answers SERVFAIL with code 22 under the stub, at
