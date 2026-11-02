@@ -16,10 +16,18 @@
 #   --exports       BIND serves what `tadoru zone export` prints for each zone, rather than the
 #                   files. named-checkzone reads each export, and it must warn about nothing that
 #                   it does not warn about in the file itself. The answers must still agree.
+#   --secondary     BIND is a secondary of every zone, the zone with an ANAME included, and takes
+#                   each one over AXFR from this server, rather than from the files. It runs in the
+#                   network of the host and listens on 127.0.0.1:THEIRS alone. Each zone that must
+#                   load loads, BIND logs the refusal of the zone with an ANAME, and the answers
+#                   must still agree.
+#   --control       The control of --secondary: the zone sub.example.test loses its transfer rule,
+#                   and BIND must then fail to load it, and it alone. The exit status is 0 where it
+#                   does, before any question is asked.
 #
 # A zone whose records hold an ANAME is never served by BIND: BIND reads no ANAME in a file, and no
-# transfer carries one (ADR-068). BIND leaves it out of named.conf, and compare.py leaves its names
-# out of the comparison.
+# transfer carries one (ADR-068). As a primary, BIND leaves it out of named.conf. compare.py leaves
+# its names out of the comparison in every mode.
 
 set -euo pipefail
 
@@ -30,6 +38,11 @@ OURS=5300
 THEIRS=5301
 BASE=""
 EXPORTS=""
+SECONDARY=""
+CONTROL=""
+# The zone whose transfer rule the control drops, and how long BIND has to load each zone.
+DROPPED="sub-example-test"
+WAIT=30
 IMAGE="tadoru-differential-bind"
 CONTAINER="tadoru-differential-bind-$$"
 
@@ -45,6 +58,8 @@ while [ $# -gt 0 ]; do
 	--theirs) THEIRS="$2"; shift 2 ;;
 	--base) BASE="$2"; shift 2 ;;
 	--exports) EXPORTS=1; shift ;;
+	--secondary) SECONDARY=1; shift ;;
+	--control) SECONDARY=1; CONTROL=1; shift ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -54,6 +69,8 @@ done
 command -v dig >/dev/null || die "dig is needed to ask both servers"
 command -v docker >/dev/null || die "docker is needed to run BIND"
 command -v python3 >/dev/null || die "python3 is needed to compare the answers"
+[ -z "$EXPORTS" ] || [ -z "$SECONDARY" ] ||
+	die "--exports serves BIND files, and --secondary has it transfer the zones, so not both"
 
 # Whether a records file holds an ANAME, on a line that is not a comment.
 holds_aname() {
@@ -77,6 +94,8 @@ for meta in "$here"/zones/*/zone.toml; do
 	fi
 done
 [ "${#ids[@]}" -gt 0 ] || die "the fixture holds no zone that BIND can serve"
+[ -z "$SECONDARY" ] || [ "${#anames[@]}" -gt 0 ] ||
+	die "--secondary checks the refusal of a zone with an ANAME, and the fixture has none"
 leave=()
 for name in ${anames[@]+"${anames[@]}"}; do
 	leave+=(--leave-out "$name")
@@ -120,20 +139,52 @@ rm -f "$SCRATCH/config/node.toml.orig"
 grep -q "^listen = \[\"127.0.0.1:$OURS\"\]$" "$SCRATCH/config/node.toml" ||
 	die "the listen line of config/node.toml did not take the port"
 
-# BIND: one zone statement per zone it can serve, with the name its zone.toml declares.
+# The control: the zone loses its transfer rule, which is the last block of its zone.toml. With no
+# rule of its own and none in server.toml, no address can transfer it.
+dropped=""
+if [ -n "$CONTROL" ]; then
+	meta="$SCRATCH/config/zones/$DROPPED/zone.toml"
+	dropped=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$meta")
+	sed -i.orig '/^\[\[transfer\.allow\]\]$/,$d' "$meta"
+	rm -f "$meta.orig"
+	# A line that is not a comment and names a transfer would be a rule left behind.
+	[ -n "$dropped" ] &&
+		! grep -hv '^[[:space:]]*#' "$meta" "$SCRATCH/config/server.toml" | grep -q 'transfer' ||
+		die "the control did not drop the transfer rule of $DROPPED"
+fi
+
+# BIND: one zone statement per zone it can serve, with the name its zone.toml declares. As a
+# secondary BIND runs in the network of the host, so it listens on loopback alone, on the port of
+# the run. It sends no NOTIFY, has no control channel, sends from 127.0.0.1, and asks for AXFR.
 {
 	echo 'options {'
 	echo '    directory "/var/cache/bind";'
-	echo '    listen-on port 53 { any; };'
+	if [ -n "$SECONDARY" ]; then
+		echo "    listen-on port $THEIRS { 127.0.0.1; };"
+		echo '    query-source address 127.0.0.1;'
+		echo '    transfer-source 127.0.0.1;'
+		echo '    notify-source 127.0.0.1;'
+		echo '    notify no;'
+		echo '    request-ixfr no;'
+	else
+		echo '    listen-on port 53 { any; };'
+	fi
 	echo '    listen-on-v6 { none; };'
 	echo '    recursion no;'
 	echo '    minimal-responses no-auth;'
 	echo '    dnssec-validation no;'
 	echo '    allow-query { any; };'
 	echo '};'
-	for at in "${!ids[@]}"; do
-		echo "zone \"${names[$at]}\" { type primary; file \"/zones/${ids[$at]}/records.zone\"; };"
-	done
+	if [ -n "$SECONDARY" ]; then
+		echo 'controls { };'
+		for name in "${names[@]}" ${anames[@]+"${anames[@]}"}; do
+			echo "zone \"$name\" { type secondary; primaries { 127.0.0.1 port $OURS; }; };"
+		done
+	else
+		for at in "${!ids[@]}"; do
+			echo "zone \"${names[$at]}\" { type primary; file \"/zones/${ids[$at]}/records.zone\"; };"
+		done
+	fi
 } >"$SCRATCH/named.conf"
 chmod 644 "$SCRATCH/named.conf"
 
@@ -169,14 +220,98 @@ if [ -n "$EXPORTS" ]; then
 	chmod -R a+rX "$zones"
 fi
 
-docker run -d --name "$CONTAINER" \
-	-p "127.0.0.1:$THEIRS:53/udp" -p "127.0.0.1:$THEIRS:53/tcp" \
-	-v "$zones:/zones:ro" \
-	-v "$here/zones:/fixture:ro" \
-	-v "$SCRATCH/named.conf:/etc/bind/named.conf:ro" \
-	"$IMAGE" >/dev/null || die "BIND did not start"
+if [ -n "$SECONDARY" ]; then
+	# The network of the host, so BIND reaches this server on 127.0.0.1, and this server sees
+	# 127.0.0.1, which the transfer rules name. No port is published: named.conf binds BIND to
+	# 127.0.0.1, `-4` keeps it to IPv4, and the check below holds it there. That check reads the
+	# open files of named, which runs as another user and which root in the container can read only
+	# with SYS_PTRACE. The capability reaches no process outside the container.
+	docker run -d --name "$CONTAINER" --network host --cap-add SYS_PTRACE \
+		-v "$SCRATCH/named.conf:/etc/bind/named.conf:ro" \
+		"$IMAGE" -4 >/dev/null || die "BIND did not start"
+else
+	docker run -d --name "$CONTAINER" \
+		-p "127.0.0.1:$THEIRS:53/udp" -p "127.0.0.1:$THEIRS:53/tcp" \
+		-v "$zones:/zones:ro" \
+		-v "$here/zones:/fixture:ro" \
+		-v "$SCRATCH/named.conf:/etc/bind/named.conf:ro" \
+		"$IMAGE" >/dev/null || die "BIND did not start"
+	ready "$THEIRS" || { docker logs "$CONTAINER" >&2; die "BIND did not answer"; }
+fi
 
-ready "$THEIRS" || { docker logs "$CONTAINER" >&2; die "BIND did not answer"; }
+# Whether BIND answers the SOA of a zone with AA set, which a secondary does once it holds the zone.
+# Before that it answers SERVFAIL.
+loaded() {
+	local printed
+	printed=$(dig +norec +time=1 +tries=1 @127.0.0.1 -p "$THEIRS" "$1" SOA 2>/dev/null) || return 1
+	grep -q 'status: NOERROR' <<<"$printed" && grep -Eq '^;; flags:[a-z ]* aa[ ;]' <<<"$printed"
+}
+
+# Whether BIND logged that this server refused the transfer of a zone.
+refused() {
+	docker logs "$CONTAINER" 2>&1 | grep -F "transfer of '$1/IN' from 127.0.0.1#$OURS: " |
+		grep -q 'REFUSED'
+}
+
+# The open files of a process and the tables of the network it is in, the input of sockets.py.
+# The text is a script, so it runs the same on this machine and in the container of BIND.
+# shellcheck disable=SC2016
+snapshot='for f in /proc/"$1"/fd/*; do printf "fd %s\n" "$(readlink "$f")"; done
+for t in tcp tcp6 udp udp6 raw raw6; do echo "== $t"; cat /proc/net/$t 2>/dev/null; done'
+
+if [ -n "$SECONDARY" ]; then
+	# Each zone BIND can serve loads, apart from the one whose rule the control dropped, within
+	# the same time.
+	pending=("${names[@]}")
+	for _ in $(seq 1 $((WAIT * 2))); do
+		left=()
+		for name in "${pending[@]}"; do
+			loaded "$name" || left+=("$name")
+		done
+		pending=(${left[@]+"${left[@]}"})
+		[ "${#pending[@]}" -eq 0 ] && break
+		sleep 0.5
+	done
+	if [ -n "$CONTROL" ]; then
+		if [ "${pending[*]-}" != "$dropped" ]; then
+			docker logs "$CONTAINER" >&2
+			die "the control failed: BIND left '${pending[*]-}' unloaded, not $dropped alone"
+		fi
+		refused "$dropped" ||
+			{ docker logs "$CONTAINER" >&2; die "the control failed: BIND logged no refusal of $dropped"; }
+		echo "the control holds: with no transfer rule, BIND did not load $dropped within $WAIT seconds,"
+		echo "and logged the refusal. Every other zone without an ANAME loaded."
+		exit 0
+	fi
+	if [ "${#pending[@]}" -gt 0 ]; then
+		docker logs "$CONTAINER" >&2
+		die "BIND did not load ${pending[*]-} from this server within $WAIT seconds"
+	fi
+
+	# The zones with an ANAME: this server refuses each transfer, and BIND logs it.
+	for name in "${anames[@]}"; do
+		for _ in $(seq 1 $((WAIT * 2))); do
+			refused "$name" && break
+			sleep 0.5
+		done
+		refused "$name" || { docker logs "$CONTAINER" >&2; die "BIND logged no refusal of $name"; }
+		if loaded "$name"; then
+			die "BIND holds $name, whose transfer this server must refuse"
+		fi
+	done
+
+	docker logs "$CONTAINER" 2>&1 |
+		grep -E "transfer of '[^']*' from 127\.0\.0\.1#$OURS: (Transfer status|failed)" |
+		sed 's/^.*transfer of/BIND: transfer of/'
+
+	# Both servers listen on loopback alone. BIND is the first process of its container.
+	docker exec "$CONTAINER" sh -c "$snapshot" sh 1 |
+		python3 "$here/sockets.py" --who BIND --expect "$THEIRS" ||
+		die "BIND listens beyond loopback, or not on 127.0.0.1:$THEIRS"
+	sh -c "$snapshot" sh "$PID" | python3 "$here/sockets.py" --who "this server" --expect "$OURS" ||
+		die "this server listens beyond loopback, or not on 127.0.0.1:$OURS"
+	echo
+fi
 
 # Each export reads in BIND, and adds no warning to those of the file it came from. The fixture
 # has delegations with no glue on purpose, and named-checkzone warns about those in both.

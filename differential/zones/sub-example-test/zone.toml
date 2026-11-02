@@ -1,3 +1,8 @@
 # The child zone of the differential test, below the cut at sub in the parent.
 name = "sub.example.test"
 kind = "primary"
+
+# BIND transfers the zone from 127.0.0.1 in `run.sh --secondary`. The control of that run drops
+# the rule of sub.example.test.
+[[transfer.allow]]
+from = ["127.0.0.1"]
