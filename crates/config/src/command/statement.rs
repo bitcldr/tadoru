@@ -456,6 +456,8 @@ impl ConfigManager {
 /// What a statement did, and what the next start does with its zone (ADR-315).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatementMade {
+    /// The zone.
+    pub zone: zone::ZoneId,
     /// The command that recorded it.
     pub command: CommandId,
     /// What it states.
@@ -471,6 +473,93 @@ pub struct StatementMade {
     /// Whether an edit of the files of the zone waits in the configuration root, which the next
     /// start takes in as an edit of a zone that is not frozen. Only a `not-frozen` says so.
     pub edit_waits: bool,
+}
+
+impl StatementMade {
+    /// The lines that `tadoru zone journal settle-freeze` prints once the statement is made: the
+    /// statement, the journal that it binds with the serial at its head, what the next start does
+    /// with the zone, and an edit that waits in the configuration root (task 15e).
+    pub fn lines(&self) -> Vec<String> {
+        let id = &self.zone;
+        let mut lines = vec![format!(
+            "stated that {} as command {}",
+            stated_words(id, self.stated),
+            self.command
+        )];
+        lines.push(match self.journal {
+            Some(journal) => format!(
+                "the statement binds journal {} at update {}, with serial {} at its head",
+                hex(&journal),
+                self.sequence,
+                self.serial
+            ),
+            None => format!(
+                "the journal of zone {id} is gone, and the ledger records none of it, so the \
+                 statement binds no journal"
+            ),
+        });
+        match &self.next {
+            NextStart::Serves => lines.push(format!("zone {id} serves again at the next start")),
+            NextStart::ServesPast { served } => lines.push(format!(
+                "zone {id} serves again at the next start, after its serial moves past serial \
+                 {served} that it served"
+            )),
+            NextStart::ServesFrozen => {
+                lines.push(format!("zone {id} serves again at the next start, frozen"));
+            }
+            NextStart::Stopped(reasons) => lines.extend(
+                reasons
+                    .iter()
+                    .map(|reason| format!("zone {id} stays stopped at the next start: {reason}")),
+            ),
+            NextStart::Unknown => lines.push(format!(
+                "the serial witness does not read now, so the next start says which stops of zone \
+                 {id} remain"
+            )),
+        }
+        if self.edit_waits {
+            lines.push(format!(
+                "an edit of the files of zone {id} waits in the configuration root, and the next \
+                 start takes it in as an edit of a zone that is not frozen"
+            ));
+        }
+        lines
+    }
+}
+
+/// What `stated` says of zone `id`, for a line.
+fn stated_words(id: &zone::ZoneId, stated: Stated) -> String {
+    match stated {
+        Stated::NotFrozen => format!("zone {id} is not frozen"),
+        Stated::FrozenAt(serial) => format!("zone {id} is frozen at serial {serial}"),
+    }
+}
+
+/// The line of `tadoru zone journal settle-freeze` where an earlier run left its statement
+/// `stated` of zone `id` as `command`, and this run settled it
+/// ([`StatementDecision::Finished`]).
+pub fn statement_finished_line(id: &zone::ZoneId, command: &CommandId, stated: Stated) -> String {
+    format!(
+        "an earlier run stated that {} as command {command}, and this run settled it, so the \
+         freeze state of the zone is certain now. Start the server",
+        stated_words(id, stated)
+    )
+}
+
+/// The statement that the two flags of `tadoru zone journal settle-freeze` give: `--not-frozen`, or
+/// `--frozen-at <serial>`.
+///
+/// # Errors
+///
+/// The message of the command for neither flag and for both (ADR-315).
+pub fn stated_from_flags(not_frozen: bool, frozen_at: Option<u32>) -> Result<Stated, String> {
+    match (not_frozen, frozen_at) {
+        (true, None) => Ok(Stated::NotFrozen),
+        (false, Some(serial)) => Ok(Stated::FrozenAt(serial)),
+        (false, None) | (true, Some(_)) => Err(String::from(
+            "state one of --not-frozen or --frozen-at <serial>",
+        )),
+    }
 }
 
 /// What the next start does with a zone whose freeze state a statement made certain, as the
@@ -599,6 +688,7 @@ impl ConfigManager {
             Write::Append => self.append_statement(&statement, &stating, now)?,
         }
         Ok(StatementMade {
+            zone: id.clone(),
             command: command.clone(),
             stated: statement.stated,
             journal: statement.journal,
