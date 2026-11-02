@@ -430,11 +430,29 @@ impl ConfigManager {
                 && !zone::is_ahead(freeze.serial, row.serial)
                 && !zone::thaws_past(freeze.serial, row.serial)
             {
+                // Where W plus 1 passes the bound from F, the history has no room for the move of
+                // the start, so the reset comes after the zone is made and before the thaw: a
+                // reset before the zone exists would delete the row (R-W13-C3).
+                let way = match zone::is_inside_bound(row.serial.wrapping_add(1), row.first) {
+                    true => format!(
+                        "Make the zone under another id, which has no journal yet. Or make it \
+                         with the server stopped, run `tadoru zone thaw {id} --serial-bump` with \
+                         the server still stopped, and start the server"
+                    ),
+                    false => format!(
+                        "No serial past {} has room inside 2^31 from the first serial {}. Make \
+                         the zone with the server stopped, run `tadoru zone witness reset {}`, \
+                         then `tadoru zone thaw {id} --serial-bump`, still with the server \
+                         stopped, and start the server",
+                        row.serial,
+                        row.first,
+                        zone.apex()
+                    ),
+                };
                 let problem = format!(
                     "zone {id} is frozen at serial {} by the journal that it is made over, and {} \
                      served serial {}, too far past it for a thaw to move past it in one step. \
-                     Stop the server, and cut or remake the journal of zone {id} with `tadoru \
-                     zone journal cut` or `remake`",
+                     {way}",
                     freeze.serial,
                     zone.apex(),
                     row.serial

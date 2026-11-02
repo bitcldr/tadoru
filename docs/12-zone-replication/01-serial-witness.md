@@ -2530,7 +2530,7 @@ sees. Its line says so with "(ADR-194)".
         After a lost witness, `accept` with no flag counts the EXPIRE of the current SOA.
         `accept --max-expire 3628800` counts 3,628,800. The audit row holds the value and the
         actor. A zone left out is named with its reason, and the others land.
-- [ ] 13f. `zone` and `config`: the way out of a thaw that no frame reaches (ADR-312, R-W10-003,
+- [x] 13f. `zone` and `config`: the way out of a thaw that no frame reaches (ADR-312, R-W10-003,
       R-W102-003). It adds `zone::thaw_reaches`. It changes three refusals: of a thaw, of the
       start gate at the bound of a frozen zone, and of a generation over a kept frozen journal.
       The last one named a cut or a remake (R-W102-005).
@@ -2546,8 +2546,12 @@ sees. Its line says so with "(ADR-194)".
         where a `raise` past W has room inside the bound and one thaw frame from H, they name that
         `raise`, a start and the thaw. Where it has none, they name the reset first, then the thaw
         with the server stopped or in the server, as `zone::thaw_reaches` says. A `raise` with no
-        room past W names the reset. Tests run each printed way out until the zone serves, each
-        with a control that has room.
+        room past W names the reset. The room of a raise is one arc of serials, which can cross the
+        wrap of 2^32 and begin at H where W lies behind H. A zone made over a kept frozen journal
+        whose row has no room names the zone made with the server stopped, then the reset, then
+        the thaw with the server stopped and a start. Tests run each printed way out until the
+        zone serves, each with a control that has room, and a property holds the room of a raise
+        to the serials that it takes.
 - [ ] 13g. `tadoru`: the commands of `tadoru zone witness` and `manual/cli.md`. It lands in the
       commit that opens the witness (task 7, W13P-007).
       - The four commands, `--max-expire`, the rows of "Which commands need the server stopped",

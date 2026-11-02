@@ -1468,8 +1468,9 @@ pub(super) fn seat_row(manager: &ConfigManager, apex: &str, serial: u32) {
 }
 
 /// An import of a zone over a kept journal that ends in a freeze at H, where its apex served
-/// H + 2^31 - 1, is refused: no thaw from H could move past that row in one step, and the refusal
-/// names the cut and the remake. The controls: at H + 2^31 - 2 the zone comes in frozen and waits
+/// H + 2^31 - 1, is refused: no thaw from H could move past that row in one step. The refusal
+/// names another id and the thaw with the server stopped, and no cut or remake, which do not drop a
+/// standing freeze (ADR-312, R-W102-005). The controls: at H + 2^31 - 2 the zone comes in frozen and waits
 /// for `--serial-bump`, and with no row it comes in frozen and serves.
 #[test]
 fn an_import_over_a_kept_frozen_journal_checks_the_bound_from_its_head() {
@@ -1493,7 +1494,9 @@ fn an_import_over_a_kept_frozen_journal_checks_the_bound_from_its_head() {
                 let refusal = made.unwrap_err().to_string();
                 assert!(
                     refusal.contains("frozen at serial 5")
-                        && refusal.contains("tadoru zone journal cut"),
+                        && refusal.contains("under another id")
+                        && refusal.contains("tadoru zone thaw new-test --serial-bump")
+                        && !refusal.contains("journal cut"),
                     "{refusal}"
                 );
                 assert_eq!(stop_in(&live, "new-test"), None);

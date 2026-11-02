@@ -313,10 +313,27 @@ impl Held {
                     replayed: None,
                 })
             }
-            Judgment::Stop(stop) => Gated::Stop(
-                self.stop_text(zone, row, stop),
-                (stop == WitnessStop::Bound).then(|| BoundLine::of(zone, row)),
-            ),
+            Judgment::Stop(stop) => {
+                let mut reason = self.stop_text(zone, row, stop);
+                // A frozen zone that no frame from its head reaches past its row after the reset
+                // needs its thaw with the server stopped too (ADR-312).
+                if let (true, WitnessStop::Bound, Some(row)) = (frozen, stop, row)
+                    && !zone::thaw_reaches(candidate.0, row.serial)
+                {
+                    reason.push_str(&format!(
+                        ". The zone is frozen at serial {}, too far from {} for one thaw frame: \
+                         after the reset, run `tadoru zone thaw {} --serial-bump` with the server \
+                         still stopped, then start it",
+                        candidate.0,
+                        row.serial,
+                        zone.id()
+                    ));
+                }
+                Gated::Stop(
+                    reason,
+                    (stop == WitnessStop::Bound).then(|| BoundLine::of(zone, row)),
+                )
+            }
         }
     }
 }

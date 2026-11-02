@@ -1068,7 +1068,8 @@ fn an_accept_counts_the_stated_expire() {
 }
 
 /// On a frozen zone, `accept` writes H. A frozen zone whose fenced row lies 2^31 - 1 past H is left
-/// out and names the thaw and no reset, and the other zone lands in the same one audit row. The
+/// out and names the reset and then the thaw with the server stopped, since no raise has room one
+/// thaw frame from H, and the other zone lands in the same one audit row. The
 /// control: the frozen zone with no row is written at H, with no edit and with an edit of its files
 /// in the configuration root that changes a record and writes H + 5 (A4). Break: write the serial
 /// of the edited files of a frozen zone, and the edited case writes H + 5.
@@ -1129,8 +1130,13 @@ fn an_accept_of_a_frozen_zone_writes_its_head() {
             true => {
                 let (id, why) = &accepted.left_out[0];
                 assert_eq!(id.as_str(), "example-test");
-                assert!(why.contains("Thaw the zone first"), "{why}");
-                assert!(!why.contains("reset"), "{why}");
+                // No raise past the row has room one thaw frame from H, so the reset comes first,
+                // then the thaw with the server stopped (R-W13-C3).
+                assert!(
+                    why.contains("tadoru zone witness reset example.test."),
+                    "{why}"
+                );
+                assert!(why.contains("with the server still stopped"), "{why}");
                 assert_eq!(accepted.written.unwrap().rows.len(), 1);
             }
         }

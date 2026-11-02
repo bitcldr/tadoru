@@ -82,7 +82,9 @@ pub enum ThawStop {
     Exhausted,
     /// A serial ahead of W has room, and none of them lies one step ahead of the head: no thaw
     /// frame from the head reaches past the row. A cut or a remake of the journal does not drop a
-    /// standing freeze, and a reset keeps W, so no command of this build is a way out (R-W102-003).
+    /// standing freeze, and a reset keeps W. Where [`thaw_reaches`] holds, the bound from F is the
+    /// cause and a reset is the way out. Else the way out is a thaw with the server stopped and the
+    /// move of the next start, in more than one frame (ADR-312).
     OutOfReach,
 }
 
@@ -273,6 +275,16 @@ pub fn is_inside_bound(serial: u32, first: u32) -> bool {
 /// fails it too, because a thaw from `head` cannot reach `witness` plus 1.
 pub fn thaws_past(head: u32, witness: u32) -> bool {
     witness.wrapping_sub(head) < (1 << 31) - 1
+}
+
+/// Whether some serial lies one frame ahead of the frozen head `head` and ahead of the serial
+/// `witness` of the row, so that a thaw reaches past the row in one frame once a reset gives the
+/// row room (ADR-312). By RFC 1982 order it holds unless `witness` minus `head`, modulo 2^32, is
+/// 2^31 - 1, 2^31 or 2^31 + 1: below, W plus 1 is one step from H, and above, H plus 1 is one step
+/// past W. Where it does not hold, only a move of more than one frame reaches past the row: a thaw
+/// with the server stopped, and the `SerialMove` of the next start.
+pub fn thaw_reaches(head: u32, witness: u32) -> bool {
+    !matches!(witness.wrapping_sub(head), 0x7fff_ffff..=0x8000_0001)
 }
 
 impl Witnessed {
@@ -1269,5 +1281,53 @@ mod tests {
             }
         }
         assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
+    }
+
+    /// `thaw_reaches` holds exactly where a thaw from H reaches past the row in one frame once a
+    /// reset makes F the serial of the row: `thaw_to` after the reset gives a serial. Over the hand
+    /// edges of W - H, the three values with no such serial and their neighbours, across the wrap of
+    /// 2^32, and over a seeded sample. Break: leave 2^31 + 1 out of the three, and its edge fails.
+    #[test]
+    fn a_thaw_reaches_past_the_row_in_one_frame_after_a_reset_exactly_where_it_says() {
+        let after_reset = |head: u32, witness: u32| {
+            served(witness, witness)
+                .thaw_to(head, witness.wrapping_add(1))
+                .is_ok()
+        };
+        for head in [0_u32, 7, HALF, 4_294_967_290] {
+            for (distance, reaches) in [
+                (0_u32, true),
+                (HALF - 2, true),
+                (HALF - 1, false),
+                (HALF, false),
+                (HALF + 1, false),
+                (HALF + 2, true),
+                (u32::MAX, true),
+            ] {
+                let witness = head.wrapping_add(distance);
+                assert_eq!(thaw_reaches(head, witness), reaches, "{head} {distance}");
+                assert_eq!(after_reset(head, witness), reaches, "{head} {distance}");
+            }
+        }
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut draw = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..100_000 {
+            let head = (draw() >> 32) as u32;
+            let distance = match draw() % 2 {
+                0 => (draw() >> 32) as u32,
+                _ => HALF.wrapping_add((draw() % 7) as u32).wrapping_sub(3),
+            };
+            let witness = head.wrapping_add(distance);
+            assert_eq!(
+                thaw_reaches(head, witness),
+                after_reset(head, witness),
+                "{head} {witness}"
+            );
+        }
     }
 }
