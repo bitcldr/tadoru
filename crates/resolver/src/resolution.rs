@@ -200,6 +200,18 @@ fn record(
     });
 }
 
+/// What a probe that the caller's `until` cut short does with its claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    /// It keeps them for their lease, as one cut by its own deadline does: a later half of a
+    /// client question.
+    Keeps,
+    /// It gives them back, as a probe cancelled at that instant did: the lookup of a walk through
+    /// the forwarders, which ended at its deadline from outside before it passed `until` in. So the
+    /// next resolution probes the forwarder again. Found by review.
+    GivesBack,
+}
+
 /// The claims of one probe, given back where it is dropped before it was kept: a probe that was
 /// cancelled, or that could not be sent (R-UF2-001).
 struct Claimed<'a> {
@@ -354,8 +366,15 @@ impl Resolution {
         until: Instant,
         path: &mut Path,
     ) -> Result<Message<'static>, UpstreamError> {
-        self.resolve_within(request, upstreams, health, None, Some(until), path)
-            .await
+        self.resolve_within(
+            request,
+            upstreams,
+            health,
+            None,
+            Some((until, Cut::Keeps)),
+            path,
+        )
+        .await
     }
 
     /// The same, counting each query in `budget` before it leaves, where there is one. The walk asks
@@ -363,17 +382,29 @@ impl Resolution {
     /// bound of the walk query by query, and a lookup the deadline cut short leaves counted what it
     /// sent. Charging the most they could cost left a walk with nothing for the server after them,
     /// and charging what they cost after the fact charged nothing for a lookup cut short. Both found
-    /// by review. Each exchange is recorded in `path`, as [`Resolution::resolve_traced`] records it.
+    /// by review. It ends at `until` at the latest, as [`Resolution::resolve_before`] does, so the
+    /// attempt in flight there ends with its error and keeps its step: the walk passes the deadline
+    /// of its lookup rather than cutting the resolution from outside. A probe that `until` cuts short
+    /// gives its claims back, as one cancelled there did. Each exchange is recorded in `path`, as
+    /// [`Resolution::resolve_traced`] records it.
     pub async fn resolve_spending(
         &self,
         request: &Request<'_>,
         upstreams: &[Upstream],
         health: &UpstreamHealth,
         budget: Option<&Budget>,
+        until: Instant,
         path: &mut Path,
     ) -> Result<Message<'static>, UpstreamError> {
-        self.resolve_within(request, upstreams, health, budget, None, path)
-            .await
+        self.resolve_within(
+            request,
+            upstreams,
+            health,
+            budget,
+            Some((until, Cut::GivesBack)),
+            path,
+        )
+        .await
     }
 
     /// Send the server's own probe, `. NS`, to the upstream `claimed` holds, and settle its rest by
@@ -389,7 +420,7 @@ impl Resolution {
     /// A probe that could not be sent, because the budget, the sockets or the deadline of this
     /// resolution kept it back, gives its claims back and answers why. That is this machine's
     /// cause, and the question says so rather than `resting`. A probe that is cancelled gives its
-    /// claims back too (R-UF2-001).
+    /// claims back too (R-UF2-001), and so does one that `until` cut short where `cut` says so.
     ///
     /// A probe that sent something is a step of `path`, with the purpose `probe`: it costs the
     /// client its time and counts in the budget.
@@ -398,7 +429,7 @@ impl Resolution {
         claimed: Claimed<'_>,
         upstreams: &[Upstream],
         budget: Option<&Budget>,
-        (started, until): (Instant, Option<Instant>),
+        (started, until, cut): (Instant, Option<Instant>, Cut),
         path: &mut Path,
     ) -> Result<(), UpstreamError> {
         let probe = claimed.probe;
@@ -440,6 +471,13 @@ impl Resolution {
             (Some(heard), _) => heard,
             // Nothing left this machine, so the upstream was not asked.
             (None, Err(error)) if outcome.used.total() == 0 => return Err(error),
+            // Cut short by `until` where the caller cancelled the probe at that instant before: the
+            // claim goes back on drop, so the next resolution probes again.
+            (None, _)
+                if cut == Cut::GivesBack && until.is_some_and(|until| Instant::now() >= until) =>
+            {
+                return Ok(());
+            }
             // Sent, and cut short or failed in a way that says nothing of the upstream. The claim
             // holds for its lease, so a dead upstream is not probed on every question.
             (None, _) => {
@@ -459,16 +497,21 @@ impl Resolution {
     }
 
     /// [`Resolution::resolve_spending`], ending at `until` at the latest where there is one, and
-    /// recording each exchange in `path`.
+    /// recording each exchange in `path`. Its [`Cut`] says what a probe that `until` cut short does
+    /// with its claims.
     async fn resolve_within(
         &self,
         request: &Request<'_>,
         upstreams: &[Upstream],
         health: &UpstreamHealth,
         budget: Option<&Budget>,
-        until: Option<Instant>,
+        until: Option<(Instant, Cut)>,
         path: &mut Path,
     ) -> Result<Message<'static>, UpstreamError> {
+        let (until, cut) = match until {
+            Some((until, cut)) => (Some(until), cut),
+            None => (None, Cut::Keeps),
+        };
         if upstreams.is_empty() {
             return Err(UpstreamError::NoAddresses);
         }
@@ -499,7 +542,7 @@ impl Resolution {
                     Claimed::new(health, probe),
                     upstreams,
                     budget,
-                    (started, until),
+                    (started, until, cut),
                     path,
                 )
                 .await;
@@ -1704,6 +1747,55 @@ pub(crate) mod tests {
         );
     }
 
+    /// A probe that the deadline of a walk's lookup through the forwarders cut short gives its
+    /// claims back, as one cancelled at that deadline did, so the next question sends the probe at
+    /// once. A later half of a client question that its deadline cut keeps them for their lease, as
+    /// before. Neither lengthens the rest. Break: keep the claims wherever `until` cut the probe,
+    /// and the next question after the lookup finds the probe out.
+    #[tokio::test]
+    async fn a_probe_cut_by_the_deadline_of_a_lookup_gives_its_claims_back() {
+        let silent = Counting::bind(Reply::Silence).await;
+        let upstreams = [silent.upstream()];
+        let request = Request::new(question());
+        for lookup in [true, false] {
+            let health = rest_over(&upstreams, 0);
+            let until = Instant::now() + Duration::from_millis(20);
+            let failed = match lookup {
+                true => {
+                    quick()
+                        .resolve_spending(
+                            &request,
+                            &upstreams,
+                            &health,
+                            None,
+                            until,
+                            &mut Path::off(),
+                        )
+                        .await
+                }
+                false => {
+                    quick()
+                        .resolve_before(&request, &upstreams, &health, until, &mut Path::off())
+                        .await
+                }
+            };
+            assert!(failed.is_err(), "{failed:?}");
+            assert_eq!(silent.probed(), 1, "lookup {lookup}: the probe went out");
+            assert_eq!(
+                health.rest(0).level(),
+                1,
+                "lookup {lookup}: it settles nothing"
+            );
+            let next = health
+                .order(&upstreams, Instant::now(), Some(Duration::from_secs(1)))
+                .and_then(|order| order.probe)
+                .map(|probe| probe.upstream);
+            assert_eq!(next, lookup.then_some(0), "lookup {lookup}: the next probe");
+            silent.probed.store(0, Ordering::Relaxed);
+            silent.asked.store(0, Ordering::Relaxed);
+        }
+    }
+
     /// A probe that could not be sent, because the budget of the resolution, the sockets of this
     /// machine or the deadline kept it back, gives its claims back, that of its upstream and that
     /// of the route. The question fails with that cause, not `resting`, and the rest stays as it
@@ -1738,6 +1830,7 @@ pub(crate) mod tests {
                             &upstreams,
                             &health,
                             Some(&spent),
+                            Instant::now() + Duration::from_secs(60),
                             &mut Path::off(),
                         )
                         .await
@@ -3816,7 +3909,14 @@ pub(crate) mod tests {
             let budget = crate::allowance::Budget::new(room);
             let mut path = Path::new();
             let _ = quick()
-                .resolve_spending(&request, &upstreams, &due, Some(&budget), &mut path)
+                .resolve_spending(
+                    &request,
+                    &upstreams,
+                    &due,
+                    Some(&budget),
+                    Instant::now() + Duration::from_secs(60),
+                    &mut path,
+                )
                 .await;
             assert_eq!(path.steps().len(), steps, "room {room}");
         }
