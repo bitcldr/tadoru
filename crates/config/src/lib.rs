@@ -820,6 +820,51 @@ mod tests {
         }
     }
 
+    /// The notify list of a zone replaces that of `[zones]` whole, from a config root read as a
+    /// start reads it (ADR-313). `[zones]` names A. A zone with no key notifies A, a zone that names
+    /// B notifies B alone, and a zone with `notify = []` notifies nobody. The lists are written by
+    /// hand.
+    #[test]
+    fn the_notify_list_of_a_zone_replaces_that_of_the_table_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+        std::fs::write(
+            roots.config.path.join(server::FILE),
+            "[zones]\nnotify = [\"192.0.2.53\"]\n",
+        )
+        .unwrap();
+        for (id, apex, list) in [
+            ("taken", "taken.example", ""),
+            ("own", "own.example", "notify = [\"198.51.100.53:5300\"]\n"),
+            ("nobody", "nobody.example", "notify = []\n"),
+        ] {
+            let directory = roots.config.path.join(zones::DIR).join(id);
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(
+                directory.join(zones::META),
+                format!("name = \"{apex}\"\n{list}"),
+            )
+            .unwrap();
+            std::fs::write(directory.join(zones::RECORDS), records_with("")).unwrap();
+        }
+        let config = load(&roots).unwrap();
+        let a: std::net::SocketAddr = "192.0.2.53:53".parse().unwrap();
+        let b: std::net::SocketAddr = "198.51.100.53:5300".parse().unwrap();
+        for (apex, wanted) in [
+            ("taken.example", vec![a]),
+            ("own.example", vec![b]),
+            ("nobody.example", vec![]),
+        ] {
+            let held = config
+                .zones
+                .covering(&dns_proto::Name::from_text(apex).unwrap())
+                .expect("the zone");
+            let targets = notify::targets_of(held, config.server.zone_defaults());
+            assert_eq!(targets.targets(), wanted.as_slice(), "{apex}");
+        }
+    }
+
     /// A forward at `suffix`.
     fn forward_at(suffix: &str) -> String {
         format!("[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n")

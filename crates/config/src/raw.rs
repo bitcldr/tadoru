@@ -967,6 +967,11 @@ pub struct Zone {
     /// The networks whose clients get answers from this zone, in place of `query_from` of
     /// `[zones]`, up to 64 entries. On a primary alone.
     pub query_from: Option<Vec<String>>,
+    /// The secondaries that this zone notifies when its serial changes, in place of `notify` of
+    /// `[zones]` whole. Up to 16 entries, in the forms of `notify` of `[zones]`. `[]` notifies
+    /// nobody. On a primary alone. This release reads and checks the list, and sends no NOTIFY
+    /// yet.
+    pub notify: Option<Vec<String>>,
     /// Who can transfer this zone, as `[[transfer.allow]]` rules, in place of those of `[zones]`
     /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary
     /// alone. This release reads and checks the rules, and answers no transfer yet.
@@ -1300,6 +1305,7 @@ mod tests {
             default_ttl: Some(3600),
             serial: Some(String::from("increment")),
             query_from: Some(vec![String::from("192.168.1.0/24")]),
+            notify: Some(vec![String::from("192.0.2.53")]),
             transfer: Some(ZoneTransfer { allow: None }),
         };
         let rule = UpdateAllow {
