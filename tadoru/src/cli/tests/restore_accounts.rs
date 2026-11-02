@@ -147,6 +147,44 @@ fn both(roots: &Roots) -> [Result<(), String>; 2] {
     ]
 }
 
+/// Wait until a restore that returned has let the gate and the lock of the accounts go.
+///
+/// A `flock` stays held while any copy of its open file stays open. Another test of this binary
+/// can fork a child while a restore holds the gate, and the child keeps its copy until it runs its
+/// program. So the gate can stay held a moment after the restore returns, longer under load, and an
+/// account command then refuses as if the restore still ran. That made this file fail at random.
+///
+/// So this checks first that no open file of this process is the gate or the lock: a restore that
+/// keeps its hold fails here at once, with no wait. Only then does it wait, up to 10 seconds, for
+/// the gate to be free, which only another process can still hold.
+fn gate_freed(roots: &Roots) {
+    let held = [state::auth_lock::GATE, state::auth_lock::FILE]
+        .map(|name| std::fs::canonicalize(roots.state.path.join(name)).unwrap());
+    for entry in std::fs::read_dir("/proc/self/fd").unwrap() {
+        let open = std::fs::read_link(entry.unwrap().path());
+        if let Ok(open) = open {
+            assert!(
+                !held.contains(&open),
+                "the restore still holds {}",
+                open.display()
+            );
+        }
+    }
+    let waited = std::time::Instant::now();
+    loop {
+        match state::auth_lock::AuthLock::share_now(&roots.state.path).unwrap() {
+            state::auth_lock::Shared::Held(_) => return,
+            state::auth_lock::Shared::Busy => {
+                assert!(
+                    waited.elapsed() < std::time::Duration::from_secs(10),
+                    "another process held the gate of the accounts for 10 seconds"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+}
+
 /// An account command refuses at each point of a restore with `--yes`, from its claim to its end:
 /// after the claim, before the files, right before the rename of `auth.sqlite` (after the leftovers
 /// of the database there are gone), after the sessions, and after the adoption. `list` refuses as
@@ -190,6 +228,7 @@ fn an_account_command_during_a_restore_is_refused() {
         }
         assert_eq!(role_of_alice(&roots), tadoru_core::Role::Viewer, "{point}");
         // The control: with the restore done, the same change takes.
+        gate_freed(&roots);
         with_store(promote(), &roots, 300).unwrap();
         assert_eq!(role_of_alice(&roots), tadoru_core::Role::Admin, "{point}");
     }
@@ -206,6 +245,7 @@ fn an_account_command_after_a_restore_that_stopped_is_refused() {
     super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
     assert!(stopped.unwrap_err().contains("a test stopped the restore"));
     assert!(state::backup::unfinished(&roots.state.path));
+    gate_freed(&roots);
     for answer in both(&roots) {
         let refused = answer.expect_err("under the mark");
         assert!(
@@ -215,6 +255,7 @@ fn an_account_command_after_a_restore_that_stopped_is_refused() {
         );
     }
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    gate_freed(&roots);
     with_store(promote(), &roots, 300).unwrap();
     assert_eq!(role_of_alice(&roots), tadoru_core::Role::Admin);
 }
