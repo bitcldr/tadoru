@@ -4175,6 +4175,8 @@ impl Zones {
     /// caller reads a zone and its list from one set, and no id names a list for another zone
     /// (C-001 of the review).
     pub fn differences(&self, zone: &Zone) -> Option<&Differences> {
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        testing::DIFFERENCES_READ.with(|read| read.set(read.get() + 1));
         let held = self
             .zones
             .iter()

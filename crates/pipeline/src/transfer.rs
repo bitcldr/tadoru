@@ -100,6 +100,32 @@ impl TransferKind {
     }
 }
 
+/// Why an IXFR from behind the zone gets the whole zone under the gate `Incremental`
+/// (`03-ixfr.md`, "The decision in the pipeline").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WholeReason {
+    /// The serial of the client and that of the zone lie exactly 2^31 apart, so neither is ahead.
+    Undefined,
+    /// The zone has no list, or its list holds no difference.
+    Empty,
+    /// The list holds differences, and none starts at the serial of the client.
+    NotHeld,
+    /// The SOA of the list is not the SOA record of the zone in full.
+    Stale,
+}
+
+impl WholeReason {
+    /// The label of the reason, for the lines and the counter that task 15 adds.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Undefined => "undefined",
+            Self::Empty => "empty",
+            Self::NotHeld => "not-held",
+            Self::Stale => "stale",
+        }
+    }
+}
+
 /// What the messages of a transfer carry.
 #[derive(Debug)]
 enum Body {
@@ -108,7 +134,6 @@ enum Body {
     Whole(Arc<zone::Zone>),
     /// The differences from the serial of the client, oldest first. It holds no version of the
     /// zone (ADR-195 point 9). Boxed, so a transfer stays as small as one of the whole zone.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 12b"))]
     Incremental(Box<Run>),
 }
 
@@ -147,12 +172,20 @@ impl Body {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread priced a run of differences, so a test holds that a client that
+    /// finds every place taken costs no walk of a run (R-IX12-001 of the review).
+    pub(crate) static FOOTPRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What a run of differences holds against the retained budget of `02-axfr.md`: each difference
 /// by [`Difference::heap_bound`] and the block of its `Arc`, the slots of the vector, and the SOA
 /// record. A difference that the live list shares counts whole, which over-counts and so fails
 /// safe (`03-ixfr.md`, "The decision in the pipeline").
-#[cfg_attr(not(test), expect(dead_code, reason = "task 12b"))]
 pub(crate) fn run_footprint(soa: &Record<'static>, run: &[Arc<Difference>]) -> usize {
+    #[cfg(test)]
+    FOOTPRINTS.with(|counted| counted.set(counted.get() + 1));
     let block = dns_proto::heap_block(2 * size_of::<usize>() + size_of::<Difference>());
     let each = run
         .iter()
@@ -179,6 +212,8 @@ pub struct Transfer {
     /// The payload size of this server, which the OPT record of the first message gives.
     payload_size: u16,
     kind: TransferKind,
+    /// Why an IXFR of the kind `IxfrWhole` gets the whole zone, where the gate is open.
+    reason: Option<WholeReason>,
     deadline: tokio::time::Instant,
     gate: Option<Arc<ConnectionGate>>,
     /// The places of the transfer and the version it holds, which go back when it drops.
@@ -246,12 +281,13 @@ fn outcome(kind: &'static str, outcome: &'static str) {
 }
 
 impl Transfer {
-    /// The whole zone `zone`, for an AXFR or an IXFR of the kind `kind`.
+    /// The whole zone `zone`, for an AXFR or an IXFR of the kind `kind`, with the reason of a
+    /// whole IXFR where the gate is open.
     fn whole(
         zone: &Arc<zone::Zone>,
         request: &Message<'_>,
         ctx: &QueryContext,
-        kind: TransferKind,
+        kind: (TransferKind, Option<WholeReason>),
         held: Held,
     ) -> Self {
         Self::new(Body::Whole(Arc::clone(zone)), request, ctx, kind, held)
@@ -259,7 +295,6 @@ impl Transfer {
 
     /// The differences `run` of `zone` from the serial of the client, which end at `soa`, the SOA
     /// record of `zone`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 12b"))]
     fn incremental(
         zone: &zone::Zone,
         (soa, run): (Record<'static>, Vec<Arc<Difference>>),
@@ -274,14 +309,20 @@ impl Transfer {
             apex: zone.apex().clone(),
             serial: zone.soa().serial,
         }));
-        Self::new(body, request, ctx, TransferKind::IxfrIncremental, held)
+        Self::new(
+            body,
+            request,
+            ctx,
+            (TransferKind::IxfrIncremental, None),
+            held,
+        )
     }
 
     fn new(
         body: Body,
         request: &Message<'_>,
         ctx: &QueryContext,
-        kind: TransferKind,
+        (kind, reason): (TransferKind, Option<WholeReason>),
         held: Held,
     ) -> Self {
         Self {
@@ -292,6 +333,7 @@ impl Transfer {
             dnssec_ok: request.edns.as_ref().map(|edns| edns.dnssec_ok),
             payload_size: ctx.max_udp_payload,
             kind,
+            reason,
             deadline: tokio::time::Instant::now() + TRANSFER_TIME,
             gate: ctx.gate.clone(),
             held,
@@ -418,6 +460,11 @@ impl Transfer {
 
     pub fn kind(&self) -> TransferKind {
         self.kind
+    }
+
+    /// Why an IXFR gets the whole zone where the gate is open, or `None`.
+    pub fn reason(&self) -> Option<WholeReason> {
+        self.reason
     }
 
     /// The end of the time of the transfer, 10 minutes after its admission.
@@ -586,6 +633,11 @@ impl DnsService {
         // the zone, which takes no place of a transfer. Every other case, a distance of exactly
         // 2^31 included, gets the whole zone in the form of AXFR, so a client never keeps a copy
         // that is not the one this server serves (RFC 1995 sections 2 and 4, RFC 1982).
+        //
+        // Behind the gate `Incremental`, a client behind the zone gets the differences from its
+        // serial where the list of the zone holds them, and the whole zone with a reason where it
+        // does not (`03-ixfr.md`, "The decision in the pipeline"). Under the gate `Whole` no list
+        // is read.
         let kind = match question.qtype {
             RecordType::IXFR => {
                 let serial = zone.soa().serial;
@@ -597,8 +649,34 @@ impl DnsService {
             }
             _ => TransferKind::Axfr,
         };
-        match self.transfers.admit(requester.address(), zone, now) {
-            Ok(held) => Decision::Transfer(Transfer::whole(zone, request, ctx, kind, held)),
+        // The place first, for every transfer, so a client that finds every place taken costs no
+        // read of a list and no walk of a run (R-IX12-001 of the review). The place then holds the
+        // run or the version, each under one hold of the lock of the counts.
+        let place = match self.transfers.place(requester.address(), now) {
+            Ok(place) => place,
+            Err(limit) => return busy(limit),
+        };
+        let reason = match (kind, settings.ixfr) {
+            (TransferKind::IxfrWhole, Ixfr::Incremental) => {
+                match run_of(zones, zone, client_serial) {
+                    Ok(run) => {
+                        let footprint = run_footprint(&run.0, &run.1);
+                        return match place.with_run(footprint) {
+                            Ok(held) => Decision::Transfer(Transfer::incremental(
+                                zone, run, request, ctx, held,
+                            )),
+                            Err((_, limit)) => busy(limit),
+                        };
+                    }
+                    Err(reason) => Some(reason),
+                }
+            }
+            _ => None,
+        };
+        match place.with_version(zone) {
+            Ok(held) => {
+                Decision::Transfer(Transfer::whole(zone, request, ctx, (kind, reason), held))
+            }
             Err(limit) => busy(limit),
         }
     }
@@ -646,6 +724,33 @@ impl DnsService {
         }
         transfer
     }
+}
+
+/// The differences of `zone` from `client`, the serial of a client behind it, with the SOA record
+/// that ends them, or the reason that it gets the whole zone. The list comes from the set that
+/// holds `zone`, so it is the list of that very zone or none (`Zones::differences`). Its SOA must
+/// be the SOA of the zone in full (ADR-195 point 8, ADR-318).
+fn run_of(
+    zones: &zone::Zones,
+    zone: &zone::Zone,
+    client: u32,
+) -> Result<(dns_proto::Record<'static>, Vec<Arc<Difference>>), WholeReason> {
+    // C is neither Z nor ahead of it here, so where Z is not ahead of C either, the two lie
+    // exactly 2^31 apart.
+    if !dns_proto::is_ahead(zone.soa().serial, client) {
+        return Err(WholeReason::Undefined);
+    }
+    let Some(list) = zones.differences(zone) else {
+        return Err(WholeReason::Empty);
+    };
+    if !list.ends_at(zone) {
+        return Err(WholeReason::Stale);
+    }
+    if list.is_empty() {
+        return Err(WholeReason::Empty);
+    }
+    let run = list.since(client).ok_or(WholeReason::NotHeld)?;
+    Ok((list.soa().clone(), run.to_vec()))
 }
 
 /// The label of the kind of a query of `qtype`: `axfr`, or `ixfr`.

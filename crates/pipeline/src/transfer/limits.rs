@@ -211,7 +211,6 @@ enum Retained {
     Version(Arc<zone::Zone>),
     /// The footprint of a run of differences, which counts against the budget alone. An
     /// incremental transfer holds no version of its zone (ADR-195 point 9).
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 12b"))]
     Run(usize),
 }
 
@@ -314,6 +313,10 @@ impl Transfers {
     ///    of every run of differences held ([`Held::with_run`]), stay at most 256 MiB. Every held
     ///    version is charged, so the sum holds whatever the live set publishes after, and
     ///    `reload_zones` needs no part in it (AP-003).
+    ///
+    /// The decision calls the two steps itself, so an IXFR takes its place before it reads a list.
+    /// The tests of the limits call this.
+    #[cfg(test)]
     pub(crate) fn admit(
         self: &Arc<Self>,
         client: IpAddr,
@@ -471,7 +474,6 @@ impl Held {
     /// budget with every version and every run held, under one hold of the lock. It holds no
     /// version, so it counts against no version of its zone (`03-ixfr.md`, "The decision in the
     /// pipeline"). A refusal gives the place back with its limit, so the whole zone can take it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 12b"))]
     pub(crate) fn with_run(mut self, footprint: usize) -> Result<Held, (Held, Limit)> {
         let transfers = Arc::clone(&self.transfers);
         let mut state = transfers.lock();

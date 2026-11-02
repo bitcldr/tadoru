@@ -18,6 +18,12 @@ use crate::{RecordKey, Zone, record_key};
 #[cfg(test)]
 pub(crate) use drawn::*;
 
+thread_local! {
+    /// How many times this thread called [`Zones::differences`](crate::Zones::differences), the
+    /// one accessor of a list, so a test holds that a path reads no list at all.
+    pub static DIFFERENCES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The copy of a zone that a secondary holds: each record that a transfer of the zone sends
 /// ([`Zone::transferable`]), by its identity, the owner in any case, the type and the canonical
 /// data, with its exact form. A set holds each record once by its identity, so the copy does too.

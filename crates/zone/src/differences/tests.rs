@@ -121,6 +121,40 @@ fn a_difference_past_the_room_is_refused_with_the_octets_after_it() {
     );
 }
 
+/// A list ends at the zone whose SOA record it holds in exact form, and at no zone whose SOA
+/// differs in the case of a name or in its TTL alone, which the digest of `01-serial-witness.md`
+/// tells apart too. The control: the list of the zone ends at it. Break: a compare by `Record ==`,
+/// which reads names without their case, ends at the zone in another case.
+#[test]
+fn a_list_ends_at_the_zone_whose_soa_it_holds_in_exact_form() {
+    let read = |text: &str| {
+        crate::Zone::read(
+            crate::ZoneId::new("home-arpa").unwrap(),
+            name("home.arpa"),
+            text,
+        )
+        .unwrap()
+    };
+    let records = "@ IN NS ns\nns IN A 192.0.2.1\n";
+    let zone = read(&format!(
+        "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n{records}"
+    ));
+    let list = Differences::empty(&zone, digest()).unwrap();
+    assert!(list.ends_at(&zone));
+    for other in [
+        "$TTL 300\n@ IN SOA NS admin 1 3600 600 604800 300\n",
+        "$TTL 300\n@ 600 IN SOA ns admin 1 3600 600 604800 300\n",
+        "$TTL 300\n@ IN SOA ns admin 2 3600 600 604800 300\n",
+    ] {
+        assert!(
+            !list.ends_at(&read(&format!("{other}{records}"))),
+            "{other}"
+        );
+    }
+    let stopped = zone.with_stopped(std::sync::Arc::from("damaged"));
+    assert!(!list.ends_at(&stopped));
+}
+
 /// The whole answer of a zone of its SOA, the NS of its apex and the address of `ns`: the SOA
 /// twice, 144, `@ NS ns` 35 (the apex 11, the fixed 10, `ns.home.arpa` 14), and `ns A` 28. A
 /// stopped zone holds no SOA, and has no list.
