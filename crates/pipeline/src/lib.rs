@@ -11036,6 +11036,12 @@ fn row_for(
         // text is not kept, because it holds the list, the rule or the note that the columns
         // above hold under the switches (`07-dnssec-validation/06-extended-dns-errors.md`).
         extended_errors: Some(extended_errors),
+        // The transport that the query came over, under `store_clients` as `via` is: on a network
+        // with one client of DNS over HTTPS, `https` names that machine. And the AA bit of the
+        // response that the client got, a failure that replaced the answer included, under
+        // neither switch (`10-web-console/07-hourly-stats.md`).
+        transport: settings.store_clients.then_some(ctx.transport),
+        authoritative: Some(response.flags.authoritative()),
         ..state::QueryRow::new(
             arrived,
             question.map_or(0, |question| question.qtype.value()),
@@ -29139,6 +29145,88 @@ mod tests {
         assert_eq!(rows[1].name.as_deref(), Some("example.test."));
     }
 
+    /// The row keeps the transport that the query came over, and the AA bit of the response that
+    /// the client got (`10-web-console/07-hourly-stats.md`). A zone of this server sets it. A
+    /// REFUSED that this server writes does not, and neither does a forwarded answer whose
+    /// upstream set it, because this server repeats somebody else's answer. An alias in a zone to
+    /// a name outside it keeps the bit of the zone and is `forwarded`, so the hourly counts tell
+    /// it from a zone answer by its source. Breaks: write `true` for every local source, and the
+    /// REFUSED has the bit. Copy the bit of the upstream, and the forwarded row has it.
+    #[tokio::test]
+    async fn the_row_keeps_the_transport_and_the_aa_bit_that_went_out() {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                let mut reply = Message::response_to(&query, 4096).into_owned();
+                reply.flags = reply.flags.with_authoritative(true);
+                reply.answers = vec![address_of("www.example.com", [192, 0, 2, 1])];
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service =
+            serving(zoned(), vec![Upstream::udp([local])]).with_query_log(telemetry.log.clone());
+
+        let mut out = Vec::new();
+        let zone = query_for(b"\x07example\x04test\x00", RecordType::A);
+        service
+            .handle(&zone, context(Transport::Tls), &mut out)
+            .await;
+        out.clear();
+        let away = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
+        service
+            .handle(&away, context(Transport::Udp), &mut out)
+            .await;
+        assert!(
+            !Message::parse(&out).unwrap().flags.authoritative(),
+            "the upstream set AA, and the server does not repeat it"
+        );
+        // An alias in the zone to a name outside it: the zone begins the answer, so it has the
+        // AA bit, and the upstream finishes it, so its source is `forwarded`. The hourly counts
+        // read the source for this (`07-hourly-stats.md`), and the row keeps the bit as it went.
+        out.clear();
+        let chased = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+        service
+            .handle(&chased, context(Transport::Tcp), &mut out)
+            .await;
+
+        // Then nobody may recurse, so the same name outside the zones is a REFUSED that this
+        // server writes.
+        service.reload(
+            2,
+            Settings {
+                recursion: tadoru_core::Recursion::of(Vec::new()),
+                ..settings_of(&service)
+            },
+        );
+        out.clear();
+        service
+            .handle(&away, context(Transport::Quic), &mut out)
+            .await;
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::REFUSED);
+
+        let rows = wait_for_rows(&telemetry.store, 4);
+        let facts: Vec<_> = rows
+            .iter()
+            .map(|row| (row.source, row.transport, row.authoritative))
+            .collect();
+        assert_eq!(
+            facts,
+            [
+                (Source::Local, Some(Transport::Quic), Some(false)),
+                (Source::Forwarded, Some(Transport::Tcp), Some(true)),
+                (Source::Forwarded, Some(Transport::Udp), Some(false)),
+                (Source::Local, Some(Transport::Tls), Some(true)),
+            ]
+        );
+    }
+
     /// The row's moment is when the query arrived, not when the answer was
     /// finished. A slow query recorded at the end lands in the wrong minute.
     #[tokio::test]
@@ -29200,6 +29288,10 @@ mod tests {
         // And what the row is for still works.
         assert_eq!(row.qtype, RecordType::A.value());
         assert_eq!(row.answers, 1);
+        // The transport follows the address, and the AA bit follows neither switch. The log
+        // allows both, so this is the filter of `row_for`.
+        assert_eq!(row.transport, None);
+        assert_eq!(row.authoritative, Some(true));
     }
 
     /// A query log that may write everything, the way a running server's first

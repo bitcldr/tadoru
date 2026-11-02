@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
+use tadoru_core::Transport;
 
 use crate::error::StoreError;
 #[cfg(test)]
@@ -40,7 +41,7 @@ mod room;
 #[cfg(test)]
 mod start_tests;
 
-/// Writes a query log of an older build under `state_root`: the schema of `version` (9 to 12)
+/// Writes a query log of an older build under `state_root`: the schema of `version` (9 to 13)
 /// and `rows` rows with a name in mixed case. For the tests of what a restore says of an
 /// archive's query log, which cannot reach the migrations.
 #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -546,6 +547,18 @@ pub struct QueryRow {
     /// servers of a `[[forward]]` name a suffix. Past [`MAX_PATH_TEXT`], [`QueryLog::record`]
     /// leaves it out whole, because a cut JSON object is a column that no reader can parse.
     pub path: Option<String>,
+    /// The transport that the query came over. A query on `doh.sock` came over HTTPS. `None` for
+    /// a row written with `store_clients` off, and for a row from before migration 14.
+    ///
+    /// `store_clients` covers it, as it covers `via`: on a network with one client of DNS over
+    /// HTTPS, the transport names that machine (`10-web-console/07-hourly-stats.md`).
+    pub transport: Option<Transport>,
+    /// Whether the response that the client got has the AA bit (RFC 1035 section 4.1.1). A zone of
+    /// this server sets it, an answer that a zone began and an upstream finished included, such
+    /// as an alias in the zone to a name outside it. `Some(false)` for an update. `None` for a row
+    /// from before migration 14. Under neither privacy switch: it names neither a machine nor a
+    /// name.
+    pub authoritative: Option<bool>,
 }
 
 impl QueryRow {
@@ -576,6 +589,8 @@ impl QueryRow {
             extended_errors: None,
             kind: Kind::Query,
             path: None,
+            transport: None,
+            authoritative: None,
         }
     }
 }
@@ -955,6 +970,19 @@ const MIGRATIONS: &[Migration] = &[
         -- written before this migration has none to give. `ADD COLUMN` writes no row, so the
         -- prepare of this step checks no room.
         ALTER TABLE queries ADD COLUMN path TEXT;
+    ",
+    },
+    Migration {
+        version: 14,
+        statements: "
+        -- The transport that the query came over, and whether the response that the client got
+        -- has the AA bit (`10-web-console/07-hourly-stats.md`, \"Two new facts of a row\"). The
+        -- counts of an hour by transport and of authoritative answers read them. Both name a
+        -- protocol fact, and neither a machine nor a name, so neither privacy switch covers them.
+        -- Nullable, because a row written before this migration has neither. `ADD COLUMN` writes
+        -- no row, so the prepare of this step checks no room.
+        ALTER TABLE queries ADD COLUMN transport TEXT;
+        ALTER TABLE queries ADD COLUMN authoritative INTEGER;
     ",
     },
 ];
@@ -1744,7 +1772,8 @@ impl TelemetryStore {
                      OR client_name IS NOT NULL
                      OR via IS NOT NULL
                      OR block_group IS NOT NULL
-                     OR client_group IS NOT NULL"
+                     OR client_group IS NOT NULL
+                     OR transport IS NOT NULL"
             }
         };
         let reader = self.reader()?;
@@ -1869,7 +1898,8 @@ impl Reader {
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
                                 block_name, chain, policy, client_name, block_origin,
-                                extended_errors, via, kind, client_group, path
+                                extended_errors, via, kind, client_group, path, transport,
+                                authoritative
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
                          ORDER BY at DESC, id DESC LIMIT ?4",
@@ -1894,7 +1924,8 @@ impl Reader {
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
                                 block_name, chain, policy, client_name, block_origin,
-                                extended_errors, via, kind, client_group, path
+                                extended_errors, via, kind, client_group, path, transport,
+                                authoritative
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
                          ORDER BY at DESC, id DESC LIMIT ?3",
@@ -2255,7 +2286,9 @@ fn redact_column(
     // because its address can name one machine as well. The group goes with them,
     // because a group of one machine is that machine's name
     // (`04-blocking-and-first-deploy/06-client-groups.md`). Found by review: the write path
-    // held the group to `store_clients` and these two did not.
+    // held the group to `store_clients` and these two did not. The transport goes too, because
+    // on a network with one client of DNS over HTTPS it names that machine
+    // (`10-web-console/07-hourly-stats.md`).
     let statement = match column {
         Column::Name => {
             "UPDATE queries
@@ -2271,12 +2304,13 @@ fn redact_column(
         Column::Client => {
             "UPDATE queries
                 SET client = NULL, client_name = NULL, via = NULL, block_group = NULL,
-                    client_group = NULL
+                    client_group = NULL, transport = NULL
               WHERE client IS NOT NULL
                  OR client_name IS NOT NULL
                  OR via IS NOT NULL
                  OR block_group IS NOT NULL
-                 OR client_group IS NOT NULL"
+                 OR client_group IS NOT NULL
+                 OR transport IS NOT NULL"
         }
     };
     connection
@@ -2395,9 +2429,9 @@ fn write_batch(
                  (at, client, name, qtype, rcode, answers, elapsed_us, source,
                   upstream, dnssec, block_group, block_list, block_rule, block_name, chain,
                   policy, client_name, block_origin, extended_errors, via, kind, client_group,
-                  path)
+                  path, transport, authoritative)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
         )?;
         for row in rows {
             // One read for the whole row rather than one per column. A switch covers
@@ -2468,6 +2502,12 @@ fn write_batch(
                 // The path follows `store_names`, for the reason the upstream gives: its steps
                 // name the servers of a `[[forward]]` and the zones that a walk crossed.
                 row.path.as_deref().filter(|_| names),
+                // The transport follows the address: on a network with one client of DNS over
+                // HTTPS, `https` names that machine. The maintainer chose this on 2026-11-02. The
+                // AA bit is under neither switch: it says where the answer came from, and neither
+                // the machine nor the name.
+                row.transport.filter(|_| clients).map(Transport::label),
+                row.authoritative,
             ])?;
         }
         Ok(())
@@ -2821,6 +2861,22 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         },
         None => None,
     };
+    // A word this build does not know is refused as an unknown source is. A newer build that adds
+    // a transport raises the schema version with it, so only a file that a build wrote without
+    // that migration holds one.
+    let transport = match row.get::<_, Option<String>>(23)? {
+        Some(label) => match transport_of(&label) {
+            Some(transport) => Some(transport),
+            None => {
+                return Ok(Err(StoreError::unreadable(
+                    "queries",
+                    at.to_string(),
+                    format!("a transport this build does not know: {label}"),
+                )));
+            }
+        },
+        None => None,
+    };
     // A piece that is not a number is refused like an unknown origin. Nothing this build writes
     // produces one, so the column holds something a newer build wrote in another shape.
     let codes: Option<String> = row.get(18)?;
@@ -2865,7 +2921,47 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         extended_errors,
         kind,
         path: row.get(22)?,
+        transport,
+        authoritative: row.get(24)?,
     }))
+}
+
+/// Every transport, in the order of [`transport_index`].
+const TRANSPORTS: [Transport; 5] = [
+    Transport::Udp,
+    Transport::Tcp,
+    Transport::Tls,
+    Transport::Https,
+    Transport::Quic,
+];
+
+/// Where `transport` stands in [`TRANSPORTS`]. A `match` with no catch-all, so a transport that
+/// a later build adds fails to compile here until the list holds it too.
+const fn transport_index(transport: Transport) -> usize {
+    match transport {
+        Transport::Udp => 0,
+        Transport::Tcp => 1,
+        Transport::Tls => 2,
+        Transport::Https => 3,
+        Transport::Quic => 4,
+    }
+}
+
+// Each transport stands at its own place in the list, checked when the crate compiles. With the
+// `match` above, a transport that a later build adds stops the build until the list holds it.
+const _: () = {
+    let mut place = 0;
+    while place < TRANSPORTS.len() {
+        assert!(transport_index(TRANSPORTS[place]) == place);
+        place += 1;
+    }
+};
+
+/// The transport that `label` names, as [`Transport::label`] writes it.
+fn transport_of(label: &str) -> Option<Transport> {
+    TRANSPORTS
+        .into_iter()
+        .find(|transport| transport.label() == label)
 }
 
 /// The codes as the column holds them: numbers separated by commas, and empty for none.
@@ -3521,6 +3617,134 @@ mod tests {
             .between(0, 2_000, None, 10)
             .expect_err("the kind is unknown");
         assert!(error.to_string().contains("transfer"), "{error}");
+    }
+
+    /// Each transport and each value of the AA bit is written and read back as itself, and a
+    /// row with neither reads none. Break: write `transport` in another case, or read
+    /// `authoritative` from the wrong column, and a row comes back otherwise.
+    #[test]
+    fn the_transport_and_the_aa_bit_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        let transports = [
+            Transport::Udp,
+            Transport::Tcp,
+            Transport::Tls,
+            Transport::Https,
+            Transport::Quic,
+        ];
+        let mut sent = Vec::new();
+        for (at, transport) in (1_000..).zip(transports) {
+            sent.push(QueryRow {
+                transport: Some(transport),
+                authoritative: Some(at % 2 == 0),
+                ..QueryRow::new(at, 1, 0, Source::Local)
+            });
+        }
+        sent.push(QueryRow::new(1_005, 1, 0, Source::Forwarded));
+        for row in &sent {
+            telemetry.log.record(row.clone());
+        }
+
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 6);
+        let mut read = reader.between(0, 2_000, None, 10).unwrap().rows;
+        read.reverse();
+        assert_eq!(read, sent);
+        let page = reader
+            .page(0, 2_000, None, Cursor::Newest, 10)
+            .unwrap()
+            .rows;
+        let paged: Vec<(Option<Transport>, Option<bool>)> = page
+            .iter()
+            .rev()
+            .map(|logged| (logged.row.transport, logged.row.authoritative))
+            .collect();
+        let expected: Vec<(Option<Transport>, Option<bool>)> = sent
+            .iter()
+            .map(|row| (row.transport, row.authoritative))
+            .collect();
+        assert_eq!(paged, expected);
+    }
+
+    /// Each transport stands at its own place in the list, and its label reads back as itself.
+    /// With [`transport_index`], which has no catch-all, the list holds every transport. Break:
+    /// leave one out of the list, and its index points at another.
+    #[test]
+    fn every_transport_reads_back_from_its_label() {
+        for (place, transport) in TRANSPORTS.into_iter().enumerate() {
+            assert_eq!(transport_index(transport), place, "{transport:?}");
+            assert_eq!(transport_of(transport.label()), Some(transport));
+        }
+        assert_eq!(transport_of("UDP"), None);
+    }
+
+    /// The transport follows `store_clients` on each path the address follows: the writer of a row
+    /// queued before the switch went off, the count, and the redaction. The AA bit follows
+    /// neither switch. The maintainer chose this on 2026-11-02. Breaks: drop the filter in
+    /// `write_batch`, and the last row keeps `https`. Leave the column out of the redaction, and
+    /// the count stays at 1.
+    #[test]
+    fn the_transport_follows_the_switch_that_the_client_follows() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        let alone = |at| QueryRow {
+            transport: Some(Transport::Https),
+            authoritative: Some(true),
+            ..QueryRow::new(at, 1, 0, Source::Local)
+        };
+        telemetry.log.record(alone(1_000));
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 1);
+        // A row whose only client column is the transport still counts.
+        assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 1);
+        telemetry
+            .log
+            .redact(Column::Client, false, "alice", 3000)
+            .unwrap();
+        assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
+
+        // Clients off, then a row made while they were on.
+        telemetry.store.reload(Retention::default(), true, false);
+        telemetry.log.record(alone(1_100));
+        drop(telemetry.writer);
+        let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
+        assert_eq!(rows.len(), 2, "a row went with its transport");
+        let facts: Vec<_> = rows
+            .iter()
+            .map(|row| (row.transport, row.authoritative))
+            .collect();
+        assert_eq!(facts, [(None, Some(true)), (None, Some(true))]);
+    }
+
+    /// A transport this build does not know is refused as an unknown source is, and a page passes
+    /// over the row and counts it, so one such row does not stop a walk. Break: read the word as
+    /// absent, and the row reads as one of an older build.
+    #[test]
+    fn a_transport_this_build_does_not_know_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        {
+            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source, transport)
+                     VALUES (1000, 1, 0, 0, 0, 'forwarded', 'doq3'),
+                            (1001, 1, 0, 0, 0, 'forwarded', 'udp')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let reader = telemetry.store.reader().unwrap();
+        let error = reader
+            .between(0, 2_000, None, 10)
+            .expect_err("the transport is unknown");
+        assert!(error.to_string().contains("doq3"), "{error}");
+        let page = reader.page(0, 2_000, None, Cursor::Newest, 10).unwrap();
+        assert_eq!(page.unreadable, 1);
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].row.transport, Some(Transport::Udp));
     }
 
     /// A source this build does not know is a refusal rather than a guess.

@@ -10,7 +10,8 @@
 //! of its room. Those tests build a file at version 10 the same way. Migration 12: the index of
 //! the sort by time taken, the check of its room, and a crash inside it, from a file at version 11.
 //! Migration 13: the column `path`, with no check of room, and a crash inside it, from a file at
-//! version 12.
+//! version 12. Migration 14: the columns `transport` and `authoritative`, the same way from a file
+//! at version 13.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -179,10 +180,10 @@ fn has_table(connection: &Connection, name: &str) -> bool {
 }
 
 /// An upgraded file and a new one have the same table: `id` first as the primary key, with
-/// `AUTOINCREMENT`, then the columns of version 9, then `client_group` and `path`, and the three
-/// indexes on their columns. A file at 9 and a file at 10 both upgrade to it. Break: leave
-/// `queries_by_client` out of the migration, and its columns read empty. A second: leave the
-/// `ALTER` out of migration 11 or 13, and a column is not there.
+/// `AUTOINCREMENT`, then the columns of version 9, then `client_group`, `path`, `transport` and
+/// `authoritative`, and the three indexes on their columns. A file at 9 and a file at 10 both
+/// upgrade to it. Break: leave `queries_by_client` out of the migration, and its columns read
+/// empty. A second: leave an `ALTER` out of migration 11, 13 or 14, and a column is not there.
 #[test]
 fn an_upgraded_log_has_the_schema_of_a_new_one() {
     let nine = tempfile::tempdir().unwrap();
@@ -213,12 +214,13 @@ fn an_upgraded_log_has_the_schema_of_a_new_one() {
         .map(|column| column.0.as_str())
         .collect();
     let mut expected = COLUMNS_AT_9.to_vec();
-    expected.extend(["client_group", "path"]);
+    expected.extend(["client_group", "path", "transport", "authoritative"]);
     assert_eq!(names, expected);
-    for column in &upgraded[upgraded.len() - 2..] {
+    let added = &upgraded[upgraded.len() - 4..];
+    for (column, kind) in added.iter().zip(["TEXT", "TEXT", "TEXT", "INTEGER"]) {
         assert_eq!(
             (column.1.as_str(), column.2, &column.3, column.4),
-            ("TEXT", false, &None, 0),
+            (kind, false, &None, 0),
             "{}",
             column.0
         );
@@ -315,8 +317,9 @@ fn the_upgrade_keeps_every_column_of_version_9_by_name() {
     let connection = raw(dir.path());
     let after = columns(&connection, "queries");
     assert_eq!(
-        // Past `id`, and before `client_group` and `path`, which later migrations add.
-        shape(&after[1..after.len() - 2]),
+        // Past `id`, and before `client_group`, `path`, `transport` and `authoritative`, which
+        // later migrations add.
+        shape(&after[1..after.len() - 4]),
         shape(&before),
         "each column of version 9 keeps its type, its rule of not null and its default"
     );
@@ -2174,4 +2177,96 @@ fn a_crash_inside_the_column_of_the_path_leaves_version_12() {
     upgrade(dir.path());
     assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
     assert!(has_column(&raw(dir.path()), "queries", "path"));
+}
+
+/// A file at version 13 with the rows of `ids`, with no transport and no AA bit.
+fn at_thirteen_with_rows(state_root: &Path, ids: impl IntoIterator<Item = i64>) {
+    let connection = open(
+        &state_root.join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..13],
+    )
+    .unwrap();
+    for id in ids {
+        connection
+            .execute(
+                "INSERT INTO queries (id, at, name, qtype, rcode, answers, elapsed_us, source)
+                 VALUES (?1, ?2, 'a.example.', 1, 0, 1, 10, 'recursed')",
+                params![id, HOUR + id],
+            )
+            .unwrap();
+    }
+}
+
+/// Migration 14 adds `transport` and `authoritative` to a log at version 13 with no free space at
+/// all: `ADD COLUMN` writes no row, so the prepare measures nothing. Each row keeps its `id`, and
+/// reads with neither, as a row of an older build. A row written after reads both back. The
+/// control is a log at 11 with the same space, which the index of migration 12 refuses. Break:
+/// send version 14 to `index_room` in the prepare, and the open refuses with `NoRoom`.
+#[test]
+fn a_log_at_version_13_gains_the_transport_with_no_room_to_spare() {
+    let dir = tempfile::tempdir().unwrap();
+    at_thirteen_with_rows(dir.path(), 1..=50);
+    assert!(!has_column(&raw(dir.path()), "queries", "transport"));
+    assert!(!has_column(&raw(dir.path()), "queries", "authoritative"));
+    {
+        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        let telemetry = opened(dir.path());
+        assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+        telemetry.log.record(QueryRow {
+            transport: Some(Transport::Tls),
+            authoritative: Some(true),
+            ..QueryRow::new(HOUR + 100, 1, 0, Source::Local)
+        });
+        let reader = telemetry.store.reader().unwrap();
+        let deadline = Instant::now() + OUTER;
+        while reader.count().unwrap() < 51 {
+            assert!(Instant::now() < deadline, "the row was never written");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let rows = reader.between(0, i64::MAX, None, 100).unwrap().rows;
+        assert_eq!(rows.len(), 51);
+        let (new, old): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row.at == HOUR + 100);
+        assert_eq!(new[0].transport, Some(Transport::Tls));
+        assert_eq!(new[0].authoritative, Some(true));
+        assert!(
+            old.iter()
+                .all(|row| row.transport.is_none() && row.authoritative.is_none())
+        );
+    }
+    assert!(has_column(&raw(dir.path()), "queries", "transport"));
+    assert!(has_column(&raw(dir.path()), "queries", "authoritative"));
+    assert_eq!(ids(&raw(dir.path()))[..50], (1..=50).collect::<Vec<i64>>());
+
+    let eleven = tempfile::tempdir().unwrap();
+    at_eleven_with_rows(eleven.path(), 1..=50);
+    let _room = Room::report(eleven.path(), Reported::Free(0)).unwrap();
+    let refused = TelemetryStore::open(eleven.path(), Retention::default()).map(|_| ());
+    assert!(
+        matches!(refused, Err(StoreError::NoRoom { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(gate::version(eleven.path()).unwrap(), 11);
+}
+
+/// A process killed inside the transaction of migration 14 leaves the file at version 13 with
+/// neither column, and a later open adds both. The two `ALTER` statements are one step, so the
+/// file never holds one of them alone. Break: the gate after the `COMMIT` of the step, and the
+/// version reads 14 after the kill.
+#[test]
+#[cfg(debug_assertions)]
+fn a_crash_inside_the_columns_of_the_transport_leaves_version_13() {
+    let dir = tempfile::tempdir().unwrap();
+    at_thirteen_with_rows(dir.path(), 1..=20);
+    killed_inside_a_step(dir.path());
+
+    assert_eq!(gate::version(dir.path()).unwrap(), 13);
+    assert!(!has_column(&raw(dir.path()), "queries", "transport"));
+    assert!(!has_column(&raw(dir.path()), "queries", "authoritative"));
+    assert_eq!(ids(&raw(dir.path())).len(), 20);
+
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    assert!(has_column(&raw(dir.path()), "queries", "transport"));
+    assert!(has_column(&raw(dir.path()), "queries", "authoritative"));
 }

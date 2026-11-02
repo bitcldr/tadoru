@@ -1162,6 +1162,10 @@ pub(crate) mod testing {
                         r#""left_out":1}"#
                     ))
                 }),
+                // The transport and the AA bit on the forwarded row, and neither on the blocked
+                // row, which reads as a row of an older build.
+                transport: (!blocked).then_some(tadoru_core::Transport::Https),
+                authoritative: (!blocked).then_some(false),
                 ..state::QueryRow::new(at, 1, 0, source)
             });
         }
