@@ -2127,7 +2127,7 @@ runs beside the value that comes back.
 
 The same comparison as the `changed` of a row, with the running revision before and the
 revision of the path after, with no bound of files or settings and with the values. A
-revision whose row says `failed` answers the 422 that a rollback to it answers.
+revision whose change failed answers the 422 that a rollback to it answers.
 
 Role: any role.
 
@@ -2144,7 +2144,7 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A credential that may not read |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not kept: no record of it, or its configuration is gone. The server keeps the 10 configurations before the one that runs |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The refusal of a rollback to the revision, with the same type and fields: the row says `failed` (`revision N failed, so a rollback cannot reach it`), or the record names a file under a name that the walk of the config root skips, which an older build could write (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>`) |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The refusal of a rollback to the revision, with the same type and fields: the row says `failed`, or its change was refused and the server could not write that, so the row still says `staged` (`revision N failed, so a rollback cannot reach it`), or the record names a file under a name that the walk of the config root skips, which an older build could write (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`) |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again |
@@ -2192,7 +2192,8 @@ Put an older revision's content back, as a new revision.
 
 The revisions that a rollback reaches are the rows of `GET /api/revisions` that read
 `restorable`: a revision whose record and configuration are kept, that does not run, and whose
-row does not say `failed`. A row that says `failed` is refused.
+change did not fail. A row that says `failed` is refused, and so is a row whose refusal the
+server could not write, which still says `staged`.
 
 Role: `operator` or `admin`.
 
@@ -2212,7 +2213,7 @@ Role: `operator` or `admin`.
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |

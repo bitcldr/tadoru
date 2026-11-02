@@ -165,7 +165,7 @@ impl DifferencePage {
 ///
 /// The same comparison as the `changed` of a row, with the running revision before and the
 /// revision of the path after, with no bound of files or settings and with the values. A
-/// revision whose row says `failed` answers the 422 that a rollback to it answers.
+/// revision whose change failed answers the 422 that a rollback to it answers.
 ///
 /// Role: any role.
 #[utoipa::path(
@@ -182,7 +182,7 @@ impl DifferencePage {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A credential that may not read"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The revision is not kept: no record of it, or its configuration is gone. The server keeps the 10 configurations before the one that runs"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The refusal of a rollback to the revision, with the same type and fields: the row says `failed` (`revision N failed, so a rollback cannot reach it`), or the record names a file under a name that the walk of the config root skips, which an older build could write (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>`)"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The refusal of a rollback to the revision, with the same type and fields: the row says `failed`, or its change was refused and the server could not write that, so the row still says `staged` (`revision N failed, so a rollback cannot reach it`), or the record names a file under a name that the walk of the config root skips, which an older build could write (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`)"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again"),
@@ -257,11 +257,10 @@ fn compare(
         .into_iter()
         .find(|row| row.revision == Some(target));
     let not_kept = || Problem::not_found(format!("revision {target} is not kept"));
-    // The order of the rollback's own checks: a row that says `failed` first, then its record.
-    if row
-        .as_ref()
-        .is_some_and(|row| row.state == tadoru_core::CommandState::Failed)
-    {
+    // The order of the rollback's own checks: a row that failed first, then its record. A row
+    // whose refusal the server could not write says `staged`, and fails all the same
+    // (`ConfigManager::row_failed`).
+    if row.as_ref().is_some_and(|row| config.row_failed(row)) {
         return Err(Problem::invalid(&config::ConfigManager::failed_refusal(
             target,
         )));
