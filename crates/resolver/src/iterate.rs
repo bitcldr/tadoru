@@ -3217,31 +3217,39 @@ impl Iteration {
                 qtype: rtype,
                 qclass: Class::IN,
             });
-            let mut untraced = crate::Path::off();
-            let asked = forwarders.resolution.resolve_spending(
-                &request,
-                &forwarders.upstreams,
-                &forwarders.health,
-                Some(walk.budget()),
-                &mut untraced,
-            );
-            let replied = tokio::time::timeout_at(until, asked).await;
+            // The steps of the resolution are lookups of the walk's path. It ends at `until` itself,
+            // rather than being cut from outside, so the attempt in flight there keeps its step
+            // (`10-web-console/06-query-log.md`, "The path of an answer").
+            let mut child = walk.path_mut().nested();
+            let replied = forwarders
+                .resolution
+                .resolve_spending(
+                    &request,
+                    &forwarders.upstreams,
+                    &forwarders.health,
+                    Some(walk.budget()),
+                    until,
+                    &mut child,
+                )
+                .await;
+            walk.path_mut().absorb(child, Purpose::Lookup);
             let reply = match replied {
-                Err(_) => return Err(IterationError::DeadlineSpent),
-                Ok(Err(UpstreamError::Bounded {
+                // The deadline of the lookup ended it, whatever the attempt cut there said.
+                Err(_) if Instant::now() >= until => return Err(IterationError::DeadlineSpent),
+                Err(UpstreamError::Bounded {
                     ceiling: Ceiling::Resolution,
                     ..
-                })) => return Err(IterationError::Spent(Bound::Queries)),
+                }) => return Err(IterationError::Spent(Bound::Queries)),
                 // A full socket budget is this server at capacity, which says nothing about the
                 // server. Review found it read as no address.
-                Ok(Err(UpstreamError::NoSocketsLeft { limit })) => {
+                Err(UpstreamError::NoSocketsLeft { limit }) => {
                     return Err(IterationError::NoSocketsLeft { limit });
                 }
-                Ok(Err(error)) => {
+                Err(error) => {
                     tracing::debug!(%error, %server, "the forwarders gave no address of a server of a stub");
                     return Ok(all);
                 }
-                Ok(Ok(reply)) => reply,
+                Ok(reply) => reply,
             };
             // A name that does not exist has no address of either family, and a server named by an
             // alias is not used (RFC 2181 section 10.3), whatever an earlier family found. Review
@@ -3255,8 +3263,13 @@ impl Iteration {
                 return Ok(Vec::new());
             }
             // A failure code is what the last forwarder said when none answered, and it carries
-            // no address that counts. Found by review.
+            // no address that counts. Found by review. Past the deadline it is what an earlier
+            // forwarder said before the deadline cut the one after it, so the deadline ended the
+            // lookup, and the server is not marked as one with no address. Found by review.
             if reply.rcode() != Rcode::NOERROR {
+                if Instant::now() >= until {
+                    return Err(IterationError::DeadlineSpent);
+                }
                 return Ok(all);
             }
             all.extend(
@@ -11151,6 +11164,26 @@ mod tests {
             ))
         }
 
+        /// The forwarders of forward mode: each server of `forwarders`, with `policy`, and the
+        /// health they share, for a test to read.
+        fn forwarding_watched(
+            forwarders: &[&FakeServer],
+            policy: RetryPolicy,
+        ) -> (Ordinary, Arc<UpstreamHealth>) {
+            let upstreams: Vec<Upstream> = forwarders
+                .iter()
+                .map(|forwarder| Upstream::udp([forwarder.socket]))
+                .collect();
+            let health = Arc::new(UpstreamHealth::new(&upstreams));
+            let client = UpstreamClient::new().with_timeout(Duration::from_millis(300));
+            let ordinary = Ordinary::Forward(Forwarders::new(
+                Resolution::new(client, policy),
+                upstreams,
+                Arc::clone(&health),
+            ));
+            (ordinary, health)
+        }
+
         /// The forwarders of forward mode: the one server `forwarder`.
         fn forwarding(forwarder: &FakeServer) -> Ordinary {
             forwarding_with(&[forwarder], SocketBudget::new(64))
@@ -11183,6 +11216,151 @@ mod tests {
                 Some(answer(query, vec![a(&qname, ip(80))]))
             }))
             .await
+        }
+
+        /// In forward mode, the lookup of a server of the stub named outside it is a step of the
+        /// walk's path at the forwarder, with the purpose `lookup`, before the answer of the
+        /// server it found. A forwarder silent past the deadline of the walk gives a `timeout`
+        /// lookup step, kept though the deadline ended the lookup, and the walk ends with its
+        /// deadline. The forwarder gets a sample at the timeout and no rest. Breaks: give the
+        /// resolution a path that is off, or cut it from outside at the deadline.
+        #[tokio::test]
+        async fn the_lookup_through_the_forwarders_is_a_lookup_step() {
+            use crate::path::{Outcome, Purpose};
+            let forwarder = FakeServer::serve(Box::new(|query| {
+                let (qname, qtype) = asked(query);
+                Some(match (qname.as_str(), qtype) {
+                    ("ns.elsewhere.example", RecordType::A) => {
+                        answer(query, vec![a("ns.elsewhere.example", ip(55))])
+                    }
+                    _ => reply(query, true),
+                })
+            }))
+            .await;
+            let server = stub_server().await;
+            let (walk, _namespace) =
+                walk_outside(&[(ip(55), &server)], elsewhere(), Limits::default(), |_| {
+                    forwarding(&forwarder)
+                });
+            let mut path = Path::new();
+            walk.resolve_traced(&request("www.corp.example"), deadline(), &mut path)
+                .await
+                .unwrap();
+            let steps: Vec<_> = path
+                .steps()
+                .iter()
+                .map(|step| (step.server, step.name.to_string(), step.purpose))
+                .collect();
+            assert!(
+                steps.contains(&(
+                    forwarder.socket,
+                    "ns.elsewhere.example.".to_string(),
+                    Purpose::Lookup
+                )),
+                "{steps:?}"
+            );
+            assert_eq!(
+                steps.last(),
+                Some(&(
+                    server.socket,
+                    "www.corp.example.".to_string(),
+                    Purpose::Answer
+                ))
+            );
+
+            let silent = FakeServer::serve(Box::new(|_| None)).await;
+            let (ordinary, health) = forwarding_watched(&[&silent], RetryPolicy::default());
+            let (walk, _namespace) =
+                walk_outside(&[(ip(55), &server)], elsewhere(), Limits::default(), |_| {
+                    ordinary
+                });
+            let mut path = Path::new();
+            let failed = walk
+                .resolve_traced(
+                    &request("www.corp.example"),
+                    Instant::now() + Duration::from_millis(150),
+                    &mut path,
+                )
+                .await;
+            assert!(
+                matches!(failed, Err(IterationError::DeadlineSpent)),
+                "{failed:?}"
+            );
+            assert_eq!(health.smoothed(0), Some(Duration::from_millis(300)));
+            assert!(
+                !health.suspect(0),
+                "a cut attempt says nothing of the forwarder"
+            );
+            assert!(!health.resting(0, Instant::now()));
+            let looked: Vec<_> = path
+                .steps()
+                .iter()
+                .map(|step| (step.server, step.outcome, step.purpose))
+                .collect();
+            assert_eq!(
+                looked.first(),
+                Some(&(silent.socket, Outcome::Timeout, Purpose::Lookup)),
+                "{looked:?}"
+            );
+        }
+
+        /// A forwarder that answers SERVFAIL, and one silent until the deadline of the walk: the
+        /// deadline ended the lookup, so the walk ends with it, and the server of the stub is not
+        /// marked as one with no address. The control, with the failure code before the
+        /// deadline, finds no address and marks the server as before. Break: read the stored
+        /// failure code past the deadline as an answer, and the server is marked.
+        #[tokio::test]
+        async fn a_failure_code_cut_by_the_deadline_is_the_deadline() {
+            let failing = FakeServer::serve(Box::new(|query| {
+                let mut failed = reply(query, true);
+                failed.set_rcode(Rcode::SERVFAIL);
+                Some(failed)
+            }))
+            .await;
+            let silent = FakeServer::serve(Box::new(|_| None)).await;
+            let server = stub_server().await;
+            // Enough attempts that both forwarders are asked before the deadline, in either order.
+            let policy = RetryPolicy {
+                deadline: Duration::from_secs(3),
+                max_retries: 5,
+                backoff: Duration::from_millis(1),
+            };
+            let (ordinary, _) = forwarding_watched(&[&failing, &silent], policy);
+            let (walk, namespace) =
+                walk_outside(&[(ip(55), &server)], elsewhere(), Limits::default(), |_| {
+                    ordinary
+                });
+            let failed = walk
+                .resolve(
+                    &request("www.corp.example"),
+                    Instant::now() + Duration::from_millis(450),
+                )
+                .await;
+            assert!(
+                matches!(failed, Err(IterationError::DeadlineSpent)),
+                "{failed:?}"
+            );
+            let unfound = namespace
+                .iteration
+                .health
+                .unfound(&name("ns.elsewhere.example"), std::time::Instant::now());
+            assert!(!unfound, "marked unfound");
+
+            let (ordinary, _) = forwarding_watched(&[&failing], RetryPolicy::default());
+            let (walk, namespace) =
+                walk_outside(&[(ip(55), &server)], elsewhere(), Limits::default(), |_| {
+                    ordinary
+                });
+            let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(
+                !matches!(failed, Ok(_) | Err(IterationError::DeadlineSpent)),
+                "{failed:?}"
+            );
+            let unfound = namespace
+                .iteration
+                .health
+                .unfound(&name("ns.elsewhere.example"), std::time::Instant::now());
+            assert!(unfound, "a failure code is no address");
         }
 
         /// In recursive mode, the public walk finds the address of a server of the stub named
