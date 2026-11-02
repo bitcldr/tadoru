@@ -41,6 +41,7 @@
 //!
 //! See `docs/08-encrypted-transports/01-dot.md`, "TLS settings".
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -649,10 +650,8 @@ impl Handshake {
         }
         let evicted = {
             let mut store = self.sessions.locked();
-            for (serial, chain, part) in settled {
-                store.settle(serial, chain, part);
-            }
-            let evicted = promoted.map(|serial| store.promote(serial, self.address));
+            let promoted = promoted.map(|serial| (serial, self.address));
+            let evicted = store.finish(Moment::now(), settled, promoted);
             self.sessions.publish(&store);
             evicted
         };
@@ -728,16 +727,12 @@ struct Put {
     address: IpAddr,
 }
 
-/// The entries, by serial, by key, by the time their chain began in each part, and by address and
-/// prefix.
-///
-/// `ends` holds the chain and the serial of every entry of a part, so its first is the entry of
-/// that part that ends first. Serials rise with each put, so of two entries of one chain the
-/// older goes first. Every change of an entry changes every index under the one lock.
+/// The entries, by serial, by key, by the time their chain began on each clock in each part, and
+/// by address and prefix. Every change of an entry changes every index under the one lock.
 struct Store {
     entries: HashMap<u64, Entry>,
     keys: HashMap<Key, u64>,
-    ends: [BTreeSet<(Instant, u64)>; 2],
+    ends: [Ends; 2],
     /// The serials of each address, and of each prefix. At most [`PER_ADDRESS`] and
     /// [`PER_PREFIX`] long, so a scan for the entry to push out is short.
     addresses: HashMap<IpAddr, Vec<u64>>,
@@ -763,6 +758,60 @@ impl Entry {
     /// Whether the entry can still be resumed at `now`.
     fn is_fresh(&self, now: Moment) -> bool {
         self.chain.age_at(now) < LIFETIME
+    }
+}
+
+/// The order in which entries end at `now`, as a key whose least is the entry that ends first:
+/// the larger age by both clocks first, and of two equal ages the lower serial, the older put.
+fn end_order(chain: Moment, serial: u64, now: Moment) -> (Reverse<Duration>, u64) {
+    (Reverse(chain.age_at(now)), serial)
+}
+
+/// The entries of one part by the time their chain began, on each clock on its own.
+///
+/// An entry ends where either clock says [`LIFETIME`], and the entries that ended by one clock
+/// are the first ones of the set of that clock. Which clock ends an entry first depends on how
+/// far the two clocks stand apart at the time of asking, which a wall clock set back or a sleep
+/// of the machine changes, so no single order holds for every time. Of the entries that have not
+/// ended, the one that ends first is the oldest by one of the clocks, so it is the first of one
+/// of the two sets (R-TLS2-001).
+#[derive(Default)]
+struct Ends {
+    monotonic: BTreeSet<(Instant, u64)>,
+    wall: BTreeSet<(SystemTime, u64)>,
+}
+
+impl Ends {
+    fn insert(&mut self, chain: Moment, serial: u64) {
+        self.monotonic.insert((chain.monotonic, serial));
+        self.wall.insert((chain.wall, serial));
+    }
+
+    fn remove(&mut self, chain: Moment, serial: u64) {
+        self.monotonic.remove(&(chain.monotonic, serial));
+        self.wall.remove(&(chain.wall, serial));
+    }
+
+    fn len(&self) -> usize {
+        self.monotonic.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.monotonic.is_empty()
+    }
+
+    /// The oldest entry by each clock: the monotonic one, then the wall one.
+    fn firsts(&self) -> [Option<u64>; 2] {
+        [
+            self.monotonic.first().map(|&(_, serial)| serial),
+            self.wall.first().map(|&(_, serial)| serial),
+        ]
+    }
+
+    #[cfg(test)]
+    fn contains(&self, chain: Moment, serial: u64) -> bool {
+        self.monotonic.contains(&(chain.monotonic, serial))
+            && self.wall.contains(&(chain.wall, serial))
     }
 }
 
@@ -795,7 +844,7 @@ impl Store {
         Self {
             entries: HashMap::new(),
             keys: HashMap::new(),
-            ends: [BTreeSet::new(), BTreeSet::new()],
+            ends: [Ends::default(), Ends::default()],
             addresses: HashMap::new(),
             prefixes: HashMap::new(),
             next: 0,
@@ -810,7 +859,7 @@ impl Store {
         self.expire(now);
         self.remove(&put.key);
         let mut evicted = Evicted::default();
-        self.make_room(put.address, true, &mut evicted);
+        self.make_room(now, put.address, true, &mut evicted);
         while self.entries.len() >= self.capacity {
             let resumed = self.ends[Part::Resumed.index()].len();
             let (part, reason) =
@@ -819,16 +868,19 @@ impl Store {
                 } else {
                     (Part::New, Reason::CapacityNew)
                 };
-            let Some(&(_, serial)) = self.ends[part.index()].first() else {
+            let Some(serial) = self.first_to_end(part, now) else {
                 break;
             };
-            self.drop_serial(serial);
+            // A serial that names no entry would leave the store as full as before.
+            if self.drop_serial(serial).is_none() {
+                break;
+            }
             evicted.add(reason);
         }
         let serial = self.next;
         self.next += 1;
         self.keys.insert(put.key, serial);
-        self.ends[Part::New.index()].insert((put.chain.monotonic, serial));
+        self.ends[Part::New.index()].insert(put.chain, serial);
         self.addresses.entry(put.address).or_default().push(serial);
         self.prefixes
             .entry(prefix_of(put.address))
@@ -852,10 +904,11 @@ impl Store {
     /// where `in_prefix` says the entry joins the prefix too: the new entry of each that ends first
     /// goes, and where it holds resumed ones alone, its resumed one that ends first. Both are chosen
     /// before anything goes, and an entry of the address that goes makes room in the prefix too.
-    fn make_room(&mut self, address: IpAddr, in_prefix: bool, evicted: &mut Evicted) {
-        let by_address = self.first_over(self.addresses.get(&address), PER_ADDRESS, None);
+    fn make_room(&mut self, now: Moment, address: IpAddr, in_prefix: bool, evicted: &mut Evicted) {
+        let by_address = self.first_over(now, self.addresses.get(&address), PER_ADDRESS, None);
         let by_prefix = if in_prefix {
             self.first_over(
+                now,
                 self.prefixes.get(&prefix_of(address)),
                 PER_PREFIX,
                 by_address.map(|(serial, _)| serial),
@@ -879,9 +932,10 @@ impl Store {
 
     /// The entry that makes room in a list that may hold `limit`, where `going` goes first, and its
     /// part: `None` where the list has room, its new entry that ends first, or, where the list
-    /// holds resumed entries alone, its resumed one that ends first.
+    /// holds resumed entries alone, its resumed one that ends first at `now`, by both clocks.
     fn first_over(
         &self,
+        now: Moment,
         list: Option<&Vec<u64>>,
         limit: usize,
         going: Option<u64>,
@@ -896,9 +950,9 @@ impl Store {
                 .filter(|&&serial| Some(serial) != going)
                 .filter_map(|serial| {
                     let entry = self.entries.get(serial)?;
-                    (entry.part == part).then_some((entry.chain.monotonic, *serial))
+                    (entry.part == part).then_some((entry.chain, *serial))
                 })
-                .min()
+                .min_by_key(|&(chain, serial)| end_order(chain, serial, now))
                 .map(|(_, serial)| (serial, part))
         };
         first_of(Part::New).or_else(|| first_of(Part::Resumed))
@@ -930,17 +984,37 @@ impl Store {
         let Some(entry) = self.entries.get_mut(&serial) else {
             return;
         };
-        self.ends[entry.part.index()].remove(&(entry.chain.monotonic, serial));
+        self.ends[entry.part.index()].remove(entry.chain, serial);
         entry.chain = chain;
         entry.part = part;
-        self.ends[part.index()].insert((chain.monotonic, serial));
+        self.ends[part.index()].insert(chain, serial);
+    }
+
+    /// What a finished handshake does at `now`: each entry of `settled` moves into its chain and
+    /// part, then every entry that ended goes, and then `promoted`, a TLS 1.2 session and the
+    /// address that resumed it, moves into the resumed part. The expiry comes after every move,
+    /// because a full handshake moves its ticket from the chain it took into a new one, and before
+    /// the promotion, so an ended session neither moves nor makes room. Returns what went to make
+    /// room.
+    fn finish(
+        &mut self,
+        now: Moment,
+        settled: Vec<(u64, Moment, Part)>,
+        promoted: Option<(u64, IpAddr)>,
+    ) -> Option<Evicted> {
+        for (serial, chain, part) in settled {
+            self.settle(serial, chain, part);
+        }
+        self.expire(now);
+        promoted.map(|(serial, address)| self.promote(now, serial, address))
     }
 
     /// Move the entry `serial`, where it is still here, into the resumed part, in its own chain,
     /// and to `address`, the address that resumed it. Where that address holds its limit, the
-    /// entry that makes room goes first, by the rule of a put, all under the one lock. Returns
-    /// what went.
-    fn promote(&mut self, serial: u64, address: IpAddr) -> Evicted {
+    /// entry that makes room goes first, by the rule of a put, all under the one lock. Every entry
+    /// that ended at `now` goes before, this one too. Returns what went to make room.
+    fn promote(&mut self, now: Moment, serial: u64, address: IpAddr) -> Evicted {
+        self.expire(now);
         let mut evicted = Evicted::default();
         let Some((chain, from)) = self
             .entries
@@ -952,7 +1026,7 @@ impl Store {
         if from != address {
             // Within one prefix the entry stays in the count of the prefix.
             let other_prefix = prefix_of(from) != prefix_of(address);
-            self.make_room(address, other_prefix, &mut evicted);
+            self.make_room(now, address, other_prefix, &mut evicted);
             unlist(&mut self.addresses, from, serial);
             self.addresses.entry(address).or_default().push(serial);
             if other_prefix {
@@ -979,27 +1053,45 @@ impl Store {
     fn drop_serial(&mut self, serial: u64) -> Option<Entry> {
         let entry = self.entries.remove(&serial)?;
         self.keys.remove(&entry.key);
-        self.ends[entry.part.index()].remove(&(entry.chain.monotonic, serial));
+        self.ends[entry.part.index()].remove(entry.chain, serial);
         unlist(&mut self.addresses, entry.address, serial);
         unlist(&mut self.prefixes, prefix_of(entry.address), serial);
         Some(entry)
     }
 
-    /// Drop every entry that is no longer fresh at `now`, in each part the one that ends first
-    /// first.
+    /// The entry of `part` that ends first at `now`: of the oldest by each clock, the one of the
+    /// larger age, by [`end_order`].
+    fn first_to_end(&self, part: Part, now: Moment) -> Option<u64> {
+        self.ends[part.index()]
+            .firsts()
+            .into_iter()
+            .flatten()
+            .filter_map(|serial| Some((self.entries.get(&serial)?.chain, serial)))
+            .min_by_key(|&(chain, serial)| end_order(chain, serial, now))
+            .map(|(_, serial)| serial)
+    }
+
+    /// Drop every entry that is no longer fresh at `now`. The entries that ended by one clock are
+    /// the first ones of the set of that clock, so each set gives up its first while that has
+    /// ended, and the walk stops where the first of both is fresh.
     ///
     /// A store that nothing calls keeps its old entries until the next call, but no call returns
     /// one: `get` and `take` check the age of what they return.
     fn expire(&mut self, now: Moment) {
         for part in [Part::New, Part::Resumed] {
-            while let Some(&(_, serial)) = self.ends[part.index()].first() {
-                if self
-                    .entries
-                    .get(&serial)
-                    .is_some_and(|entry| entry.is_fresh(now))
-                {
+            loop {
+                let ended = self.ends[part.index()]
+                    .firsts()
+                    .into_iter()
+                    .flatten()
+                    .find(|serial| {
+                        self.entries
+                            .get(serial)
+                            .is_some_and(|entry| !entry.is_fresh(now))
+                    });
+                let Some(serial) = ended else {
                     break;
-                }
+                };
                 self.drop_serial(serial);
             }
         }
@@ -1022,10 +1114,13 @@ impl Store {
         let [new, resumed] = &self.ends;
         assert_eq!(self.entries.len(), self.keys.len());
         assert_eq!(self.entries.len(), new.len() + resumed.len());
+        for ends in &self.ends {
+            assert_eq!(ends.monotonic.len(), ends.wall.len());
+        }
         assert!(self.entries.len() <= self.capacity);
         for (serial, entry) in &self.entries {
             assert_eq!(self.keys.get(&entry.key), Some(serial));
-            assert!(self.ends[entry.part.index()].contains(&(entry.chain.monotonic, *serial)));
+            assert!(self.ends[entry.part.index()].contains(entry.chain, *serial));
             assert!(self.addresses[&entry.address].contains(serial));
             assert!(self.prefixes[&prefix_of(entry.address)].contains(serial));
         }
