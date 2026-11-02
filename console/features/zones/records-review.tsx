@@ -2,18 +2,11 @@ import { useEffect } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import type { saveBlock } from "@/features/zones/records-draft"
-import type { ReviewRow } from "@/features/zones/review-rows"
+import { type ReviewRow, reviewFooter } from "@/features/zones/review-rows"
 import type { ReviewShown } from "@/features/zones/records-save"
 
 const PROBLEM_ID = "records-review-problem"
@@ -37,10 +30,14 @@ type RecordsReviewProps = {
   onSave: () => void
 }
 
-// The review of the records draft: each change in plain words, with the
-// record in the mono face. "Save changes" sends them as one change of the
-// zone. A refusal that names a line shows the words of the server under that
-// change, and any other one shows them above the list. Either takes the focus.
+// The review of the records draft, in the form drawer beside the records
+// (ADR-049): each change in plain words, with the record in the mono face.
+// "Save changes" sends them as one change of the zone. A refusal that names a
+// line shows the words of the server under that change, and any other one
+// shows them above the list. Either takes the focus. The review opens from
+// the save bar, not from a form, so "Back" closes the drawer and the draft
+// stays on the page. The review holds no change of its own, so each close is
+// at once. While the save sends, nothing closes the drawer, and "Back" is off.
 export function RecordsReview({
   open,
   onOpenChange,
@@ -60,16 +57,14 @@ export function RecordsReview({
     if (problem !== null) document.getElementById(PROBLEM_ID)?.focus()
   }, [problem])
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showCloseButton={false}
-        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl"
-      >
-        <DialogHeader>
-          <DialogTitle>{t("zones.edit.reviewTitle", { name })}</DialogTitle>
-          <DialogDescription>{t("zones.edit.reviewHelp")}</DialogDescription>
-        </DialogHeader>
-        <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto px-1 py-1">
+    <FormDrawer
+      open={open}
+      title={t("zones.edit.reviewTitle", { name })}
+      description={t("zones.edit.reviewHelp")}
+      onClose={() => onOpenChange(false)}
+    >
+      <div className="flex min-h-0 flex-1 flex-col">
+        <FormDrawerBody className="gap-3">
           {edit === null ? <ProblemLines problem={problem} id={PROBLEM_ID} /> : null}
           {unknown ? (
             <p role="alert" className="text-crimson text-sm font-medium">
@@ -116,17 +111,15 @@ export function RecordsReview({
               )
             })}
           </ul>
-        </div>
-        <DialogFooter>
-          <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
-            {t("feedback.cancel")}
-          </Button>
+        </FormDrawerBody>
+        <FormDrawerFooter {...reviewFooter(saving)}>
+          <FormDrawerCancel back />
           <Button type="button" disabled={saving || block !== null} aria-busy={saving} onClick={onSave}>
             {saving ? t("settings.saving") : t("settings.save")}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </FormDrawerFooter>
+      </div>
+    </FormDrawer>
   )
 }
 

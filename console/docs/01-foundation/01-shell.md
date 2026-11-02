@@ -273,7 +273,7 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
   - [x] Move the record form of a zone to the form drawer, with `formEdited`, its tests and the
         manual page. (about 250)
   - [x] Move "Add zone" and "Replace records from a file" to the form drawer. (about 300)
-  - [ ] Show the review of the records of a zone in a form drawer, with "Back" in place of
+  - [x] Show the review of the records of a zone in a form drawer, with "Back" in place of
         "Cancel". (about 200)
   - [ ] Move the name form and the pattern form of the Rules page to the form drawer. Check the
         name form opened from the path panel of the query log: Escape and a click outside close

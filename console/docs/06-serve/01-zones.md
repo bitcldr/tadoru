@@ -494,10 +494,18 @@ draft as one request (ADR-038).
   "Review and save" waits. After a save with no answer, the bar keeps the line
   `zones.edit.unknownShort` until the next save or a change of the body. "Discard" then reads the
   records again, because the save can have landed.
-- The review lists each change with its verb and its record, the name relative to the zone. A
+- "Review and save" opens the review in the form drawer of ADR-049, beside the records. The
+  review lists each change with its verb and its record, the name relative to the zone. A
   new record shows its whole name. An edit adds "New data:" and "New TTL of every record of this
   name and type:". "Save changes" sends `changeRecords`. The review cannot save while the records
   load, or past 1000 lines. An edit of data takes two lines, a removal and an add.
+- The review opens from the save bar, not from a form, so "Back" (`feedback.back`) in place of
+  Cancel closes the drawer and keeps the draft on the page. The review holds no change of its
+  own, so "Back", Escape, a click outside, the close button and a swipe close it at once, with no
+  "Discard changes". While the save sends, nothing closes the drawer, and "Back" and "Save
+  changes" are off. The back gesture of a phone cannot be held, but the page keeps the review
+  open until the outcome of the save (`setOpen` of `useRecordsSave` waits while it sends). The
+  outcome of the save decides whether it closes.
 - A zone that is off shows its records with no edit control. A line says "Turn the zone on to
   change its records.", with "Turn on" beside it.
 - The code is in `features/zones/records-draft.ts`, `records-outcome.ts`, `review-rows.ts` and

@@ -29,6 +29,7 @@
   },
   "feedback": {
     "cancel": "Cancel",
+    "back": "Back",
     "tryAgain": "Try again",
     "loading": "Loading",
     "close": "Close",

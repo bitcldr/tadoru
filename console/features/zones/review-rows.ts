@@ -61,3 +61,11 @@ export function reviewRows(draft: RecordsDraft, apex: string): ReviewRow[] {
   }))
   return [...records, ...sets]
 }
+
+// The flags of the footer of the review in the form drawer. The review opens
+// from the save bar and holds no change of its own, so it is never edited:
+// "Back" and each close by the user close it at once, and the draft stays on
+// the page. While the save sends, nothing closes it.
+export function reviewFooter(saving: boolean): { edited: false; sending: boolean } {
+  return { edited: false, sending: saving }
+}

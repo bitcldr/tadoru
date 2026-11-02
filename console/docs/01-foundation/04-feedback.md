@@ -79,8 +79,15 @@ code still closes, so a saved outcome closes the drawer. The back gesture of a p
 held, so it closes the drawer also during a send. The request still runs to its outcome, and a
 saved change still shows its toast. The page then keeps no pending key for it
 (`pendingAfterSend` of `features/zones/add.ts` for the zones), so the text of a file does not
-stay in memory. `closeStep`, `cancelStep`, `holds`, `closeAction`, `cancelLook`, `afterBlur` and
-`nextShown` in `lib/form-close.ts` hold the rules.
+stay in memory. `closeStep`, `cancelStep`, `holds`, `closeAction`, `cancelLook`, `cancelWord`,
+`afterBlur` and `nextShown` in `lib/form-close.ts` hold the rules.
+
+A review before a save shows in the same drawer, with "Back" (`feedback.back`) in place of Cancel
+(`FormDrawerCancel back`, `cancelWord`). The review of the records of a zone opens from the save
+bar, so its "Back" closes the drawer and keeps the draft on the page. A review holds no change, so
+it closes at once, and it holds only while the save sends (`reviewFooter` of
+`features/zones/review-rows.ts`). The back gesture of a phone cannot be held, but the page keeps
+the review open until the outcome of the save.
 
 ### The states
 
@@ -95,6 +102,7 @@ stay in memory. `closeStep`, `cancelStep`, `holds`, `closeAction`, `cancelLook`,
 | Key                       | Text                                                                         |
 | ------------------------- | ---------------------------------------------------------------------------- |
 | `feedback.cancel`         | Cancel                                                                       |
+| `feedback.back`           | Back                                                                         |
 | `feedback.tryAgain`       | Try again                                                                    |
 | `feedback.loading`        | Loading                                                                      |
 | `feedback.close`          | Close                                                                        |

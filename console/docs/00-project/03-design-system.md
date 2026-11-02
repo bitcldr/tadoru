@@ -78,7 +78,8 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
 - A form that adds or edits one item opens in a drawer (ADR-049). On a wide screen, the drawer
   slides in from the right, beside the table, over a light dim with no blur. On a phone, it rises
   from the bottom. Its title and its buttons stay in place, and only the fields scroll. The review
-  before a save takes the place of the form in the same drawer. To close a form with changes, the
+  before a save takes the place of the form in the same drawer. A review that opens from a save
+  bar, not from a form, closes to the page on "Back", and keeps the draft. To close a form with changes, the
   first Cancel turns into "Discard changes", in the destructive style, with a line that says what
   a second click does. In a form whose own action is destructive, such as "Replace records", the
   armed Cancel keeps the outline and only its text turns red, so the footer does not show two red
