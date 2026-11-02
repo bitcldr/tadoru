@@ -527,7 +527,7 @@ their calls, and only the callers that write a row pass a real path:
 tests, `Forwarder::forward` in `pipeline` and `Iteration::ask_forwarders`, so they take `path: &mut
 Path` themselves and have no traced twin. `Forwarder::forward` passes the path of the query, and the
 chase passes `resolve_before` the child of each chain question. `Iteration::ask_forwarders` passes
-`Path::off()` until it traces. `Iteration::resolve_unjudged` and `Iteration::resolve_sharing` have
+a child of the path of its walk, and the deadline of its lookup. `Iteration::resolve_unjudged` and `Iteration::resolve_sharing` have
 one caller each too, `Forwarder::ask_unjudged` and `Forwarder::recurse`, so they take the path
 themselves. `Forwarder::recurse` passes it on to the walk and to the chase of a stub's reply.
 Each traced form gives its `Walk` a child of the path (`Walk::tracing`), and absorbs it when the
@@ -585,7 +585,14 @@ The steps come from the places that hold each fact today:
   half read is recorded.
 - **Stub servers by forwarders.** `Iteration::ask_forwarders` resolves the address of a stub server
   through `Resolution`. It calls `resolve_spending` with a child of the path of its `Walk`, and
-  absorbs it as `Lookup`.
+  absorbs it as `Lookup`, on an error too. It passes the deadline of the lookup into the resolution
+  rather than cutting it from outside, so the attempt in flight at the deadline ends as one that its
+  deadline cut short and keeps its step, a timeout. As for a later half (ADR-179), such an attempt
+  gives the forwarder a sample at the timeout and no rest. A probe cut there gives its claim back,
+  as one cancelled there did, so the next resolution probes the forwarder again. The lookup still
+  ends at the deadline with the error of the walk's deadline, a failure code that an earlier
+  forwarder sent before it included, so the server of the stub is not marked as one with no
+  address.
 - **The chain of a forwarding route.** In `pipeline`, `Forwarder::forward` holds the path of the
   query and passes it to `resolve_traced`, or to `resolve_before` for a later half. The chase that
   follows asks each chain question through `Forwarder::ask_chain`, which calls `ask_unjudged`. Both
@@ -770,7 +777,7 @@ what it adds too.
 - [x] The steps of a hedge: both halves, and the half that the walk did not read as `lost`.
 - [x] The steps of the lookups of server addresses and of the chain questions of the walk, with their purpose,
       bounded by `MAX_STEPS`.
-- [ ] `ask_forwarders` resolves a stub server through `resolve_spending` with a child, absorbed as `Lookup`.
+- [x] `ask_forwarders` resolves a stub server through `resolve_spending` with a child, absorbed as `Lookup`.
 - [ ] `upstream` of a recursed row, from the last step with the purpose `answer` that replied.
 - [ ] Migration 12 in `state`: the column `path`, cleared by `write_batch` and by the redaction, counted by
       `carrying`, and left out whole past `MAX_PATH_TEXT`.
