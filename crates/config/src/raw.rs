@@ -414,8 +414,8 @@ pub struct Server {
     /// handed out needs. `localhost`, `test`, `invalid`, `home.arpa`, `local` and `onion` are
     /// answered here whatever this is set to.
     pub local_zones: Option<bool>,
-    /// Whether the query log stores the name that was asked for. On by default, and
-    /// turning it off stops new rows carrying it.
+    /// Whether the query log stores the name that was asked for, and the upstream that
+    /// answered. On by default, and turning it off stops new rows carrying them.
     pub store_names: Option<bool>,
     /// Whether the query log stores who asked: the address, and the client that
     /// `clients.toml` names for it. On by default.

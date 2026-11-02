@@ -11,8 +11,8 @@ Tracked in [#361](https://github.com/Tadoru-DNS/tadoru/issues/361).
 - A cursor that gives each row once, in both directions: older pages, and the rows written since
   the last read.
 - The path of an answer: each exchange that forwarding or recursion had with a server for the
-  query, and the outcome of each. The `upstream` column, which is empty today, names the server
-  that answered.
+  query, and the outcome of each. The `upstream` column names the server that answered: a
+  forwarded row has it, and a recursed row gets it once the walk records its steps.
 
 The rows gain an identifier that the database never gives twice. The cursor stands on it, and the
 hourly folding of `07-hourly-stats.md` stands on it too. The query log opens beside the start of the
@@ -732,7 +732,7 @@ what it adds too.
       `probe`. `resolve` calls it with `Path::off()`, and `resolve_before` and `resolve_spending` take a path.
 - [x] `DnsService::forward` passes the path of the query, and the chase passes a child through `ask_chain` and
       `ask_unjudged`, absorbed as `Chain`. The answer of a chase across two routes joins both paths.
-- [ ] `upstream` of a forwarded row, under `store_names` in `row_for` and in `write_batch`, and the redaction of
+- [x] `upstream` of a forwarded row, under `store_names` in `row_for` and in `write_batch`, and the redaction of
       `name` clears it.
 - [ ] The steps of the walk: each exchange of `ask` and of the case escalation. `Iteration::resolve_traced` and
       `StubWalk::resolve_traced`, `resolve_unjudged` and `resolve_sharing` take a path, and `recurse` passes it.
