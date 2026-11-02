@@ -4514,7 +4514,11 @@ async fn queries(
         Ok(filter) => filter,
         Err(problem) => return problem.into_response(),
     };
-    let cursor = match query_cursor::cursor_of(asked.before.as_deref(), asked.after.as_deref()) {
+    let cursor = match query_cursor::cursor_of(
+        asked.before.as_deref(),
+        asked.after.as_deref(),
+        state::telemetry::Order::NEWEST_FIRST,
+    ) {
         Ok(cursor) => cursor,
         Err(problem) => return problem.into_response(),
     };
