@@ -21,8 +21,12 @@ path = "../../dns-proto"
 [dependencies.pipeline]
 path = ".."
 
+# The strict apply and the count of the reads of a list of `zone::testing`, which the half of the
+# stream mode with the gate `Settings::ixfr` open checks against. The feature opens them in a build
+# with debug assertions, as every fuzz build is.
 [dependencies.zone]
 path = "../../zone"
+features = ["test-support"]
 
 [[bin]]
 name = "pipeline"
