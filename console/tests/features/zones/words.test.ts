@@ -407,6 +407,25 @@ test("each key that the checks and the outcomes of a change of records give has 
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
 
+test("the note of a doubled name ends with one dot", () => {
+  // The text as i18next fills it: each {{key}} takes its value.
+  const filled = (hint: Phrase | null) =>
+    hint === null
+      ? null
+      : String(english(hint.key)).replace(/\{\{(\w+)\}\}/g, (_, key: string) => String(hint.values[key]))
+  assert.equal(
+    filled(nameHint("www.home.arpa", "home.arpa.")),
+    "This name becomes www.home.arpa.home.arpa. End it with a dot to keep it as it is.",
+  )
+  assert.equal(
+    filled(nameHint("home.arpa", "home.arpa")),
+    "This name becomes home.arpa.home.arpa. End it with a dot to keep it as it is.",
+  )
+  // A name with a final dot and the apex stay as they are, so no note shows.
+  assert.equal(filled(nameHint("www.home.arpa.", "home.arpa.")), null)
+  assert.equal(filled(nameHint("@", "home.arpa.")), null)
+})
+
 test("each key that the checks of the record fields give has a text", () => {
   const checks = [
     formErrors({ type: "A", address: "" }),

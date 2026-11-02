@@ -311,14 +311,15 @@ export function absoluteName(name: string, apex: string): string {
 
 // A name with no final dot that already ends with the apex, such as
 // www.home.arpa in home.arpa, goes under the apex once more. The hint names
-// the name that the server would get.
+// the name that the server would get. The sentence of the hint ends with a
+// dot, and that dot is the final dot of the name, so the name has none.
 export function nameHint(name: string, apex: string): Phrase | null {
   const bare = name.trim()
   const zone = (apex.endsWith(".") ? apex.slice(0, -1) : apex).toLowerCase()
   const lower = bare.toLowerCase()
   if (bare === "" || bare === "@" || bare.endsWith(".") || zone === "") return null
   if (lower !== zone && !lower.endsWith(`.${zone}`)) return null
-  return { key: "zones.form.nameDoubled", values: { name: absoluteName(bare, apex) } }
+  return { key: "zones.form.nameDoubled", values: { name: absoluteName(bare, apex).slice(0, -1) } }
 }
 
 // The line of a new record. An empty TTL is left out, so the record takes
