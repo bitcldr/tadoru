@@ -965,6 +965,8 @@ mod moves;
 mod rollback_edges;
 mod rollbacks;
 mod start;
+#[cfg(debug_assertions)]
+mod thaw_way_out;
 mod thaws;
 mod waits;
 mod writers;

@@ -155,9 +155,9 @@ fn a_bump_moves_past_the_row_with_no_change_of_records() {
 /// A thaw that no serial moves past its row in one frame is refused before any write, and names
 /// the way out (W10-002). The history is spent where F = 0 and H = W = 2^31 - 1. A serial has room,
 /// and none is one step ahead of H, where F = H + 100 and W = H + 2^31 - 1. The spent history
-/// names the reset. The case out of reach names no command: a cut or a remake does not drop a
-/// standing freeze, and a reset keeps W, so none of them is a way out (R-W102-003). The zone stays
-/// frozen, and the row stays.
+/// names the reset. The case out of reach names the thaw with the server stopped and no reset: a
+/// cut or a remake does not drop a standing freeze, and a reset keeps W (R-W102-003, ADR-312). The
+/// zone stays frozen, and the row stays.
 #[test]
 fn a_thaw_with_no_room_or_no_reach_names_its_way_out() {
     // The history spent: an edit with a new record at 5 needs a serial past 2^31 - 1.
@@ -214,9 +214,10 @@ fn a_thaw_with_no_room_or_no_reach_names_its_way_out() {
         .to_string();
     assert!(
         refusal.contains("no serial lies one step ahead of 1000 and ahead of 2147484647")
+            && refusal
+                .contains("`tadoru zone thaw new-test --serial-bump` with the server stopped")
             && !refusal.contains("reset")
-            && !refusal.contains("journal cut")
-            && !refusal.contains("tadoru "),
+            && !refusal.contains("journal cut"),
         "{refusal}"
     );
     assert_eq!(

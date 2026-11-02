@@ -265,7 +265,12 @@ impl ConfigManager {
                 return Err(refused(
                     self,
                     zone,
-                    &thaw_stop_problem(candidate.as_ref(), stop, (first, witness, frozen.serial)),
+                    &thaw_stop_problem(
+                        zone,
+                        candidate.as_ref(),
+                        stop,
+                        (first, witness, frozen.serial),
+                    ),
                 ));
             }
             (&ThawJudged::Move { to, witness, cause }, ThawSerial::AsWritten)
@@ -1284,29 +1289,49 @@ fn behind_problem(
     )
 }
 
-/// The problem of a thaw that no serial moves past the row of its apex in one frame from the head
-/// `head`, for `stop`, with the first serial and the serial of the row. `Exhausted` names the
-/// reset, which starts the history again. `OutOfReach` names no command: a cut or a remake of the
-/// journal does not drop a standing freeze, and a reset keeps the serial of the row, so none of
-/// them makes a serial one step ahead of both (R-W102-003). Task 13 owns its way out.
+/// The problem of a thaw of `zone` that no serial moves past the row of its apex in one frame from
+/// the head `head`, for `stop`, with the first serial and the serial of the row, and its way out
+/// (ADR-312). Where a serial one frame ahead of the head and of the row exists
+/// ([`zone::thaw_reaches`]), the bound from the first serial is the cause, and a reset, a start and
+/// the thaw again are the way out. Where none exists, a reset does not help, since it keeps the
+/// serial of the row: the thaw runs with the server stopped, which holds no witness, and the next
+/// start moves the serial past the row in more than one step. `Exhausted` then needs the reset
+/// first, for room. No text names a cut or a remake, which do not drop a standing freeze
+/// (R-W102-005).
 fn thaw_stop_problem(
+    zone: &zone::ZoneId,
     candidate: Option<&zone::Zone>,
     stop: zone::ThawStop,
     (first, witness, head): (u32, u32, u32),
 ) -> String {
     let apex = candidate.map_or_else(String::new, |candidate| candidate.apex().to_string());
-    match stop {
+    let stopped_thaw = format!(
+        "`tadoru zone thaw {zone} --serial-bump` with the server stopped, and start the server: \
+         the start moves the serial past {witness} in more than one step"
+    );
+    let why = match stop {
         zone::ThawStop::Exhausted => format!(
             "{apex} served serial {witness}, the last serial inside 2^31 from its first serial \
-             {first}, so no thaw can move past it. Stop the server, and run `tadoru zone witness \
-             reset {apex}` to start its history again on purpose"
+             {first}, so no thaw can move past it"
         ),
         zone::ThawStop::OutOfReach => format!(
             "the zone is frozen at serial {head}, and {apex} served serial {witness}: no serial \
              lies one step ahead of {head} and ahead of {witness} inside 2^31 from the first \
-             serial {first}, so no thaw can move past it"
+             serial {first}, so no thaw can move past it in one frame"
         ),
-    }
+    };
+    let reset = format!("`tadoru zone witness reset {apex}`");
+    let way_out = match (stop, zone::thaw_reaches(head, witness)) {
+        (_, true) => format!(
+            "Stop the server, run {reset} to start its history again on purpose, start the \
+             server, and thaw again"
+        ),
+        (zone::ThawStop::Exhausted, false) => {
+            format!("Stop the server, run {reset}, then run {stopped_thaw}")
+        }
+        (zone::ThawStop::OutOfReach, false) => format!("Stop the server, run {stopped_thaw}"),
+    };
+    format!("{why}. {way_out}")
 }
 
 /// The refusal of a thaw of `zone`, naming its `zone.toml` in the config root.
