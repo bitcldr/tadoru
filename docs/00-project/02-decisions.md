@@ -648,7 +648,7 @@ while the server runs.
      key derived from the change alone has no time in it: set A, set B, set A again, and
      the third one carries the first one's key. It is then answered as already applied,
      without applying anything. The first version of this sent such a key, and review
-     caught it.
+     caught it. ADR-319 amends this point for `config rollback`.
 - **Supersedes part of ADR-014:** that decision said `config edit` takes the config
   manager's lock. It still does with no server running. Against a running server it
   holds nothing and sends the revision instead. ADR-014's reasoning holds. There is no
@@ -8804,3 +8804,48 @@ which the plan pass of Codex took).
     own, and the case and the TTL of `ends_at`.
   - A future setter that keeps a list for a zone whose records it changes breaks this decision.
     ADR-311 point 2 already forbids it.
+
+## ADR-319: `tadoru config rollback` sends a key of its own run, and sends the rollback again with it after a lost answer (amends ADR-025 point 6)
+
+Decided 2026-11-02 by the maintainer, with the last task of `10-web-console/01-console-listener.md`,
+which ADR-200 named in its Consequences. Findings RK-P01 to RK-P07 of the plan pass, and RK-A01,
+RK-A02 and RK-C01 to RK-C03 of the review.
+
+- **Context:**
+  - ADR-025 point 6 says that the command line sends no `Idempotency-Key`, so the server names a
+    change by the change and the revision that runs.
+  - A rollback moves the revision that runs. So a rollback whose answer was lost, sent again, had
+    a new name, and made a second rollback. ADR-200 said that a key makes this exact, and that a
+    later task gives `tadoru config rollback` one.
+  - The server names a keyed command by the caller, the key and the change, with no revision in
+    it (`09-http-api.md`). It answers a repeat of a row that landed with its first answer, joins a
+    row that has not settled, and replays a refusal as `409 already-refused` (ADR-200 point 5).
+- **Decision:**
+  1. While a server runs, each run of `tadoru config rollback` makes one random
+     `Idempotency-Key`, 16 random bytes after `config-rollback-`. It keeps the key in the process
+     alone, and no message shows it. It sends the rollback with that key and no `If-Match` at each
+     try, so a rollback still means "put this revision back over whatever runs" (ADR-025 point 5).
+  2. It sends the rollback again with the same key, up to four tries a second apart, where the
+     answer is lost, is a `503` other than `stopping`, or is a `500`. The key makes each of these
+     safe: a try after one that landed gets the answer of that one, and a try after nothing was
+     recorded is the first attempt of the name.
+  3. On the first try, a `503 stopping` ends the run with the words of the server, because the
+     server took no change. On a later try, a `503 stopping` and a `409 unfinished` end the run at
+     once as an outcome that is not known: a try before can have landed. The command then says that
+     the rollback can have landed, and that `GET /api/revisions` shows whether it did. It says the
+     same where no try of the four settles.
+  4. Any other answer settles the run: a success prints the revision that the server names, and a
+     refusal prints the words of the server.
+  5. A run never falls back to the path with no server. That path names a rollback by the revision
+     that runs, which a try of this run can have moved.
+  6. `config apply` and `config edit` keep ADR-025 points 5 and 6, as ADR-200 amends them.
+- **Why it is safe:**
+  - The key is made for one run and never from the change, so the trap of point 6 does not come
+    back: two runs of the same rollback are two commands.
+  - The server needs no change. The name of a keyed command holds the payload, so the same key
+    with another revision is another command, and the command line never sends that.
+- **Consequences:**
+  - A new run after a run that died, or that gave up, has a new key. Where the first run landed, a
+    new run makes a second revision with the same content. The message of a run that gives up says
+    so, and so do `manual/cli.md` and `manual/troubleshooting.md`.
+  - A `500` that lasts costs four tries and about three seconds before the run ends.

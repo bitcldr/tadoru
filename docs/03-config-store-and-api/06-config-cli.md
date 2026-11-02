@@ -206,10 +206,11 @@ reach a generation that a start refused.
 Online, the change goes to the server. `apply` sends `PUT` with the file's text and no
 `If-Match`. `edit` reads the text with `Accept: text/plain` and opens `$EDITOR` on a copy
 beside the runtime directory. It then sends the same `PUT`, with the revision it started
-from. `rollback` posts to the rollback route. None of them sends an idempotency key,
-because the server derives the identifier from the change and the revision that is
-running, which is the rule that keeps a change back to an older value a change of its own
-(ADR-025). A change that the server refused is judged again when it is sent again (ADR-200), so an
+from. `rollback` posts to the rollback route, with one random idempotency key of its run,
+and sends it again with that key where the answer is lost or is a 503 or a 500, so a run
+makes one rollback at most (ADR-319). `apply` and `edit` send no idempotency key, because
+the server derives the identifier from the change and the revision that is running, which
+is the rule that keeps a change back to an older value a change of its own (ADR-025). A change that the server refused is judged again when it is sent again (ADR-200), so an
 `apply` after the cause of a refusal is gone lands. Sending no key is also what asks the server for "unless it is already
 running", so an `apply` of unchanged text says so instead of spending a revision
 (`04-command-write-path.md`).

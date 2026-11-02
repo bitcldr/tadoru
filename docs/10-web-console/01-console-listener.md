@@ -1648,7 +1648,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       watcher keeps the refusal. The maintainer chose both on 2026-10-31.
 - [x] An API write with no key, and so `tadoru config apply` while the server runs, is judged again
       when it is sent again after a refusal. The maintainer chose it on 2026-10-31.
-- [ ] `tadoru config rollback` sends a key of its own while the server runs, made once for each
+- [x] `tadoru config rollback` sends a key of its own while the server runs, made once for each
       run, so a retry after a lost answer joins the first rollback and makes no second one.
 
 One task of this file lands last in the phase, after feature 07, so `00-phase.md` lists it as the

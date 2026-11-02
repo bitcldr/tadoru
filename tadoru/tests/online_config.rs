@@ -794,6 +794,111 @@ fn a_rollback_to_content_that_is_gone_names_the_directory() {
     );
 }
 
+/// A rollback of revision `to` to the API of the server over `api.sock`, with `key` as its
+/// `Idempotency-Key` and no `If-Match`, as `tadoru config rollback` sends it: the status, and the
+/// revision and the command of the answer.
+fn rollback_keyed(runtime: &Path, to: u64, key: &str) -> (u16, u64, String) {
+    use std::io::Read as _;
+    let mut stream = std::os::unix::net::UnixStream::connect(runtime.join("api.sock"))
+        .expect("the socket answers");
+    write!(
+        stream,
+        "POST /api/revisions/{to}/rollback HTTP/1.0\r\nHost: localhost\r\n\
+         Idempotency-Key: {key}\r\nContent-Length: 0\r\n\r\n"
+    )
+    .expect("the request goes");
+    let mut answer = String::new();
+    stream
+        .read_to_string(&mut answer)
+        .expect("the answer reads");
+    let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .expect("a status");
+    let document: serde_json::Value = serde_json::from_str(body).expect("a JSON body");
+    let revision = document["revision"].as_u64().expect("a revision");
+    let command = document["command"].as_str().expect("a command").to_owned();
+    (status, revision, command)
+}
+
+/// The rule of the server that `tadoru config rollback` counts on: a rollback sent again with the
+/// key of its first send gets the answer of the first, and makes no second revision. The same key
+/// with another revision is a command of its own. Then the command itself lands through the
+/// server. This holds the server, not the command: the tests of `cli.rs` hold that each run sends
+/// one key at each of its tries.
+#[test]
+fn a_rollback_sent_again_with_its_key_makes_one_revision() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+
+    // Revisions 2 and 3 on top of revision 1, which the start adopted.
+    let running = std::fs::read_to_string(config.join("server.toml")).expect("server.toml");
+    for retries in [4, 5] {
+        let file = dir.path().join(format!("{retries}.toml"));
+        std::fs::write(&file, format!("{running}\nmax_retries = {retries}\n")).expect("a file");
+        let (ok, said) = run(
+            dir.path(),
+            &runtime,
+            &[
+                "config",
+                "apply",
+                file.to_str().expect("a path"),
+                "--as-file",
+                "server.toml",
+            ],
+        );
+        assert!(ok, "apply was refused: {said}");
+    }
+
+    let (status, first, command) = rollback_keyed(&runtime, 1, "config-rollback-run");
+    assert_eq!(status, 200, "the first send");
+    assert_eq!(first, 4, "the first send made revision 4");
+    assert_ne!(
+        command,
+        unkeyed(1, 3),
+        "the key named the command, not the revision that ran"
+    );
+    let again = rollback_keyed(&runtime, 1, "config-rollback-run");
+    assert_eq!(again, (200, first, command.clone()), "the send again");
+
+    // The same key with another revision is a command of its own, and the next revision after the
+    // first rollback: the send again made none.
+    let (status, other, other_command) = rollback_keyed(&runtime, 2, "config-rollback-run");
+    assert_eq!((status, other), (200, first + 1), "another revision");
+    assert_ne!(other_command, command);
+
+    let (ok, said) = run(dir.path(), &runtime, &["config", "rollback", "1"]);
+    assert!(ok, "the rollback was refused: {said}");
+    assert_eq!(
+        said.trim(),
+        format!("revision {} holds what revision 1 held", other + 1)
+    );
+
+    // The command sent a key of its own to the server: the row of its rollback is named by the
+    // key, and not by the rollback and the revision that ran, as a request with no key is.
+    let (status, _, history) = over_the_socket(&runtime, "/api/revisions");
+    assert_eq!(status, 200, "{history}");
+    let rows: serde_json::Value = serde_json::from_str(&history).expect("a JSON history");
+    let row = rows
+        .as_array()
+        .expect("a list of revisions")
+        .iter()
+        .find(|row| row["revision"].as_u64() == Some(other + 1))
+        .expect("the row of the rollback of the command");
+    let named = row["command"].as_str().expect("a command");
+    assert!(named.starts_with("api:"), "{named}");
+    assert_ne!(named, unkeyed(1, other), "the command sent no key");
+}
+
+/// The name that the server gives a rollback to revision `to` with no key, while revision
+/// `running` runs.
+fn unkeyed(to: u64, running: u64) -> String {
+    config::command_id("api", &config::Payload::Rollback { to }, running).to_string()
+}
+
 /// The address the server in this config root answers queries on.
 fn listener(config: &Path) -> String {
     let node = std::fs::read_to_string(config.join("node.toml")).expect("node.toml");
