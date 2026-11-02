@@ -28,7 +28,9 @@ mod peak;
 use peak::{can_measure, child_step, in_a_child, peak_of, report};
 
 use dns_proto::Name;
-use zone::{DifferenceError, Owners, Zone, ZoneId};
+use zone::{
+    DifferenceError, Fresh, MAX_ZONES, Owners, Publish, Published, Served, Zone, ZoneId, Zones,
+};
 
 /// The records of the large set.
 const RECORDS: usize = 99_000;
@@ -140,6 +142,14 @@ fn ran_as_child() -> bool {
     let Some((step, _)) = child_step() else {
         return false;
     };
+    if let Some(lists) = step.strip_prefix("clones:") {
+        let zones = small_zones(lists == "lists");
+        report(peak_of(|| {
+            let clones: Vec<Zones> = (0..CLONES).map(|_| zones.clone()).collect();
+            assert_eq!(std::hint::black_box(clones).len(), CLONES);
+        }));
+        return true;
+    }
     if step == "every form" {
         // The zone alone: a zone built and dropped before the step would give its memory back to
         // the step, which then shows nothing.
@@ -278,5 +288,75 @@ fn a_walk_over_long_data_holds_its_two_buffers_and_no_more() {
     assert!(
         peak <= bound,
         "the walk over long data raised the peak by {peak}, past {bound}"
+    );
+}
+
+/// How many copies of a set the steps of the count of the indexes hold at once.
+const CLONES: usize = 1_000;
+
+/// A set of [`MAX_ZONES`] small zones, each with its empty list where `lists` says so.
+fn small_zones(lists: bool) -> Zones {
+    let ids: Vec<ZoneId> = (0..MAX_ZONES)
+        .map(|at| ZoneId::new(&format!("zone-{at}")).unwrap())
+        .collect();
+    let zones: Vec<Zone> = ids
+        .iter()
+        .enumerate()
+        .map(|(at, id)| {
+            Zone::read(
+                id.clone(),
+                Name::from_text(&format!("z{at}.example")).unwrap(),
+                "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
+            )
+            .unwrap()
+        })
+        .collect();
+    let set = Zones::new(zones, Served::Upstream).unwrap();
+    if !lists {
+        return set;
+    }
+    let starts: Vec<Published<'_>> = ids
+        .iter()
+        .map(|id| Published {
+            id,
+            how: Publish::Fresh(Fresh::Start),
+        })
+        .collect();
+    set.with_published(&Zones::default(), &starts)
+        .unwrap()
+        .zones
+}
+
+/// The count of the tables that index the lists of a set, the map, the ids and the ordered set of
+/// sizes, holds what a copy of them allocates (IX2P-004 of the plan pass). A copy of a set copies
+/// those tables and shares every list and every zone. So a thousand copies of a set of 200 zones
+/// with lists, less a thousand copies of the same set without, is a thousand copies of the tables.
+/// The count holds at least that, and at most three times it. The control is the set without
+/// lists, whose copies hold the zones, the index of the apexes and nothing of the lists.
+#[test]
+fn the_count_of_the_indexes_of_the_lists_holds_what_they_allocate() {
+    const TEST: &str = "the_count_of_the_indexes_of_the_lists_holds_what_they_allocate";
+    if ran_as_child() || !can_measure() {
+        return;
+    }
+    let directory = std::env::temp_dir();
+    let (Some(with), Some(without)) = (
+        in_a_child(TEST, "clones:lists", &directory),
+        in_a_child(TEST, "clones:none", &directory),
+    ) else {
+        return;
+    };
+    let zones = small_zones(true);
+    let lists: usize = zones
+        .iter()
+        .filter_map(|zone| zones.differences(zone))
+        .map(|list| list.heap_size())
+        .sum();
+    let counted = (zones.differences_heap_size() - lists) as u64;
+    let measured = with.saturating_sub(without) / CLONES as u64;
+    eprintln!("a copy of the indexes allocated {measured} octets, counted at {counted}");
+    assert!(
+        measured > 0 && measured <= counted && counted <= 3 * measured,
+        "a copy of the indexes of the lists allocated {measured} octets, counted at {counted}"
     );
 }

@@ -15,8 +15,11 @@ use dns_proto::Name;
 use crate::difference::Owners;
 use crate::differences::{Differences, Unfit, whole_octets_of};
 use crate::digest::wire_form;
-use crate::{DifferenceError, Origin, Zone, ZoneId, Zones, key_of};
+use crate::{DIFFERENCES_BUDGET, DifferenceError, Origin, Zone, ZoneId, Zones, key_of};
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod budget;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
@@ -143,12 +146,27 @@ impl Zones {
     /// is the zone before, the same `Arc`. The limit of a difference is the room of a list that
     /// holds it alone: the octets of a whole answer of the zone after, less its SOA twice.
     ///
+    /// Then the lists of the whole set keep within [`DIFFERENCES_BUDGET`]: while they pass it, the
+    /// oldest differences of the largest list go first, and each list that loses every difference
+    /// is named with `Budget`.
+    ///
     /// A publish that names a zone that the set does not hold as an operator's zone, or one zone
     /// twice, is refused whole, before any list changes.
     pub fn with_published(
         &self,
         before: &Zones,
         published: &[Published<'_>],
+    ) -> Result<Publishing, PublishError> {
+        self.with_published_under(before, published, DIFFERENCES_BUDGET)
+    }
+
+    /// [`Zones::with_published`] under `budget` in place of [`DIFFERENCES_BUDGET`], so a test
+    /// holds the eviction without 64 MiB of differences.
+    pub(crate) fn with_published_under(
+        &self,
+        before: &Zones,
+        published: &[Published<'_>],
+        budget: usize,
     ) -> Result<Publishing, PublishError> {
         let mut seen = HashSet::new();
         for entry in published {
@@ -174,6 +192,8 @@ impl Zones {
                 emptied.push((entry.id.clone(), reason));
             }
         }
+        let evicted = zones.lists.evict(budget);
+        emptied.extend(evicted.into_iter().map(|id| (id, Emptied::Budget)));
         Ok(Publishing { zones, emptied })
     }
 

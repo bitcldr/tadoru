@@ -9,14 +9,14 @@
 //! is total (RFC 1982). Each difference sits behind an `Arc`, so a new list copies pointers and
 //! no record.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dns_proto::Record;
 use dns_proto::transfer::Difference;
+use dns_proto::{Record, heap_block};
 
 use crate::digest::wire_form;
-use crate::footprint::sum;
+use crate::footprint::{sum, table};
 use crate::{ContentDigest, Zone, ZoneId};
 
 #[cfg(test)]
@@ -26,6 +26,18 @@ mod tests;
 /// The most differences that the list of one zone keeps: the count of transactions of a
 /// checkpoint (ADR-070). A secondary that missed more changes takes the whole zone.
 pub const MAX_DIFFERENCES: usize = 1_000;
+
+/// The memory that the lists of every zone of a set hold together, by [`Differences::heap_size`]
+/// and the tables that index them (ADR-195 Decision 5). Past it, the oldest differences of the
+/// largest list go first.
+pub const DIFFERENCES_BUDGET: usize = 64 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread built a list again without its oldest differences, so a test
+    /// counts the rebuilds of an eviction.
+    pub(crate) static REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Half the circle of serials (RFC 1982). The steps of one list add up to less.
 const HALF: u64 = 1 << 31;
@@ -136,10 +148,7 @@ impl Differences {
             2 * size_of::<usize>(),
             soa.name.wire_len(),
             soa.rdata.heap_size(),
-            list.len().saturating_mul(size_of::<Arc<Difference>>()),
-            sum(list
-                .iter()
-                .map(|one| sum([2 * size_of::<usize>(), one.heap_size()]))),
+            sum(list.iter().map(|one| Self::cost(one))),
         ]);
         Self {
             octets: sum(list.iter().map(|one| one.wire_len())),
@@ -150,6 +159,24 @@ impl Differences {
             heap,
             list,
         }
+    }
+
+    /// This list without its `count` oldest differences, at the same SOA, digest and whole answer.
+    fn without_oldest(&self, count: usize) -> Self {
+        #[cfg(test)]
+        REBUILDS.with(|rebuilds| rebuilds.set(rebuilds.get() + 1));
+        let kept = self.list.get(count..).unwrap_or_default().to_vec();
+        Self::built(self.soa.clone(), self.digest, self.whole_octets, kept)
+    }
+
+    /// What one difference of a list holds there, as [`Differences::heap_size`] counts it: its
+    /// pointer, the two counts of its `Arc`, and its memory. A list that drops it holds that less.
+    fn cost(one: &Difference) -> usize {
+        sum([
+            size_of::<Arc<Difference>>(),
+            2 * size_of::<usize>(),
+            one.heap_size(),
+        ])
     }
 
     /// The SOA record of the zone, as a transfer sends it. The last difference ends at it.
@@ -232,9 +259,15 @@ fn steps(list: &[Arc<Difference>]) -> u64 {
 /// The lists of the zones of one set, by the id of each zone (`Zones`). Each list matches its zone:
 /// it sits only beside an operator's zone that serves, and ends at its SOA record. Every setter of
 /// a set that replaces or stops a zone drops its list, and only `Zones::with_published` sets one.
+///
+/// Beside the lists, an ordered set of their sizes, each the [`Differences::heap_size`] of a list
+/// and its zone, finds the largest list in O(log z) for z lists, and a running total sums them.
+/// Every change of a list keeps both in step.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Lists {
     by_zone: HashMap<ZoneId, Arc<Differences>>,
+    sizes: BTreeSet<(usize, ZoneId)>,
+    total: usize,
 }
 
 impl Lists {
@@ -244,23 +277,115 @@ impl Lists {
 
     /// Put `list` beside the zone `id`, in place of the one there.
     pub(crate) fn set(&mut self, id: ZoneId, list: Arc<Differences>) {
+        self.remove(&id);
+        self.sizes.insert((list.heap_size(), id.clone()));
+        self.total = self.total.saturating_add(list.heap_size());
         self.by_zone.insert(id, list);
     }
 
     /// Take the list beside the zone `id` away.
     pub(crate) fn remove(&mut self, id: &ZoneId) {
-        self.by_zone.remove(id);
+        if let Some(list) = self.by_zone.remove(id) {
+            self.sizes.remove(&(list.heap_size(), id.clone()));
+            self.total = self.total.saturating_sub(list.heap_size());
+        }
     }
 
     /// These lists without the list of each zone that `dropped` names.
     pub(crate) fn without(&self, dropped: impl Fn(&ZoneId) -> bool) -> Self {
-        Self {
-            by_zone: self
-                .by_zone
-                .iter()
-                .filter(|(id, _)| !dropped(id))
-                .map(|(id, list)| (id.clone(), Arc::clone(list)))
-                .collect(),
+        let mut kept = Self::default();
+        for (id, list) in &self.by_zone {
+            if !dropped(id) {
+                kept.set(id.clone(), Arc::clone(list));
+            }
         }
+        kept
+    }
+
+    /// How many differences the lists hold.
+    pub(crate) fn count(&self) -> usize {
+        self.by_zone.values().map(|list| list.len()).sum()
+    }
+
+    /// The memory that the lists hold: each list by [`Differences::heap_size`], and the tables that
+    /// index them, by the rule of [`crate::Zone::footprint`]: the buckets of the map, two blocks of
+    /// each id, one in the map and one in the ordered set, and the nodes of the ordered set
+    /// (IX2P-004 of the plan pass). A node of the set holds at most 11 entries and at least 5,
+    /// but the root, and each counts at the size of an inner node, with its 12 edges.
+    pub(crate) fn heap_size(&self) -> usize {
+        let ids = |id: &ZoneId| heap_block(id.0.capacity());
+        let node = 16 + 11 * size_of::<(usize, ZoneId)>() + 12 * size_of::<usize>();
+        let nodes = self.sizes.len().div_ceil(5).saturating_add(1);
+        sum([
+            self.total,
+            table::<(ZoneId, Arc<Differences>)>(self.by_zone.capacity()),
+            sum(self.by_zone.keys().map(ids)),
+            sum(self.sizes.iter().map(|(_, id)| ids(id))),
+            match self.sizes.is_empty() {
+                true => 0,
+                false => nodes.saturating_mul(heap_block(node)),
+            },
+        ])
+    }
+
+    /// Drop the oldest differences of the largest list while the lists pass `budget`, and give the
+    /// zone of each list that lost every difference. The drops are planned first, on a copy of the
+    /// ordered set: one at a time, the oldest difference of the largest list, which then counts
+    /// that much less. Then each list that loses any is built again once, without them (A-002 of
+    /// the review). A list that loses every difference stays, empty at its SOA. Of two lists of one
+    /// size, the one of the larger id is the larger. An empty list still holds its SOA, so a budget
+    /// below the empty lists ends with every list empty. The tables that index the lists do not
+    /// change while they lose differences, so they count once.
+    pub(crate) fn evict(&mut self, budget: usize) -> Vec<ZoneId> {
+        let mut over = self.heap_size().saturating_sub(budget);
+        if over == 0 {
+            return Vec::new();
+        }
+        let mut sizes = self.sizes.clone();
+        let mut drops: HashMap<ZoneId, usize> = HashMap::new();
+        while over > 0 {
+            let Some((heap, id)) = sizes.pop_last() else {
+                break;
+            };
+            let dropped = drops.get(&id).copied().unwrap_or_default();
+            let Some(oldest) = self
+                .by_zone
+                .get(&id)
+                .and_then(|list| list.list.get(dropped))
+            else {
+                // The largest list holds no difference more, so every list is empty.
+                break;
+            };
+            let cost = Differences::cost(oldest);
+            over = over.saturating_sub(cost);
+            sizes.insert((heap.saturating_sub(cost), id.clone()));
+            drops.insert(id, dropped + 1);
+        }
+        let mut emptied = Vec::new();
+        let mut planned: Vec<(ZoneId, usize)> = drops.into_iter().collect();
+        planned.sort();
+        for (id, count) in planned {
+            let Some(list) = self.by_zone.get(&id).cloned() else {
+                continue;
+            };
+            let kept = list.without_oldest(count);
+            if kept.is_empty() {
+                emptied.push(id.clone());
+            }
+            self.set(id, Arc::new(kept));
+        }
+        emptied
+    }
+
+    /// Whether the ordered set and the total are in step with the lists, for the tests that hold
+    /// them so.
+    #[cfg(test)]
+    pub(crate) fn in_step(&self) -> bool {
+        let sizes: BTreeSet<(usize, ZoneId)> = self
+            .by_zone
+            .iter()
+            .map(|(id, list)| (list.heap_size(), id.clone()))
+            .collect();
+        sizes == self.sizes && self.total == sizes.iter().map(|(heap, _)| heap).sum::<usize>()
     }
 }

@@ -64,7 +64,7 @@ mod update;
 mod witness;
 
 pub use difference::{DifferenceError, Owners};
-pub use differences::{Differences, MAX_DIFFERENCES};
+pub use differences::{DIFFERENCES_BUDGET, Differences, MAX_DIFFERENCES};
 pub use digest::ContentDigest;
 pub use document::{Document, Rewrite};
 #[cfg(fuzzing)]
@@ -4167,6 +4167,17 @@ impl Zones {
             return None;
         }
         self.lists.get(&zone.id).map(AsRef::as_ref)
+    }
+
+    /// How many differences the lists of the set hold, for the gauge `dns_zone_differences`.
+    pub fn differences_count(&self) -> usize {
+        self.lists.count()
+    }
+
+    /// The memory that the lists of the set hold, with the tables that index them, against
+    /// [`DIFFERENCES_BUDGET`], for the gauge `dns_zone_differences_bytes`.
+    pub fn differences_heap_size(&self) -> usize {
+        self.lists.heap_size()
     }
 
     /// The zones of the set that answer: every zone but one turned off. The rules of the records
