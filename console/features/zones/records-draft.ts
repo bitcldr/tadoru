@@ -410,7 +410,7 @@ export function sameData(type: string, a: string, b: string): boolean {
 // The place of each name in the data of a type whose data holds strings or
 // more than one name, by the words of the data. Each other word compares as
 // it is written.
-const NAME_WORDS: Readonly<Record<string, number[]>> = { RP: [0, 1], NAPTR: [5] }
+const NAME_WORDS: Readonly<Record<string, number[]>> = { RP: [0, 1], NAPTR: [5], SVCB: [1], HTTPS: [1] }
 
 // The numbers before the hex of each type whose data ends in hex, each by
 // the largest value that the server reads in its place.

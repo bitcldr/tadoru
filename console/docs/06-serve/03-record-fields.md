@@ -181,31 +181,50 @@ Some fields need more than the table says:
 Each row of Parameters has Key, a select, and Value, a text box, with a remove button. The rows
 follow the pattern of the servers of a static stub (`features/zones/stub-servers.tsx`). Key
 offers the eight keys that the server reads by name, and "Another key", which adds Key number.
+Key shows the name of each key, in the mono face, as the record writes it. The help under Value
+says what the key does, so the select stays narrow. `no-default-alpn` says it in its line, which
+the select names in `aria-describedby`. "Add a parameter" adds a row with the first of `alpn`,
+`port`, `no-default-alpn` and `mandatory` that no row holds. With a row of each key, the button
+goes. `svc-params.ts` holds the rules of the rows, and `fields/svcb.tsx` the rows.
 
-| Key               | Value                                                                    | Written as                     |
-| ----------------- | ------------------------------------------------------------------------ | ------------------------------ |
-| `mandatory`       | Keys with a comma between them, by name or as `keyNNNNN`                 | `mandatory=alpn,port`          |
-| `alpn`            | Protocols with a comma between them, such as `h3,h2`                     | `alpn=h3,h2`                   |
-| `no-default-alpn` | No value. The row shows the line "This key takes no value." in its place | `no-default-alpn`              |
-| `port`            | A port, 0 to 65535                                                       | `port=8443`                    |
-| `ipv4hint`        | IPv4 addresses with a comma between them                                 | `ipv4hint=192.0.2.1,192.0.2.2` |
-| `ech`             | The configuration of Encrypted Client Hello, in base64                   | `ech=AEj+DQBE...`              |
-| `ipv6hint`        | IPv6 addresses with a comma between them                                 | `ipv6hint=2001:db8::1`         |
-| `dohpath`         | A URI template, such as `/dns-query{?dns}`                               | `dohpath="/dns-query{?dns}"`   |
-| Another key       | Key number, 8 to 65534, and a text value, which can be empty             | `key65000="value"`             |
+The first task of the parameters builds `mandatory`, `alpn`, `no-default-alpn` and `port`. Until
+the next task adds the other keys, a record with another key opens as text. So does a service
+whose `mandatory` names another key, such as `ipv4hint`, because its row needs a key that the
+select does not offer yet. Write such a record as text.
+
+| Key               | Value                                                                   | Written as                     |
+| ----------------- | ----------------------------------------------------------------------- | ------------------------------ |
+| `mandatory`       | Keys with a comma between them, by name or as `keyNNNNN`                | `mandatory=alpn,port`          |
+| `alpn`            | Protocols with a comma between them, such as `h3,h2`                    | `alpn=h3,h2`                   |
+| `no-default-alpn` | No value. The row shows the line of `zones.fields.noValue` in its place | `no-default-alpn`              |
+| `port`            | A port, 0 to 65535                                                      | `port=8443`                    |
+| `ipv4hint`        | IPv4 addresses with a comma between them                                | `ipv4hint=192.0.2.1,192.0.2.2` |
+| `ech`             | The configuration of Encrypted Client Hello, in base64                  | `ech=AEj+DQBE...`              |
+| `ipv6hint`        | IPv6 addresses with a comma between them                                | `ipv6hint=2001:db8::1`         |
+| `dohpath`         | A URI template, such as `/dns-query{?dns}`                              | `dohpath="/dns-query{?dns}"`   |
+| Another key       | Key number, 8 to 65534, and a text value, which can be empty            | `key65000="value"`             |
 
 The rules are those of `crates/dns-proto/src/svcb.rs` of the server:
 
 - The line writes the parameters in the order of their key numbers, as the server writes them
   back. So an edit with no change gives the same line, and `sameData` finds no change.
 - Each key stands once. A second row of a key gets the error `zones.fields.keyTwice`.
-- A priority of 1 or more is a service. Then each key that `mandatory` names needs its own row,
-  `mandatory` cannot name itself, and `no-default-alpn` needs `alpn`.
+- `mandatory` names each key once, and never itself. A key name that the server does not read
+  gets `zones.fields.mandatoryBad`. The line writes the keys of `mandatory` in the order of their
+  numbers, by name, as the server writes them back. So `port,alpn` writes `mandatory=alpn,port`.
+- A priority of 1 or more is a service. Then each key that `mandatory` names needs its own row
+  (`zones.fields.mandatoryRow`), and `no-default-alpn` needs `alpn` (`zones.fields.noAlpn`).
 - A priority of 0 is an alias. Clients ignore its parameters, and the server serves them with a
   warning in its log. With a row, the dialog shows the note `zones.fields.aliasParams` in ochre.
   It does not refuse the row, because the server takes it.
-- A protocol of `alpn` with a comma, a backslash, a quote or a space cannot be written in the
-  field. Such a record opens as text.
+- A protocol of `alpn` holds 1 to 255 bytes, else `zones.fields.alpnBad`. Spaces around each
+  protocol of the list are left out. The line writes the list bare where each protocol can stand
+  bare: printable ASCII with no quote, backslash, `;`, `(` or `)` (`reads_bare` of the server).
+  Else it writes the list in quotes, as the server does. The list escapes each backslash, and the
+  quotes escape each backslash and quote once more, so `h\2` writes `alpn="h\\\\2"`. A record
+  with such a list opens as text, because the fields read no quoted value. The browser never
+  refuses such a protocol, because the server takes it. Zeus chose this on 2026-11-02.
+- A port that reads is written as a number, so `08443` writes `port=8443`.
 - `port`, `ipv4hint`, `ipv6hint` and `mandatory` take no escape, so their fields take no backslash.
 - A `dohpath` starts with `/`, closes each `{` with a `}`, and holds the variable `dns`, as the
   server checks.
