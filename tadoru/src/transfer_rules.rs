@@ -129,7 +129,7 @@ async fn verdict(service: &DnsService, apex: &str, client: &str) -> Verdict {
         .await
     {
         Streamed::Transfer(transfer) => {
-            assert_eq!(transfer.zone().apex(), &Name::from_text(apex).unwrap());
+            assert_eq!(transfer.apex(), &Name::from_text(apex).unwrap());
             transfer.end(Ended::Sent);
             Verdict::Transfer
         }

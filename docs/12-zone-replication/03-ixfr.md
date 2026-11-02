@@ -1255,7 +1255,7 @@ A task that needs an ADR says so.
       - Test of the statement: after a lost witness and `accept --max-expire 3628800`, every IXFR
         gets the whole zone until the command time plus 3,628,800 seconds, and a difference after
         it.
-- [ ] 12a. `pipeline`: the gate `Settings::ixfr`, the kind `IxfrIncremental`, and a transfer that
+- [x] 12a. `pipeline`: the gate `Settings::ixfr`, the kind `IxfrIncremental`, and a transfer that
       carries a run of differences (ADR-195).
       - `Ixfr` and `Settings::ixfr`, `Whole` by default and in the binary. A `Transfer` sends the
         whole zone or a run of differences with the SOA of its zone, and a run holds no
