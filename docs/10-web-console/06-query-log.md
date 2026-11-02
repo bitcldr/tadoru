@@ -893,7 +893,7 @@ what it adds too.
       refusals, with newest first still `v1`.
 - [x] The sort in `api`: `sort` and `order` in `GET /api/queries`, the answer fields, and the
       refusal of a cursor of another sort.
-- [ ] The health report says the state of the query log: `opening`, `ready` or `off`, from
+- [x] The health report says the state of the query log: `opening`, `ready` or `off`, from
       `TelemetryStore::lifecycle`, in `GET /api/health` and in `tadoru health`.
 
 ## Testing

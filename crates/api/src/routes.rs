@@ -243,6 +243,37 @@ pub struct Health {
     /// update. Absent where every zone takes updates.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
+    /// The state of the query log: `opening` while the database opens, `ready` once it is open,
+    /// and `off` when it did not open or this build has no query log
+    /// (`10-web-console/06-query-log.md`). The server answers DNS in all three. A write that
+    /// fails after `ready` shows as lost rows in the server log, not in this field.
+    pub query_log: QueryLogHealth,
+}
+
+/// Where the query log is, as the health report says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryLogHealth {
+    /// The writer opens the database or brings it up to date. Rows wait in memory, and the
+    /// routes of the log answer 503 `query-log-starting`.
+    Opening,
+    /// The database is open and the routes of the log answer. A later write that fails does not
+    /// change this.
+    Ready,
+    /// No row is written and the routes of the log answer 503 `unavailable`: the database did not
+    /// open, or this build has no query log.
+    Off,
+}
+
+impl QueryLogHealth {
+    /// The state of a store, where there is one. `Failed` and no store are both `off`.
+    fn of(store: Option<&state::TelemetryStore>) -> Self {
+        match store.map(state::TelemetryStore::lifecycle_without_waiting) {
+            Some(state::telemetry::Lifecycle::Opening) => Self::Opening,
+            Some(state::telemetry::Lifecycle::Ready) => Self::Ready,
+            Some(state::telemetry::Lifecycle::Failed) | None => Self::Off,
+        }
+    }
 }
 
 /// A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off.
@@ -753,6 +784,7 @@ async fn health(
             .map(ToString::to_string)
             .collect(),
         upstreams: snapshot.server.forwarders().len(),
+        query_log: QueryLogHealth::of(state.queries.as_deref()),
         last_failure,
         blocking: state
             .blocking
@@ -6830,6 +6862,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zones::RecordLine,
         ZoneState,
         ZoneHealthState,
+        QueryLogHealth,
     )),
     info(
         title = "Tadoru",
@@ -13525,6 +13558,59 @@ mod tests {
             assert_eq!(kind, "/problems/unavailable");
         }
         drop((telemetry, writer));
+    }
+
+    /// The health report names the state of the query log, in each of its three states: `opening`
+    /// behind a gate, `ready` once it is open, `off` after an open that failed and with no log
+    /// at all. Break: `Failed` mapped to `ready`, or `Opening` to `off`.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn the_health_report_says_the_state_of_the_query_log() {
+        async fn said(state: &ApiState) -> String {
+            let router = crate::testing::router(state.clone(), crate::Door::Socket);
+            let (status, body) = call(&router, get("/api/health")).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let report: serde_json::Value = serde_json::from_str(&body).unwrap();
+            report["query_log"].as_str().expect("query_log").to_owned()
+        }
+        let (_dir, mut state, _manager, _, writer) =
+            crate::testing::served_with_writer(Role::Admin);
+        // The log of the test server is open.
+        assert_eq!(said(&state).await, "ready");
+
+        let root = tempfile::tempdir().unwrap();
+        let gate = state::telemetry::gate::Gate::hold(
+            root.path(),
+            state::telemetry::gate::Point::BeforeOpen,
+        )
+        .unwrap();
+        let telemetry = with_started_log(&mut state, root.path());
+        assert!(gate.reached(LOG_OUTER));
+        assert_eq!(said(&state).await, "opening");
+        gate.release();
+        assert_eq!(
+            settled(&telemetry.store).await,
+            state::telemetry::Lifecycle::Ready
+        );
+        assert_eq!(said(&state).await, "ready");
+        drop(telemetry);
+
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(
+            broken.path().join(state::telemetry::FILE),
+            b"not a database, not at all",
+        )
+        .unwrap();
+        let failed = with_started_log(&mut state, broken.path());
+        assert_eq!(
+            settled(&failed.store).await,
+            state::telemetry::Lifecycle::Failed
+        );
+        assert_eq!(said(&state).await, "off");
+
+        state.queries = None;
+        assert_eq!(said(&state).await, "off");
+        drop((failed, writer));
     }
 
     /// Turning the names off while the log opens still says that the log may carry them, with
