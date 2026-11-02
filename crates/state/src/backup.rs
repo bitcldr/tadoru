@@ -103,15 +103,15 @@ pub struct What {
     /// The version writing it.
     pub version: String,
     /// Carry the copy of the serial witness, `witness-copy/serials.sqlite`, made with the online
-    /// backup of SQLite after the generations (ADR-317 point 1). No file, no entry. Off at every
-    /// caller until the binary opens the witness (decision 91).
+    /// backup of SQLite after the generations (ADR-317 point 1). No file, no entry. `tadoru backup`
+    /// turns it on.
     pub witness: bool,
 }
 
 /// The directory of the archive that holds the copy of the serial witness. A restore merges the
-/// copy (ADR-317 point 2). Until the commit that opens the witness, a restore of this build still
-/// places an entry under it as any other file, as before task 17d, since nothing merges it yet
-/// (C-001 of r-b14).
+/// copy and puts no entry under it in place, so [`put_in_place`] and [`would_replace`] skip every
+/// such entry (ADR-317 point 2, C-001 of r-b14). A stray copy that an older build left in the state
+/// root stays as it is.
 const WITNESS_COPY_DIRECTORY: &str = "witness-copy";
 
 /// The manifest path of the copy of the serial witness.
@@ -1075,6 +1075,10 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
         if staged.sealed.contains(&entry.path) {
             continue;
         }
+        // The copy of the serial witness is merged, and never put in place (ADR-317 point 2).
+        if under_witness_copy(&entry.path) {
+            continue;
+        }
         hooks::writing(&entry.path);
         stops::reached(&entry.path, stops::Side::Before)?;
         put_file(staged, root, entry)?;
@@ -1345,7 +1349,7 @@ pub fn would_replace(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
         .manifest
         .entries
         .iter()
-        .filter(|entry| !staged.sealed.contains(&entry.path))
+        .filter(|entry| !staged.sealed.contains(&entry.path) && !under_witness_copy(&entry.path))
         .map(|entry| state_root.join(&entry.path))
         .filter(|path| path.exists())
         .collect()

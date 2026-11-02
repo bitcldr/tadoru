@@ -86,6 +86,13 @@ what the server runs. The config root is a copy of it you can edit, so a restore
 copy from the generation it put back. An archive carrying both restores an edit nobody
 adopted, and then adopts it.
 
+The archive carries a copy of the serial witness, `serials.sqlite`, under
+`witness-copy/serials.sqlite`. It is copied after the generations, so it holds a row at or past each
+serial that a carried revision serves. A restore merges it into the witness of the node, and puts
+no file of it in place, as [The serial witness](#the-serial-witness) says. Where the file is no
+witness that a restore can read, the backup leaves the copy out, and says so on a line of its own.
+A state root with no `serials.sqlite` gives an archive with no copy.
+
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
 operator sometimes wants and never needs.
 
@@ -135,11 +142,18 @@ before anything is replaced.
 A zone frozen on this machine refuses the restore with the name of the zone and
 `tadoru zone thaw`. The archive carries no journal, so the freeze would stay over the restore while
 the restored revision serves other files. Thaw the zone, then restore. The preview shows its plan,
-then names each frozen zone and when `--yes` refuses the restore for it. The preview reads only the
-journal files, so it writes nothing to the state root but its lock. With `--yes`, a frozen journal
-that no thaw can take gives a warning, and the restore goes on. That is a journal of a zone that the running configuration does not hold, a
-journal with a damaged frame after the freeze, or a thaw that waits for the next start. The
-restore leaves such a journal as it is.
+then names each frozen zone and when `--yes` refuses the restore for it.
+
+A frozen journal that no thaw of the running configuration takes stays over the restore as it is:
+a journal of a zone that the running configuration does not hold, a journal with a damaged frame
+after the freeze, or a thaw that waits for the next start. The restore holds each such journal to
+the serial witness after it. Where the serial that the witness holds for the apex of its zone lies
+too far past the freeze for a thaw to pass it in one step, the restore is refused with the way out:
+the thaw, or for a damaged journal the cut, the statement of the freeze, a start and the thaw. So is
+a journal that does not say whether its zone is frozen, such as one that does not read, until a cut
+or a remake and `tadoru zone journal settle-freeze`. Each refusal names the zone, and comes before
+anything is replaced. A frozen journal inside the reach of a thaw gives a warning, and the restore
+goes on.
 
 It also compares the files of one generation against each other. A group that names a source
 `blocking.toml` does not define is refused here too, and nothing in your state root is
@@ -280,6 +294,55 @@ of those commands in its first 7 days and 1 hour. It stamps the commands that ha
 stamp. It brings each stamp that is ahead of its own clock back to that clock. So a repeat of an id still
 gets its first answer for at least 7 days. An archive with no `control.sqlite` keeps the ledger
 here, with its stamps.
+
+## The serial witness
+
+A secondary server follows a zone by its serial, and takes a serial only where it is ahead of the
+one it holds. The serial witness, `serials.sqlite`, holds the first and the last serial that each
+apex served on this node, so that no serial goes back. It belongs to this node, so a restore never
+replaces it. It merges the copy of the archive into it, row by row:
+
+- An apex with no row here takes the row of the archive.
+- An apex whose rows share one first serial keeps the last serial that is ahead.
+- Two rows with another first serial meet two histories of one apex, and only you can say which
+  one its secondaries follow. The row keeps the first serial of this node, and stops its zone with
+  `witness-fenced` until `tadoru zone witness accept` or `raise`.
+- A row whose zone stops with a fence or with the mark of a spent history keeps that.
+- Each apex keeps the later of the two whole-zone times, the time until which this node answers an
+  incremental transfer with the whole zone.
+
+The revision of the restore then judges each restored zone against the merged rows, as a start
+does. A zone backed up at serial 100 that served 105 since comes back at a serial past 105, with
+the records of the archive. The preview with no `--yes` prints what the merge would change, which
+zone moves to which serial, and which zone stops and why, and changes no file of the witness: it
+runs on copies of `control.sqlite` and `serials.sqlite`.
+
+On a new machine, with no witness of its own, the restore makes one with the mark of a lost
+history, so each restored zone comes in fenced, and answers SERVFAIL until `tadoru zone witness
+accept` or `raise` with the server stopped. The machine cannot tell which serials the secondaries of
+the old one hold. Read them with `dig soa @secondary <apex>`, and `raise` an apex where a secondary
+holds a serial ahead of the zone. An archive of a node whose witness was lost carries that mark,
+and a restore keeps it. An archive with no copy, from a build before the witness, onto a node with
+no witness and no mark, makes none: the next start is a first start, which starts the history of
+each zone at the serial that it serves.
+
+Before its mark, the restore reads the witness of this node, settles each command of `tadoru zone
+witness` that did not finish, and runs the merge on a copy, so a refusal replaces nothing. After
+the files are in place, it merges the copy. A merge that refuses then leaves the mark of the
+restore, and the same archive run again takes it up. [A restore that the serial witness
+refuses](troubleshooting.md#a-restore-that-the-serial-witness-refuses) lists each refusal and its
+way out.
+
+The serial witness holds for the commands of this server alone. Do not copy, edit or roll back
+`serials.sqlite` by hand. Use `tadoru restore`. Two losses go round it, and the witness cannot see
+them:
+
+- A copy of `serials.sqlite`, old or from another node, put into place by hand. It reads as
+  valid, and misses what this node served since. `tadoru restore` brings a copy in the supported
+  way.
+- A snapshot of the whole state root put back, by a VM or a file system such as ZFS. It takes
+  `control.sqlite`, the journals and the witness back together, and each zone goes back with no
+  word.
 
 ## After a restore
 

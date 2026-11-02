@@ -104,7 +104,7 @@ fn a_start_says_once_that_the_running_revision_records_a_skipped_name() {
     let _ = process.wait();
     assert_eq!(
         seen,
-        ["recovered", "warning", "reconciled", "published"],
+        ["witness", "recovered", "warning", "reconciled", "published"],
         "the warning once, after the recovery and before the pass over the config root"
     );
 }
