@@ -191,7 +191,7 @@ fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 20,
+                found: 21,
                 known: 19,
                 ..
             })

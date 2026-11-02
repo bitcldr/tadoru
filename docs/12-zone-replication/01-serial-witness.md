@@ -2645,7 +2645,7 @@ sees. Its line says so with "(ADR-194)".
       binary reaches them, and after migration 21 of 15a an older build refuses `control.sqlite`, as
       after migration 20. 15e and 15f land in the commit that opens the witness, with 13g and 17.
       It waits for 15e and 15f.
-- [ ] 15a. `state`: migration 21 of `control.sqlite`, the table `freeze_statements` with the column
+- [x] 15a. `state`: migration 21 of `control.sqlite`, the table `freeze_statements` with the column
       `bound` (`read` or `gone`), and its writes and reads: a statement at `received` with its
       command, a statement `activated` with the highest sequence of its journal, and the statements
       of a zone with the settle of each.

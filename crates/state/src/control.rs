@@ -20,9 +20,12 @@ use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open};
 
+mod freeze_statements;
 mod ledger_prune;
 mod record_changes;
 mod witness_commands;
+
+pub use freeze_statements::{FreezeStatement, FreezeStating, Stated, StatedOn};
 
 pub use ledger_prune::{
     LEDGER_BATCH, LEDGER_DELETES, LEDGER_HOLD, LEDGER_KEEP_SECONDS, LEDGER_MARGIN_SECONDS,
@@ -381,6 +384,12 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 20,
         statements: witness_commands::MIGRATION_20,
+    },
+    // The statements of a freeze state of `tadoru zone journal settle-freeze` (ADR-194 Decision
+    // 10, ADR-315). An older build refuses the file after it, as after any migration.
+    Migration {
+        version: 21,
+        statements: freeze_statements::MIGRATION_21,
     },
 ];
 

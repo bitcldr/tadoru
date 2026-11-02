@@ -419,3 +419,35 @@ fn a_finished_move_of_the_witness_is_audited_and_then_pruned() {
     assert!(present(&store, "witness:at"));
     assert_eq!(audited(&store), ["witness:at"]);
 }
+
+/// A statement of a freeze state is a row of origin `api`, which the prune keeps whatever its
+/// stamp, while an update stamped as long ago goes (ADR-157, ADR-315). Break: `api` among the
+/// origins of the prune.
+#[test]
+fn the_prune_keeps_a_statement_of_a_freeze_state() {
+    use tadoru_core::CommandId;
+    let (_dir, store) = fresh();
+    let start = Instant::now();
+    let (at, time) = past_hold(start);
+    let cutoff = time - KEEP;
+    let stated = CommandId::new("stated").unwrap();
+    store
+        .activate_freeze_statement(&crate::control::FreezeStating {
+            command: &stated,
+            zone: "home-arpa",
+            journal: Some([7; 16]),
+            sequence: 3,
+            on: crate::control::StatedOn::Read,
+            stated: crate::control::Stated::NotFrozen,
+            actor: "uid:1000",
+            now: 1,
+        })
+        .unwrap();
+    stamp(&store, "stated", Some(cutoff - 30 * 86_400));
+    bulk(&store, "update", 1, Some(cutoff - 30 * 86_400));
+    let counts = store.ledger_batch(frame(start), &|| at).unwrap();
+    assert_eq!(counts.deleted, 1);
+    assert!(present(&store, "stated"));
+    assert!(!present(&store, "update:00000"));
+    assert_eq!(store.freeze_statements_of("home-arpa").unwrap().len(), 1);
+}
