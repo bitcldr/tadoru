@@ -1072,7 +1072,7 @@ The maintainer decided the design questions on 2026-10-28. Each decision is the 
   phase 14 replicates the chosen serial and digest of each change.
 - **A `SerialMove`.** An IXFR never starts from a middle serial of a `SerialMove`. It never crosses
   a middle serial either, because such a serial did not serve. The `Fresh(Move)` rule holds it, and
-  a test holds the case of W at F plus 2^31 - 2.
+  a test holds the case of W at C plus 2^31 - 1, where C is the serial before the move.
 
 ## Tasks
 
@@ -1227,17 +1227,19 @@ A task that needs an ADR says so.
       - Tests: a checkpoint and a freeze keep the list. A zone turned off and on, a zone at a new
         apex, and a zone that a stop held until it left and came back each start empty. The first
         generation of a process names `start`.
-- [ ] 10c. `config`: the lists of a `SerialMove` and of the lift of a wait (ADR-195). It lands
-      after task 15 of `01-serial-witness.md`, because it edits `witness/serial_move/write.rs`,
-      `witness/serial_move.rs` and their tests.
+- [x] 10c. `config`: the lists of a `SerialMove` and of the lift of a wait (ADR-195, ADR-316).
       - `write_move` names `Fresh(Move)`, and `lift` names `Fresh(ServedNothing)`, each after its
-        `set_with` or `with_zone`. The settle of an owed result wakes a waiting move, which lands
-        in one of the two.
-      - Test: a `SerialMove` empties the list, with the reason `move`.
-      - Test: a `SerialMove` with W at F plus 2^31 - 2 and N at W plus 1, whose middle step is W,
-        a serial that the apex served. The list holds no difference that starts or ends at W, and
-        `since(W)` finds none, so an IXFR from W gets the whole zone.
+        `set_with` or `with_zone`. Every other zone is `Generation`, so it keeps its list. The
+        settle of an owed result wakes a waiting move, which lands in one of the two.
+      - Test: a `SerialMove` empties the list, with the reason `move`, and another zone, held
+        because its head did not settle, keeps its list.
+      - Test: a `SerialMove` from C with W at C plus 2^31 - 1 and N at W plus 1, whose middle step
+        is W, a serial that the apex served. The list holds no difference that starts or ends at
+        W, and `since(W)` finds none, so an IXFR from W gets the whole zone.
       - Test: the lift after a settled result empties the list, with `served-nothing`.
+      - What it built: the first serial of the row in the middle-serial test is C plus 2, not C
+        plus 1 as the plan said. At C plus 1 the serial after N lies 2^31 from it, so the witness
+        refuses the update that the test makes after the move.
 - [ ] 11. `config`: the whole-zone time at run time (ADR-195). It needs tasks 5a, 6a, 13 and 17 of
       `01-serial-witness.md`, which build `max_expire`, the table `quarantine`, its merge, its
       backup and the flag `--max-expire`.

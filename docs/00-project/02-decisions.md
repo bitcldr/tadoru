@@ -8622,6 +8622,8 @@ recommended option of each decision of the plan (D1 to D16), on the maintainer's
 
 ## ADR-316: A journal publish names every operator's zone of its set, so a zone that a setter put back keeps its list (amends ADR-311 Consequences)
 
+Point 4 was built by task 10c of `03-ixfr.md`. Kept as written, because this log is append-only.
+
 Decided 2026-11-01 by Zeus, on the maintainer's instruction of 2026-10-30 to take the recommended
 option, with task 9a of `12-zone-replication/03-ixfr.md`. The plan pass of Codex found that the
 plan changed what ADR-311 records (IX3P-001).

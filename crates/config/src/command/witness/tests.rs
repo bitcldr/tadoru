@@ -959,6 +959,9 @@ mod crashes;
 mod freeze;
 mod gate;
 mod generation;
+// The lists apply strictly through `zone::testing`, which builds with debug assertions.
+#[cfg(debug_assertions)]
+mod move_lists;
 mod moves;
 // The tests of a restore reach the seams of a hand-written row and of a crashed command, which
 // build with debug assertions.

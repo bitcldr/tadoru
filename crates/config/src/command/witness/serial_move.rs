@@ -484,11 +484,19 @@ impl ConfigManager {
         let published = live.snapshot();
         match published.zones.with_zone(candidate) {
             Ok(zones) => {
+                // The zone before was stopped, so its list starts empty. Every other zone keeps
+                // its list (`03-ixfr.md`, ADR-316).
+                let fresh = super::super::lists::PublishedAs::Fresh {
+                    id,
+                    fresh: zone::Fresh::ServedNothing,
+                };
+                let (zones, emptied) = self.listed(zones, fresh);
                 live.publish_zones(Arc::new(zones), |zones| {
                     if let Some(commit) = &self.zones_commit {
                         commit(zones);
                     }
                 });
+                emptied.log();
                 MoveOutcome::Lifted
             }
             Err(error) => self.lasting(id, &error.to_string()),
