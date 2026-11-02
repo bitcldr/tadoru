@@ -185,12 +185,9 @@ Key shows the name of each key, in the mono face, as the record writes it. The h
 says what the key does, so the select stays narrow. `no-default-alpn` says it in its line, which
 the select names in `aria-describedby`. "Add a parameter" adds a row with the first of `alpn`,
 `port`, `no-default-alpn`, `mandatory`, `ipv4hint`, `ipv6hint`, `ech` and `dohpath` that no row
-holds. With a row of each key, the button goes. `svc-params.ts` holds the rules of the rows, and
-`fields/svcb.tsx` the rows.
-
-The second task of the parameters builds `ipv4hint`, `ech`, `ipv6hint` and `dohpath`. Until the
-next task adds "Another key", a record with a key that has no name opens as text. So does a
-service whose `mandatory` names such a key. Write such a record as text.
+holds. With a row of each of them, the new row is "Another key", so the button always shows.
+Key number of "Another key" sits under Key, and Value beside the two from the `sm` width.
+`svc-params.ts` holds the rules of the rows, and `fields/svcb.tsx` the rows.
 
 | Key               | Value                                                                   | Written as                     |
 | ----------------- | ----------------------------------------------------------------------- | ------------------------------ |
@@ -237,14 +234,21 @@ The rules are those of `crates/dns-proto/src/svcb.rs` of the server:
   too (`dohpath_fault`), and the field gives `zones.fields.dohpathSlash`,
   `zones.fields.dohpathBrace` or `zones.fields.dohpathDns`. The line writes the path in quotes, as
   it is, as the server does.
+- Key number of another key is 8 to 65534, else `zones.fields.number`. A smaller number names a
+  key with a name, and the server refuses key65535. The line writes the key as `keyNNNNN`, with no
+  leading zero. An empty value writes the key alone, and another value goes in quotes, with the
+  escapes of the server. `mandatory` can name such a key, and a service then needs its row.
 - The fields read a key and a quoted value as one word, such as `dohpath="/dns-query{?dns}"`, as
-  the server does in SVCB and HTTPS (`dataWords` with `paired`). Only `dohpath` reads a quoted
-  value, because the server writes the other keys bare. A word is paired only
+  the server does in SVCB and HTTPS (`dataWords` with `paired`). Only `dohpath` and another key
+  read a quoted value, because the server writes the other keys bare. A value of bytes that are
+  not UTF-8 text opens as text, and so does `keyNNNNN` for a key with a name. A word is paired only
   where `dataWords` makes it so (`paired`, as `Word::paired` of the server), so an escaped quote
   makes no pair. The bare part of a paired word before its quote keeps the rule of a plain word:
   no `\`, `"`, `;`, `(` or `)`.
-- A value of `dohpath` with a control or invisible character (`\p{Cc}` or
+- A value of `dohpath` or another key with a control or invisible character (`\p{Cc}` or
   `\p{Cf}`) opens as text, as the strings of TXT do, because a text box cannot hold it.
+- Key number of another key stands once. A second row of a number gets `zones.fields.keyTwice` on
+  its Key number.
 - `strictIpv4`, `ipv6` and `base64Error` live in `value-checks.ts`, which imports no file of the
   feature, so `svc-params.ts`, `record-forms.ts` and `records-draft.ts` import it with no loop.
 
@@ -563,6 +567,10 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.ipv6hintHelp`    | IPv6 addresses of the target, with a comma between them, such as 2001:db8::1. A client can skip a lookup.            |
 | `zones.fields.echHelp`         | The configuration of Encrypted Client Hello, in base64, from the TLS server of the service.                          |
 | `zones.fields.dohpathHelp`     | The path of DNS over HTTPS, as a URI template with the variable dns, such as /dns-query{?dns}.                       |
+| `zones.fields.anotherKey`      | Another key                                                                                                          |
+| `zones.fields.keyNumber`       | Key number                                                                                                           |
+| `zones.fields.keyNumberHelp`   | A key with no name, from 8 to 65534.                                                                                 |
+| `zones.fields.anotherHelp`     | Any text, or nothing. The record holds it in quotes.                                                                 |
 | `zones.fields.noValue`         | This key takes no value. A client uses only the protocols of alpn.                                                   |
 | `zones.fields.addParam`        | Add a parameter                                                                                                      |
 | `zones.fields.removeParam`     | Remove parameter {{number}}                                                                                          |
@@ -629,7 +637,7 @@ fields". Each task adds its words to the table above.
       lines.
 - [x] Add `ipv4hint`, `ipv6hint`, `ech` and `dohpath` to Parameters, and the reading of a quoted
       value of a key, with their tests. Update `manual/zones.md`. About 400 lines.
-- [ ] Add "Another key" to Parameters, a key number from 8 to 65534 with its value, with its
+- [x] Add "Another key" to Parameters, a key number from 8 to 65534 with its value, with its
       tests. Update `manual/zones.md`. About 300 lines.
 - [ ] Check the dialog in Chrome against a scratch Tadoru, with screenshots before and after in
       both themes and at 360 px. Read `manual/zones.md` whole against the screens, and write what

@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { type FieldsProps, RecordInput, useFieldError, useNameWords, useRowFocus } from "@/features/zones/fields/parts"
 import type { SvcbForm } from "@/features/zones/record-forms"
-import { aliasParams, nextKey, paramNotes, SVC_KEYS, type SvcParam } from "@/features/zones/svc-params"
+import { aliasParams, nextRow, paramNotes, SVC_KEYS, type SvcParam, withKey } from "@/features/zones/svc-params"
 
 // The help of the value of each key, which says what the key does. The
 // select shows the name of the key, which is data, as a record type is. A
@@ -22,13 +22,15 @@ const KEY_HELP = {
   ech: "zones.fields.echHelp",
   ipv6hint: "zones.fields.ipv6hintHelp",
   dohpath: "zones.fields.dohpathHelp",
+  another: "zones.fields.anotherHelp",
 } as const
 
 type SvcbFieldsProps = FieldsProps<SvcbForm> & { apex: string }
 
 // The fields of SVCB and HTTPS: the priority, the target, and the rows of
-// Parameters, each a key and its value. After an add or a remove, the focus
-// goes to the key of a row, as in the strings of TXT.
+// Parameters, each a key and its value. "Another key" adds Key number under
+// Key. After an add or a remove, the focus goes to the key of a row, as in
+// the strings of TXT.
 export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
   const { t } = useTranslation()
   const id = useId()
@@ -38,10 +40,8 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
   const focusRow = useRowFocus(id, params)
   const addButton = useRef<HTMLButtonElement>(null)
   const notes = paramNotes(params)
-  // The key of a new row. With every key in a row, "Add a parameter" goes.
-  const free = nextKey(params)
-  const setRow = (index: number, row: Partial<SvcParam>) =>
-    onChange({ ...form, params: params.map((old, at) => (at === index ? { ...old, ...row } : old)) })
+  const setRow = (index: number, change: (row: SvcParam) => SvcParam) =>
+    onChange({ ...form, params: params.map((old, at) => (at === index ? change(old) : old)) })
 
   return (
     <>
@@ -78,6 +78,7 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
           const rowId = `${id}-${index}`
           const valueHelp = KEY_HELP[row.key]
           const keyError = error(`params.${index}.key`)
+          const numberError = error(`params.${index}.number`)
           const valueError = error(`params.${index}.value`)
           const valueNote = notes[`params.${index}.value`]
           return (
@@ -94,10 +95,11 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
                   data-record-field={`form.params.${index}.key`}
                   value={row.key}
                   onChange={(event) => {
-                    const key = SVC_KEYS.find((name) => name === event.target.value)
-                    if (key !== undefined) setRow(index, { key })
+                    const { value } = event.target
+                    const key = value === "another" ? value : SVC_KEYS.find((name) => name === value)
+                    if (key !== undefined) setRow(index, (old) => withKey(old, key))
                   }}
-                  className="w-full font-mono"
+                  className={row.key === "another" ? "w-full" : "w-full font-mono"}
                   aria-invalid={keyError ? true : undefined}
                   aria-describedby={
                     [valueHelp === null ? `${rowId}-none` : null, keyError ? `${rowId}-key-error` : null]
@@ -106,14 +108,49 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
                   }
                 >
                   {SVC_KEYS.map((key) => (
-                    <NativeSelectOption key={key} value={key}>
+                    <NativeSelectOption key={key} value={key} className="font-mono">
                       {key}
                     </NativeSelectOption>
                   ))}
+                  <NativeSelectOption value="another" className="font-sans">
+                    {t("zones.fields.anotherKey")}
+                  </NativeSelectOption>
                 </NativeSelect>
                 {keyError ? <FieldError id={`${rowId}-key-error`}>{keyError}</FieldError> : null}
               </Field>
-              <div className="col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1">
+              {row.key === "another" ? (
+                <Field
+                  data-invalid={numberError ? true : undefined}
+                  className="col-span-2 row-start-2 sm:col-span-1 sm:col-start-1"
+                >
+                  <FieldLabel htmlFor={`${rowId}-number`}>{t("zones.fields.keyNumber")}</FieldLabel>
+                  <Input
+                    id={`${rowId}-number`}
+                    data-record-field={`form.params.${index}.number`}
+                    value={row.number}
+                    onChange={(event) => {
+                      const number = event.target.value
+                      setRow(index, (old) => (old.key === "another" ? { ...old, number } : old))
+                    }}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    className="font-mono"
+                    aria-invalid={numberError ? true : undefined}
+                    aria-describedby={[`${rowId}-number-help`, numberError ? `${rowId}-number-error` : null]
+                      .filter(Boolean)
+                      .join(" ")}
+                  />
+                  <FieldDescription id={`${rowId}-number-help`}>{t("zones.fields.keyNumberHelp")}</FieldDescription>
+                  {numberError ? <FieldError id={`${rowId}-number-error`}>{numberError}</FieldError> : null}
+                </Field>
+              ) : null}
+              <div
+                className={
+                  row.key === "another"
+                    ? "col-span-2 row-start-3 sm:col-span-1 sm:col-start-2 sm:row-span-2 sm:row-start-1"
+                    : "col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1"
+                }
+              >
                 {valueHelp === null ? (
                   <p id={`${rowId}-none`} className="text-muted-foreground text-sm sm:mt-7.5">
                     {t("zones.fields.noValue")}
@@ -125,7 +162,10 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
                       id={`${rowId}-value`}
                       data-record-field={`form.params.${index}.value`}
                       value={row.value}
-                      onChange={(event) => setRow(index, { value: event.target.value })}
+                      onChange={(event) => {
+                        const value = event.target.value
+                        setRow(index, (old) => ({ ...old, value }))
+                      }}
                       inputMode={row.key === "port" ? "numeric" : undefined}
                       autoComplete="off"
                       autoCapitalize="off"
@@ -169,21 +209,19 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
             </div>
           )
         })}
-        {free === null ? null : (
-          <Button
-            ref={addButton}
-            type="button"
-            variant="outline"
-            className="self-start"
-            onClick={() => {
-              focusRow(params.length)
-              onChange({ ...form, params: [...params, { key: free, value: "" }] })
-            }}
-          >
-            <RiAddLine aria-hidden data-icon="inline-start" />
-            {t("zones.fields.addParam")}
-          </Button>
-        )}
+        <Button
+          ref={addButton}
+          type="button"
+          variant="outline"
+          className="self-start"
+          onClick={() => {
+            focusRow(params.length)
+            onChange({ ...form, params: [...params, nextRow(params)] })
+          }}
+        >
+          <RiAddLine aria-hidden data-icon="inline-start" />
+          {t("zones.fields.addParam")}
+        </Button>
       </FieldSet>
     </>
   )
