@@ -1,7 +1,8 @@
 # Moving Around the Console
 
-After you log in, each page of the console has the same frame. The sidebar is on the left, and a
-top bar is above the page. Use the sidebar to open a page, change the theme and log out.
+After you log in, each page of the console has the same frame. The sidebar is on the left. On a
+wide screen, the page sits beside it in a panel with round corners, and the top bar is the first
+row of the panel. Use the sidebar to open a page, change the theme and log out.
 
 ## The sidebar
 
@@ -10,12 +11,12 @@ Japanese for following a path to its end. Click it to open the overview.
 
 The pages are in four groups:
 
-| Group    | Pages                             |
-| -------- | --------------------------------- |
-| Monitor  | Overview, Query log, Cache        |
-| Filter   | Blocklists, Rules, Devices        |
-| Serve    | Zones                             |
-| Settings | DNS, This node, Accounts, History |
+| Group    | Pages                                       |
+| -------- | ------------------------------------------- |
+| Monitor  | Overview, Query log, Cache                  |
+| Filter   | Blocklists, Rules, Devices                  |
+| Serve    | Zones                                       |
+| Settings | DNS, This node, Blocking, Accounts, History |
 
 The sidebar marks the page that is open. Only an administrator sees Accounts.
 
@@ -24,15 +25,14 @@ A settings form can hold changes that you did not save. Then the links of the si
 page?" first. Click "Leave" to go and lose the
 changes. On a phone, the sidebar stays open after "Cancel". [The Settings](settings.md) tells more.
 
-## Fold the sidebar
+## Hide the sidebar
 
-On a wide screen, you can fold the sidebar to a row of icons:
+On a wide screen, you can hide the sidebar, so the page takes the whole width:
 
 1. In the top bar, click the sidebar button. Its screen reader name is "Show or hide the sidebar".
-2. To open the sidebar again, click the same button.
+2. To show the sidebar again, click the same button.
 
-You can also press Ctrl+B, or Cmd+B on a Mac. When the sidebar is folded, put the pointer on an
-icon to see the name of its page. The console keeps your choice for the next visit.
+You can also press Ctrl+B, or Cmd+B on a Mac. The console keeps your choice for the next visit.
 
 On a narrow screen, such as a phone, the sidebar is hidden. Click the sidebar button to open it
 over the page. Click a page, or press Escape, to close it.
@@ -96,13 +96,14 @@ on, put the pointer on the countdown, or move to it with the Tab key.
 
 ## Help
 
-"Help", above the user menu at the bottom of the sidebar, opens the Tadoru site,
+"Help", low in the sidebar above the user menu, opens the Tadoru site,
 <https://tadorudns.com/>, in a new tab. The console stays open in its own tab, with your changes.
 
 ## The user menu
 
 The user menu is at the bottom of the sidebar. Its button shows your user name and your role:
-"Administrator", "Operator" or "Viewer". Click it to open the menu:
+"Administrator", "Operator" or "Viewer". Click it to open the menu. Its top shows your name and
+your role again, and when your session ends, such as "Logged in until 16:32". Then:
 
 - "Your account" opens the page of your own account.
 - "Theme" sets the colors: "Light", "Dark" or "System". "System" follows the setting of your

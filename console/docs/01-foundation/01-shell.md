@@ -54,26 +54,39 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 - When a session ends, the layout opens the login page with a `replace` of `useNavigate`. No other place opens
   it. After a 401, `next` holds the current page. After Log out, the login page opens
   with no `next`. `03-session.md` has the details.
-- The sidebar is the shadcn `sidebar` primitive, in the style of the shadcn example. At the top, it
+- The frame is the inset sidebar of shadcn, as in its dashboard block (`dashboard-01`). The
+  maintainer chose it on 2026-11-01, in place of a sidebar that folded to a row of icons.
+  `ShellSidebar` passes `variant="inset"` and `collapsible="offcanvas"`, and the page sits in
+  `SidebarInset`. On a wide screen, the wrapper takes the `sidebar` gray, and the panel of the
+  page has a margin of 0.5rem, the `xl` radius and a small shadow. The sidebar keeps the width of
+  the primitive, 16rem. The block sets 18rem with a `style` property, which no file of the console
+  writes, and the tagline fits in 16rem. The contract line and the top bar are the first rows of the
+  panel. The contract line gets the round top corners of the panel there.
+- The sidebar is the shadcn `sidebar` primitive. At the top, it
   shows the Tadoru mark, the name of the console, and the line "辿る, to trace a path to its
   end". Tadoru (辿る) is Japanese for following a path to its end. The word 辿る sits in a
   `span` with `lang="ja"`, so a screen reader says it in Japanese, and the browser picks a
   Japanese font for it. The fonts of the build hold only Latin letters, so the word comes from a
   font of the system. The mark and the browser icons come from `site/assets/` of the server
-  repository. Each page has an icon, and the sidebar marks the current page. At the bottom, it holds the link to the help and the
-  user menu.
-- On a wide screen, the sidebar folds to a row of icons. Each icon shows its page name on hover.
-  On a narrow screen, it opens as a `sheet`. The button in the top bar does both, and so does
-  Ctrl+B or Cmd+B.
-- The sidebar primitive keeps its open or folded state in a cookie named `sidebar_state`. The
+  repository. Each page has an icon, and the sidebar marks the current page. The link to the
+  help is a group of its own at the bottom of the list, as the secondary links of the block are.
+  The footer holds the user menu.
+- On a wide screen, the sidebar hides fully, and the panel takes the whole width. On a narrow
+  screen, it opens as a `sheet`. The button in the top bar does both, and so does Ctrl+B or
+  Cmd+B. The sidebar has no rail at its edge, as in the block. A hidden sidebar only moves off
+  the screen, so on a wide screen it gets `inert`: Tab skips its links, and a screen reader does
+  not read them. If Ctrl+B hides it while the focus is in it, the button in the top bar takes the
+  focus.
+- The sidebar primitive keeps its open or hidden state in a cookie named `sidebar_state`. The
   cookie holds no secret (ADR-003). The primitive writes the cookie but does not read it. The
   dashboard layout reads it in the browser with `sidebarOpenFromCookie` in
   `lib/sidebar-state.ts`, and gives the result to `SidebarProvider` as `defaultOpen`. The
   sidebar shows only with a session, so it never draws before the read of the cookie, and there is
-  no flash.
+  no flash. A cookie of `false` from the time when the sidebar folded to icons now opens the
+  console with the sidebar hidden.
 - The link "Help" opens <https://tadorudns.com/> (`HELP_URL` in `lib/help.ts`) in a new tab, with
-  `rel="noopener noreferrer"`. It is above the user menu, so every role sees it on every page, and
-  it shows as an icon when the sidebar is folded. A second icon shows that it leaves the console,
+  `rel="noopener noreferrer"`. It is above the user menu, so every role sees it on every page. A
+  second icon shows that it leaves the console,
   and a screen reader hears "Help (opens in a new tab)". The page stays open in its own tab, so
   the link does not ask "Leave this page?". The login and setup pages have no sidebar, and no
   link. The content security policy limits what a page loads, not where a link goes, so it lets
@@ -82,10 +95,12 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   Above them, a line says when the server ends the session, as "Logged in until 16:32" (ADR-030).
   An end on another day comes with its date, as "Logged in until 2026-10-24 04:30".
   If the server gives no end, the line is not there.
-  Its button shows the first letter of the user name, the name and the role. On a wide screen, the
+  Its button shows the first letter of the user name, the name, the role and three dots. The top
+  of the menu shows the same three, with the line of the end under them. On a wide screen, the
   theme is a submenu at the side. On a phone, the menu fills the sheet, and a submenu at its side
   has no room. So there the three themes show in the menu itself, under the label "Theme".
-- The top bar holds the button of the sidebar, and the group and name of the current page.
+- The top bar is 3rem high, with a line under it. It holds the button of the sidebar, a short
+  line, and the group and name of the current page.
   `findPage(path)` in `lib/navigation.ts` finds them. A page of one object, such as a zone, gives
   the name of the object with `useCrumb` of `contexts/crumb.tsx`. Then `topCrumbs` makes the
   name of the page a link back to its list, and adds the name of the object as the current page

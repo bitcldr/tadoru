@@ -1,5 +1,5 @@
 import { useLocation } from "@tanstack/react-router"
-import { RiExpandUpDownLine, RiLogoutBoxRLine, RiPaletteLine, RiUserLine } from "@remixicon/react"
+import { RiLogoutBoxRLine, RiMore2Line, RiPaletteLine, RiUserLine } from "@remixicon/react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -38,7 +38,8 @@ const THEMES = [
 
 // The menu of the user, at the bottom of the sidebar: Your account, the
 // theme, and Log out. The button shows the first letter of the user name,
-// the name and the role. The menu says when the server ends the session.
+// the name and the role, as the menu does at its top. The menu says when the
+// server ends the session.
 export function UserMenu({ session }: { session: Session }) {
   const { identity, expiresAt } = session
   const { t } = useTranslation()
@@ -59,6 +60,20 @@ export function UserMenu({ session }: { session: Session }) {
     if (!answer.ok && answer.problem.type !== SUPERSEDED_PROBLEM_TYPE) failed(answer.problem, t)
   }
 
+  // The first letter of the name, the name and the role, on the button and
+  // at the top of the menu.
+  const who = (
+    <>
+      <Avatar className="rounded-lg">
+        <AvatarFallback className="rounded-lg">{identity.user.slice(0, 1).toUpperCase()}</AvatarFallback>
+      </Avatar>
+      <span className="grid flex-1 text-left text-sm leading-tight">
+        <span className="truncate font-medium">{identity.user}</span>
+        <span className="text-muted-foreground truncate text-xs">{t(`role.${identity.role}`)}</span>
+      </span>
+    </>
+  )
+
   const themeChoice = (
     <DropdownMenuRadioGroup value={theme} onValueChange={(value: string) => setTheme(parseTheme(value))}>
       {THEMES.map((item) => (
@@ -73,27 +88,23 @@ export function UserMenu({ session }: { session: Session }) {
     <SidebarMenu>
       <SidebarMenuItem>
         <DropdownMenu onOpenChange={(open: boolean) => open && setOpenedAt(Date.now())}>
-          <DropdownMenuTrigger render={<SidebarMenuButton size="lg" />}>
-            <Avatar className="rounded-lg">
-              <AvatarFallback className="rounded-lg">{identity.user.slice(0, 1).toUpperCase()}</AvatarFallback>
-            </Avatar>
-            <span className="grid flex-1 text-left leading-tight">
-              <span className="truncate font-medium">{identity.user}</span>
-              <span className="text-muted-foreground truncate text-xs">{t(`role.${identity.role}`)}</span>
-            </span>
-            <RiExpandUpDownLine aria-hidden="true" className="ml-auto" />
+          <DropdownMenuTrigger render={<SidebarMenuButton size="lg" className="aria-expanded:bg-sidebar-accent" />}>
+            {who}
+            <RiMore2Line aria-hidden="true" className="ml-auto size-4" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent side={isMobile ? "bottom" : "right"} align="end" className="w-56">
-            {expiresAt === undefined || openedAt === null ? null : (
-              <>
-                {/* Plain text, because a menu label of Base UI must sit in a
-                    group, and this line labels nothing. */}
-                <p className="text-muted-foreground px-1.5 py-1 text-xs">
+          <DropdownMenuContent side={isMobile ? "bottom" : "right"} align="end" sideOffset={4} className="w-56">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel className="text-foreground flex items-center gap-2 px-1 py-1.5 font-normal">
+                {who}
+              </DropdownMenuLabel>
+              {expiresAt === undefined || openedAt === null ? null : (
+                // Plain text, because this line labels nothing.
+                <p className="text-muted-foreground px-1.5 pb-1 text-xs">
                   {t("userMenu.until", { time: sessionEnd(expiresAt, openedAt) })}
                 </p>
-                <DropdownMenuSeparator />
-              </>
-            )}
+              )}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
             {/* On a phone, the sidebar closes after the move (sidebar.tsx). A
                 tap on the page that shows makes no move, so it closes it here. */}
             <DropdownMenuItem

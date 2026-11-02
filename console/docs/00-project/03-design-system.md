@@ -60,9 +60,17 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
 
 ## Layout
 
-- A sidebar with the groups and their pages, always visible on a wide screen. On a narrow
-  screen, it collapses into a menu.
-- A top bar with the blocking switch, the node selector and the user menu (ADR-012).
+- The frame is the inset sidebar of shadcn, as in its dashboard block. The maintainer chose it on
+  2026-11-01. On a wide screen, the sidebar sits on the `sidebar` gray, and the page sits beside
+  it in a panel of `background`, with a margin of 0.5rem, the `xl` radius and a small shadow. The
+  panel differs from the frame by lightness only, as the rule of color asks: it is lighter than
+  the frame in the light theme, and darker in the dark theme. The sidebar is 16rem wide, and it can hide fully, so the panel takes the whole width. On
+  a narrow screen, the panel fills the screen with no margin, and the sidebar opens as a sheet.
+- The sidebar: the mark and the name at the top, the groups and their pages with an icon each,
+  the current page on the `sidebar-accent` gray, the link to the help at the bottom of the list,
+  and the user menu in the footer.
+- A top bar at the top of the panel, 3rem high, with a line under it: the button of the sidebar,
+  the breadcrumb, the node selector and the blocking switch (ADR-012).
 - Content is left-aligned. Tables are the main surface. A row is 36 to 40 px high.
 - The overview opens with one health line, then cards of numbers (ADR-014). The cards differ by
   content. They do not share one shadow, and they carry no gradient.
