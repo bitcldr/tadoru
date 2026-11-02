@@ -194,11 +194,11 @@ fn archives_before_15_come_in_as_they_were() {
         stop_at(None);
         assert!(stopped.unwrap_err().contains("a test stopped the restore"));
         let installed = state::ControlStore::open_read_only(root)
-            .unwrap_or_else(|error| panic!("the ledger in place is at 19 ({version}): {error}"));
+            .unwrap_or_else(|error| panic!("the ledger in place is at 20 ({version}): {error}"));
         assert_eq!(stamps_in(&installed, "old"), [Some(stamp); 3], "{version}");
         drop(installed);
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
-        assert_eq!(version_of(root), 19, "{version}");
+        assert_eq!(version_of(root), 20, "{version}");
         assert_eq!(stamps(root, "old"), [Some(stamp); 3], "{version}");
         let first = first_process(root, &["old"]);
         let expected = if stamp.is_some() { (0, 3) } else { (3, 0) };
@@ -351,7 +351,7 @@ fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
     let root = &roots.state.path;
     let archive = archive_at(dir.path(), &roots, 12, None, AT_12);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert_eq!(version_of(root), 19);
+    assert_eq!(version_of(root), 20);
     let revisions = count(root, "revision IS NOT NULL");
     assert!(revisions > 1, "the adoption and the sweep with a revision");
     let prune = "revision IS NULL AND origin IN ('dynamic-update', 'acme', 'aging')";
