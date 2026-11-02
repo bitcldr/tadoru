@@ -7,13 +7,14 @@ import { dataWords } from "../../../features/zones/record-text.ts"
 import {
   aliasParams,
   hintIpv6,
-  nextKey,
+  nextRow,
   paramErrors,
   paramNotes,
   paramsData,
   paramsOf,
   type SvcKey,
   type SvcParam,
+  withKey,
 } from "../../../features/zones/svc-params.ts"
 
 const APEX = "home.arpa."
@@ -58,14 +59,15 @@ test("each line that the server writes reads into the fields and back, byte for 
     ["HTTPS", "1 . alpn=a=b,x/y.z,~!#$%&'*+-:<>?@[]^_{|}"],
     // An alias need not hold the keys that mandatory names.
     ["SVCB", "0 home.arpa. mandatory=key65000 alpn=dot"],
-    // RFC 9460 figures 7 and 9, as the server writes them back.
+    // RFC 9460 figures 5, 7 and 9, as the server writes them back.
+    ["SVCB", '1 foo.example.com. key667="hello"'],
     ["SVCB", "1 foo.example.com. ipv6hint=2001:db8::1,2001:db8::53:1"],
     ["SVCB", "16 foo.example.org. mandatory=alpn,ipv4hint alpn=h2,h3-19 ipv4hint=192.0.2.1"],
     ["HTTPS", "1 . alpn=h3,h2 ipv4hint=192.0.2.1,192.0.2.2 ech=AEj+DQ== ipv6hint=::ffff:192.0.2.1"],
-    // dohpath, which the server writes in quotes.
+    // dohpath and another key, which the server writes in quotes.
     ["SVCB", '1 dns.example.net. alpn=h2 dohpath="/dns-query{?dns}"'],
-    ["SVCB", '1 . dohpath="/caf\\195\\169{?dns}"'],
-    ["HTTPS", "1 . mandatory=ipv6hint ipv6hint=2001:db8::1"],
+    ["SVCB", '1 . dohpath="/caf\\195\\169{?dns}" key8 key65534="a\\"b\\\\c"'],
+    ["HTTPS", "1 . mandatory=ipv6hint,key65000 ipv6hint=2001:db8::1 key65000"],
     ["HTTPS", "1 . ech="],
   ] as const) {
     const form = formOf(type, data, APEX)
@@ -81,18 +83,20 @@ test("a record that the fields cannot hold opens as text", () => {
   for (const data of [
     // A key with a name, by its number, a key past 65534, and a key with a
     // leading zero.
-    // Another key, and a key with a name by its number.
-    "1 . key65000",
     "1 . key1=h2",
-    // A quoted value that the server writes bare, and a quoted value with no
-    // space after it.
+    "1 . key7",
+    "1 . key65535",
+    "1 . key080",
+    // A value that is not UTF-8 text, a quoted value that the server writes
+    // bare, and a quoted value with no space after it.
+    '1 . key667="hello\\210qoo"',
     '1 . ipv4hint="192.0.2.1"',
     '1 . dohpath="/q{?dns}"alpn=h2',
     // A control or invisible character, which a text box cannot hold: a tab,
     // a line end and a zero-width space.
     '1 . dohpath="/q{?dns}\\009"',
-    '1 . dohpath="/q{?dns}\\013"',
-    '1 . dohpath="/q\\226\\128\\139{?dns}"',
+    '1 . key65000="a\\013b"',
+    '1 . key65000="a\\226\\128\\139b"',
     // A key with no value where it needs one.
     "1 . ech",
     // A protocol that the server writes in quotes: an escaped comma or
@@ -191,15 +195,21 @@ test("an alias with parameters has the note and no error of a service", () => {
   assert.deepEqual(keys(formErrors(svcb("0", params, ""))), { target: "zones.fields.empty" })
 })
 
-test("a new row takes the first key that no row holds", () => {
-  assert.equal(nextKey([]), "alpn")
-  assert.equal(nextKey([{ key: "alpn", value: "h2" }]), "port")
+test("a new row takes the first key that no row holds, then another key", () => {
+  assert.deepEqual(nextRow([]), { key: "alpn", value: "" })
+  assert.deepEqual(nextRow([{ key: "alpn", value: "h2" }]), { key: "port", value: "" })
   const order: SvcKey[] = ["alpn", "port", "no-default-alpn", "mandatory", "ipv4hint", "ipv6hint", "ech", "dohpath"]
   const all = order.map((key): SvcParam => ({ key, value: "" }))
-  assert.equal(nextKey(all.slice(0, 3)), "mandatory")
-  assert.equal(nextKey(all.slice(0, 7)), "dohpath")
-  assert.equal(nextKey(all), null)
+  assert.equal(nextRow(all.slice(0, 3)).key, "mandatory")
+  assert.equal(nextRow(all.slice(0, 7)).key, "dohpath")
+  assert.deepEqual(nextRow(all), { key: "another", number: "", value: "" })
+  // A change of key keeps the value, and the number of another key.
+  const another: SvcParam = { key: "another", number: "65000", value: "x" }
+  assert.deepEqual(withKey(another, "another"), another)
+  assert.deepEqual(withKey(another, "ech"), { key: "ech", value: "x" })
+  assert.deepEqual(withKey({ key: "ech", value: "x" }, "another"), { key: "another", number: "", value: "x" })
 })
+
 test("a protocol that cannot stand bare puts the list in quotes, as the server writes it", () => {
   const alpn = (value: string) => paramsData([{ key: "alpn", value }])
   assert.deepEqual(alpn(" h3, h2 "), ["alpn=h3,h2"])
@@ -235,15 +245,24 @@ test("the target compares without regard to case, and the parameters as written"
   if (form !== null) assert.ok(sameData("HTTPS", formData(form, APEX), "1 SVC.Home.Arpa. alpn=h2"))
 })
 
-test("the address hints, ech and dohpath write as the server writes them", () => {
+test("the address hints, ech, dohpath and another key write as the server writes them", () => {
   assert.deepEqual(
     paramsData([
+      { key: "another", number: " 65000 ", value: "café" },
+      { key: "another", number: "9", value: "" },
       { key: "dohpath", value: '/q"{?dns}' },
       { key: "ipv6hint", value: " 2001:DB8:0::1 , ::FFFF:C000:201 " },
       { key: "ech", value: " AEj+DQ== " },
       { key: "ipv4hint", value: " 192.0.2.1 , 192.0.2.2 " },
     ]),
-    ["ipv4hint=192.0.2.1,192.0.2.2", "ech=AEj+DQ==", "ipv6hint=2001:db8::1,::ffff:192.0.2.1", 'dohpath="/q\\"{?dns}"'],
+    [
+      "ipv4hint=192.0.2.1,192.0.2.2",
+      "ech=AEj+DQ==",
+      "ipv6hint=2001:db8::1,::ffff:192.0.2.1",
+      'dohpath="/q\\"{?dns}"',
+      "key9",
+      'key65000="caf\\195\\169"',
+    ],
   )
   // RFC 9460 figure 8: an IPv4 address inside an IPv6 address that is not
   // IPv4-mapped is written in hex.
@@ -287,24 +306,46 @@ test("the address hints, ech and dohpath have the format of their key", () => {
   }
 })
 
-test("the rows read dohpath in quotes, with its escapes", () => {
+test("another key takes a number from 8 to 65534, once, and any value", () => {
+  const another = (number: string, value = ""): SvcParam => ({ key: "another", number, value })
+  for (const number of ["", "x", "7", "65535", "1e4"]) {
+    assert.deepEqual(paramErrors("1", [another(number)]), {
+      "params.0.number": { key: "zones.fields.number", values: { min: 8, max: 65534 } },
+    })
+  }
+  assert.deepEqual(paramErrors("1", [another("8", 'a "b"'), another(" 65534 ")]), {})
+  assert.deepEqual(keys(paramErrors("1", [another("65000"), another("065000")])), {
+    "params.1.number": "zones.fields.keyTwice",
+  })
+  // mandatory can name another key, which a service then needs in a row.
+  const mandatory: SvcParam = { key: "mandatory", value: "key65000, ech" }
+  assert.deepEqual(paramErrors("1", [mandatory, another("65000"), { key: "ech", value: "" }]), {})
+  assert.deepEqual(paramErrors("1", [mandatory, { key: "ech", value: "" }])["params.0.value"], {
+    key: "zones.fields.mandatoryRow",
+    values: { key: "key65000" },
+  })
+})
+
+test("the rows read dohpath and another key in quotes, with their escapes", () => {
   const rows = (data: string) => {
     const words = dataWords(data, true)
     return words === null ? null : paramsOf(words)
   }
-  assert.deepEqual(rows('alpn=h2 dohpath="/a\\"b;(c){?dns}"'), [
-    { key: "alpn", value: "h2" },
-    { key: "dohpath", value: '/a"b;(c){?dns}' },
+  assert.deepEqual(rows('dohpath="/a b;(c){?dns}" key65000="x\\"y" key8 key9=z'), [
+    { key: "dohpath", value: "/a b;(c){?dns}" },
+    { key: "another", number: "65000", value: 'x"y' },
+    { key: "another", number: "8", value: "" },
+    { key: "another", number: "9", value: "z" },
   ])
   assert.deepEqual(rows("dohpath=/q{?dns}"), [{ key: "dohpath", value: "/q{?dns}" }])
   // Without the reading of SVCB and HTTPS, a key and a quoted value do not read.
   assert.equal(dataWords('dohpath="/q{?dns}"'), null)
-  assert.equal(rows('dohpath\\="/q{?dns}"'), null)
+  assert.equal(rows('key9\\="x"'), null)
   // An escaped quote makes no pair, and the bare part before a quote keeps
   // the rule of a plain word.
-  assert.equal(rows('alpn=a\\"b'), null)
+  assert.equal(rows('key9=a\\"b'), null)
   assert.equal(rows('dohpath=/q\\"{?dns}'), null)
-  assert.equal(rows('dohpath=/q;="{?dns}"'), null)
+  assert.equal(rows('key9=a;="x"'), null)
   assert.ok(sameData("HTTPS", '1 SVC.home.arpa. dohpath="/q{?dns}"', '1 svc.home.arpa. dohpath="/q{?dns}"'))
 })
 

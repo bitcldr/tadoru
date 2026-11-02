@@ -443,27 +443,30 @@ rows. "Add a parameter" adds a row of "Key" and "Value", and each row has a butt
 - `dohpath`: the path of a DNS over HTTPS service, as a URI template, such as `/dns-query{?dns}`.
   The path starts with `/`, closes each `{` with a `}`, and holds the variable `dns` in braces. The
   server checks this in every SVCB and HTTPS record. The dialog writes the path in quotes.
+- "Another key": a key with no name, for a use that the list does not hold. Write its number,
+  from 8 to 65534, in "Key number", and any text, or nothing, in "Value". The dialog writes the key
+  as `key65000="value"`, or as `key65000` with no value.
 
 Each key stands once. The dialog writes the keys in the order of their numbers, as the server
 writes them back, so `port=8443 alpn=h2` becomes `alpn=h2 port=8443`. `mandatory` names each key
 once, and never itself. In a service, each key that `mandatory` names needs its own row, and
 `no-default-alpn` needs `alpn`. In an alias, clients ignore the parameters. The dialog says so in
-a note, and the server keeps them and logs a warning. With a row of each key, "Add a parameter"
-goes. These records open as text:
+a note, and the server keeps them and logs a warning. With a row of each key that has a name,
+"Add a parameter" adds "Another key". These records open as text:
 
 - A record with a protocol of `alpn` in quotes.
 - A record with a value in quotes for a key that the server writes bare, such as `ipv4hint`.
-- A record with a key that has no name, such as `key65000`, or a service whose `mandatory` names
-  such a key.
-- A record whose `dohpath` holds a tab, another control character, or a character that does not
-  show, such as a zero-width space.
+- A record with a key that has a name, written by its number, such as `key1`.
+- A record whose `dohpath` or "Another key" holds a tab, another control character, or a character
+  that does not show, such as a zero-width space.
+- A record whose "Another key" holds bytes that are not UTF-8 text, such as `key667="\210"`.
 
 Write such a record as text, with a final dot after each name.
 
 The dialog writes each string in quotes, as the server writes it. A quotation mark becomes `\"`, a
 backslash becomes `\\`, and a letter outside ASCII becomes its bytes, so `café` becomes
 `"caf\195\169"`. This holds for the strings of TXT, HINFO and NAPTR, the URI of URI, the value
-of CAA, and the value of `dohpath`. A record whose strings hold a tab, another
+of CAA, and the values of `dohpath` and "Another key". A record whose strings hold a tab, another
 control character, or a character that does not show, such as a zero-width space, opens as text.
 
 Each record has a menu button at the end of its row. Its name for a screen reader is "More

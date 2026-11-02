@@ -21,8 +21,14 @@ export const SVC_KEYS = [
 export type SvcKey = (typeof SVC_KEYS)[number]
 
 // One row of Parameters. A key with no value, such as no-default-alpn,
-// keeps the value of the row, and the line leaves it out.
-export type SvcParam = { key: SvcKey; value: string }
+// keeps the value of the row, and the line leaves it out. "Another key" is a
+// key with no name, written as keyNNNNN, and `number` holds its digits.
+export type SvcParam = { key: SvcKey; value: string } | { key: "another"; number: string; value: string }
+
+// The numbers that "Another key" takes: past the keys with a name, and short
+// of key65535, which names no key.
+export const ANOTHER_MIN = 8
+export const ANOTHER_MAX = 65534
 
 const MANDATORY = 0
 const ALPN = 1
@@ -30,26 +36,39 @@ const ALPN = 1
 // The order in which "Add a parameter" offers the keys, the most needed first.
 const ADD_ORDER: SvcKey[] = ["alpn", "port", "no-default-alpn", "mandatory", "ipv4hint", "ipv6hint", "ech", "dohpath"]
 
-// The key that "Add a parameter" gives: the first in ADD_ORDER that no row
-// holds. Null where every key has its row, and then the button does not show.
-export function nextKey(params: SvcParam[]): SvcKey | null {
-  return ADD_ORDER.find((key) => !params.some((param) => param.key === key)) ?? null
+// The row that "Add a parameter" adds: the first key in ADD_ORDER that no
+// row holds, then "Another key", which can stand more than once.
+export function nextRow(params: SvcParam[]): SvcParam {
+  const key = ADD_ORDER.find((name) => !params.some((param) => param.key === name))
+  return withKey({ key: "alpn", value: "" }, key ?? "another")
+}
+
+// The row with another key. It keeps its value, and its number for "Another
+// key".
+export function withKey(row: SvcParam, key: SvcParam["key"]): SvcParam {
+  if (key !== "another") return { key, value: row.value }
+  return { key, number: row.key === "another" ? row.number : "", value: row.value }
 }
 
 // The parameters of the line, in the order of their key numbers, as the
 // server writes them back. mandatory writes its keys by number and by name.
 export function paramsData(params: SvcParam[]): string[] {
   return [...params]
-    .sort((a, b) => keyOf(a) - keyOf(b))
-    .map(({ key, value }) => (key === "no-default-alpn" ? key : `${key}=${valueData(key, value)}`))
+    .sort((a, b) => (keyOf(a) ?? 65536) - (keyOf(b) ?? 65536))
+    .map((row) => {
+      if (row.key === "no-default-alpn") return row.key
+      if (row.key !== "another") return `${row.key}=${valueData(row.key, row.value)}`
+      const name = `key${keyOf(row) ?? row.number.trim()}`
+      return row.value === "" ? name : `${name}=${quoted(row.value)}`
+    })
 }
 
 // The rows of the parameter words of a line, or null where the fields
-// cannot hold one: another key, a quoted value that the server writes bare,
-// an escape, a character that the text of a zone reads in its own way, or a
-// protocol of alpn that the server writes in quotes. An empty protocol stays,
-// and gets its error. The server writes dohpath in quotes, so it reads a
-// quoted value.
+// cannot hold one: a key with no name below 8 or past 65534, a quoted value
+// that the server writes bare, an escape, a character that the text of a
+// zone reads in its own way, or a protocol of alpn that the server writes in
+// quotes. An empty protocol stays, and gets its error. The server writes
+// dohpath and another key in quotes, so those read a quoted value.
 export function paramsOf(words: DataWord[]): SvcParam[] | null {
   const params: SvcParam[] = []
   for (const word of words) {
@@ -59,12 +78,18 @@ export function paramsOf(words: DataWord[]): SvcParam[] | null {
     const at = word.raw.indexOf("=")
     const name = at < 0 ? word.raw : word.raw.slice(0, at)
     const key = SVC_KEYS.find((known) => known === name)
-    if (word.paired && key !== "dohpath") return null
+    const another = /^key([1-9]\d*)$/.exec(name)?.[1]
+    const number = another !== undefined && inRange(another) ? another : null
+    if (word.paired && key !== "dohpath" && number === null) return null
     // A paired word keeps the escapes and the characters of its quoted value,
     // so only the bare part before the quote is held to the rule.
     const bare = word.paired ? word.raw.slice(0, word.raw.indexOf('"')) : word.raw
     if (/[\\";()]/.test(bare)) return null
     const value = at < 0 ? "" : word.paired ? word.text.slice(word.text.indexOf("=") + 1) : word.raw.slice(at + 1)
+    if (number !== null) {
+      params.push({ key: "another", number, value })
+      continue
+    }
     if (key === undefined || (key === "no-default-alpn") !== at < 0) return null
     if (key === "alpn" && !items(value).every((item) => item === "" || BARE_PROTOCOL.test(item))) return null
     params.push({ key, value })
@@ -79,12 +104,23 @@ export function paramsOf(words: DataWord[]): SvcParam[] | null {
 export function paramErrors(priority: string, params: SvcParam[]): Partial<Record<string, Phrase>> {
   const errors: Partial<Record<string, Phrase>> = {}
   const service = /^\d+$/.test(priority.trim()) && Number(priority) > 0
-  const held = new Set(params.map(keyOf))
+  const keys = params.map(keyOf)
+  const held = new Set(keys.filter((key) => key !== null))
   params.forEach((row, index) => {
-    if (params.findIndex((param) => param.key === row.key) < index) {
-      errors[`params.${index}.key`] = phrase("zones.fields.keyTwice")
+    const key = keys[index] ?? null
+    if (key !== null && keys.indexOf(key) < index) {
+      // Another key stands twice by its number, so the error goes there.
+      errors[`params.${index}.${row.key === "another" ? "number" : "key"}`] = phrase("zones.fields.keyTwice")
     } else if (row.key === "no-default-alpn" && service && !held.has(ALPN)) {
       errors[`params.${index}.key`] = phrase("zones.fields.noAlpn")
+    }
+    if (row.key === "another") {
+      if (key === null)
+        errors[`params.${index}.number`] = {
+          key: "zones.fields.number",
+          values: { min: ANOTHER_MIN, max: ANOTHER_MAX },
+        }
+      return
     }
     const error = valueError(row.key, row.value, service ? held : null)
     if (error !== null) errors[`params.${index}.value`] = error
@@ -109,9 +145,16 @@ export function paramNotes(params: SvcParam[]): Partial<Record<string, Phrase>> 
   return notes
 }
 
-// The number of the key of a row.
-function keyOf(row: SvcParam): number {
-  return SVC_KEYS.indexOf(row.key)
+// The number of the key of a row, or null for "Another key" with a number
+// that it cannot take.
+function keyOf(row: SvcParam): number | null {
+  if (row.key !== "another") return SVC_KEYS.indexOf(row.key)
+  const digits = row.number.trim()
+  return /^\d+$/.test(digits) && inRange(digits) ? Number(digits) : null
+}
+
+function inRange(digits: string): boolean {
+  return Number(digits) >= ANOTHER_MIN && Number(digits) <= ANOTHER_MAX
 }
 
 // The items of a list, each with its spaces trimmed.
