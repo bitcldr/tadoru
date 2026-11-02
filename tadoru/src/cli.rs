@@ -9155,6 +9155,9 @@ mod tests {
     /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
     #[cfg(debug_assertions)]
     mod restore_query_log;
+    /// The serial witness of a restore after the call: the dry run, the limit, and a stop at each
+    /// step (task 17e2).
+    mod restore_runs;
     /// The serial witness of a restore: the ledger that it puts in place, and the claim of its dry
     /// run (task 17e1).
     mod restore_witness;
