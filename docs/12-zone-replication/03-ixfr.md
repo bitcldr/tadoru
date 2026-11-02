@@ -1158,19 +1158,49 @@ A task that needs an ADR says so.
         `01-wire-format-and-transports/08-fuzzing.md` lists the target, and `ci.yml` and
         `nightly-fuzz.yml` run it, in the same commit. Zeus adds it to `AGENTS.md`, which git does
         not track (IX2P-006 of the plan pass).
-- [ ] 9. `config`: the `Publish` of the journal path and of the start (ADR-195).
-      - The publish of the command applier after the append of a journal command, with the owners
-        of its frames. The serve gate at the start, `Fresh(Start)`.
-      - Tests: an update, a change of records, an ACME record and an aging sweep each add one
-        difference. A change of times alone adds none. A start publishes an empty list.
-- [ ] 10. `config`: the `Publish` of each other caller of the serve gate (ADR-195).
-      - Each row of the table of "Each publish, and its `Publish`". The read of the quarantine rows.
-      - Tests: a hand edit of a static zone, a thaw and a rollback each add one difference over every
-        owner. A checkpoint and a freeze keep the list. The settle of an owed result, the lift of a
-        stop, and a zone at a new apex each empty it. A `SerialMove` empties it.
-      - Test: a `SerialMove` with W at F plus 2^31 - 2 and N at W plus 1, whose middle serial lands
-        on a served serial. The list holds no difference that starts or ends at a middle serial, and
-        an IXFR from that serial gets the whole zone.
+- [ ] 9a. `config`: the lists of the journal path of an update (ADR-195, ADR-311, ADR-316).
+      - `DifferenceLists` and `ConfigManager::with_difference_lists`, off by default.
+        `command/lists.rs` with `ConfigManager::with_lists`, and `zone::Change::owners`, which the
+        property test of `Owners::Of` and the fuzz target `zone_differences` take in place of their
+        copies.
+      - `apply_update` decides the lists after `set_with`: `Journal` with the owners of its change
+        where the zone that serves is the zone that the change was applied to, and `Generation`
+        else. Every other operator's zone is named `Generation`, so a zone that `set_with` puts
+        back keeps its list (ADR-316).
+      - Tests: an update adds one difference, through `apply_strict`. A zone whose head did not
+        settle keeps its list through an update of another zone. A base that is not the zone that
+        serves gives the exact difference. With the switch off, no list exists.
+- [ ] 9b. `config`: the lists of an ACME record and of a change of records (ADR-195).
+      - The admission of a change of records decides after `set_with`, as an update does.
+      - Tests: an ACME record and its removal, and a change of records, each add one difference.
+        A change of times alone keeps the list.
+      - An aging sweep waits for A6b of `09-authoritative-zones/10-dynamic-updates-later.md`, which
+        publishes through the journal path of task 9a.
+- [ ] 9c. `config`: the lists of the start (ADR-195).
+      - `replay_and_publish` names `Start` before its publish.
+      - Tests: a start publishes an empty list at the head, with the reason `start`, and the next
+        update adds one difference.
+- [ ] 10a. `config`: the lists of a generation (ADR-195).
+      - `apply_named` names `Generation` for every operator's zone, and `Start` where nothing is
+        published yet. A zone turned on gets an empty list from rule 2.
+      - Tests: a hand edit of a static zone, a thaw and a rollback each add one difference over
+        every owner. A `thaw --serial-bump` with no edit adds the difference of the SOA alone, and
+        a thaw with no edit keeps the list as it is.
+- [ ] 10b. `config`: the generations that keep or empty a list (ADR-195).
+      - Tests: a checkpoint and a freeze keep the list. A zone turned off and on, a zone at a new
+        apex, and a zone that a stop held until it left and came back each start empty. The first
+        generation of a process names `start`.
+- [ ] 10c. `config`: the lists of a `SerialMove` and of the lift of a wait (ADR-195). It lands
+      after task 15 of `01-serial-witness.md`, because it edits `witness/serial_move/write.rs`,
+      `witness/serial_move.rs` and their tests.
+      - `write_move` names `Fresh(Move)`, and `lift` names `Fresh(ServedNothing)`, each after its
+        `set_with` or `with_zone`. The settle of an owed result wakes a waiting move, which lands
+        in one of the two.
+      - Test: a `SerialMove` empties the list, with the reason `move`.
+      - Test: a `SerialMove` with W at F plus 2^31 - 2 and N at W plus 1, whose middle step is W,
+        a serial that the apex served. The list holds no difference that starts or ends at W, and
+        `since(W)` finds none, so an IXFR from W gets the whole zone.
+      - Test: the lift after a settled result empties the list, with `served-nothing`.
 - [ ] 11. `config`: the whole-zone time at run time (ADR-195). It needs tasks 5a, 6a, 13 and 17 of
       `01-serial-witness.md`, which build `max_expire`, the table `quarantine`, its merge, its
       backup and the flag `--max-expire`.
