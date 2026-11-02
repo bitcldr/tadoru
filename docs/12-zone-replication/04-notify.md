@@ -958,7 +958,7 @@ no datagram of the binary changes.
         reply with a damaged additional record that gives NOERROR (R-NT5-001, R-NT5-002,
         R-NT6-001). The property test is `tests/notify.rs`: 3,000 cases, about one in
         six past 512 octets.
-- [ ] `zone` and `config`: `NotifyTargets`, `Overrides::with_notify` and `notify`, and `notify` in
+- [x] `zone` and `config`: `NotifyTargets`, `Overrides::with_notify` and `notify`, and `notify` in
       `[zones]` of `server.toml`, read and checked.
       - Each refusal of an entry, with its own message and its place: the unspecified address, a
         multicast address, `255.255.255.255`, port zero, a scheme, an entry twice, and 17 entries.
@@ -968,6 +968,23 @@ no datagram of the binary changes.
       - The words "sends no NOTIFY yet" in `raw.rs`, the default `server.toml` and
         `manual/configuration.md`. `GET /api/server` answers it, and `manual/api.md` is generated
         again.
+      - What it built. `zone::NotifyTargets` is in `src/notify.rs` of `zone`, and
+        `NotifyTargets::new` makes each address canonical before it looks for one twice, so
+        `192.0.2.53` and `[::ffff:192.0.2.53]:53` are one target. The one reader of a list is
+        `config::notify::list_of`, which the reader of `zone.toml` takes next. It also refuses a
+        name, with words that say why: no record chooses where a NOTIFY goes. `GET /api/server`
+        answers `zones.notify` as `[]` where no target is written, and each entry with its port,
+        such as `192.0.2.53:53`. The default `server.toml` writes `# notify = []`. A test holds the
+        words of the three files. `manual/troubleshooting.md` gains "A notify list the server will
+        not take".
+      - After review R-NT8 (decision 81). The old compatible form, `::192.0.2.53`, is judged as
+        its IPv4 address and then refused with that address to write. `::` and `::1` mean
+        themselves. `NotifyTargets::canonical` keeps the scope of a unicast link-local address
+        and drops every other, so two targets are one on the same address, port and scope, as
+        `cross_file::endpoint` compares them. A link-local entry with no scope is refused, and
+        `fe80::53%2` with no port takes 53. A `Set` of `zones.notify` that checks to the list of
+        the file keeps the text (`notify::kept`, called from `edit_text`), so a `GET` sent back
+        as a `PATCH` changes nothing.
 - [ ] `config`: `notify` in `zone.toml`, which replaces the list of `[zones]` whole.
       - `config::notify::targets_of`. Tests: with `[zones]` naming A, a zone with no key notifies
         A, a zone that names B notifies B alone, and a zone with `notify = []` notifies nobody. A

@@ -1587,6 +1587,7 @@ mod tests {
             "expire",
             "minimum",
             "query_from",
+            "notify",
         ] {
             assert!(zones.contains_key(key), "{key} is missing: {read}");
         }

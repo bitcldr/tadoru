@@ -47,6 +47,10 @@ pub const RULES: &[Rule] = &[
         "zones.query_from",
         &[Limit::MostItems(crate::node::MAX_ALLOW_RECURSION)],
     ),
+    Rule::of(
+        "zones.notify",
+        &[Limit::MostItems(zone::NotifyTargets::MAX_TARGETS)],
+    ),
     // A table: its rules are those of `raw::ZoneTransfer` (`crate::transfer`).
     Rule::of("zones.transfer", &[]),
 ];
@@ -70,6 +74,7 @@ pub struct ZoneDefaults {
     expire: u32,
     minimum: u32,
     query_from: Vec<dns_proto::IpNet>,
+    notify: zone::NotifyTargets,
     transfer: zone::TransferRules,
 }
 
@@ -89,6 +94,7 @@ impl Default for ZoneDefaults {
                 .iter()
                 .filter_map(|net| dns_proto::IpNet::parse(net))
                 .collect(),
+            notify: zone::NotifyTargets::default(),
             transfer: zone::TransferRules::default(),
         }
     }
@@ -130,6 +136,12 @@ impl ZoneDefaults {
     /// The networks whose clients get answers from a zone.
     pub fn query_from(&self) -> &[dns_proto::IpNet] {
         &self.query_from
+    }
+
+    /// Whom a zone that names no list of its own notifies when its serial changes. Nobody by
+    /// default (ADR-313).
+    pub fn notify(&self) -> &zone::NotifyTargets {
+        &self.notify
     }
 
     /// Who can transfer a zone that names no rules of its own. No rule by default, which allows
@@ -206,6 +218,10 @@ impl ZoneDefaults {
             None => defaults.query_from,
             Some(entries) => crate::node::client_ranges(file, "zones.query_from", &entries)?,
         };
+        let notify = match raw.notify {
+            None => defaults.notify,
+            Some(entries) => crate::notify::list_of(file, "zones.notify", &entries)?,
+        };
         // No table and a table with no rule mean the same here: no rule.
         let transfer =
             crate::transfer::rules_of(file, "zones.transfer.allow", raw.transfer.as_ref())?
@@ -226,6 +242,7 @@ impl ZoneDefaults {
             expire,
             minimum: lifetime("minimum", raw.minimum, defaults.minimum, LIFETIME)?,
             query_from,
+            notify,
             transfer,
         })
     }
@@ -565,6 +582,15 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
             expire: Some(zones.expire),
             minimum: Some(zones.minimum),
             query_from: Some(zones.query_from.iter().map(ToString::to_string).collect()),
+            // `[]` where no target is written, as the default file writes it.
+            notify: Some(
+                zones
+                    .notify
+                    .targets()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             // None where no rule is written, so the default file names the rules in prose, and
             // `GET /api/server` answers `null` for them.
             transfer: (!zones.transfer.rules().is_empty()).then(|| raw::ZoneTransfer {
