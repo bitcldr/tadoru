@@ -195,8 +195,9 @@ would do nothing.
 - The time axis names every third hour in the range of 24 hours, and the first hour of each day
   in a longer range. `axisTicks(points, range)` in `features/overview/series.ts` picks them in the time
   zone of the browser. The tip of a bar gives its hour, its queries, and the count of each part.
-  The queries are the count of the server, as on the cards. A cached failure is in two parts, so
-  the parts can add up to more.
+  The queries are the count of the server, as on the cards. The server can count one query in two
+  parts, such as a cached failure. `answered` is what is left of the queries, and it never goes
+  below 0, so in such an hour the parts add up to more than the queries.
 - A range with no query shows "No queries in this range" in place of the chart.
 - Recharts sets its styles through the DOM, which the policy allows. The build has one
   `index.html` with no page in it, so no style attribute of a page reaches the HTML (ADR-045).
@@ -227,7 +228,33 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   has the key of its part of the chart, so it takes the words and the color of that part
   (ADR-018). A line under it names the parts that wait. The line shows while the probe
   `answerParts` waits, and goes once the server has the field.
-- The legend sits beside the ring. In a narrow panel, it moves under the ring.
+- The legend sits beside the ring when the panel is 21rem wide or more, and under the ring in a
+  narrower panel. A container query decides, so the width of the panel counts, not of the
+  window. Each row of the
+  legend gives the words, the number and the percent of its part, and under them a line that says
+  what the part means, such as "Answered from the cache". The key of that line is the `meaning`
+  of the part in `SERIES`. `partDetail(part, lang)` in `features/overview/donuts.ts` gives the
+  words, the number and the percent of a row and of a tip.
+- A part above 0 whose percent rounds to 0.0 shows "<0.1%", so a part that is there never reads
+  as 0.
+- The hole of the ring gives the queries of the range, the number of the card "Queries", with the
+  word "queries" under it. `answeredDonut(hours)` gives the parts and this `total`. The percents
+  stay shares of the sum of the parts, which can be more than the queries: the server can count
+  one query in two parts, such as a cached failure, and `answered` never goes below 0.
+- The pointer on a part of the ring shows a tip, and the pointer that leaves the part closes it.
+  On a phone, a tap on a part shows its tip, and a second tap on the same part closes it. A press
+  outside the ring, or Escape, closes it too. The tip gives the words, the number, the percent and
+  the meaning of the part, in the look of the tip of the chart. When the legend is under the ring,
+  the tip sits beside the ring, in the row of the ring, and a tall tip makes that row taller.
+  When the legend is beside the ring, the tip sits under the ring. So it never covers the hole or
+  the legend.
+- The part of the tip grows outward by 6 px, and the other parts fade to 45%. Its row of the
+  legend gets the `muted` background. The pointer on a row of the legend does the same, without a
+  tip, because the row already holds those words.
+- The ring takes no keyboard focus, and a screen reader skips it. The legend holds every word
+  and number of the tip as text, so the keyboard and the screen reader miss nothing. A row of the
+  legend does nothing, so it is not a tab stop either. The maintainer asked for the tip on
+  2026-11-01.
 - A donut draws only in the browser, after its data arrives, as the chart does.
 
 ### Waiting panels
@@ -310,7 +337,13 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
 | `overview.top.device`                          | Device                                                                    |
 | `overview.top.queries`                         | Queries                                                                   |
 | `overview.top.blockedShare`                    | Blocked                                                                   |
+| `overview.meaning.cached`                      | Answered from the cache                                                   |
+| `overview.meaning.answered`                    | Answered by another server or a local zone                                |
+| `overview.meaning.blocked`                     | Blocked by a blocklist                                                    |
+| `overview.meaning.failed`                      | SERVFAIL, a timeout, or no upstream that answered                         |
 | `overview.donut.answered`                      | How answered                                                              |
+| `overview.donut.queries_one`                   | query                                                                     |
+| `overview.donut.queries`                       | queries                                                                   |
 | `overview.donut.waitingParts`                  | Authoritative, resolved and forwarded arrive with a later Tadoru release. |
 | `overview.devices`                             | Active devices per hour                                                   |
 | `overview.qtypes`                              | Record types                                                              |
@@ -336,6 +369,8 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
 - [x] Put the range control and the poll bar on one row, at the request of the maintainer.
 - [x] Read `GET /api/info` with the health answer. Write `runningPhrase` and `restartProblem`,
       with their tests, and the node name in the sidebar.
+- [x] Give each part of the donut a tip on the ring, a line in the legend that says what it
+      means, and the sum of the parts in the hole, at the request of the maintainer.
 
 ## Testing
 

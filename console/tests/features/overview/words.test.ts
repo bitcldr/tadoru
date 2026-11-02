@@ -20,6 +20,7 @@ const BUILT = [
   "overview.cards.",
   "overview.chart.",
   "overview.series.",
+  "overview.meaning.",
   "overview.top.",
   "overview.donut.",
   "overview.devices",
@@ -68,7 +69,7 @@ test("each key that the helpers give has a text", () => {
         ),
       ),
     ),
-    ...SERIES.map((series) => series.label),
+    ...SERIES.flatMap((series) => [series.label, series.meaning]),
   ]
   assert.ok(keys.length > 15, `only ${keys.length} keys`)
   for (const key of new Set(keys)) {

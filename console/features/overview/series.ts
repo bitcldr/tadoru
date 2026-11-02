@@ -38,24 +38,43 @@ export function hourlySeries(hours: readonly Hour[], from: number, to: number): 
   return points
 }
 
-// The parts of a bar, from the bottom up, with the key of their words and
-// their color. The colors are tokens of app/globals.css (ADR-018): two steps
-// of gray for the normal mass, and two steps of crimson for blocked and
-// failed. `color` fills the chart. `swatch` is the class of the same color,
-// for the legend and the tip. Tailwind finds a class name only when it is
-// written in full.
-export type Series = { key: SeriesKey; label: string; color: string; swatch: string }
+// The parts of a bar, from the bottom up, with the key of their words, of
+// the line that says what the part means, and their color. The colors are
+// tokens of app/globals.css (ADR-018): two steps of gray for the normal mass,
+// and two steps of crimson for blocked and failed. `color` fills the chart.
+// `swatch` is the class of the same color, for the legend and the tip.
+// Tailwind finds a class name only when it is written in full.
+export type Series = { key: SeriesKey; label: string; meaning: string; color: string; swatch: string }
 
 export const SERIES: readonly Series[] = [
-  { key: "cached", label: "overview.series.cached", color: "var(--series-cached)", swatch: "bg-series-cached" },
+  {
+    key: "cached",
+    label: "overview.series.cached",
+    meaning: "overview.meaning.cached",
+    color: "var(--series-cached)",
+    swatch: "bg-series-cached",
+  },
   {
     key: "answered",
     label: "overview.series.answered",
+    meaning: "overview.meaning.answered",
     color: "var(--series-answered)",
     swatch: "bg-series-answered",
   },
-  { key: "blocked", label: "overview.series.blocked", color: "var(--series-blocked)", swatch: "bg-series-blocked" },
-  { key: "failed", label: "overview.series.failed", color: "var(--series-failed)", swatch: "bg-series-failed" },
+  {
+    key: "blocked",
+    label: "overview.series.blocked",
+    meaning: "overview.meaning.blocked",
+    color: "var(--series-blocked)",
+    swatch: "bg-series-blocked",
+  },
+  {
+    key: "failed",
+    label: "overview.series.failed",
+    meaning: "overview.meaning.failed",
+    color: "var(--series-failed)",
+    swatch: "bg-series-failed",
+  },
 ]
 
 // Whether one hour of the series has a query. A range without one shows a

@@ -74,17 +74,16 @@ test("each bucket meets its point under TZ=Asia/Kolkata", () => {
 })
 
 test("the bars stack cached, answered, blocked and failed, each with its words and color", () => {
-  assert.deepEqual(SERIES, [
-    { key: "cached", label: "overview.series.cached", color: "var(--series-cached)", swatch: "bg-series-cached" },
-    {
-      key: "answered",
-      label: "overview.series.answered",
-      color: "var(--series-answered)",
-      swatch: "bg-series-answered",
-    },
-    { key: "blocked", label: "overview.series.blocked", color: "var(--series-blocked)", swatch: "bg-series-blocked" },
-    { key: "failed", label: "overview.series.failed", color: "var(--series-failed)", swatch: "bg-series-failed" },
-  ])
+  assert.deepEqual(
+    SERIES.map(({ key, label, meaning, color, swatch }) => [key, label, meaning, color, swatch]),
+    ["cached", "answered", "blocked", "failed"].map((key) => [
+      key,
+      `overview.series.${key}`,
+      `overview.meaning.${key}`,
+      `var(--series-${key})`,
+      `bg-series-${key}`,
+    ]),
+  )
 })
 
 // The swatch of the legend has the color of the bar: each one names the same

@@ -20,7 +20,7 @@ import { healthQuery } from "@/lib/api/health"
 import { infoQuery } from "@/lib/api/info"
 import { keys } from "@/lib/api/keys"
 import { rulesCard } from "@/features/overview/card-data"
-import { answeredParts } from "@/features/overview/donuts"
+import { answeredDonut } from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
 import { hourlyQuery, topQuery } from "@/features/overview/reads"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
@@ -94,9 +94,9 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const hoursData = hourly.data
   const hours = panelOf({ data: hoursData?.hours, error: hourly.error })
   const points = useMemo(() => hoursData && hourlySeries(hoursData.hours, hoursData.from, hoursData.to), [hoursData])
-  const parts = useMemo(() => hoursData && answeredParts(hoursData.hours), [hoursData])
+  const donut = useMemo(() => hoursData && answeredDonut(hoursData.hours), [hoursData])
   const series = panelOf({ data: points, error: hourly.error })
-  const answered = panelOf({ data: parts, error: hourly.error })
+  const answered = panelOf({ data: donut, error: hourly.error })
   const rules = rulesCard(sources)
   const topNames = panelOf(names)
   const topDevices = panelOf(devices)
