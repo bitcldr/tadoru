@@ -1,4 +1,5 @@
 use super::*;
+use std::cmp::Reverse;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
@@ -203,6 +204,285 @@ fn a_chain_ends_at_12_hours_by_either_clock() {
     }
 }
 
+/// `at` with each clock moved on its own, in minutes: the monotonic one forward by `monotonic`,
+/// the wall one by `wall`, back where it is negative.
+fn shifted(at: Moment, monotonic: u64, wall: i64) -> Moment {
+    let by = Duration::from_secs(wall.unsigned_abs() * 60);
+    Moment {
+        monotonic: at.monotonic + Duration::from_secs(monotonic * 60),
+        wall: if wall < 0 { at.wall - by } else { at.wall + by },
+    }
+}
+
+/// Minutes in `hours`.
+const fn hours(hours: u64) -> u64 {
+    hours * 60
+}
+
+/// Two chains whose clocks cross, and two times to ask at. A began at `t0`. B began an hour later
+/// by the monotonic clock, after the wall clock was set back five hours, so 4 hours before A by
+/// the wall clock. Forward: then the machine slept, and the wall clock ran ahead, so B is the
+/// oldest by the wall clock and ends first, while A is the oldest by the monotonic clock. Reverse:
+/// the monotonic clock ran on, so A ends first, while B is the oldest by the wall clock. Agreeing:
+/// no step and no sleep, so A ends first by both. Each case gives the chains and the time.
+fn crossing(t0: Moment, hour_of_asking: (u64, i64), case: &str) -> (Moment, Moment, Moment) {
+    let a = t0;
+    let b = match case {
+        "agreeing" => shifted(t0, hours(1), 60),
+        _ => shifted(t0, hours(1), -4 * 60),
+    };
+    let (monotonic, wall) = hour_of_asking;
+    (a, b, shifted(t0, monotonic, wall))
+}
+
+/// An entry that ended by one clock goes at the next call, even where the oldest entry by the
+/// other clock has not ended. Forward: B ended by the wall clock (13 hours) behind A, which lives
+/// (9 hours). Reverse: A ended by the monotonic clock (12 hours) behind B, which lives (11 hours).
+/// The control has clocks that agree: A ended at 12 hours, and B lives (R-TLS2-001, TLE-P-001).
+/// Breaks: drop the monotonic first, then the wall first, from `Ends::firsts`.
+#[test]
+fn an_entry_that_ended_by_either_clock_goes_behind_one_that_lives() {
+    for (case, asked, ended) in [
+        ("forward", (hours(1), hours(9) as i64), 2),
+        ("reverse", (hours(12), hours(7) as i64), 1),
+        ("agreeing", (hours(12), hours(12) as i64), 1),
+    ] {
+        let (a, b, now) = crossing(start(), asked, case);
+        let mut store = Store::new(4);
+        put(&mut store, a, 1, vec![1]);
+        put(&mut store, b, 2, vec![2]);
+        assert_eq!(store.get(now, &id(9)), None);
+        assert_eq!(store.len(), 1, "{case}");
+        assert!(!store.keys.contains_key(&id(ended)), "{case}");
+    }
+}
+
+/// A full store pushes out the entry of the part that ends first by both clocks. Forward: B, of
+/// 11 hours, against A, of 7. Reverse: A, of 11.5 hours, against B, of 11, though B is the oldest
+/// by the wall clock. The control, with clocks that agree, pushes out A, the oldest. Each runs in
+/// the new part and in the resumed part (R-TLS2-001, TLE-P-001). Breaks: drop the monotonic
+/// first, then the wall first, from `Ends::firsts`.
+#[test]
+fn a_full_store_pushes_out_the_entry_that_ends_first_by_both_clocks() {
+    for part in [Part::New, Part::Resumed] {
+        for (case, asked, gone) in [
+            ("forward", (hours(1), hours(7) as i64), 2),
+            ("reverse", (hours(11) + 30, hours(7) as i64), 1),
+            ("agreeing", (hours(2), hours(2) as i64), 1),
+        ] {
+            let (a, b, now) = crossing(start(), asked, case);
+            let mut store = Store::new(2);
+            for (mark, at) in [(1, a), (2, b)] {
+                let serial = put_in(&mut store, at, mark, vec![mark], at);
+                store.settle(serial, at, part);
+            }
+            let (_, evicted) = put_from(&mut store, now, id(3), "192.0.2.1".parse().unwrap());
+            let reason = match part {
+                Part::New => Reason::CapacityNew,
+                Part::Resumed => Reason::CapacityResumed,
+            };
+            assert_eq!(evicted.of(reason), 1, "{part:?} {case}");
+            assert!(!store.keys.contains_key(&id(gone)), "{part:?} {case}");
+            assert_eq!(store.len(), 2, "{part:?} {case}");
+        }
+    }
+}
+
+/// Of two entries that end at the same time, one the oldest by the monotonic clock and one by the
+/// wall clock, the older put goes, A. A began at `t0`, and B an hour later by the monotonic clock
+/// and an hour earlier by the wall clock, so at 10 hours of the monotonic clock and 9 of the wall
+/// clock both are 10 hours old. The control moves B a nanosecond earlier by the wall clock, and B
+/// goes (TLE-P-002). Break: on a tie, the higher serial in `end_order`.
+#[test]
+fn of_two_entries_that_end_together_the_older_put_goes() {
+    for (case, nudge, gone) in [("tie", 0, 1), ("a nanosecond", 1, 2)] {
+        let t0 = start();
+        let a = t0;
+        let mut b = shifted(t0, hours(1), -60);
+        b.wall -= Duration::from_nanos(nudge);
+        let now = shifted(t0, hours(10), hours(9) as i64);
+        assert_eq!(a.age_at(now) + Duration::from_nanos(nudge), b.age_at(now));
+        let mut store = Store::new(2);
+        put(&mut store, a, 1, vec![1]);
+        put(&mut store, b, 2, vec![2]);
+        put(&mut store, now, 3, vec![3]);
+        assert!(!store.keys.contains_key(&id(gone)), "{case}");
+        assert_eq!(store.len(), 2, "{case}");
+    }
+}
+
+/// An address that holds its 32 pushes out its new session that ends first by both clocks: B in
+/// the forward case, A in the reverse case, A with clocks that agree. The 30 others began after
+/// both and end later (R-TLS2-001, TLE-P-001). Breaks: in `first_over`, the age by the monotonic
+/// clock alone, then by the wall clock alone.
+#[test]
+fn an_address_at_its_quota_pushes_out_the_one_that_ends_first_by_both_clocks() {
+    for (case, asked, gone) in [
+        ("forward", (hours(1), hours(7) as i64), 2),
+        ("reverse", (hours(11) + 30, hours(7) as i64), 1),
+        ("agreeing", (hours(3), hours(3) as i64), 1),
+    ] {
+        let t0 = start();
+        let (a, b, now) = crossing(t0, asked, case);
+        let home: IpAddr = "192.0.2.7".parse().unwrap();
+        let later = match case {
+            "agreeing" => shifted(t0, hours(2), hours(2) as i64),
+            _ => shifted(t0, hours(1), hours(6) as i64),
+        };
+        let mut store = Store::new(CAPACITY);
+        for n in 0..PER_ADDRESS as u32 {
+            let chain = match n {
+                0 => a,
+                1 => b,
+                _ => later,
+            };
+            let put = Put {
+                key: numbered(n),
+                value: vec![1],
+                chain,
+                marker: 0,
+                address: home,
+            };
+            store.put(later, put);
+        }
+        let (_, evicted) = put_from(&mut store, now, numbered(99), home);
+        assert_eq!(evicted.of(Reason::Address), 1, "{case}");
+        assert!(!store.keys.contains_key(&numbered(gone - 1)), "{case}");
+        assert_eq!(store.addresses[&home].len(), PER_ADDRESS, "{case}");
+        store.check();
+    }
+}
+
+/// A finish moves its entries into their chains before it drops what ended. The ticket of a full
+/// handshake was stored in a chain that has ended, and the finish moves it into a chain of its
+/// put, so it stays. The control is a finish of another entry, after which the ended one goes
+/// (TLE-P-003). Break: expire before the moves in `Store::finish`.
+#[test]
+fn a_finish_drops_what_ended_after_its_moves() {
+    for moved in [true, false] {
+        let at = start() + LIFETIME;
+        let mut store = Store::new(4);
+        let other = put_in(&mut store, at, 2, vec![2], at);
+        let old = put_in(&mut store, at, 1, vec![1], at - LIFETIME);
+        let serial = if moved { old } else { other };
+        assert_eq!(store.finish(at, vec![(serial, at, Part::New)], None), None);
+        assert_eq!(store.keys.contains_key(&id(1)), moved, "{moved}");
+        store.check();
+    }
+}
+
+/// Over seeded runs of puts, reads, takes and finishes on a store of 16, with clocks that drift
+/// apart, as a wall clock set back or forward and a sleep of the machine make them: after a read,
+/// a take or a finish no entry has ended; after a put none has but the one it put, whose chain can
+/// come from a ticket that ended during its handshake (an open line of `01-dot.md`); and the
+/// entries that a full store pushes out are, one at a time, the one of their part that ends first
+/// at that time by both clocks, the older put on a tie, by a scan of every entry (R-TLS2-001).
+/// Breaks: drop the monotonic first, then the wall first, from `Ends::firsts`.
+#[test]
+fn a_drawn_run_with_clocks_that_drift_apart_drops_by_both_clocks() {
+    for seed in [0x9e37_79b9_7f4a_7c15_u64, 0x2545_f491_4f6c_dd1d, 7, 1 << 40] {
+        let mut draw = seed;
+        let mut below = |bound: u64| {
+            draw ^= draw << 13;
+            draw ^= draw >> 7;
+            draw ^= draw << 17;
+            (draw >> 11) % bound
+        };
+        let mut now = start() + 2 * LIFETIME;
+        let mut store = Store::new(16);
+        let mut pushed = 0;
+        for step in 0..5_000 {
+            let key = numbered(below(100) as u32);
+            let mut put = None;
+            match below(9) {
+                0..=2 => {
+                    // Most chains are young, as a full handshake makes them, and a quarter come
+                    // from older tickets, each clock on its own.
+                    let span = if below(4) == 0 { 11 * 3600 } else { 1800 };
+                    let back = |by: u64| Duration::from_secs(by);
+                    let chain = Moment {
+                        monotonic: now.monotonic - back(below(span)),
+                        wall: now.wall - back(below(span)),
+                    };
+                    // What a scan of every entry says the put pushes out, one at a time.
+                    let mut live: Vec<(u64, Moment, Part)> = (store.entries.iter())
+                        .filter(|(_, entry)| entry.is_fresh(now) && entry.key != key)
+                        .map(|(serial, entry)| (*serial, entry.chain, entry.part))
+                        .collect();
+                    let mut expected = Vec::new();
+                    while live.len() >= store.capacity {
+                        let resumed = live.iter().filter(|e| e.2 == Part::Resumed).count();
+                        let part = match resumed > store.protected || resumed == live.len() {
+                            true => Part::Resumed,
+                            false => Part::New,
+                        };
+                        let at = (0..live.len())
+                            .filter(|&at| live[at].2 == part)
+                            .min_by_key(|&at| (Reverse(live[at].1.age_at(now)), live[at].0))
+                            .unwrap();
+                        expected.push(live.remove(at).0);
+                    }
+                    let address = spread(below(1000) as u32);
+                    let (value, marker) = (vec![1], 0);
+                    let put_of = Put {
+                        key,
+                        value,
+                        chain,
+                        marker,
+                        address,
+                    };
+                    let (serial, evicted) = store.put(now, put_of);
+                    let gone = |serial: &u64| !store.entries.contains_key(serial);
+                    assert!(expected.iter().all(gone), "{seed:#x} {step}: one stayed");
+                    assert!(
+                        !live.iter().any(|e| gone(&e.0)),
+                        "{seed:#x} {step}: one went"
+                    );
+                    let counted =
+                        evicted.of(Reason::CapacityNew) + evicted.of(Reason::CapacityResumed);
+                    assert_eq!(counted, expected.len() as u64, "{seed:#x} {step}");
+                    pushed += counted;
+                    put = Some(serial);
+                }
+                3 => drop(store.get(now, &key)),
+                4 => drop(store.take(now, &key)),
+                5 => {
+                    let serials: Vec<u64> = store.entries.keys().copied().collect();
+                    let pick = |n: u64| serials.get(n as usize).copied();
+                    let count = serials.len() as u64 + 1;
+                    let part = [Part::New, Part::Resumed][below(2) as usize];
+                    let chain = now - Duration::from_secs(below(14 * 3600));
+                    let settled = pick(below(count)).map(|serial| (serial, chain, part));
+                    let promoted =
+                        pick(below(count)).map(|serial| (serial, spread(below(1000) as u32)));
+                    store.finish(now, settled.into_iter().collect(), promoted);
+                }
+                _ => {
+                    // Mostly a few minutes on both clocks, and one move in eight a jump: hours on
+                    // both, a sleep, a wall clock set back, or one set forward.
+                    let big = below(8) == 0;
+                    let ran = Duration::from_secs(below(if big { 3 * 3600 } else { 300 }));
+                    let jump = Duration::from_secs(below(6 * 3600));
+                    now.monotonic += ran;
+                    now.wall = match if big { below(4) } else { 0 } {
+                        0 => now.wall + ran,
+                        1 => now.wall + ran + jump,
+                        2 => now.wall - jump,
+                        _ => now.wall + jump,
+                    };
+                    continue;
+                }
+            }
+            for (serial, entry) in &store.entries {
+                let ok = Some(*serial) == put || entry.is_fresh(now);
+                assert!(ok, "{seed:#x} {step}: entry {serial} ended");
+            }
+            store.check();
+        }
+        assert!(pushed > 0, "{seed:#x}: a full store never pushed out");
+    }
+}
+
 /// A key that this server did not draw, and a value larger than any session of these
 /// listeners, are refused, and nothing stored changes.
 #[test]
@@ -347,7 +627,7 @@ fn an_address_at_its_quota_pushes_out_its_own_new_session() {
         let home: IpAddr = "192.0.2.7".parse().unwrap();
         let other: IpAddr = "192.0.2.8".parse().unwrap();
         let (kept, _) = put_from(&mut store, at, numbered(0), home);
-        store.promote(kept, home);
+        store.promote(at, kept, home);
         for n in 1..held {
             put_from(
                 &mut store,
@@ -395,7 +675,7 @@ fn a_newcomer_of_an_address_of_resumed_sessions_gets_its_session() {
         let home: IpAddr = "192.0.2.7".parse().unwrap();
         let other: IpAddr = "192.0.2.8".parse().unwrap();
         let (stays, _) = put_from(&mut store, at, numbered(5000), other);
-        store.promote(stays, other);
+        store.promote(at, stays, other);
         for n in 0..held {
             let (serial, _) = put_from(
                 &mut store,
@@ -403,7 +683,7 @@ fn a_newcomer_of_an_address_of_resumed_sessions_gets_its_session() {
                 numbered(n),
                 home,
             );
-            store.promote(serial, home);
+            store.promote(at + Duration::from_secs(u64::from(n)), serial, home);
         }
         let (newcomer, evicted) = put_from(
             &mut store,
@@ -611,7 +891,7 @@ fn a_newcomer_of_a_prefix_of_resumed_sessions_gets_its_session() {
         let at = start();
         let mut store = Store::new(CAPACITY);
         let (stays, _) = put_from(&mut store, at, numbered(5000), "192.0.3.1".parse().unwrap());
-        store.promote(stays, "192.0.3.1".parse().unwrap());
+        store.promote(at, stays, "192.0.3.1".parse().unwrap());
         for n in 0..held {
             let address = IpAddr::V4(Ipv4Addr::new(192, 0, 2, u8::try_from(n / 32).unwrap()));
             let (serial, _) = put_from(
@@ -620,7 +900,7 @@ fn a_newcomer_of_a_prefix_of_resumed_sessions_gets_its_session() {
                 numbered(n),
                 address,
             );
-            store.promote(serial, address);
+            store.promote(at + Duration::from_secs(u64::from(n)), serial, address);
         }
         let (_, evicted) = put_from(
             &mut store,
@@ -658,7 +938,7 @@ fn a_move_inside_a_prefix_pushes_out_nothing_of_it() {
             put_from(&mut store, at, numbered(n), address);
         }
         let serial = store.keys[&numbered(0)];
-        let evicted = store.promote(serial, to.parse().unwrap());
+        let evicted = store.promote(at, serial, to.parse().unwrap());
         assert_eq!(evicted, Evicted::default(), "{to}");
         let prefix: IpAddr = "192.0.2.0".parse().unwrap();
         assert_eq!(
@@ -860,7 +1140,7 @@ fn a_flood_leaves_the_protected_resumed_sessions() {
                 numbered(n),
                 spread(n),
             );
-            store.promote(serial, spread(n));
+            store.promote(at + Duration::from_secs(u64::from(n)), serial, spread(n));
         }
         let mut counted = [0; Reason::ALL.len()];
         for n in 10_000..15_000 {
@@ -1823,7 +2103,7 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
                         1 => {
                             let to = IpAddr::V4(Ipv4Addr::new(198, 51, 0, below(30) as u8));
                             let before = shadow(&store);
-                            let evicted = store.promote(serial, to);
+                            let evicted = store.promote(now, serial, to);
                             check_drops(&before, &store, evicted, (to, key_of(mark), now), step);
                         }
                         turn if turn < resumed => {
@@ -1912,7 +2192,7 @@ fn put_sized(store: &mut Store, at: Moment, n: u32, size: usize, address: IpAddr
     };
     let serial = store.put(at, put).0;
     if n.is_multiple_of(2) {
-        store.promote(serial, address);
+        store.promote(at, serial, address);
     }
     serial
 }

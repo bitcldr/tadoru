@@ -370,7 +370,9 @@ holds that the answer arrives with no second query behind it.
   its first resumption. A full store drops a new session, the one that ends first, while 3072 or
   fewer are resumed, and the resumed one that ends first while more are. So a flood of full
   handshakes pushes out new sessions alone, and an empty store, after a start, holds 4096 new
-  ones. One address holds 32 sessions at most: the client a PROXY header named, or the peer of
+  ones. "Ends first" counts by both clocks: the store keeps the start of each chain on the
+  monotonic clock and on the wall clock, so after a wall clock set back or a sleep of the
+  machine it still drops the session that ends first by both clocks. One address holds 32 sessions at most: the client a PROXY header named, or the peer of
   the socket. A new session of an address that holds 32 pushes out the new one of that address
   that ends first, and where the address holds 32 resumed ones alone, its resumed one that ends
   first. A probe that never resumes then pushes out its own sessions alone, and the phones
@@ -607,7 +609,7 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       destroyed (ADR-175). This task belongs in `10-web-console/01-console-listener.md`, which the
       other machine owns. The other machine must copy this line into that file. This line stays
       here until it does.
-- [ ] Drop the sessions of DoT and DoH in the order in which they end by both clocks. A chain
+- [x] Drop the sessions of DoT and DoH in the order in which they end by both clocks. A chain
       ends when either clock says 12 hours, but the store keeps its entries in the order of the
       monotonic clock alone. Where the two clocks drift apart, such as a wall clock set back and
       then a sleep of the machine, an entry that ended by the wall clock can sit behind one that
@@ -617,6 +619,23 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       full handshake for the client that lost its session (ADR-305). The fix is an index by the
       end on both clocks, or a scan by that end where the room is bounded, with a test of entries
       whose clocks cross. Found by the review of the chain bound (R-TLS2-001).
+      - What it built: each part of the store keeps two indexes, the start of each chain on the
+        monotonic clock and on the wall clock. An entry that ended by one clock is among the first
+        of that index, so the expiry takes the first of each while it has ended, and after it every
+        entry left lives. The entry that ends first is the first of one of the two, the one of the
+        larger age, and of two equal ages the older put. A full store and the limit of an address
+        or a prefix push out by that order. A finish moves its tickets into their chains, then
+        drops what ended, then moves a TLS 1.2 session it resumed. Tests hold the expiry, a full
+        store in each part and the limit of an address with clocks that cross both ways and with
+        clocks that agree, a tie of the two indexes, and a
+        seeded run whose clocks jump, sleep and go back. A put costs about the same, and the
+        store holds a little more (`docs/99-reference/benchmarks.md`).
+- [ ] Count no fresh session as pushed out for a ticket whose chain ended during its handshake.
+      A handshake stores its ticket in the earliest chain of the tickets it took. Where that chain
+      crosses 12 hours between the take and the put, the put can push out a fresh session of the
+      store, and count it, for a ticket that has already ended, before the finish of the handshake
+      moves the ticket into its true chain. It costs one session at most for each such handshake.
+      Found by the plan pass of the task above.
 
 ## Testing
 
