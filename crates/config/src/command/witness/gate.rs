@@ -519,7 +519,7 @@ impl ConfigManager {
 }
 
 /// [`Held::stop_text`], which reads nothing of the witness that the process holds.
-fn stop_text(zone: &zone::Zone, row: Option<&WitnessRow>, stop: WitnessStop) -> String {
+pub(super) fn stop_text(zone: &zone::Zone, row: Option<&WitnessRow>, stop: WitnessStop) -> String {
     let name = zone.apex();
     let (first, witness) = row.map_or((0, 0), |row| (row.first, row.serial));
     match stop {

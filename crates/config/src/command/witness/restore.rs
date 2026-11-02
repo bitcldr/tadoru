@@ -417,3 +417,120 @@ pub fn restore_settle_line(settled: &SettledCommand) -> String {
         ),
     }
 }
+
+/// What the revision of a restore does with one zone, as its preview says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreOutcome {
+    /// The serial of the zone moves from `from` to `to`, past the serial `past` that this node
+    /// served.
+    Moves { from: u32, to: u32, past: u32 },
+    /// The zone serves nothing, for the reason with its way out.
+    Stops(String),
+    /// The row of the apex holds the mark of a spent history at `serial` (ADR-308). The gate of
+    /// this build does not read the mark until task 11g2, so the zone serves: the preview says what
+    /// the revision does, and names the mark (C-002).
+    Spent { serial: u32 },
+}
+
+/// The preview of one restored zone that moves or stops. A zone that serves as it is has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreJudgment {
+    pub zone: zone::ZoneId,
+    pub apex: String,
+    pub outcome: RestoreOutcome,
+}
+
+impl RestoreJudgment {
+    /// The line of the preview of a restore.
+    pub fn line(&self) -> String {
+        match &self.outcome {
+            RestoreOutcome::Moves { from, to, past } => format!(
+                "zone {} ({}): its serial moves from {from} to {to}, past serial {past} that this \
+                 node served",
+                self.zone, self.apex
+            ),
+            RestoreOutcome::Stops(reason) => {
+                format!("zone {} ({}) stops: {reason}", self.zone, self.apex)
+            }
+            RestoreOutcome::Spent { serial } => format!(
+                "zone {} ({}): the serial witness holds the mark of a spent history at serial \
+                 {serial}. A change that finds no serial past it stops the zone until `tadoru \
+                 zone witness reset {}`",
+                self.zone, self.apex, self.apex
+            ),
+        }
+    }
+}
+
+/// The judgment of each zone of `restored`, the revision that a restore puts back, against the
+/// rows that `preflight` says stand after it, at `now`: each zone that moves, and each that stops.
+/// It judges the files, as the gate of the revision does for a zone that serves them. A zone that
+/// its journal serves can move once more at the next start (SWA-12).
+pub fn restore_judgments(
+    restored: &crate::Unserved,
+    preflight: &WitnessPreflight,
+    now: i64,
+) -> Vec<RestoreJudgment> {
+    if !preflight.witnessed {
+        return Vec::new();
+    }
+    let defaults = restored.server.zone_defaults().serial();
+    let mut judged = Vec::new();
+    for zone in restored.zones.iter().filter(|zone| super::witnessed(zone)) {
+        let apex = super::apex_of(zone);
+        let name = zone.apex();
+        let stop = |reason: String| RestoreJudgment {
+            zone: zone.id().clone(),
+            apex: name.to_string(),
+            outcome: RestoreOutcome::Stops(reason),
+        };
+        if let Some((first, serial)) = preflight.past_bound.get(&apex) {
+            judged.push(stop(super::past_bound_reason(name, *first, *serial)));
+            continue;
+        }
+        let row = preflight.rows.get(&apex).map(|row| state::WitnessRow {
+            apex: apex.clone(),
+            first: row.content.first,
+            serial: row.content.serial,
+            digest: row.content.digest,
+            digest_version: row.content.digest_version,
+            state: row.content.state,
+            zone_id: None,
+            served_at: now,
+            max_expire: None,
+            spent_at: row.spent_at,
+        });
+        if let Some(row) = row.as_ref().filter(|row| row.spent_at.is_some()) {
+            judged.push(RestoreJudgment {
+                zone: zone.id().clone(),
+                apex: name.to_string(),
+                outcome: RestoreOutcome::Spent { serial: row.serial },
+            });
+        }
+        let held = row.as_ref().and_then(super::witnessed_of);
+        let scheme = zone.overrides().serial().unwrap_or(defaults);
+        let serial = zone.soa().serial;
+        match zone::Witnessed::judge(
+            held.as_ref(),
+            preflight.lost,
+            (serial, zone.digest()),
+            scheme,
+            super::system_time(now),
+        ) {
+            zone::Judgment::Same | zone::Judgment::Ahead => {}
+            zone::Judgment::MovePast { to, .. } => judged.push(RestoreJudgment {
+                zone: zone.id().clone(),
+                apex: name.to_string(),
+                outcome: RestoreOutcome::Moves {
+                    from: serial,
+                    to,
+                    past: row.as_ref().map_or(serial, |row| row.serial),
+                },
+            }),
+            zone::Judgment::Stop(why) => {
+                judged.push(stop(super::gate::stop_text(zone, row.as_ref(), why)));
+            }
+        }
+    }
+    judged
+}
