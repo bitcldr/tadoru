@@ -485,6 +485,8 @@ set is the one that the publish replaces.
   is the zone that the change was applied to (pointer equality). The helper builds the owners only
   after it knows that it decides lists, so the switch `Off` costs nothing (R-IX9-001). Else it is `Generation`, which is
   exact for any two versions. Under the lock of the applier the two are always one.
+- **The start** (task 9c): `replay_and_publish` names `Start` for every zone, just before its
+  publish, so each list starts empty at the head that the start replays.
 - **Every other zone** is `Generation` (ADR-316). It is the zone that serves, the same `Arc`, so
   rule 3 keeps its list at the cost of two SOA records compared. `set_with` puts a held zone back
   with `with_zones_from`, which drops its list, and a held zone whose head did not settle still
@@ -1203,7 +1205,7 @@ A task that needs an ADR says so.
         A change of times alone keeps the list.
       - An aging sweep waits for A6b of `09-authoritative-zones/10-dynamic-updates-later.md`, which
         publishes through the journal path of task 9a.
-- [ ] 9c. `config`: the lists of the start (ADR-195).
+- [x] 9c. `config`: the lists of the start (ADR-195).
       - `replay_and_publish` names `Start` before its publish.
       - Tests: a start publishes an empty list at the head, with the reason `start`, and the next
         update adds one difference.
