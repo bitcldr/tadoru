@@ -16,7 +16,9 @@ and for a large log that can take minutes. The upgrade to this build copies the 
 needs free space of about twice its size on the disk of the state root, and room for a temporary
 sort that the server does not check. A log that a build between two releases wrote can also need
 its names written in lower case. The server checks the free space for that before it begins, and
-asks for at most about twice the size of the log. Until it ends, the routes of the log answer 503
+asks for at most about twice the size of the log. The upgrade also builds an index for the sort
+by time taken. It checks for free space of about 128 bytes for each row first, and the sort that
+builds the index needs temporary room too, which the server does not check. Until it ends, the routes of the log answer 503
 `query-log-starting`, and the rows of the queries wait in memory, 4096 of them at most. Past
 that, a row is lost and counted. A crash, or a stop that comes while the log still opens, loses
 the rows that wait. [When something is refused](troubleshooting.md) has more, under "The query

@@ -3300,8 +3300,8 @@ fn query_log_warning(state_root: &Path) -> Result<Option<String>, String> {
 /// room there. A step that fails leaves the archive's file whole at the last step that committed
 /// (`10-web-console/06-query-log.md`). Five cases differ in what the operator does next:
 ///
-/// - No room for a step that rewrites the log: the restored server needs the room on the state
-///   root at its start.
+/// - No room for a step that writes much of the log, the copy, the fold of the names or the index
+///   of the sort: the restored server needs the room on the state root at its start.
 /// - A step that did not finish: the restored server tries again at its start.
 /// - A step that found a schema that is not its own: a retry fails again, so the file is replaced.
 /// - A file this build cannot read: a newer schema, not a database, or damaged.
@@ -3310,8 +3310,9 @@ fn query_log_note(error: &state::StoreError) -> String {
     let staging = |path: &Path| path.parent().unwrap_or(path).display().to_string();
     match error {
         state::StoreError::NoRoom { path, needed, free } => format!(
-            "this archive's query log comes from an older build, and its upgrade rewrites it. \
-             The upgrade needs {needed} bytes free and had {free} in the staging directory {}, \
+            "this archive's query log comes from an older build, and its upgrade writes much of \
+             it: it copies the log, writes its names in lower case, or builds an index. The \
+             upgrade needs {needed} bytes free and had {free} in the staging directory {}, \
              a folder under TMPDIR that the restore removes, so it did not run here. The \
              restored server upgrades it at its start, and needs that space free on the state \
              root then. Until it does, it records no queries",
