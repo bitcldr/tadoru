@@ -33,3 +33,9 @@ jobs:
 
       - name: Ask both servers, with BIND on the exports of this server
         run: ./differential/run.sh --exports
+
+      - name: Ask both servers, with BIND a secondary over AXFR
+        run: ./differential/run.sh --secondary
+
+      - name: Check that a zone with no transfer rule does not load in BIND
+        run: ./differential/run.sh --control
