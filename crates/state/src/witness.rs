@@ -755,6 +755,20 @@ impl SerialWitness {
     #[allow(dead_code)]
     fn write_row_as_is(&self) {}
 
+    /// The connection, for a test that has to write an entry of `applied` that this API cannot:
+    /// a table filled to its limit, or an entry whose fingerprint another intent gave. It builds
+    /// as [`SerialWitness::fail_next_write`] does.
+    #[doc(hidden)]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn lock_for_tests(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.lock()
+    }
+
+    /// The twin of [`SerialWitness::lock_for_tests`], as for the hook above.
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn lock_for_tests(&self) {}
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A poisoned lock means a thread panicked holding it, which leaves the database whole.
         self.connection

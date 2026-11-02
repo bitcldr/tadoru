@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::command::witness::{
-    CommandStop, WitnessCommandDone, WitnessCommandError, WitnessListing, stop_next_command,
-    witness_list,
+    WitnessCommandDone, WitnessCommandError, WitnessCommandStop, WitnessListing,
+    stop_next_witness_command_for_tests, witness_list,
 };
 
 /// A manager over `dir` with no witness, as the command line has it with the server stopped.
@@ -532,13 +532,13 @@ fn a_reset_forgets_an_apex_with_no_zone_and_keeps_one_turned_off() {
 fn a_failed_step_2_leaves_the_rows_and_the_quarantine_together() {
     for stop in [
         None,
-        Some(CommandStop::StepTwoFails),
-        Some(CommandStop::StepTwoFailsAfterCommit),
+        Some(WitnessCommandStop::StepTwoFails),
+        Some(WitnessCommandStop::StepTwoFailsAfterCommit),
     ] {
         let dir = past_the_bound();
         let before = rows_of(&dir);
         if let Some(stop) = stop {
-            stop_next_command(stop);
+            stop_next_witness_command_for_tests(stop);
         }
         let done = stopped(&dir).reset_witness("example.test", "uid:1000", NOW + 10);
         let rows = rows_of(&dir);
@@ -547,7 +547,7 @@ fn a_failed_step_2_leaves_the_rows_and_the_quarantine_together() {
         assert_eq!(reset, quarantined, "{stop:?}");
         match stop {
             None => assert!(done.is_ok() && reset),
-            Some(CommandStop::StepTwoFails) => {
+            Some(WitnessCommandStop::StepTwoFails) => {
                 assert!(matches!(
                     done,
                     Err(WitnessCommandError::StepTwo {
@@ -592,7 +592,7 @@ fn a_crash_before_step_1_after_a_remake_leaves_the_mark_of_a_lost_history() {
                 "{refused:?}"
             );
         } else {
-            stop_next_command(CommandStop::BeforeStepOne);
+            stop_next_witness_command_for_tests(WitnessCommandStop::BeforeStepOne);
             let stopped_here = stopped(&dir).reset_witness("example.test", "uid:1000", NOW + 10);
             assert!(stopped_here.is_err());
         }
@@ -672,7 +672,7 @@ fn a_read_that_fails_after_step_3_leaves_the_command_done() {
     for fails in [false, true] {
         let dir = past_the_bound();
         if fails {
-            stop_next_command(CommandStop::ReadFailsAfterStepThree);
+            stop_next_witness_command_for_tests(WitnessCommandStop::ReadFailsAfterStepThree);
         }
         let done = stopped(&dir)
             .reset_witness("example.test", "uid:1000", NOW + 10)

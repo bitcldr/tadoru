@@ -145,12 +145,22 @@ pub struct WitnessCommandDone {
     pub unread: Option<state::StoreError>,
 }
 
-/// Where a test stops an audited command, as a crash there leaves it (W13P-003, task 14).
-#[cfg(test)]
+/// Where a test stops an audited command (W13P-003, task 14). A stop at a crash point returns a
+/// refusal that names it, and nothing of the command runs past it, as a crash there leaves the
+/// two stores. The other stops make a step fail. A test of the binary reaches each of them
+/// through [`stop_next_witness_command_for_tests`].
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::command) enum CommandStop {
-    /// After the open and the settle, before step 1.
+pub enum WitnessCommandStop {
+    /// A crash after the open and the settle, before step 1.
     BeforeStepOne,
+    /// A crash after step 1, before step 2: the audit row at `received`, and no entry.
+    AfterStepOne,
+    /// A crash after step 2, before step 3: the audit row at `received`, and the entry `open`.
+    AfterStepTwo,
+    /// A crash inside step 3, after the settle of the audit row and before the settle of its
+    /// entry: the audit row `applied`, and the entry `open`.
+    AfterStepThreeInTheLedger,
     /// Step 2 fails before its commit.
     StepTwoFails,
     /// Step 2 commits, and then reports a failure.
@@ -159,22 +169,29 @@ pub(in crate::command) enum CommandStop {
     ReadFailsAfterStepThree,
 }
 
-#[cfg(test)]
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 thread_local! {
     /// The stop of the next audited command of this thread.
-    static STOP: std::cell::Cell<Option<CommandStop>> = const { std::cell::Cell::new(None) };
+    static STOP: std::cell::Cell<Option<WitnessCommandStop>> = const { std::cell::Cell::new(None) };
 }
 
-/// Stop the next audited command of this thread at `stop`. The tests that set a stop need the
-/// hooks of the store, which a build without debug assertions does not hold.
-#[cfg(all(test, debug_assertions))]
-pub(in crate::command) fn stop_next_command(stop: CommandStop) {
+/// Stop the next audited command of this thread at `stop`. Only in a build with debug
+/// assertions, for the tests of this crate and of the binary: `cargo build --release
+/// --all-targets` turns `test-support` on for the binary as well.
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub fn stop_next_witness_command_for_tests(stop: WitnessCommandStop) {
     STOP.with(|next| next.set(Some(stop)));
 }
 
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn stop_next_witness_command_for_tests() {}
+
 /// The stop that the test set for this point, taken.
-#[cfg(test)]
-fn stop_here(point: CommandStop) -> bool {
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+fn stop_here(point: WitnessCommandStop) -> bool {
     STOP.with(|next| {
         let here = next.get() == Some(point);
         if here {
@@ -182,6 +199,18 @@ fn stop_here(point: CommandStop) -> bool {
         }
         here
     })
+}
+
+/// The refusal of a crash point that the test set, taken: the command returns it at once, and
+/// writes nothing past the point.
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+fn crash_here(point: WitnessCommandStop) -> Result<(), WitnessCommandError> {
+    match stop_here(point) {
+        true => Err(WitnessCommandError::Refused(format!(
+            "the test stops the command at {point:?}, as a crash there does"
+        ))),
+        false => Ok(()),
+    }
 }
 
 /// A zone of the running revision as the next start serves it, read with the server stopped.
@@ -836,24 +865,19 @@ impl ConfigManager {
             settled,
         } = opened;
         let intent = store.intent_of(kind, writes, now)?;
-        #[cfg(test)]
-        if stop_here(CommandStop::BeforeStepOne) {
-            return Err(WitnessCommandError::Refused(String::from(
-                "the test stops the command before step 1",
-            )));
-        }
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+        crash_here(WitnessCommandStop::BeforeStepOne)?;
         let command = state::new_command_id();
         let audit =
             self.control
                 .record_witness_command(command, &intent, actor, &store.file()?, now)?;
-        #[cfg(test)]
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         {
-            if stop_here(CommandStop::StepTwoFails) {
-                #[cfg(debug_assertions)]
+            crash_here(WitnessCommandStop::AfterStepOne)?;
+            if stop_here(WitnessCommandStop::StepTwoFails) {
                 store.fail_next_write();
             }
-            if stop_here(CommandStop::StepTwoFailsAfterCommit) {
-                #[cfg(debug_assertions)]
+            if stop_here(WitnessCommandStop::StepTwoFailsAfterCommit) {
                 store.fail_next_write_after_commit();
             }
         }
@@ -870,15 +894,24 @@ impl ConfigManager {
                     });
             return Err(WitnessCommandError::StepTwo { error, settled });
         }
-        let unsettled = self
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+        crash_here(WitnessCommandStop::AfterStepTwo)?;
+        let unsettled = match self
             .control
             .settle_witness_command(command, AuditState::Applied, now)
-            .and_then(|()| store.settle_applied(command, AppliedState::Applied, now))
-            .err();
+        {
+            Err(error) => Some(error),
+            Ok(()) => {
+                #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+                crash_here(WitnessCommandStop::AfterStepThreeInTheLedger)?;
+                store
+                    .settle_applied(command, AppliedState::Applied, now)
+                    .err()
+            }
+        };
         let apexes: Vec<&[u8]> = intent.rows.iter().map(|row| row.apex.as_slice()).collect();
-        #[cfg(test)]
-        if stop_here(CommandStop::ReadFailsAfterStepThree) {
-            #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+        if stop_here(WitnessCommandStop::ReadFailsAfterStepThree) {
             store.fail_next_read();
         }
         // The rows landed: a read for the answer that fails leaves the command done (R-W13-C4).
