@@ -1009,56 +1009,88 @@ zone by its id. It takes exactly one of the two flags.
   the version that the zone now holds. A thaw then compares the edited files with that version.
 
 The command is a writer of the journal, and follows the protocol of a journal command of ADR-079
-(SWR-004):
+(SWR-004). Task 15 built it as ADR-315 decides (`command/statement.rs`):
 
-1. It finishes the work that a crash left: a `pending.jnl`, an `updates.jnl.new`, and a command at
-   `received`, as `tadoru zone journal cut` does first.
-2. It refuses a zone that a state of ADR-170 holds: a pending change of records, a stop of every
-   zone, or a journal that the ledger and the files do not agree on.
-3. It records the command at `received` in the ledger, with the statement that it intends and the
-   id of the current journal.
-4. For `--frozen-at`, it appends the freeze frame, with the id of the command in it, and syncs once.
-   For `--not-frozen`, it appends nothing.
-5. It records the place: the sequence after the append, and the highest sequence of the journal.
-6. It settles the row, which holds the statement. A second settle of the same command changes
-   nothing.
+1. It finishes the work that a crash left: a `pending.jnl` is refused, an `updates.jnl.new` and a
+   journal not recorded in place are finished, as `tadoru zone journal cut` does first. Then it
+   settles its own earlier run: a statement at `received` whose freeze frame is at its place with
+   the digest of its id settles `activated`, and one whose journal reads whole with no such frame
+   settles `failed`.
+2. It reads the zone as the start reads it, and refuses, before any write: a journal that does not
+   read whole, a zone whose freeze state is certain, a change of records of ADR-170, any other
+   command that the next start decides, and a thaw of the zone that waits.
+3. `--frozen-at H` on a journal that does not end in a freeze records the command at `received`
+   with the statement in one transaction, appends one freeze frame with the digest of the id of the
+   command and syncs, then settles the command with the place of the frame and the highest
+   sequence in one transaction. Where that settle fails, the highest sequence takes the place
+   alone, and the next start or a run again settles it.
+4. `--frozen-at H` on a journal that ends in a freeze at H that stands writes no frame and no row at
+   `received`. One transaction holds the command `activated`, the statement at the sequence of the
+   freeze and the highest sequence raised to it. The place of the freeze stays with the command
+   that wrote it, and its frame keeps its digest (W15P-001).
+5. `--not-frozen` writes no frame and no row at `received`: one transaction holds the command
+   `activated`, the statement at the head of the journal, or at its floor where the journal is gone,
+   and the highest sequence raised to it. A command at `received` that names the zone would make a
+   gone journal read as lost (ADR-079).
 
-The row binds the statement to the sequence after step 4. The start trusts a statement in two cases
-alone: a settled row, or a row at `received` whose frame is at its place with the id of the command.
-A row at `received` with no such frame settles `failed`, and the zone stays `freeze-uncertain`, so
-the operator runs the command again.
+**What a statement binds (ADR-315).** The journal: the journal that the reading of the start reads
+whole, or for a journal that is gone, the journal of the zone that the ledger records last. The
+row says which of the two it was made over (`bound`, `read` or `gone`). Its
+sequence is a pair of the lost rule, so a journal that loses frames up to it reads as lost, and a
+statement never lifts the doubt of a journal that does not read. The design first asked the journal
+and the sequence to match at the next start. That fails after the first update, which moves the
+head, so the zone would stop again at each start (P-1 of the plan).
 
-| Crash                                   | The next run or start finds                  | Result                                   |
-| --------------------------------------- | -------------------------------------------- | ---------------------------------------- |
-| Before step 3                           | No row                                       | The zone stays `freeze-uncertain`        |
-| After step 3, before the append         | A row at `received`, no frame                | The row settles `failed`. The zone stays `freeze-uncertain` |
-| After the append, before step 5         | A row at `received`, the frame with its id   | The row settles, and the statement holds |
-| After step 5, before step 6             | A row with its place, not settled            | The row settles, and the statement holds |
-| After step 6                            | A settled row                                | The statement holds                      |
+The start reads the statements into the doubt of task 12. The walk of the ledger ends with no
+doubt at a journal that an activated statement of the zone binds, after the checks of its row and
+its zone. A gone journal is in no doubt where an activated statement made over a gone journal
+binds the journal that the ledger records last for the zone. A statement made over a journal that
+read never lifts the doubt that its journal went later: the frames that it took after the
+statement went with its file, and they can hold a freeze (A-001 of the review). The zone then goes through the serve gate. A zone stated
+`not-frozen` serves, and a move of its serial past the row runs as a `SerialMove`. A zone stated
+`frozen-at` serves frozen. Where it is behind its row, it stops for the frozen case, until `tadoru
+zone thaw --serial-bump`. The start logs at info "the freeze state of a zone is certain by the
+statement of an operator", with the zone, the journal, the statement, the serial, the command and
+the actor.
+
+| Crash, `--frozen-at` with a frame          | The next run or start finds                  | Result                                   |
+| ------------------------------------------ | -------------------------------------------- | ---------------------------------------- |
+| Before the row at `received`               | No row                                       | The zone stays `freeze-uncertain`        |
+| After the row, before the append, or during it | A row at `received`, no whole frame      | The row settles `failed`. The zone stays `freeze-uncertain`. A run again then states afresh |
+| After the append, before the settle        | A row at `received`, the frame with its id at its place | The row settles `activated`, and the statement holds |
+| After the settle                           | A settled row                                | The statement holds                      |
+
+| Crash, a statement with no frame | Result                                                                |
+| -------------------------------- | --------------------------------------------------------------------- |
+| Before its transaction           | No row. The zone stays `freeze-uncertain`                              |
+| After its transaction            | The statement holds. A freeze that stands keeps its place and its frame |
 
 The settled row of the ledger holds:
 
 | Field     | Holds                                                               |
 | --------- | ------------------------------------------------------------------- |
-| kind      | `settle-freeze`                                                     |
+| kind      | A row of `commands` of origin `api`, summary `zone journal settle-freeze <id> not-frozen` or `frozen-at <serial>`, and its row of `freeze_statements` |
 | zone      | The id of the zone                                                  |
-| journal   | The id of the current journal, and the sequence after the append, or at the head for `--not-frozen` |
+| journal   | The journal that it binds, and its sequence: the freeze frame, or the head, or the floor of a gone journal |
 | statement | `not-frozen`, or `frozen-at` with the serial                        |
-| actor     | `uid:<n>` of the operator who ran it, as for the commands of the socket (ADR-025) |
+| actor     | `uid:<n>` of the operator who ran it, the real uid of the process (ADR-312 point 5) |
 | time      | The time of the statement                                           |
 
-The row binds the statement to that journal at that sequence. It is a row of a journal command, so
-the prune of the ledger keeps it (ADR-157). At the next start, the check of the freeze state reads
-it: a `freeze-uncertain` whose journal and sequence match the latest statement of the zone is
-certain. The zone then goes through the serve gate. A zone stated `not-frozen` serves, and a move
-of its serial past the row runs as a `SerialMove`. A zone stated `frozen-at` serves frozen. Where it
-is behind its row, it stops for the frozen case, until `tadoru zone thaw --serial-bump`.
+It is a row of origin `api`, so the prune of the ledger keeps it (ADR-157).
 
-A later loss makes a new uncertainty. A remake after the statement makes a journal with a new id, so
-the row no longer matches, and the zone needs a new statement. A cut that keeps the place of the
-statement carries it. The ledger records the cut as the next journal of the same lineage (ADR-079).
-A cut below the place drops the statement. A prune raises the base of the journal in place, with the
-same id (ADR-151), so the statement still holds. A test covers each of the three.
+A later loss makes a new uncertainty. A cut or a remake carries a statement exactly where it
+records `read`, since a statement makes the journal that it replaced certain (ADR-309 point 2). A
+cut or a remake of a damaged journal records `unread`, whatever the place of the statement, so
+the zone needs a new statement: the frames that it dropped can hold a freeze made after the
+statement. The design first carried a statement over a cut that kept its place, and dropped it
+under a cut below it. That carried it over a lost freeze, and dropped one that held (P-2 of the
+plan). A prune raises the base of the journal in place, with the same id (ADR-151), so the
+statement still binds it.
+
+A zone that was frozen when its journal went takes `--not-frozen` alone. It serves its files, and
+a freeze refuses it until the first update makes its journal again. The operator finishes the
+edits of its files first, since the next start takes them as an edit of a zone that is not frozen,
+and freezes the zone again once the first update made its journal.
 
 The command refuses, each with its message:
 
@@ -1067,16 +1099,31 @@ The command refuses, each with its message:
 | The server runs                                           | stop the server first: the statement is read at the next start  |
 | Neither flag, or both                                     | state one of --not-frozen or --frozen-at <serial>               |
 | The zone is not `freeze-uncertain`                        | the freeze state of zone `<id>` is certain: nothing to settle   |
+| A journal that does not read whole, either flag           | cut or remake the journal of zone `<id>` first, then state its freeze |
 | `--frozen-at` with a serial that is not the head serial   | zone `<id>` holds serial `<head>` at the head of its journal    |
-| `--frozen-at` on a journal that does not read whole       | cut or remake the journal of zone `<id>` first, then state its freeze |
-| `--frozen-at` where W of the row is 2^31 - 1 or more ahead of the head serial | zone `<id>` served serial `<W>`, too far past the head `<H>` to freeze there: state --not-frozen, or restore a backup |
+| `--frozen-at` that appends a frame, where no thaw frame from the head H passes W of the row, `!zone::thaw_reaches(H, W)` | zone `<id>` served serial `<W>`, too far past the head `<H>` to freeze there: state --not-frozen, or restore a backup |
+| `--frozen-at` on a journal that is gone                   | the journal of zone `<id>` is gone, so no freeze can stand in it: state --not-frozen, or restore a backup |
+| `--frozen-at` over updates past the files of the zone     | zone `<id>` holds updates past its files, and a freeze writes them into its files first, so it was not frozen at the head of its journal: state --not-frozen, or restore a backup |
+| `--frozen-at` on a zone that serves its files             | zone `<id>` serves its files, because `<reason>`, so a freeze cannot stand at the head of its journal: state --not-frozen, or restore a backup |
+| `--not-frozen` on a journal that ends in a freeze that stands | the journal of zone `<id>` ends in the freeze at serial `<s>`: state --frozen-at `<s>`, and thaw the zone once it serves. Where no thaw frame from `<s>` passes W: state --frozen-at `<s>`, then thaw it with the server stopped, `tadoru zone thaw <id> --serial-bump`, and start the server |
+| A change of records, another command, or a thaw that waits | `<what>`, which the next start decides. Start the server once, stop it, and run this again |
 | The ledger cannot be written                              | the statement was not recorded, and the zone stays stopped      |
 
-On success it prints the statement, the id of the journal and the serial at its head. Where no
-other stop of the zone remains, it prints "the zone serves again at the next start". Else it names
-each stop that remains, such as `witness-bound` or `witness-fenced`, with its way out. The server
-cannot check the statement. The manual says so, and
-the row names who made it.
+`--frozen-at` at the serial of a freeze that stands writes no frame, so no bound from its head
+refuses it: the gate of the start and the thaw of ADR-312 hold the zone. So the two refusals over a
+freeze that stands never point at each other (C-001 of the review).
+
+On success it prints the statement, the id of the journal and the serial at its head, and what the
+next start does. A stop that the replay of the zone gives, such as a check across the files that
+the replayed zone breaks, comes first. Then, as the serial witness reads now with the server
+stopped: "the zone serves again
+at the next start", "after its serial moves past serial `<W>` that it served", "frozen", or each
+stop that remains, such as `witness-bound` or `witness-fenced`, with its way out. Each stop is the
+text that the start gives it, from the same functions. Where the witness does not read now, it
+says that the next start says which stops remain. A `--not-frozen` also says where an edit of the
+files of the zone waits in the configuration root, by the comparison of the pass of the start: the
+next start takes it in as an edit of a zone that is not frozen. The server cannot
+check the statement. The manual says so, and the row names who made it.
 
 ### Where a move cannot be made
 
@@ -1720,7 +1767,7 @@ sees. Its line says so with "(ADR-194)".
         side.
 - [ ] 7. `config` and `tadoru`: the first start, a reconcile, a lost witness, and the settle at a
       start (ADR-194). The code of `state` and `config` is done. The call of the binary at the
-      start, with its text in `manual/`, waits for tasks 11g, 13, 15 and 17. The maintainer chose
+      start, with its text in `manual/`, waits for tasks 11g, 12h, 13, 15 and 17. The maintainer chose
       13 and 17 on 2026-10-29, and 15 with D5 of task 12: once the binary opens the witness,
       `freeze-uncertain` stops zones, and only `settle-freeze` lifts it. 11g2 came with the plan
       pass of task 13 (W13P-001). Without its mark, a restart serves a zone that a writer stopped
@@ -2459,6 +2506,14 @@ sees. Its line says so with "(ADR-194)".
         kept frozen journal (tasks 9g and 10f) wrote its file with no row of the ledger, which is
         now a doubt of the freeze state, so the helper records the journal in place as its writer
         does.
+- [ ] 12h. `config`: the start holds the edit of a frozen zone until the replay finds the doubt of
+      its freeze state. The pass of the start adopts an edit that waits in the configuration root
+      before the replay, so the edit of a zone whose freeze a remake dropped reaches a revision
+      before the start finds the doubt (O-1 of the plan of task 15). A prerequisite of the batch
+      that opens the witness (task 7).
+      - Test: a frozen zone with an edit that waits, whose freeze a remake of a damaged journal
+        dropped: no edit of the zone reaches the revision that the start adopts. The control: the
+        same edit of a zone that was never frozen goes in.
 - [ ] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
       (ADR-194, ADR-312). The plan pass of Codex (W13P-001 to W13P-007) split it into 13a to 13j.
       13a to 13f land before the call of the binary of task 7. No path of the binary reaches them,
@@ -2584,38 +2639,94 @@ sees. Its line says so with "(ADR-194)".
         settles `unknown`. A restore settles each restored audit row at `received` as `unknown`.
       - Tests: a full `applied` with 1,000 places held for the commands, and each of the three
         commands is still taken.
-- [ ] 15. `tadoru`: the command `tadoru zone journal settle-freeze` (ADR-194).
-      - The two flags, and the protocol of a journal command of ADR-079 with its six steps.
-      - The freeze frame of `--frozen-at` with the id of the command, the row of the ledger, the
-        refusals of its table with the check of W against H, and the read of the row at a start.
-      - `manual/cli.md`, the way out in `manual/troubleshooting.md`, and the freeze in
-        `manual/zones.md`. Both pages say that a cut or a remake under the witness leaves its zone
-        `freeze-uncertain` until a statement, and that a lost journal stops its zone so.
-      - The reasons of `freeze-uncertain` that task 12 writes name `tadoru zone journal
-        settle-freeze <id>` before the command exists. This task makes them name the command with
-        its flags, as it is built, before the call of the binary lands (task 7).
-      - This task decides the case of a journal that is gone of a zone that was frozen. A remake is
-        refused for a zone that the start serves at its files, and `--frozen-at` is refused on a
-        journal that does not read whole, so today only `--not-frozen` or a restore reaches it.
-      - It reads the statements into the doubt of task 12 (`witness/freeze.rs`), and decides
-        whether a cut that keeps the place of a `--not-frozen` statement carries it where the cut
-        drops frames appended after the statement. The rule of task 12f wants the journal that a
-        replacement replaced to be certain, and a statement makes it so.
-      - Tests: a remade journal whose old journal did not read stops its zone with
-        `freeze-uncertain`. `--not-frozen` with the server stopped records its row, and the next
-        start serves the zone, past its row where it is behind. `--frozen-at` at the head serial
-        writes a freeze frame. The next start serves the zone frozen: an update is refused, and a
-        thaw works. Each has its control: the same start with no statement still stops.
-      - Tests: `--frozen-at` with another serial is refused with the head serial. `--frozen-at H`
-        where W lies 2^31 - 1 past H is refused, and names `--not-frozen` and a restore. A zone
-        whose freeze state is certain is refused. A running server refuses the command.
-- [ ] 16. `tadoru`: the crashes and the journal commands around `settle-freeze` (ADR-194).
-      - Tests: a crash at each row of its table of crashes, through a seam, ends as that row says.
-        A pending change of records refuses the command. A cut that keeps the place carries the
-        statement, and a cut below it drops it. A prune keeps it, and a remake after it stops the
-        zone again. The success text names a stop that remains, such as `witness-fenced`.
-      - Test: a cut and a remake before the start, each followed by `--not-frozen`, lead to one move.
-        Task 12e turned the test of task 8e that held this without a statement.
+- [ ] 15. `tadoru`: the command `tadoru zone journal settle-freeze` (ADR-194, ADR-315). The plan
+      pass of Codex (W15P-001) changed the statement over a freeze that stands, and split the task
+      into 15a to 15f. 15a to 15d land before the call of the binary of task 7: no path of the
+      binary reaches them, and after migration 21 of 15a an older build refuses `control.sqlite`, as
+      after migration 20. 15e and 15f land in the commit that opens the witness, with 13g and 17.
+      It waits for 15e and 15f.
+- [ ] 15a. `state`: migration 21 of `control.sqlite`, the table `freeze_statements` with the column
+      `bound` (`read` or `gone`), and its writes and reads: a statement at `received` with its
+      command, a statement `activated` with the highest sequence of its journal, and the statements
+      of a zone with the settle of each.
+      - Tests: a ledger of migration 20 keeps its commands and takes a statement, with a fresh
+        ledger as the control. The table refuses a row out of its form, a `bound` that is neither
+        word included. Each write lands whole or not at all. The highest sequence never goes down.
+        The prune keeps a statement and deletes an update as old. A build of migration 20 refuses
+        the ledger after it.
+- [ ] 15b. `config`: the statements in the doubt of task 12 (`witness/freeze.rs`). The walk ends at
+      a journal that an activated statement binds, a gone journal is in no doubt where a statement
+      made over a gone journal binds the journal that the ledger records last for the zone, and one
+      function reads the doubt for the start, a generation of a fresh id and a command with the
+      server stopped. The reasons of `freeze-uncertain` name the command with its flags.
+      - Tests: a remade journal that did not read serves and moves where a statement binds it, and
+        stops with no statement, with one at `received` and with one of another journal. A gone
+        journal stated over the gone journal serves its files, its update makes the journal again
+        `held`, and a later start serves it. A statement made over a journal that read does not
+        lift the doubt that its journal went later, with the control of a statement over the gone
+        journal (A-001), also after a freeze that came after the statement and a rollback that
+        lists the zone with no anchor, as a restore leaves it. A zone made again over a stated journal takes the statement. The walk over
+        hand cases and a seeded sample of chains with statements, held to a rule that folds
+        forward. The reasons name the flags, and a gone journal names `--not-frozen` alone.
+- [ ] 15c. `config`: the decision of a statement and its refusals (`command/statement.rs`).
+      - Tests: another serial is refused with the head serial. `--frozen-at` that appends where
+        W - H is 2^31 - 1, 2^31 or 2^31 + 1 is refused, and 2^31 - 2 and a W one behind H are
+        taken. A certain zone is refused. A journal that does not read is refused with either flag.
+        Updates past the files refuse `--frozen-at`, and so does a zone that serves its files after
+        a rollback. A gone journal takes `--not-frozen` alone. A journal that ends in a freeze that
+        stands takes `--frozen-at` at its serial alone, and over it the two refusals never point at
+        each other where W - H is 2^31 - 1 (C-001). An update, a command of no zone and a thaw that
+        waits refuse a statement. Each has its control.
+- [ ] 15d. `config`: the steps of a statement and what it reports.
+      - Tests: `--not-frozen` writes its row and no frame, and the next start serves. `--frozen-at`
+        appends one frame with the digest of its id at its place, and the next start serves the
+        zone frozen: an update is refused, and a thaw lands. Over a freeze that stands, the
+        statement is `activated` with no place, the place and the frame of the freeze are
+        unchanged, and a fault just before or after its transaction leaves no row or an
+        `activated` one (W15P-001). The report names a row ahead, a fenced row, a row past the
+        bound, a lost history and a frozen zone behind its row, each in the words of the start. A
+        stop of the replay comes first. `--not-frozen` names an edit that waits in the
+        configuration root, with the controls of an unchanged root and of `--frozen-at`.
+- [ ] 15e. `tadoru`: the command `tadoru zone journal settle-freeze <ZONE>` with `--not-frozen` and
+      `--frozen-at <SERIAL>`, checked in the code with the message of the table, the actor
+      `uid:<n>` from the kernel, the report with the edit that waits, and `manual/cli.md`. A cut
+      and a remake that record `unread` print that the freeze state of the zone is not certain, and
+      name the command for before the next start. It waits for the commit that opens the witness
+      (task 7), with 13g and 17.
+      - Tests: a running server refuses it and it writes nothing. Neither flag and both give the
+        message. The actor of the row is the uid of the process. The line of a cut and a remake.
+- [ ] 15f. `manual/troubleshooting.md` and `manual/zones.md`: `freeze-uncertain`, its causes, how
+      to tell whether the zone was frozen, the two statements, that the server cannot check them,
+      that a cut or a remake of a damaged journal under the witness leaves the zone
+      `freeze-uncertain` until a statement, that a lost journal stops its zone so, and the way out
+      of a zone that was frozen when its journal went. It waits for the commit that opens the
+      witness (task 7).
+- [ ] 16. `tadoru`: the crashes and the journal commands around `settle-freeze` (ADR-194,
+      ADR-315). It waits for 16c and 16d.
+- [ ] 16a. `config`: the crashes of a statement.
+      - Tests: a crash after the row and before the append settles `failed` at the next start, and
+        a run again settles it first and states afresh. A torn frame settles `failed`. A crash
+        after the append settles `activated` at the next start, which serves the zone frozen and
+        refuses an update, and a run again answers that an earlier run stated it. A settle that
+        fails after the append leaves the place in the highest sequence, and the next start
+        settles it. A statement with no frame faulted before its transaction leaves a gone journal
+        gone, and its control shows that a row at `received` would make it lost.
+- [ ] 16b. `config`: the journal commands around a statement.
+      - Tests: a cut of a damaged tail that keeps the place of a statement, and a remake, each stop
+        the zone again, with the control that serves. A cut and a remake before the start, each
+        followed by `--not-frozen`, lead to one move, which task 12e turned. A stated gone journal
+        refuses a freeze until an update makes it again, then takes it.
+- [ ] 16c. `tadoru`: a test of the built binary: a remade journal over a damaged one stops its zone
+      at a start, `settle-freeze --not-frozen` with the server stopped, and the next start serves
+      it. It waits for the commit that opens the witness (task 7) and for 15e.
+- [ ] 16d. `config`: the tests of a statement that need fixtures the witness tests do not have yet.
+      It waits for a fixture of a zone in doubt that a change of records also stops (ADR-170), which
+      the tests of `record_recovery` build in their own module, and for a prune of a journal in
+      doubt behind the floors of its kept revisions.
+      - Tests: a pending change of records refuses a statement (t16a-6). A cut that records `read`
+        after a statement, of a zone that a change of records stops, carries it, and the next start
+        serves (t16b-1); the walk test of 15b holds the rule meanwhile. A prune of a stated journal
+        keeps the statement (t16b-2).
 - [ ] 17. Backup and restore (ADR-194).
       - The call of the binary that task 7 left lands with this task and with task 13. Before it,
         a restore onto a new machine carries the mark of the witness in `control.sqlite` and no
