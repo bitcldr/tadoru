@@ -1248,6 +1248,22 @@ notify = ["192.0.2.53", "[2001:db8::53]:5300"]
 - A zone whose `zone.toml` names `notify` takes that list in place of this one
   ([NOTIFY](#notify-notify)).
 
+The server warns of three cases as a revision starts to run, and refuses nothing. A secondary can
+transfer from another address than the one it listens on, and a machine can gain an address later.
+Each warning is one line at the level `warn`, with `path` set to the file to change, and the
+warnings of transfers below share their bound of 64 lines.
+
+| What it means                                                                           | Warning                                                                                                   |
+| --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| No transfer rule of the zone allows a target, or its `query_from` leaves it out         | `zone home notifies 192.0.2.53:53, and its transfer rules or its query_from refuse it`                    |
+| The zone holds an ANAME, so no transfer carries it, and it sends no NOTIFY              | `zone home holds an ANAME, which no transfer carries, so it sends no NOTIFY`                              |
+| The `outbound_addresses` of `node.toml` names addresses, none of the family of a target | `zone home notifies 192.0.2.53:53, and outbound_addresses names no IPv4 address, so no NOTIFY goes there` |
+
+A warning names 8 targets and counts the rest. The first warning names the file of the list,
+`server.toml` or `zones/<zone-id>/zone.toml`. The second names `zones/<zone-id>/records.zone`, and
+the third `node.toml`, which each machine keeps for itself, so two machines can warn apart. An
+empty `outbound_addresses` gives no warning, because the system then picks the source address.
+
 `[[zones.transfer.allow]]` names who can transfer a zone. A zone transfer copies a whole zone to
 another server, a secondary. This release reads and checks the rules, and answers no transfer yet.
 A later release acts on them.
@@ -1301,8 +1317,9 @@ a record, also where a file that it includes holds the record.
 | No message holds the record, so a transfer ends with SERVFAIL there | `zone home holds a TXT record at big.home.arpa. too large for a transfer`               |
 
 A list names 8 ranges and counts the rest, and the warning of the zones below names 8 zones with 4
-ranges each. A revision logs 64 such warnings at most, and then one line that counts the rest. An
-update of a zone logs none again. The next revision logs what it still finds.
+ranges each. A revision logs 64 such warnings at most, together with those of `notify`, and then one
+line that counts the rest. An update of a zone logs none again. The next revision logs what it
+still finds.
 
 `PATCH /api/server` does not change the rules yet. It refuses `zones.transfer.allow` and
 `zones.transfer` with 400, whatever their value: a list of rules, an empty list or `null`. Change them in the file, with `tadoru config edit`, or with `PUT /api/server`, which takes the

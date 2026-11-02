@@ -1001,7 +1001,7 @@ no datagram of the binary changes.
         `["198.51.100.53:53"]` to a file that writes `["198.51.100.53"]` changes nothing. Each
         route has a test of a read sent back, with the file and the revision unchanged. The reader
         of `zone.toml` keeps the scope of a link-local target, and refuses one with no scope.
-- [ ] `config`: the three warnings of a revision, logged with the warnings of the transfer rules
+- [x] `config`: the three warnings of a revision, logged with the warnings of the transfer rules
       under one bound of 64 lines.
       - Tests: a target that no rule allows warns, and its control, a target that a rule allows,
         does not. A target outside `query_from` warns. A zone with an ANAME and a list warns, and
@@ -1011,6 +1011,12 @@ no datagram of the binary changes.
         warn nothing. Breaks: warn on an empty list, and the test of the empty list fails. Read the
         family of the first entry alone, and the test of a list of IPv6 then IPv4 warns where it
         must not.
+      - What it built. `config::notify::warnings` gives `NotifyWarning::Refused`, `Aname` and
+        `NoSource`, and `transfer::log_warnings` logs them after the warnings of transfers, under
+        one bound of 64 lines. Its line for the rest now names "zone transfers and NOTIFY". A zone
+        with an ANAME gets that warning alone, because it sends nothing. The first warning names
+        the file of the list, the second `records.zone`, and the third `node.toml`. A warning
+        names each target with its port, such as `192.0.2.53:53`.
 - [ ] `config`: `Live::zones_changed`, moved by `publish_after` and by `publish_zones`.
       - Tests: `publish_zones` moves `zones_changed` and leaves `changed` as it was. `publish_after`
         moves both. Break: leave out the send in `publish_zones`, and its test fails.
