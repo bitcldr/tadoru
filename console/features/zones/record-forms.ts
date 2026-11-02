@@ -5,7 +5,7 @@
 import type { Phrase } from "../../lib/phrase.ts"
 import { isPem, type Made } from "./certificate.ts"
 import { type DataWord, dataWords, MAX_STRING_BYTES, quoted, splitString, stringBytes } from "./record-text.ts"
-import { absoluteName } from "./records-draft.ts"
+import { absoluteName, type RecordFields } from "./records-draft.ts"
 import { paramErrors, paramsData, paramsOf, type SvcParam } from "./svc-params.ts"
 import { base64Error, ipv6, serverIpv6, strictIpv4 } from "./value-checks.ts"
 import { relativeOwner } from "./view.ts"
@@ -150,6 +150,28 @@ export type FormErrors = Partial<Record<string, Phrase>>
 export type Entry = {
   entry: { kind: "fields"; form: RecordForm } | { kind: "text" }
   note: "cannotHold" | "openedAsText" | null
+}
+
+// What the record form holds at one moment: the name, the type, the TTL and
+// the text of Data, and the fields of the type or the text.
+export type FormState = { fields: RecordFields; entry: Entry["entry"] }
+
+// True when the form holds something other than what it opened with, so a
+// close asks first (ADR-049). A button counts as a field: "Add a string",
+// "Split into strings", a removed row, or the switch to the text. A change
+// that the user takes back is no change.
+export function formEdited(opened: FormState, now: FormState): boolean {
+  return !sameValue(opened, now)
+}
+
+// The same plain data: strings, numbers, booleans, null, arrays and objects.
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const left = Object.entries(a).filter(([, value]) => value !== undefined)
+  const right = new Map(Object.entries(b).filter(([, value]) => value !== undefined))
+  return left.length === right.size && left.every(([key, value]) => right.has(key) && sameValue(value, right.get(key)))
 }
 
 // The types with fields. A type without fields takes its data as text.

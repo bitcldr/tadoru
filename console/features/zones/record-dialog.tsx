@@ -1,20 +1,14 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { RecordInput } from "@/features/zones/fields/parts"
 import { RecordFormFields } from "@/features/zones/record-fields"
 import type { RecordLine } from "@/lib/api/zones"
+import { nextShown, type Shown } from "@/lib/form-close"
 import { textOf } from "@/lib/phrase"
 import {
   type Entry,
@@ -23,6 +17,7 @@ import {
   entryOnOpen,
   type FormErrors,
   formData,
+  formEdited,
   formErrors,
   formWaits,
   hasForm,
@@ -69,43 +64,52 @@ type RecordDialogProps = {
   ttlOf: (name: string, type: string) => number | undefined
 }
 
-// "Add record" and "Edit": one column of fields. "Add to changes" puts the
-// record in the draft of the page. Edit fixes the name and the type, because
-// a new name or type is a removal and an add. The form lives inside the
-// dialog, so closing it drops what the user typed.
+// "Add record" and "Edit": one column of fields, in the form drawer beside
+// the table (ADR-049). "Add to changes" puts the record in the draft of the
+// page. Edit fixes the name and the type, because a new name or type is a
+// removal and an add. The form lives inside the drawer, so closing it drops
+// what the user typed. With a change, the first Cancel asks for a second
+// click (ADR-049).
 export function RecordDialog({ mode, ...rest }: RecordDialogProps) {
   const { t } = useTranslation()
+  // The last mode stays while the drawer slides out (nextShown).
+  const [shown, setShown] = useState<Shown<RecordDialogMode>>(() => nextShown(null, mode))
+  const next = nextShown(shown, mode)
+  if (next !== shown) setShown(next)
+  const editing = shown?.item.kind === "edit"
   return (
-    <Dialog open={mode !== null} onOpenChange={(open) => (open ? undefined : rest.onClose())}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-        {mode === null ? null : (
-          <>
-            <DialogHeader>
-              <DialogTitle>{mode.kind === "add" ? t("zones.form.addTitle") : t("zones.form.editTitle")}</DialogTitle>
-              {mode.kind === "edit" ? <DialogDescription>{t("zones.form.fixed")}</DialogDescription> : null}
-            </DialogHeader>
-            <DialogForm mode={mode} {...rest} />
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+    <FormDrawer
+      open={mode !== null}
+      title={editing ? t("zones.form.editTitle") : t("zones.form.addTitle")}
+      description={editing ? t("zones.form.fixed") : undefined}
+      onClose={rest.onClose}
+    >
+      {shown === null ? null : <DialogForm key={shown.opens} mode={shown.item} open={mode !== null} {...rest} />}
+    </FormDrawer>
   )
 }
 
 function DialogForm({
   mode,
+  open,
   apex,
   onClose,
   onChange,
   onRowEdit,
   ttlOf,
-}: Omit<RecordDialogProps, "mode"> & { mode: RecordDialogMode }) {
+}: Omit<RecordDialogProps, "mode"> & {
+  mode: RecordDialogMode
+  // False while the drawer slides out: the form then adds nothing.
+  open: boolean
+}) {
   const { t } = useTranslation()
   const editing = mode.kind === "edit"
   const [fields, setFields] = useState<RecordFields>(() => {
     return mode.kind === "add" ? { name: "", type: "A", ttl: "", data: "" } : mode.fields
   })
   const [{ entry, note }, setEntry] = useState<Entry>(() => entryOnOpen(fields.type, fields.data, apex, editing))
+  // What the form opened with, so a close asks only after a change.
+  const [opened] = useState(() => ({ fields, entry }))
   const [errors, setErrors] = useState<RecordFieldErrors>({})
   const [formErrorsFound, setFormErrors] = useState<FormErrors>({})
   // The field that takes the focus after a switch between the fields and the
@@ -169,6 +173,8 @@ function DialogForm({
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    // A form that closes adds nothing, also when its PEM data comes late.
+    if (!open) return
     if (entry.kind === "fields" && formWaits(entry.form)) {
       submitWhenMade.current = true
       return
@@ -219,81 +225,87 @@ function DialogForm({
   const preview =
     fields.name.trim() === "" ? null : newRecordLine({ ...fields, data, ttl: editing ? "" : fields.ttl }, apex).trim()
   return (
-    <form ref={formElement} onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
-      {editing ? (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-          <dt className="text-muted-foreground">{t("zones.owner")}</dt>
-          <dd className="font-mono wrap-anywhere">{fields.name}</dd>
-          <dt className="text-muted-foreground">{t("zones.type")}</dt>
-          <dd className="font-mono">{fields.type}</dd>
-        </dl>
-      ) : (
-        <>
-          <RecordInput
-            field="name"
-            label={t("zones.owner")}
-            help={t(NAME_HELP[fields.type] ?? "zones.form.nameHelp")}
-            hint={hint ? t(hint.key, hint.values) : null}
-            value={fields.name}
-            onChange={set("name")}
-            error={errors.name ? textOf(errors.name, t) : null}
-          />
-          <TypeSelect value={fields.type} onChange={setType} />
-        </>
-      )}
-      <RecordInput
-        field="ttl"
-        label={t("zones.ttl")}
-        help={editing ? t("zones.form.ttlSetHelp") : t("zones.form.ttlHelp")}
-        value={fields.ttl}
-        onChange={set("ttl")}
-        error={errors.ttl ? textOf(errors.ttl, t) : null}
-        numeric
-      />
-      {entry.kind === "fields" ? (
-        <>
-          <RecordFormFields
-            form={entry.form}
-            apex={apex}
-            errors={formErrorsFound}
-            onChange={setForm}
-            onLater={setLater}
-          />
-          {preview === null ? null : (
-            <div className="flex flex-col gap-1 text-sm">
-              <p className="text-muted-foreground">{t("zones.fields.line")}</p>
-              <p className="font-mono wrap-anywhere">{preview}</p>
-            </div>
-          )}
-        </>
-      ) : (
+    <form ref={formElement} onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody>
+        {editing ? (
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            <dt className="text-muted-foreground">{t("zones.owner")}</dt>
+            <dd className="font-mono wrap-anywhere">{fields.name}</dd>
+            <dt className="text-muted-foreground">{t("zones.type")}</dt>
+            <dd className="font-mono">{fields.type}</dd>
+          </dl>
+        ) : (
+          <>
+            <RecordInput
+              field="name"
+              label={t("zones.owner")}
+              help={t(NAME_HELP[fields.type] ?? "zones.form.nameHelp")}
+              hint={hint ? t(hint.key, hint.values) : null}
+              value={fields.name}
+              onChange={set("name")}
+              error={errors.name ? textOf(errors.name, t) : null}
+            />
+            <TypeSelect value={fields.type} onChange={setType} />
+          </>
+        )}
         <RecordInput
-          field="data"
-          label={t("zones.data")}
-          help={dataHelp}
-          value={fields.data}
-          onChange={set("data")}
-          error={errors.data ? textOf(errors.data, t) : null}
+          field="ttl"
+          label={t("zones.ttl")}
+          help={editing ? t("zones.form.ttlSetHelp") : t("zones.form.ttlHelp")}
+          value={fields.ttl}
+          onChange={set("ttl")}
+          error={errors.ttl ? textOf(errors.ttl, t) : null}
+          numeric
         />
-      )}
-      {hasForm(fields.type) ? (
-        <div className="flex flex-col items-start gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={onSwitch}>
-            {entry.kind === "fields" ? t("zones.fields.asText") : t("zones.fields.asFields")}
-          </Button>
-          {/* The status stays mounted, so a screen reader reads each new note. */}
-          <p role="status" className="text-muted-foreground text-sm empty:sr-only">
-            {note === "cannotHold" ? t("zones.fields.cannotHold") : null}
-            {note === "openedAsText" ? t("zones.fields.openedAsText") : null}
-          </p>
-        </div>
-      ) : null}
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose}>
-          {t("feedback.cancel")}
-        </Button>
+        {entry.kind === "fields" ? (
+          <>
+            <RecordFormFields
+              form={entry.form}
+              apex={apex}
+              errors={formErrorsFound}
+              onChange={setForm}
+              onLater={setLater}
+            />
+            {preview === null ? null : (
+              <div className="flex flex-col gap-1 text-sm">
+                <p className="text-muted-foreground">{t("zones.fields.line")}</p>
+                <p className="font-mono wrap-anywhere">{preview}</p>
+              </div>
+            )}
+          </>
+        ) : (
+          <RecordInput
+            field="data"
+            label={t("zones.data")}
+            help={dataHelp}
+            value={fields.data}
+            onChange={set("data")}
+            error={errors.data ? textOf(errors.data, t) : null}
+          />
+        )}
+        {hasForm(fields.type) ? (
+          <div className="flex flex-col items-start gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={onSwitch}>
+              {entry.kind === "fields" ? t("zones.fields.asText") : t("zones.fields.asFields")}
+            </Button>
+            {/* The status stays mounted, so a screen reader reads each new note. */}
+            <p role="status" className="text-muted-foreground text-sm empty:sr-only">
+              {note === "cannotHold" ? t("zones.fields.cannotHold") : null}
+              {note === "openedAsText" ? t("zones.fields.openedAsText") : null}
+            </p>
+          </div>
+        ) : null}
+      </FormDrawerBody>
+      <FormDrawerFooter
+        edited={formEdited(opened, { fields, entry })}
+        // A close that the user asks for drops a waiting "Add to changes".
+        onCloseAsked={() => {
+          submitWhenMade.current = false
+        }}
+      >
+        <FormDrawerCancel />
         <Button type="submit">{t("zones.form.addToChanges")}</Button>
-      </DialogFooter>
+      </FormDrawerFooter>
     </form>
   )
 }

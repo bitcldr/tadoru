@@ -462,7 +462,7 @@ draft as one request (ADR-038).
   A new record is in the list "New records" above the table, as the line that the review sends. A
   new TTL is in the list "New TTLs", with its own "Undo". After "Undo", the focus goes to the menu
   of the row, or to the heading "New records", or to "Add record" when that list empties.
-- "Add record" opens a dialog with Name, Type, TTL and Data, in the mono face. Type is a select of
+- "Add record" opens the form drawer of ADR-049 with Name, Type, TTL and Data, in the mono face. Type is a select of
   the 21 types that the server writes, SOA left out. An empty TTL takes the TTL of the set, or the
   default of the zone for a new set. `recordFieldErrors` checks for an empty name, a space in the
   name, empty data, and a TTL from 0 to 2,147,483,647. It also checks the final dot of a name in the
@@ -472,7 +472,7 @@ draft as one request (ADR-038).
   and MX give fields for their data in place of Data, and "Write the data as text" opens Data. In
   the fields, a name in the data with no final dot goes under the zone. `03-record-fields.md`
   designs the fields of each type.
-- "Edit" opens the same dialog with Name and Type fixed, filled from the change that the draft holds
+- "Edit" opens the same drawer with Name and Type fixed, filled from the change that the draft holds
   for the row, else from the record (`editFields`). New data is a removal and an add with no TTL.
   Data that differs only in the case of a name, or in the form of an address, is no change
   (`sameData`). The TTL is an entry of the set in the draft, apart from the changes of its rows
