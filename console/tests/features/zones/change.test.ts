@@ -2,9 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
-import type { ZoneRow } from "../../../lib/api/zones.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
-import { pageStep, questionKeys, replaceDialogCloses, stampZone } from "../../../features/zones/change.ts"
+import { pageStep, questionKeys, replaceDialogCloses } from "../../../features/zones/change.ts"
 
 const NAME = "home.arpa"
 
@@ -15,19 +14,6 @@ function problem(status: number, name: string): Problem {
 const failed = (p: Problem): SentOutcome<unknown> => ({ kind: "failed", problem: p })
 const refused = (p: Problem): SentOutcome<unknown> => ({ kind: "refused", problem: p, replay: false })
 const unknown = (p: Problem): SentOutcome<unknown> => ({ kind: "unknown", problem: p })
-
-test("stampZone keeps the tag and the time, and a failure as it is", () => {
-  const row = { id: "home-arpa" } as ZoneRow
-  assert.deepEqual(
-    stampZone({ ok: true, data: row, etag: '"7"' }, () => 5),
-    {
-      ok: true,
-      data: { data: row, at: 5, etag: '"7"' },
-    },
-  )
-  const p = problem(500, "internal")
-  assert.deepEqual(stampZone({ ok: false, problem: p }), { ok: false, problem: p })
-})
 
 test("questionKeys names the words of each question", () => {
   assert.equal(questionKeys("turnOff").action, "zones.turnOff")

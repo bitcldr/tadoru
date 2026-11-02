@@ -1,8 +1,7 @@
 // What the page of one zone does with a change: the words of each question,
-// the step after an outcome, and the read that keeps the tag. The design is in
+// the step after an outcome, and the type of the read that keeps the tag. The design is in
 // docs/06-serve/01-zones.md, under "Turn off, freeze, thaw". The component
 // calls `t`, so this file gives keys of common.json.
-import type { Result } from "../../lib/api/client.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { ZoneRow } from "../../lib/api/zones.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
@@ -13,14 +12,6 @@ import { type ZoneAction, zoneOutcome } from "./outcome.ts"
 // of the zone sends the tag in If-Match, and the tag is undefined where the
 // answer has none.
 export type ReadZone = { data: ZoneRow; at: number; etag: string | undefined }
-
-export function stampZone(
-  result: Result<ZoneRow>,
-  now: () => number = Date.now,
-): { ok: true; data: ReadZone } | { ok: false; problem: Problem } {
-  if (!result.ok) return result
-  return { ok: true, data: { data: result.data, at: now(), etag: result.etag } }
-}
 
 // The changes that ask first, and the keys of their question.
 export type Question = "turnOff" | "freeze" | "remove"

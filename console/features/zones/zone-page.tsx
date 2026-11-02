@@ -1,6 +1,7 @@
+import { useQuery } from "@tanstack/react-query"
 import { useParams } from "@tanstack/react-router"
 import { RiAddLine, RiDownloadLine, RiRefreshLine } from "@remixicon/react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
@@ -21,15 +22,15 @@ import { ZoneMenu } from "@/features/zones/zone-menu"
 import { useCrumb } from "@/contexts/crumb"
 import { useSession } from "@/contexts/session"
 import { useUnsaved } from "@/contexts/unsaved"
-import { useRead } from "@/hooks/use-read"
 import { useRecordsSave } from "@/features/zones/use-records-save"
 import { useZoneChange } from "@/features/zones/use-zone-change"
 import { useZoneRecords } from "@/features/zones/use-zone-records"
-import { exportZone, type RecordLine, readZone } from "@/lib/api/zones"
+import { zoneQuery } from "@/features/zones/reads"
+import { exportZone, type RecordLine } from "@/lib/api/zones"
 import { failed } from "@/lib/feedback/toast"
 import { textOf } from "@/lib/phrase"
 import type { ZonePending } from "@/features/zones/add"
-import { questionKeys, stampZone } from "@/features/zones/change"
+import { questionKeys } from "@/features/zones/change"
 import { zoneFileName } from "@/features/zones/download"
 import { zoneHeader } from "@/features/zones/header"
 import { loadMoreCount } from "@/features/zones/paging"
@@ -71,11 +72,13 @@ export function ZonePage() {
 
 function ZoneBody({ id }: { id: string }) {
   const { t, i18n } = useTranslation()
-  const read = useCallback(async (signal: AbortSignal) => stampZone(await readZone(id, signal)), [id])
-  const { panel, reading, readAgain } = useRead(read)
+  // A failed read keeps the zone that the page had, with its problem.
+  const query = useQuery(zoneQuery(id))
+  const { error, isFetching: reading, refetch } = query
+  const readAgain = () => void refetch()
   // "Read again" reads the records from the first page too.
   const [round, setRound] = useState(0)
-  const zone = panel.data
+  const zone = query.data ?? null
   const role = useSession()?.identity.role ?? null
   // The pending change of each action: after an unknown outcome, the same
   // action sends the same key (ADR-023).
@@ -112,15 +115,15 @@ function ZoneBody({ id }: { id: string }) {
   )
 
   // The problem comes first: a zone that is gone shows no old data.
-  const gone = panel.problem !== null && !reading && zoneGone(panel.problem)
+  const gone = error !== null && !reading && zoneGone(error)
   // The top bar names the zone as the title does.
   useCrumb(gone ? null : (header?.name ?? null))
   if (gone) return <NotFound id={id} />
   if (zone === null || header === null) {
     return (
       <Shell>
-        {panel.problem && !reading ? (
-          <Failure problem={panel.problem} onRetry={readAgain} busy={reading} />
+        {error && !reading ? (
+          <Failure problem={error} onRetry={readAgain} busy={reading} />
         ) : (
           <Loading rows={6} className="h-10" />
         )}
@@ -188,7 +191,7 @@ function ZoneBody({ id }: { id: string }) {
         </div>
       </header>
       {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
-      <StaleProblem problem={panel.problem} />
+      <StaleProblem problem={error} />
       {stub && stubRow ? <StubPanel panel={stubPanel(stubRow, i18n.language)} /> : null}
       {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
       {turnOnToEdit(zone.data, role) ? (
