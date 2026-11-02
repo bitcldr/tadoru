@@ -641,6 +641,16 @@ pub struct ConfigManager {
     freeze_doubts: Mutex<witness::FreezeDoubts>,
     /// Whether each publish keeps the differences of its zones (`command/lists.rs`, `03-ixfr.md`).
     difference_lists: DifferenceLists,
+    /// The commands that this process refused where the ledger did not take the write of `failed`,
+    /// so their rows still say `staged` or `received`. Their revisions never ran, so a rollback
+    /// and its difference refuse them as they refuse a row that says `failed`
+    /// ([`ConfigManager::row_failed`]). The applier also deletes the generation of each, so the
+    /// next start writes the row off, and this set is what refuses in this process until then.
+    /// Written under the lock of the applier. It holds one id for each refusal whose write of
+    /// `failed` failed too, for the life of the process, and nothing prunes it: the ledger
+    /// refuses the record of a change before it refuses that write, so it grows only on a ledger
+    /// that fails between two writes (`10-web-console/04-revision-history.md`).
+    unwritten_failures: Mutex<std::collections::BTreeSet<CommandId>>,
 }
 
 /// Run before the zones of an RFC 2136 update are published, to make them the ones being served.
@@ -782,6 +792,7 @@ impl ConfigManager {
             whole_zone_times: Mutex::default(),
             freeze_doubts: Mutex::default(),
             difference_lists: DifferenceLists::Off,
+            unwritten_failures: Mutex::default(),
         }
     }
 
@@ -1937,12 +1948,45 @@ impl ConfigManager {
         // already holds. Found by review.
         match self.stage_and_flip(&command, revision, now) {
             Err(error) => {
-                let _ = self.control.set_state(
+                let written = self.control.set_state(
                     &command.id,
                     CommandState::Failed,
                     Some(&error.to_string()),
                     now,
                 );
+                // A row left at `staged` reads as a change that a crash interrupted, which the
+                // next start finishes and a rollback reaches. This one never ran: every error of
+                // `stage_and_flip` comes before the rename of the pointer. So its generation is
+                // deleted, and the next start writes the row off, as it writes off one whose
+                // directory is gone. The process keeps it as failed too, so a rollback and its
+                // difference answer that it failed until then. Where the deletion fails as well,
+                // that is all that stops a rollback, and the next start can still finish it.
+                if let Err(unwritten) = written {
+                    self.unwritten_failures
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(command.id.clone());
+                    match self.generations.discard(revision) {
+                        Ok(()) => tracing::error!(
+                            command = %command.id,
+                            revision,
+                            error = %unwritten,
+                            "the refusal of a change could not be written to the ledger, so its \
+                             row stays staged. Its generation was deleted, so a rollback refuses \
+                             it, and the next start writes it off"
+                        ),
+                        Err(kept) => tracing::error!(
+                            command = %command.id,
+                            revision,
+                            error = %unwritten,
+                            deletion = %kept,
+                            "the refusal of a change could not be written to the ledger, and its \
+                             generation could not be deleted. A rollback refuses it until the \
+                             server stops, and the next start can finish it. Delete the directory \
+                             of the revision under generations before a restart"
+                        ),
+                    }
+                }
                 Err(error)
             }
             Ok(Flipped {
@@ -6116,19 +6160,18 @@ impl ConfigManager {
     /// the write of the pointer, failed. Or, rarely, recovery found that a later change overtook it,
     /// which can be a revision that ran once and whose `activated` was not written. The row cannot
     /// tell the two apart, so the words claim neither (`10-web-console/04-revision-history.md`). It is the
-    /// rule 4 of `restorable` in `GET /api/revisions`, so the field and the rollback agree. A row at
-    /// `staged` or `received` is a change that a crash interrupted, and recovery finishes or
-    /// supersedes it, so it is read as before.
+    /// rule 4 of `restorable` in `GET /api/revisions`, so the field and the rollback agree. So is a
+    /// row that this process refused and could not write as `failed`, which still says `staged`
+    /// ([`ConfigManager::row_failed`]). Any other row at `staged` or `received` is a change that a
+    /// crash interrupted, or one that ran and whose `activated` was not written, and recovery
+    /// finishes or supersedes it, so it is read as before.
     fn rollback_target(&self, to: u64) -> Result<ConfigGeneration, CommandError> {
         let directory = self.generations.directory(to);
         let refused = |problem: String| {
             CommandError::Invalid(ConfigError::invalid(&directory, "payload", problem))
         };
         let row = self.control.by_revision(to)?;
-        if row
-            .as_ref()
-            .is_some_and(|row| row.state == CommandState::Failed)
-        {
+        if row.as_ref().is_some_and(|row| self.row_failed(row)) {
             return Err(CommandError::Invalid(Self::failed_refusal(to)));
         }
         let record = match row {
@@ -6143,8 +6186,23 @@ impl ConfigManager {
         })
     }
 
-    /// The refusal of a rollback to `to`, whose row says `failed`. The difference of a rollback
-    /// answers it too, so the two give one answer (`10-web-console/04-revision-history.md`). Its
+    /// Whether the change of `row` failed: its row says `failed`, or this process refused it past
+    /// its stage and the ledger did not take the write of `failed`, so its row still says
+    /// `staged`. A rollback refuses such a row, and `restorable` and the difference of a rollback
+    /// read it the same way (`10-web-console/04-revision-history.md`). For a row of another
+    /// process, such as one that a dead run left at `staged`, only the state decides.
+    pub fn row_failed(&self, row: &Recorded) -> bool {
+        row.state == CommandState::Failed
+            || self
+                .unwritten_failures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&row.id)
+    }
+
+    /// The refusal of a rollback to `to`, whose change failed ([`ConfigManager::row_failed`]). The
+    /// difference of a rollback answers it too, so the two give one answer
+    /// (`10-web-console/04-revision-history.md`). Its
     /// `file` is the directory of the revision relative to the state root, `generations/<to>`,
     /// so a reader of any role never learns where the state root is.
     pub fn failed_refusal(to: u64) -> ConfigError {
@@ -10612,6 +10670,136 @@ mod tests {
         assert!(
             record(&manager.roots.state.path)
                 .matches(Path::new("server.toml"), Some(b"# second\n"))
+        );
+    }
+
+    /// Apply `# two`, refused at the write of the pointer, past its stage, while the ledger refuses
+    /// the write of `failed`, after an applied `# one`. Gives the revision of each, the pointer back
+    /// on the first.
+    fn refused_and_not_written(dir: &tempfile::TempDir, manager: &ConfigManager) -> (u64, u64) {
+        let first = manager
+            .submit(command("one", replace("server.toml", "# one\n")), 100)
+            .unwrap()
+            .revision;
+        let pointer = dir.path().join("state/generations/current");
+        let in_the_way = pointer.clone();
+        crate::generation::BEFORE_POINTER.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_| {
+                std::fs::remove_file(&in_the_way).unwrap();
+                std::fs::create_dir_all(in_the_way.join("in-the-way")).unwrap();
+            }));
+        });
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "CREATE TRIGGER refuse_failed BEFORE UPDATE OF state ON commands \
+                 WHEN NEW.state = 'failed' \
+                 BEGIN SELECT RAISE(ABORT, 'the write of failed fails, for a test'); END",
+                [],
+            )
+            .unwrap();
+        let refused = manager.submit(command("two", replace("server.toml", "# two\n")), 110);
+        crate::generation::BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+        manager
+            .control
+            .lock_for_tests()
+            .execute("DROP TRIGGER refuse_failed", [])
+            .unwrap();
+        assert!(
+            refused.is_err(),
+            "the pointer cannot be written: {refused:?}"
+        );
+        std::fs::remove_dir_all(&pointer).unwrap();
+        std::fs::write(&pointer, format!("{first}\n")).unwrap();
+        let second = manager.control.by_revision(first + 1).unwrap().unwrap();
+        assert_eq!(
+            second.state,
+            CommandState::Staged,
+            "the write of failed failed"
+        );
+        assert!(second.generation.is_some(), "the stage recorded it");
+        (first, first + 1)
+    }
+
+    /// A change refused after its stage, whose `failed` the ledger did not take, leaves its row at
+    /// `staged` and deletes its generation, which never ran. So a manager opened again with no
+    /// recovery, as the command line opens one with the server stopped, refuses a rollback to it,
+    /// and the next start writes the row off and leaves the pointer where it was. Break: keep the
+    /// directory, and the rollback applies the change that was refused.
+    #[test]
+    fn a_refusal_that_was_not_written_leaves_nothing_to_finish() {
+        let (dir, manager) = manager();
+        let (first, refused) = refused_and_not_written(&dir, &manager);
+        assert!(
+            !manager.generations.directory(refused).exists(),
+            "the generation that never ran is deleted"
+        );
+        let row = manager.control.by_revision(refused).unwrap().unwrap();
+        assert!(manager.row_failed(&row), "this process keeps it as failed");
+        drop(manager);
+
+        let reopened = ConfigManager::open(&roots_of(&dir)).unwrap();
+        let back = reopened.submit(command("back", Payload::Rollback { to: refused }), 200);
+        assert!(back.is_err(), "{back:?}");
+        assert_eq!(reopened.generations.current().unwrap(), Some(first));
+
+        reopened.recover(300).unwrap();
+        let row = reopened.control.by_revision(refused).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed, "{row:?}");
+        assert_eq!(reopened.generations.current().unwrap(), Some(first));
+        assert!(!reopened.kept().unwrap().contains(&refused));
+    }
+
+    /// A discard whose deletion fails after the rename leaves no `generations/<revision>`: the
+    /// tree waits under `.staging.discard.<revision>`, which no listing reads as a revision. The
+    /// next start deletes it and writes the row off, with the pointer where it was. Break: delete
+    /// before the rename, and the generation stays under its own name.
+    #[test]
+    fn a_discard_left_half_done_is_swept_at_the_next_start() {
+        let (dir, manager) = manager();
+        crate::generation::FAIL_DISCARD_REMOVAL.with(|fail| fail.set(true));
+        let (first, refused) = refused_and_not_written(&dir, &manager);
+        crate::generation::FAIL_DISCARD_REMOVAL.with(|fail| fail.set(false));
+        let store = dir.path().join("state/generations");
+        let aside = store.join(format!(".staging.discard.{refused}"));
+        assert!(aside.is_dir(), "the deletion failed after the rename");
+        assert!(!manager.generations.directory(refused).exists());
+        assert_eq!(manager.kept().unwrap(), [first], "no listing reads it");
+        assert_eq!(manager.generations.revisions(), [first]);
+        drop(manager);
+
+        let reopened = ConfigManager::open(&roots_of(&dir)).unwrap();
+        assert!(!aside.exists(), "the start deletes it");
+        reopened.recover(300).unwrap();
+        let row = reopened.control.by_revision(refused).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed, "{row:?}");
+        assert_eq!(reopened.generations.current().unwrap(), Some(first));
+        assert_eq!(reopened.kept().unwrap(), [first]);
+    }
+
+    /// Where the generation of such a refusal cannot be deleted either, the process keeps the row
+    /// as failed: a rollback to it answers that it failed, and the directory stays. Break: drop the
+    /// id from the set, and the rollback applies the change that was refused.
+    #[test]
+    fn a_refusal_whose_generation_stays_is_refused_by_the_process() {
+        let (dir, manager) = manager();
+        crate::generation::FAIL_DISCARD.with(|fail| fail.set(true));
+        let (_, refused) = refused_and_not_written(&dir, &manager);
+        crate::generation::FAIL_DISCARD.with(|fail| fail.set(false));
+        assert!(
+            manager.generations.directory(refused).is_dir(),
+            "the deletion failed"
+        );
+        let back = manager.submit(command("back", Payload::Rollback { to: refused }), 200);
+        let Err(CommandError::Invalid(error)) = back else {
+            panic!("the rollback is refused: {back:?}");
+        };
+        assert!(
+            error.to_string().contains(&format!(
+                "revision {refused} failed, so a rollback cannot reach it"
+            )),
+            "{error}"
         );
     }
 
