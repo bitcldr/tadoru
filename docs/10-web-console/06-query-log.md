@@ -876,7 +876,7 @@ what it adds too.
       bounded by `MAX_STEPS`.
 - [x] `ask_forwarders` resolves a stub server through `resolve_spending` with a child, absorbed as `Lookup`.
 - [x] `upstream` of a recursed row, from the last step with the purpose `answer` that replied.
-- [ ] Migration 13 in `state`: the column `path`, cleared by `write_batch` and by the redaction, counted by
+- [x] Migration 13 in `state`: the column `path`, cleared by `write_batch` and by the redaction, counted by
       `carrying`, and left out whole past `MAX_PATH_TEXT`.
 - [ ] `path` written by `row_for`, cut at `MAX_PATH_TEXT` by dropping steps from the end, with its property test.
 - [ ] `Query::path` in `api`. `03-config-store-and-api/11-query-log.md` and `12-privacy-levels.md` name the new

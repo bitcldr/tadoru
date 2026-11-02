@@ -9,6 +9,8 @@
 //! `client_group`, and the fold of the names that builds since migration 10 wrote, with the check
 //! of its room. Those tests build a file at version 10 the same way. Migration 12: the index of
 //! the sort by time taken, the check of its room, and a crash inside it, from a file at version 11.
+//! Migration 13: the column `path`, with no check of room, and a crash inside it, from a file at
+//! version 12.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -177,10 +179,10 @@ fn has_table(connection: &Connection, name: &str) -> bool {
 }
 
 /// An upgraded file and a new one have the same table: `id` first as the primary key, with
-/// `AUTOINCREMENT`, then the columns of version 9, then `client_group`, and the three indexes on
-/// their columns. A file at 9 and a file at 10 both upgrade to it. Break: leave
+/// `AUTOINCREMENT`, then the columns of version 9, then `client_group` and `path`, and the three
+/// indexes on their columns. A file at 9 and a file at 10 both upgrade to it. Break: leave
 /// `queries_by_client` out of the migration, and its columns read empty. A second: leave the
-/// `ALTER` out of migration 11, and the last column is not there.
+/// `ALTER` out of migration 11 or 13, and a column is not there.
 #[test]
 fn an_upgraded_log_has_the_schema_of_a_new_one() {
     let nine = tempfile::tempdir().unwrap();
@@ -211,18 +213,16 @@ fn an_upgraded_log_has_the_schema_of_a_new_one() {
         .map(|column| column.0.as_str())
         .collect();
     let mut expected = COLUMNS_AT_9.to_vec();
-    expected.push("client_group");
+    expected.extend(["client_group", "path"]);
     assert_eq!(names, expected);
-    assert_eq!(
-        upgraded[upgraded.len() - 1],
-        (
-            String::from("client_group"),
-            String::from("TEXT"),
-            false,
-            None,
-            0
-        )
-    );
+    for column in &upgraded[upgraded.len() - 2..] {
+        assert_eq!(
+            (column.1.as_str(), column.2, &column.3, column.4),
+            ("TEXT", false, &None, 0),
+            "{}",
+            column.0
+        );
+    }
     for connection in [&nine, &ten, &new] {
         let sql: String = connection
             .query_row(
@@ -315,7 +315,8 @@ fn the_upgrade_keeps_every_column_of_version_9_by_name() {
     let connection = raw(dir.path());
     let after = columns(&connection, "queries");
     assert_eq!(
-        shape(&after[1..after.len() - 1]),
+        // Past `id`, and before `client_group` and `path`, which later migrations add.
+        shape(&after[1..after.len() - 2]),
         shape(&before),
         "each column of version 9 keeps its type, its rule of not null and its default"
     );
@@ -2046,14 +2047,10 @@ fn a_stop_that_gave_up_refuses_the_index() {
     assert_eq!(gate::version(empty.path()).unwrap(), LATEST);
 }
 
-/// A process killed inside the transaction of the index leaves the file at version 11 with no
-/// index, and a later open builds it. Break: the gate after the `COMMIT` of the step, and the
-/// version reads 12 after the kill.
-#[test]
+/// Kill a child that opens the log under `state_root` inside the transaction of its first step.
+/// The step is held open while the child is killed, so it never commits.
 #[cfg(debug_assertions)]
-fn a_crash_inside_the_index_leaves_version_11_and_a_retry_builds_it() {
-    let dir = tempfile::tempdir().unwrap();
-    at_eleven_with_rows(dir.path(), 1..=500);
+fn killed_inside_a_step(state_root: &Path) {
     let place = tempfile::tempdir().unwrap();
     let file = place.path().join("gate");
     std::fs::write(&file, "").unwrap();
@@ -2066,7 +2063,7 @@ fn a_crash_inside_the_index_leaves_version_11_and_a_retry_builds_it() {
             "--test-threads=1",
         ])
         .env(gate::VARIABLE, format!("in-step:{}", file.display()))
-        .env(gate::ROOT, dir.path())
+        .env(gate::ROOT, state_root)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -2082,6 +2079,17 @@ fn a_crash_inside_the_index_leaves_version_11_and_a_retry_builds_it() {
     child.wait().unwrap();
     assert!(reached, "the child never reached the step");
     assert!(running, "the child ended inside the step");
+}
+
+/// A process killed inside the transaction of the index leaves the file at version 11 with no
+/// index, and a later open builds it. Break: the gate after the `COMMIT` of the step, and the
+/// version reads 12 after the kill.
+#[test]
+#[cfg(debug_assertions)]
+fn a_crash_inside_the_index_leaves_version_11_and_a_retry_builds_it() {
+    let dir = tempfile::tempdir().unwrap();
+    at_eleven_with_rows(dir.path(), 1..=500);
+    killed_inside_a_step(dir.path());
 
     assert_eq!(gate::version(dir.path()).unwrap(), 11);
     assert_eq!(has_index(&raw(dir.path()), "queries_by_duration"), None);
@@ -2090,4 +2098,80 @@ fn a_crash_inside_the_index_leaves_version_11_and_a_retry_builds_it() {
     upgrade(dir.path());
     assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
     assert!(has_index(&raw(dir.path()), "queries_by_duration").is_some());
+}
+
+/// A file at version 12 with the rows of `ids`, with no path.
+fn at_twelve_with_rows(state_root: &Path, ids: impl IntoIterator<Item = i64>) {
+    let connection = open(
+        &state_root.join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..12],
+    )
+    .unwrap();
+    for id in ids {
+        connection
+            .execute(
+                "INSERT INTO queries (id, at, name, qtype, rcode, answers, elapsed_us, source)
+                 VALUES (?1, ?2, 'a.example.', 1, 0, 1, 10, 'recursed')",
+                params![id, HOUR + id],
+            )
+            .unwrap();
+    }
+}
+
+/// Migration 13 adds `path` to a log at version 12 with no free space at all: `ADD COLUMN` writes
+/// no row, so the prepare measures nothing. Each row keeps its `id` and reads with no path. The
+/// control is a log at 11 with the same space, which the index of
+/// migration 12 refuses. Break: send version 13 to `index_room` in the prepare, and the open
+/// refuses with `NoRoom`.
+#[test]
+fn a_log_at_version_12_gains_the_path_with_no_room_to_spare() {
+    let dir = tempfile::tempdir().unwrap();
+    at_twelve_with_rows(dir.path(), 1..=50);
+    assert!(!has_column(&raw(dir.path()), "queries", "path"));
+    {
+        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        let telemetry = opened(dir.path());
+        assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+        let rows = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, i64::MAX, None, 100)
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 50);
+        assert!(rows.iter().all(|row| row.path.is_none()));
+    }
+    assert!(has_column(&raw(dir.path()), "queries", "path"));
+    assert_eq!(ids(&raw(dir.path())), (1..=50).collect::<Vec<i64>>());
+
+    let eleven = tempfile::tempdir().unwrap();
+    at_eleven_with_rows(eleven.path(), 1..=50);
+    let _room = Room::report(eleven.path(), Reported::Free(0)).unwrap();
+    let refused = TelemetryStore::open(eleven.path(), Retention::default()).map(|_| ());
+    assert!(
+        matches!(refused, Err(StoreError::NoRoom { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(gate::version(eleven.path()).unwrap(), 11);
+}
+
+/// A process killed inside the transaction of migration 13 leaves the file at version 12 with no
+/// column `path`, and a later open adds it. Break: the gate after the `COMMIT` of the step, and the
+/// version reads 13 after the kill.
+#[test]
+#[cfg(debug_assertions)]
+fn a_crash_inside_the_column_of_the_path_leaves_version_12() {
+    let dir = tempfile::tempdir().unwrap();
+    at_twelve_with_rows(dir.path(), 1..=20);
+    killed_inside_a_step(dir.path());
+
+    assert_eq!(gate::version(dir.path()).unwrap(), 12);
+    assert!(!has_column(&raw(dir.path()), "queries", "path"));
+    assert_eq!(ids(&raw(dir.path())).len(), 20);
+
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    assert!(has_column(&raw(dir.path()), "queries", "path"));
 }
