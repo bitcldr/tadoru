@@ -317,7 +317,9 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
 - [ ] `bucket_of` and `top_of`, read-only, and `fold_hours` rebuilt on them. The tests of
       `13-stats.md` pass unchanged, which is the proof that the folding did not move.
 - [ ] Migration 15: `devices`, `authoritative`, the five sources, `failures` and the five transports
-      in `stats_hourly`, folded.
+      in `stats_hourly`, folded. `authoritative` counts `source = 'local'` with the AA bit, so the
+      parts of "How answered" are disjoint by source, with the test of the sum. A mixed hour of
+      questions and updates counts the questions alone.
 - [ ] The fields of `Hour` for migration 15: `devices`, `authoritative`, the five sources,
       `failures` and `transports`. (#345, #347, #348)
 - [ ] Migration 16: `stats_qtypes`, `stats_rcodes` and `stats_blocked`, folded with their remainder
@@ -326,11 +328,25 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
 - [ ] `qtypes` and `rcodes` of `Hour`. (#346)
 - [ ] `GET /api/stats/top-blocked`, `TopBlocked` and `exact`. (#344)
 - [ ] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the
-      rows, and `counting`, in `hourly`.
+      rows, and `counting`, in `hourly`. An hour with rows and no bucket outside the two clock hours
+      is absent.
 - [ ] The live read in `top` and `top-blocked`, `Live`, `LIVE_ROWS`, `LIVE_EVERY` and `epoch`, with
-      the test of a purge and the live `exact`. (#350)
-- [ ] The measure of the live read at 512 MiB, recorded in `docs/99-reference/benchmarks.md`.
-      `03-config-store-and-api/13-stats.md` names the new tables and the live hours.
+      the test of a purge and the live `exact`. (#350) `Live` is stored only where the epoch still
+      matches, and the test of the merge runs the statement of `top`.
+- [ ] `retention_mib` and `stats_retention_days` in `config`: defaults 512 and 1826, their ranges, the
+      check across settings, carried into `Retention` and reloaded at once (ADR-320).
+      `manual/configuration.md` and `manual/troubleshooting.md`.
+- [ ] The prune of the counts and the lists by `stats_retention_days`, in place of `BUCKET_DAYS`, in
+      one transaction per pass.
+- [ ] The share of the lists: a quarter of `retention_mib`, measured after a fold, the lists of the
+      oldest hours out of the three tables together, and the rows by size after them, with a crash
+      test of the step and the warning when no row is left. `13-stats.md`, `11-query-log.md` and
+      `manual/query-log.md` say what is kept and for how long.
+- [ ] `top` and `top-blocked` answer an object with the list and `names_since`, the oldest hour that
+      still holds names, so the console can say how far back the names reach (ADR-320).
+- [ ] The measure of the live read at 512 MiB, recorded in `docs/99-reference/benchmarks.md`, with the
+      cost of the fold of the busiest hour, the measure of the lists by `dbstat`, and the size of an
+      hour of counts. `03-config-store-and-api/13-stats.md` names the new tables and the live hours.
 - [ ] The console fills its five waiting panels from the fields, and the pin of
       `01-console-listener.md` moves to a console release that has them (needs the release
       workflow).
