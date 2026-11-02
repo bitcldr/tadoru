@@ -60,10 +60,14 @@ do not.
 - Never edit a file in `components/ui/`. The shadcn CLI owns it. Wrap a primitive outside that
   folder to change it.
 - Every table uses TanStack Table. A long table also uses TanStack Virtual.
+- A code with a plain description, such as a record type or "TTL", goes in `CodeTip` of
+  `components/feedback/code-tip.tsx`, which opens on a tap, a click, Enter and a resting pointer.
+  A code in a row that opens on a click keeps its description in what the row opens.
 - A table that hides its header row on a phone puts `PhoneLabel` of
   `components/tables/phone-label.tsx`, with the text of the header, before each value that a
   phone shows without its header, unless the value names itself or leads the row. Where the
-  header stays for a screen reader (`sr-only`), the label is `hidden` from it.
+  header stays for a screen reader (`sr-only`), the label is `hidden` from it. A label that is a
+  code, such as "TTL", takes the `info` of its header and opens it as `CodeTip` does.
   `tests/components/phone-label.test.ts` holds each such table to its labels.
 - A component that shows server data handles its loading state, its empty state and its error
   state.

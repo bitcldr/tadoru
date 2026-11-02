@@ -635,6 +635,7 @@ the feature fills it. Another page of one object can use the same slot.
 | `zones.owner`                  | Name                                                                                                                                                  |
 | `zones.type`                   | Type                                                                                                                                                  |
 | `zones.ttl`                    | TTL                                                                                                                                                   |
+| `zones.ttlInfo`                | Time to live: how long other servers can keep the record in their cache                                                                               |
 | `zones.data`                   | Data                                                                                                                                                  |
 | `zones.turnOff`                | Turn off                                                                                                                                              |
 | `zones.turnOn`                 | Turn on                                                                                                                                               |
@@ -808,7 +809,8 @@ the feature fills it. Another page of one object can use the same slot.
   final dot. `splitRecord` of the apex, of a name in the zone and of a name outside it.
   `splitRecord` of an SOA line, of a TXT line with quotes and spaces, and of a generic line of RFC
   3597 (`\# 4 0a000001`). `splitRecord` of a line of the class `CH`, and of a line with fewer than
-  five fields. `canChangeZone` of each role, of a stub and of a frozen zone.
+  five fields. `lineTypeInfoKey` of `MX`, of `CH TXT`, which gives the description of `TXT`,
+  and of a type with none. `canChangeZone` of each role, of a stub and of a frozen zone.
 - `tests/features/zones/outcome.test.ts`: each row of the table of outcomes, and `fieldOfZoneProblem`
   of `zone-exists`, and of an `invalid-zone` and a `new-zone`, which show above the fields.
 - `tests/features/zones/add.test.ts`: Id follows the name until the user edits it. An empty name server

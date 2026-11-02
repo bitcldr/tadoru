@@ -10,8 +10,10 @@ import { test } from "node:test"
 
 import { ROOT, sourceFiles } from "../helpers.ts"
 
-// The header row goes on a phone, or stays for a screen reader alone.
-const HIDDEN_HEADER = /<thead[^>]*max-md:(hidden|sr-only)/
+// The header row goes on a phone, or stays for a screen reader alone. A table
+// that draws its own phone rows (useIsMobile) leaves the header out instead.
+const HIDDEN_HEADER =
+  /<thead[^>]*max-md:(hidden|sr-only)|\{phone \? null : \(\s*(<>\s*)?(<colgroup>[\s\S]*?<\/colgroup>\s*)?<thead/
 const IMPORT = 'import { PhoneLabel } from "@/components/tables/phone-label"'
 
 // The labels of each table, by its file. A value that names itself, or that
@@ -30,8 +32,14 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
   ],
   "features/history/table.tsx": ["revisions.revision", "revisions.when", "revisions.who"],
   "features/zones/aname-table.tsx": ["zones.aname.checked", "zones.aname.succeeded"],
+  "features/zones/records-table.tsx": ["zones.type", "zones.ttl"],
   "features/zones/table.tsx": ["zones.kind", "zones.records", "zones.serial"],
 }
+
+// A table that labels its phone cells another way. The query log draws its
+// phone row as one cell with plain labels in small text, in a virtual row of
+// fixed height, and keeps them until it moves to PhoneLabel.
+const OWN_LABELS: readonly string[] = ["features/query-log/table.tsx"]
 
 const files = sourceFiles().filter((path) => path.endsWith(".tsx"))
 const sourceOf = (path: string) => readFileSync(path, "utf8")
@@ -48,7 +56,10 @@ function headerKeys(source: string): Set<string> {
 }
 
 test("each table that hides its header on a phone is in the table of labels", () => {
-  const tables = files.filter((path) => HIDDEN_HEADER.test(sourceOf(path))).map(name)
+  const tables = files
+    .filter((path) => HIDDEN_HEADER.test(sourceOf(path)))
+    .map(name)
+    .filter((path) => !OWN_LABELS.includes(path))
   assert.deepEqual(tables.sort(), Object.keys(LABELS).sort())
 })
 

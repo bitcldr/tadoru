@@ -174,10 +174,12 @@ The design stays small, so a change after the review is cheap.
 | `cache.type`                     | Type                                                              |
 | `cache.what`                     | What                                                              |
 | `cache.ttl`                      | TTL                                                               |
+| `cache.ttlInfo`                  | Time to live: how long the answer stays in the cache              |
 | `cache.seconds`                  | {{ttl, number}} s                                                 |
 | `cache.timeLeft`                 | Time left                                                         |
 | `cache.soa`                      | Record of the zone (SOA)                                          |
 | `cache.dnssec`                   | DNSSEC                                                            |
+| `cache.dnssecInfo`               | Whether signatures of the zone prove that the answer is true      |
 | `cache.records`                  | Records                                                           |
 | `cache.noRecords`                | No records                                                        |
 | `cache.failed`                   | Failed                                                            |

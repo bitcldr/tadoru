@@ -7,7 +7,7 @@ import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Query } from "../../lib/api/queries.ts"
 import { formatDuration } from "../../lib/format.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import { deviceName, HIDDEN_KEY, present, rcodeName, typeName } from "../../lib/query-rows.ts"
+import { deviceName, HIDDEN_KEY, present, rcodeName, recordTypeInfoKey, typeName } from "../../lib/query-rows.ts"
 
 export type PathValues = Phrase["values"]
 
@@ -75,26 +75,9 @@ export function extendedErrorName(code: number): string | null {
   return EXTENDED_ERRORS[code] ?? null
 }
 
-// The record types and the response codes that have a plain description in
-// common.json, under `queries.path.typeInfo` and `queries.path.rcodeInfo`.
-// The panel shows the description beside the short word.
-const TYPE_INFO = new Set([
-  "A",
-  "AAAA",
-  "CNAME",
-  "MX",
-  "NS",
-  "PTR",
-  "SOA",
-  "SRV",
-  "TXT",
-  "HTTPS",
-  "SVCB",
-  "CAA",
-  "DS",
-  "DNSKEY",
-  "ANY",
-])
+// The response codes that have a plain description in common.json, under
+// `queries.path.rcodeInfo`. The panel shows the description beside the short
+// word. The record types are in lib/query-rows.ts (recordTypeInfoKey).
 
 const RCODE_INFO = new Set([
   "NOERROR",
@@ -113,8 +96,7 @@ const RCODE_INFO = new Set([
 // The key of the plain description of a record type, such as "IPv6
 // address" for AAAA, or null for a type with no description.
 export function typeInfoKey(qtype: number): string | null {
-  const name = typeName(qtype)
-  return TYPE_INFO.has(name) ? `queries.path.typeInfo.${name}` : null
+  return recordTypeInfoKey(typeName(qtype))
 }
 
 // The key of the plain description of a response code, such as "The name

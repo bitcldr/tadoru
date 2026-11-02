@@ -259,9 +259,11 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         totals of the blocklists and of the cache, the file of a settings form, the note of a rule,
         and the time left, the SOA record and the addresses of the cache and of the stub panel.
         (about 300)
-  - [ ] Describe the record types, the response codes and the codes of the column headers in a
-        tooltip that touch and keyboard can open: the query log, the cache, and the records of a
-        zone, and the labels Type and TTL of a record on a phone. (about 350)
+  - [x] Describe the record types and the codes of the column headers in `CodeTip` of
+        `components/feedback/code-tip.tsx`, a popup that a tap, a click, Enter and a resting
+        pointer open: the cache and the records of a zone, and the labels Type and TTL of a
+        record on a phone. A row of the query log opens the path sheet, which describes its type
+        and its code, so its cells hold no second control. (about 250)
 
 ## Testing
 
@@ -274,8 +276,16 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
   the words table, and the tagline marks the word in Japanese.
 - `tests/lib/help.test.ts`: the help link opens `HELP_URL` in a new tab with
   `rel="noopener noreferrer"`, and its words match the words table.
-- `tests/components/phone-label.test.ts`: each table that hides its header row on a phone imports
-  `PhoneLabel` and uses it, and no file keeps a copy of its own.
+- `tests/lib/query-rows.test.ts`: `recordTypeInfoKey` gives the key of a type by its name, in
+  any case.
+- `tests/components/phone-label.test.ts`: each table that hides its header row on a phone, or
+  leaves it out (`phone ? null`), imports `PhoneLabel` and uses it, and no file keeps a copy of
+  its own. The query log keeps its own labels in its phone row for now.
+- `tests/components/code-tip.test.ts`: `CodeTip` opens from a button of `type="button"` on a
+  resting pointer too, shows a code without a description as plain text, and names its popup by
+  the code with the description as its text. The type cells of the cache and of the records of a
+  zone use it, the phone label "TTL" of a record carries `zones.ttlInfo`, and each description of
+  TTL and DNSSEC is only the `info` of a tip.
 - After `pnpm build`, each path is a folder with `index.html` in `out/`.
 - By hand: 360 px and wide, both themes, the keyboard only, and the focus ring on each control.
   The sidebar opens as a sheet on a narrow screen.

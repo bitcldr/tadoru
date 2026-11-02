@@ -140,3 +140,31 @@ export function deviceLabel(row: Query): DeviceLabel | null {
 export function timeOf(at: number, range: LogRange): string {
   return range === "1h" ? formatClock(at) : formatDayClock(at)
 }
+
+// The record types that have a plain description in common.json, under
+// `queries.path.typeInfo`. The path of the query log, the cache and the
+// records of a zone show it beside the code, or in a CodeTip.
+const TYPE_INFO: ReadonlySet<string> = new Set([
+  "A",
+  "AAAA",
+  "CNAME",
+  "MX",
+  "NS",
+  "PTR",
+  "SOA",
+  "SRV",
+  "TXT",
+  "HTTPS",
+  "SVCB",
+  "CAA",
+  "DS",
+  "DNSKEY",
+  "ANY",
+])
+
+// The key of the plain description of a record type by its name, in any
+// case, such as "IPv6 address" for AAAA, or null for a type with none.
+export function recordTypeInfoKey(name: string): string | null {
+  const upper = name.toUpperCase()
+  return TYPE_INFO.has(upper) ? `queries.path.typeInfo.${upper}` : null
+}

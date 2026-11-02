@@ -8,6 +8,7 @@ import type { Problem } from "../../lib/api/problem.ts"
 import type { RecordLine, ZoneRow } from "../../lib/api/zones.ts"
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
+import { recordTypeInfoKey } from "../../lib/query-rows.ts"
 import { canWrite, type Role } from "../../lib/session/store.ts"
 
 // The word of a state. A state that the console does not know gets the key
@@ -205,6 +206,13 @@ export function splitRecord(line: string, apex: string): RecordParts {
     type: recordClass.toUpperCase() === "IN" ? type : `${recordClass} ${type}`,
     data,
   }
+}
+
+// The key of the plain description of the type of a record line, or null for
+// a type with none. A class other than IN comes before the type, as in
+// "CH TXT" (splitRecord), so the type is the last word.
+export function lineTypeInfoKey(type: string): string | null {
+  return recordTypeInfoKey(type.split(" ").at(-1) ?? "")
 }
 
 // "@" for the apex, "ns" for ns.home.arpa. in home.arpa. A name outside the

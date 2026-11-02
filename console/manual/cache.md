@@ -66,7 +66,9 @@ they use, such as "3.2 MB in memory". The line under it counts the other stores 
 The name that is open is the heading of this part. The table has one row for each record type that
 the cache holds at the name:
 
-- "Type": the record type, such as A, AAAA or MX.
+- "Type": the record type, such as A, AAAA or MX. A type with a dotted line under it has a short
+  description: tap it, click it, or press Enter on it to see what the type holds. "TTL" and
+  "DNSSEC" in the header open their description in the same way.
 - "What": what the entry holds.
   - "Records": the cache holds records of the type.
   - "No records": the name has no record of the type.
