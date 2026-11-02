@@ -9,6 +9,7 @@
 //! is total (RFC 1982). Each difference sits behind an `Arc`, so a new list copies pointers and
 //! no record.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dns_proto::Record;
@@ -16,7 +17,7 @@ use dns_proto::transfer::Difference;
 
 use crate::digest::wire_form;
 use crate::footprint::sum;
-use crate::{ContentDigest, Zone};
+use crate::{ContentDigest, Zone, ZoneId};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -230,4 +231,39 @@ fn step(one: &Difference) -> u64 {
 /// The sum of the steps of `list`.
 fn steps(list: &[Arc<Difference>]) -> u64 {
     list.iter().map(|one| step(one)).sum()
+}
+
+/// The lists of the zones of one set, by the id of each zone (`Zones`). Each list matches its zone:
+/// it sits only beside an operator's zone that serves, and ends at its SOA record. Every setter of
+/// a set that replaces or stops a zone drops its list, and only `Zones::with_published` sets one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Lists {
+    by_zone: HashMap<ZoneId, Arc<Differences>>,
+}
+
+impl Lists {
+    pub(crate) fn get(&self, id: &ZoneId) -> Option<&Arc<Differences>> {
+        self.by_zone.get(id)
+    }
+
+    /// Put `list` beside the zone `id`, in place of the one there.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "`Zones::with_published` calls it, from task 7a2")
+    )]
+    pub(crate) fn set(&mut self, id: ZoneId, list: Arc<Differences>) {
+        self.by_zone.insert(id, list);
+    }
+
+    /// These lists without the list of each zone that `dropped` names.
+    pub(crate) fn without(&self, dropped: impl Fn(&ZoneId) -> bool) -> Self {
+        Self {
+            by_zone: self
+                .by_zone
+                .iter()
+                .filter(|(id, _)| !dropped(id))
+                .map(|(id, list)| (id.clone(), Arc::clone(list)))
+                .collect(),
+        }
+    }
 }

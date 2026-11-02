@@ -3339,6 +3339,11 @@ pub struct Zones {
     ///
     /// One zone per apex, which every set has refused two of by the time this is built.
     by_apex: HashMap<Vec<u8>, usize>,
+    /// The differences that each zone of an operator can send in an IXFR answer, beside it
+    /// (`docs/12-zone-replication/03-ixfr.md`). A set that a generation, a start or a check builds
+    /// has none. Each setter below that replaces or stops a zone drops its list and keeps the
+    /// others, and `Zones::with_published` alone sets one.
+    lists: differences::Lists,
 }
 
 impl Zones {
@@ -3382,11 +3387,14 @@ impl Zones {
             .cloned()
             .collect();
         let held = zones.iter_mut().find(|held| held.id == zone.id);
+        let id = zone.id.clone();
         match (zone.origin, held) {
             (Origin::Operator, Some(held)) => *held = Arc::new(zone),
             _ => return Err(ZoneError::NotHeld { id: zone.id }),
         }
-        Self::from_shared(zones, self.served)
+        let mut set = Self::from_shared(zones, self.served)?;
+        set.lists = self.lists.without(|held| *held == id);
+        Ok(set)
     }
 
     /// This set with each operator's zone that `stops` names stopped with its reason
@@ -3403,6 +3411,9 @@ impl Zones {
                 *held = Arc::new(held.stopped_with(Arc::clone(reason)));
             }
         }
+        set.lists = self
+            .lists
+            .without(|held| stops.iter().any(|(id, _)| id == held));
         set
     }
 
@@ -3430,7 +3441,10 @@ impl Zones {
     /// alias of. The start puts back the zones of every journal it replays this way
     /// (`09-authoritative-zones/05-dynamic-updates.md`).
     pub fn with_zones(&self, zones: Vec<Zone>) -> Result<Self, ZoneError> {
-        Self::from_shared(self.replaced(zones)?, self.served)
+        let ids: Vec<ZoneId> = zones.iter().map(|zone| zone.id.clone()).collect();
+        let mut set = Self::from_shared(self.replaced(zones)?, self.served)?;
+        set.lists = self.lists.without(|held| ids.contains(held));
+        Ok(set)
     }
 
     /// The zones of an operator of this set, in their order, with each of `zones` in place of the
@@ -3476,7 +3490,9 @@ impl Zones {
                 _ => return Err(ZoneError::NotHeld { id: id.clone() }),
             }
         }
-        Self::from_shared(held, self.served)
+        let mut set = Self::from_shared(held, self.served)?;
+        set.lists = self.lists.without(|held| ids.contains(held));
+        Ok(set)
     }
 
     /// The set of these zones of an operator, with the zones this build serves itself, after the
@@ -4130,7 +4146,25 @@ impl Zones {
             zones,
             served,
             by_apex,
+            lists: differences::Lists::default(),
         }
+    }
+
+    /// The differences that `zone` can send in an IXFR answer: the list beside it, where `zone` is
+    /// the operator's zone that this set holds at its id, the same zone and not a copy. `None` where
+    /// the set holds no list beside it, for a zone that this build serves itself, which never has
+    /// one even where an operator's zone carries the same id, and for a zone of another set. So a
+    /// caller reads a zone and its list from one set, and no id names a list for another zone
+    /// (C-001 of the review).
+    pub fn differences(&self, zone: &Zone) -> Option<&Differences> {
+        let held = self
+            .zones
+            .iter()
+            .find(|held| held.origin == Origin::Operator && held.id == zone.id)?;
+        if !std::ptr::eq(held.as_ref(), zone) {
+            return None;
+        }
+        self.lists.get(&zone.id).map(AsRef::as_ref)
     }
 
     /// The zones of the set that answer: every zone but one turned off. The rules of the records
