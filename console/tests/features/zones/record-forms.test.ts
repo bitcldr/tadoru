@@ -46,6 +46,7 @@ const EXAMPLES: [string, string][] = [
   ["DHCID", "AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA="],
   // From manual/cli.md of the server, the record that tadoru zone tlsa prints.
   ["TLSA", "3 1 1 DD6D23ED338B24A325764C9639D762089DC276A9E83FEF2D74E9042BCADA9A77"],
+  ["SVCB", "1 svc.example.com. alpn=h2 port=8443"],
 ]
 
 test("the data of each example reads into the fields and back, byte for byte", () => {
@@ -85,7 +86,7 @@ test("data that the fields cannot hold gives null", () => {
   assert.equal(formOf("CNAME", "", APEX), null)
   assert.equal(formOf("MX", "mail.home.arpa.", APEX), null)
   assert.equal(formOf("MX", "70000 mail.home.arpa.", APEX), null)
-  assert.equal(formOf("SVCB", "1 . alpn=h2", APEX), null)
+  assert.equal(formOf("SVCB", "1 . ipv4hint=192.0.2.1", APEX), null)
 })
 
 test("a name with no final dot gives null, so the text keeps its rule", () => {
@@ -137,6 +138,8 @@ test("the types with fields, and the empty form of each", () => {
       "DHCID",
       "TLSA",
       "SVCB",
+      "HTTPS",
+      "CDS",
     ].filter(hasForm),
     [
       "A",
@@ -157,6 +160,8 @@ test("the types with fields, and the empty form of each", () => {
       "APL",
       "DHCID",
       "TLSA",
+      "SVCB",
+      "HTTPS",
     ],
   )
   assert.deepEqual(emptyForm("A"), { type: "A", address: "" })
@@ -167,7 +172,7 @@ test("the types with fields, and the empty form of each", () => {
   assert.deepEqual(emptyForm("RP"), { type: "RP", mailbox: "", textName: "" })
   assert.deepEqual(emptyForm("SRV"), { type: "SRV", priority: "0", weight: "0", port: "", target: "" })
   assert.deepEqual(emptyForm("URI"), { type: "URI", priority: "10", weight: "1", uri: "" })
-  assert.equal(emptyForm("SVCB"), null)
+  assert.equal(emptyForm("CDS"), null)
 })
 
 test("formErrors finds an empty field, a bad address, a bad number and a space in a name", () => {
@@ -213,14 +218,14 @@ function fields(entry: Entry): RecordForm | null {
 
 test("an add opens in the fields, and an edit reads its data or opens as text", () => {
   assert.deepEqual(fields(entryOnOpen("A", "", APEX, false)), { type: "A", address: "" })
-  assert.deepEqual(entryOnOpen("SVCB", "", APEX, false), TEXT)
+  assert.deepEqual(entryOnOpen("LOC", "", APEX, false), TEXT)
   assert.deepEqual(fields(entryOnOpen("MX", "10 mail.home.arpa.", APEX, true)), {
     type: "MX",
     preference: "10",
     exchange: "mail",
   })
   assert.deepEqual(entryOnOpen("A", "\\# 4 C0A8010A", APEX, true), { ...TEXT, note: "openedAsText" })
-  assert.deepEqual(entryOnOpen("SVCB", "1 . alpn=h2", APEX, true), TEXT)
+  assert.deepEqual(entryOnOpen("LOC", "52 22 23 N 4 53 32 E -2m", APEX, true), TEXT)
   assert.deepEqual(fields(entryOnOpen("TXT", '"hi" "there"', APEX, true)), { type: "TXT", strings: ["hi", "there"] })
   assert.deepEqual(entryOnOpen("TXT", '"a\\009b"', APEX, true), { ...TEXT, note: "openedAsText" })
 })
@@ -234,11 +239,11 @@ test("the type list from A through TXT to MX ends in the fields of MX", () => {
 })
 
 test("text that a type without fields left gives way to the fields of the new type", () => {
-  const svcb = entryAfterType(entryOnOpen("A", "", APEX, false), "A", "SVCB", "")
-  assert.deepEqual(svcb, { entry: TEXT, data: "" })
-  const typed = entryAfterType(svcb.entry, "SVCB", "MX", "1 . alpn=h2")
+  const loc = entryAfterType(entryOnOpen("A", "", APEX, false), "A", "LOC", "")
+  assert.deepEqual(loc, { entry: TEXT, data: "" })
+  const typed = entryAfterType(loc.entry, "LOC", "MX", "52 22 23 N 4 53 32 E -2m")
   assert.deepEqual(fields(typed.entry), { type: "MX", preference: "10", exchange: "" })
-  assert.equal(typed.data, "1 . alpn=h2")
+  assert.equal(typed.data, "52 22 23 N 4 53 32 E -2m")
 })
 
 test("a new type keeps text that the user chose for a type with fields, and clears the note", () => {

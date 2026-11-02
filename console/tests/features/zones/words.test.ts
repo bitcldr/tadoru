@@ -12,6 +12,7 @@ import type { Phrase } from "../../../lib/phrase.ts"
 import { associationData, type Digest } from "../../../features/zones/certificate.ts"
 import { formErrors } from "../../../features/zones/record-forms.ts"
 import { nameHint, recordFieldErrors } from "../../../features/zones/records-draft.ts"
+import type { SvcKey } from "../../../features/zones/svc-params.ts"
 import { recordsStep } from "../../../features/zones/records-outcome.ts"
 import { zoneRows } from "../../../features/zones/view.ts"
 import { english, wordsTable } from "../../helpers.ts"
@@ -316,6 +317,19 @@ test("the page and the table use the keys of the table", () => {
     "zones.fields.reportHelp",
     "zones.fields.value",
     "zones.fields.uri",
+    "zones.fields.svcPriorityHelp",
+    "zones.fields.svcTargetHelp",
+    "zones.fields.params",
+    "zones.fields.paramsHelp",
+    "zones.fields.param",
+    "zones.fields.key",
+    "zones.fields.mandatoryHelp",
+    "zones.fields.alpnHelp",
+    "zones.fields.portHelp",
+    "zones.fields.noValue",
+    "zones.fields.addParam",
+    "zones.fields.removeParam",
+    "zones.fields.aliasParams",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
@@ -416,6 +430,20 @@ test("each key that the checks of the record fields give has a text", () => {
   ]
   const keys = checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? ""))
   assert.equal(new Set(keys).size, 20)
+  for (const key of keys) assert.equal(typeof english(key), "string", key)
+})
+
+test("each key that the checks of SVCB and HTTPS give has a text", () => {
+  const row = (key: SvcKey, value = "") => ({ key, value })
+  const checks = [
+    formErrors({ type: "SVCB", priority: "", target: "", params: [row("alpn", "h2"), row("alpn", "h2,,h3")] }),
+    formErrors({ type: "SVCB", priority: "1", target: ".", params: [row("no-default-alpn"), row("port", "x")] }),
+    ...["foo", "mandatory", "alpn,alpn", "port"].map((value) =>
+      formErrors({ type: "HTTPS", priority: "1", target: ".", params: [row("mandatory", value), row("alpn", "h2")] }),
+    ),
+  ]
+  const keys = checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? ""))
+  assert.equal(new Set(keys).size, 9)
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
 

@@ -10,6 +10,7 @@ import { NaptrFields } from "@/features/zones/fields/naptr"
 import { RpFields } from "@/features/zones/fields/rp"
 import { SrvFields } from "@/features/zones/fields/srv"
 import { SshfpFields } from "@/features/zones/fields/sshfp"
+import { SvcbFields } from "@/features/zones/fields/svcb"
 import { TlsaFields } from "@/features/zones/fields/tlsa"
 import { TxtFields } from "@/features/zones/fields/txt"
 import { UriFields } from "@/features/zones/fields/uri"
@@ -65,5 +66,8 @@ export function RecordFormFields({ form, apex, errors, onChange, onLater }: Reco
       return <AplFields form={form} errors={errors} onChange={onChange} />
     case "DHCID":
       return <DhcidFields form={form} errors={errors} onChange={onChange} />
+    case "SVCB":
+    case "HTTPS":
+      return <SvcbFields form={form} apex={apex} errors={errors} onChange={onChange} />
   }
 }

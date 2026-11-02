@@ -6,6 +6,7 @@ import type { Phrase } from "../../lib/phrase.ts"
 import { isPem, type Made } from "./certificate.ts"
 import { type DataWord, dataWords, MAX_STRING_BYTES, quoted, splitString, stringBytes } from "./record-text.ts"
 import { absoluteName, ipv6 } from "./records-draft.ts"
+import { paramErrors, paramsData, paramsOf, type SvcParam } from "./svc-params.ts"
 import { relativeOwner } from "./view.ts"
 
 // The fields of one record type, as the user typed them.
@@ -33,6 +34,11 @@ export type RecordForm =
   | TlsaForm
   | AplForm
   | { type: "DHCID"; identity: string }
+  | SvcbForm
+
+// SVCB and HTTPS: a priority, where 0 is an alias, a target, and the rows of
+// Parameters.
+export type SvcbForm = { type: "SVCB" | "HTTPS"; priority: string; target: string; params: SvcParam[] }
 
 // The numbers that a select offers, each with the name of its registry and,
 // for a hash, the bytes that it makes. An empty value is "Pick one".
@@ -166,6 +172,8 @@ const FORM_TYPES = [
   "APL",
   "DHCID",
   "TLSA",
+  "SVCB",
+  "HTTPS",
 ] as const
 
 type FormType = (typeof FORM_TYPES)[number]
@@ -209,6 +217,9 @@ export function emptyForm(type: string): RecordForm | null {
       return { type, networks: [{ network: "", leaveOut: false }] }
     case "DHCID":
       return { type, identity: "" }
+    case "SVCB":
+    case "HTTPS":
+      return { type, priority: "1", target: "", params: [] }
     default:
       return { type, target: "" }
   }
@@ -252,6 +263,9 @@ export function formData(form: RecordForm, apex: string): string {
       return leading(form.networks.map(aplItem))
     case "DHCID":
       return form.identity.replace(/[ \t\r\n]/g, "")
+    case "SVCB":
+    case "HTTPS":
+      return leading([form.priority.trim(), dataName(form.target, apex), ...paramsData(form.params)])
     default:
       return dataName(form.target, apex)
   }
@@ -338,6 +352,14 @@ export function formOf(type: string, data: string, apex: string): RecordForm | n
       if ([priority, weight, port].some((number) => numberError(number, MAX_U16) !== null)) return null
       const relative = relativeName(target ?? "", apex)
       return relative === null ? null : { type, priority, weight, port, target: relative }
+    }
+    case "SVCB":
+    case "HTTPS": {
+      const [priority, target] = raw
+      const params = paramsOf(words.slice(2))
+      if (priority === undefined || numberError(priority, MAX_U16) !== null || params === null) return null
+      const relative = relativeName(target ?? "", apex)
+      return relative === null ? null : { type, priority, target: relative, params }
     }
     case "RP": {
       const [mailbox, textName] = raw
@@ -453,6 +475,12 @@ export function formErrors(form: RecordForm): FormErrors {
       add("identity", identity === "" ? phrase("zones.fields.empty") : base64Error(identity))
       break
     }
+    case "SVCB":
+    case "HTTPS":
+      add("priority", numberError(form.priority, MAX_U16))
+      add("target", nameError(form.target))
+      Object.assign(errors, paramErrors(form.priority, form.params))
+      break
     default:
       add("target", nameError(form.target))
   }

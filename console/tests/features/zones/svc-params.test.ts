@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { emptyForm, formData, formErrors, formOf, type SvcbForm } from "../../../features/zones/record-forms.ts"
 import { sameData } from "../../../features/zones/records-draft.ts"
 import { dataWords } from "../../../features/zones/record-text.ts"
 import {
@@ -12,9 +13,84 @@ import {
   type SvcParam,
 } from "../../../features/zones/svc-params.ts"
 
+const APEX = "home.arpa."
+
+const svcb = (priority: string, params: SvcParam[], target = "svc"): SvcbForm => ({
+  type: "SVCB",
+  priority,
+  target,
+  params,
+})
+
 // The key of the error of each field, by its path.
 const keys = (errors: ReturnType<typeof paramErrors>) =>
   Object.fromEntries(Object.entries(errors).map(([path, phrase]) => [path, phrase?.key]))
+
+test("SVCB and HTTPS start at priority 1 with no parameters", () => {
+  assert.deepEqual(emptyForm("SVCB"), { type: "SVCB", priority: "1", target: "", params: [] })
+  assert.deepEqual(emptyForm("HTTPS"), { type: "HTTPS", priority: "1", target: "", params: [] })
+})
+
+test("the line writes the parameters in the order of their keys, and mandatory by number", () => {
+  const form = svcb("1", [
+    { key: "port", value: " 8443 " },
+    { key: "alpn", value: " h3, h2 " },
+    { key: "mandatory", value: "port, alpn" },
+    { key: "no-default-alpn", value: "left over" },
+  ])
+  assert.equal(formData(form, APEX), "1 svc.home.arpa. mandatory=alpn,port alpn=h3,h2 no-default-alpn port=8443")
+  // A key number names the same key, and the server writes it by name.
+  assert.equal(formData(svcb("1", [{ key: "mandatory", value: "key3" }]), APEX), "1 svc.home.arpa. mandatory=port")
+  assert.equal(formData({ ...svcb("1", []), type: "HTTPS", target: "." }, APEX), "1 .")
+})
+
+test("each line that the server writes reads into the fields and back, byte for byte", () => {
+  for (const [type, data] of [
+    // From "The types you can write" of manual/zones.md of the server.
+    ["SVCB", "1 svc.example.com. alpn=h2 port=8443"],
+    ["HTTPS", "1 . alpn=h3,h2 no-default-alpn port=8443"],
+    ["HTTPS", "1 . mandatory=alpn,port alpn=h2 port=443"],
+    ["HTTPS", "0 cdn.example.net."],
+    // Every character that a protocol holds bare.
+    ["HTTPS", "1 . alpn=a=b,x/y.z,~!#$%&'*+-:<>?@[]^_{|}"],
+    // An alias need not hold the keys that mandatory names.
+    ["SVCB", "0 home.arpa. mandatory=key65000 alpn=dot"],
+  ] as const) {
+    const form = formOf(type, data, APEX)
+    assert.notEqual(form, null, data)
+    if (form === null) continue
+    assert.equal(formData(form, APEX), data, data)
+    assert.deepEqual(formErrors(form), {}, data)
+  }
+  assert.deepEqual(formOf("SVCB", "1 www.home.arpa. alpn=h2", APEX), svcb("1", [{ key: "alpn", value: "h2" }], "www"))
+})
+
+test("a record that the fields cannot hold opens as text", () => {
+  for (const data of [
+    // Another key, by name or by number.
+    "1 . alpn=h3,h2 ipv4hint=192.0.2.1",
+    "1 . key65000",
+    "1 . key1=h2",
+    // A protocol that the server writes in quotes: an escaped comma or
+    // backslash, and a byte outside ASCII.
+    '1 . alpn="f\\\\\\\\oo\\\\,bar,h2"',
+    '1 . alpn="caf\\195\\169"',
+    // An escape, a comment and a quoted word, which only typed text holds.
+    "1 . port=84\\053",
+    "1 . alpn=h2;x",
+    // A protocol outside ASCII, which the server writes in quotes.
+    "1 . alpn=café",
+    '1 . "alpn=h2"',
+    // A key with no value where it needs one, and a value where it has none.
+    "1 . alpn",
+    "1 . no-default-alpn=",
+    "70000 . alpn=h2",
+    "1 svc alpn=h2",
+    "1",
+  ]) {
+    assert.equal(formOf("HTTPS", data, APEX), null, data)
+  }
+})
 
 test("each key stands once, and each value has the format of its key", () => {
   assert.deepEqual(
@@ -88,6 +164,7 @@ test("an alias with parameters has the note and no error of a service", () => {
   assert.deepEqual(keys(paramErrors("0", [{ key: "mandatory", value: "mandatory" }])), {
     "params.0.value": "zones.fields.mandatorySelf",
   })
+  assert.deepEqual(keys(formErrors(svcb("0", params, ""))), { target: "zones.fields.empty" })
 })
 
 test("a new row takes the first key that no row holds", () => {
@@ -131,4 +208,7 @@ test("the target compares without regard to case, and the parameters as written"
   assert.ok(sameData("HTTPS", "1 SVC.Home.Arpa. alpn=h2", "1 svc.home.arpa. alpn=h2"))
   assert.ok(sameData("SVCB", "1 svc.home.arpa. alpn=h2", "1 Svc.home.arpa. alpn=h2"))
   assert.ok(!sameData("HTTPS", "1 svc.home.arpa. alpn=H2", "1 svc.home.arpa. alpn=h2"))
+  const form = formOf("HTTPS", "1 SVC.Home.Arpa. alpn=h2", APEX)
+  assert.notEqual(form, null)
+  if (form !== null) assert.ok(sameData("HTTPS", formData(form, APEX), "1 SVC.Home.Arpa. alpn=h2"))
 })

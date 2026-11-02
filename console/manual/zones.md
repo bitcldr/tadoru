@@ -311,7 +311,7 @@ To add a record:
    that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
 
-A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV, NAPTR, CAA, URI, DS, SSHFP, TLSA, APL and DHCID have fields. The other
+A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV, NAPTR, CAA, URI, DS, SSHFP, TLSA, APL, DHCID, SVCB and HTTPS have fields. The other
 types have one "Data" field. Write their data as in a zone file, with a final dot after each name,
 such as `nas.home.arpa.`. To write the data of a type with fields as text, click "Write the data as
 text". "Use the fields" goes back. If the fields cannot hold the text, the dialog says so and keeps
@@ -419,6 +419,30 @@ identity", takes base64. A DHCP server writes this record, so change it only to 
 The dialog leaves out spaces, tabs and line ends. Base64 comes in groups of four characters, with
 `=` only at the end. The last character before `=` must be one that an encoder writes, so `Zg==`
 reads, and `Zh==` gets an error.
+
+An SVCB or HTTPS record tells a client where and how to reach a service. It has "Priority", which
+starts at 1, "Target" and "Parameters". A priority of 0 makes the record an alias: the client looks
+up the target in its place. From 1, the record names a service, and a lower priority is tried
+first. In a service, the target `.` is the name of the record itself. "Parameters" starts with no
+rows. "Add a parameter" adds a row of "Key" and "Value", and each row has a button that removes it.
+"Key" offers these keys:
+
+- `mandatory`: the keys that a client must know to use the record, with a comma between them, such
+  as `alpn,port`.
+- `alpn`: the protocols of the service, with a comma between them, such as `h3,h2`. A protocol has
+  1 to 255 bytes. A list with a space, a quote, a backslash, a semicolon, a parenthesis or a letter
+  outside ASCII in a protocol goes in quotes, as the server writes it.
+- `no-default-alpn`: the client uses only the protocols of `alpn`. This key takes no value.
+- `port`: a port from 0 to 65535, where the service does not use the default port.
+
+Each key stands once. The dialog writes the keys in the order of their numbers, as the server
+writes them back, so `port=8443 alpn=h2` becomes `alpn=h2 port=8443`. `mandatory` names each key
+once, and never itself. In a service, each key that `mandatory` names needs its own row, and
+`no-default-alpn` needs `alpn`. In an alias, clients ignore the parameters. The dialog says so in
+a note, and the server keeps them and logs a warning. With a row of each key, "Add a parameter"
+goes. A record with another key, such as `ipv4hint`, or with a protocol in quotes, opens as text.
+So does a service whose `mandatory` names another key, because "Key" cannot offer its row yet.
+Write such a record as text, with a final dot after each name.
 
 The dialog writes each string in quotes, as the server writes it. A quotation mark becomes `\"`, a
 backslash becomes `\\`, and a letter outside ASCII becomes its bytes, so `café` becomes
