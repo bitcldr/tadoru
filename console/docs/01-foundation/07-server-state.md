@@ -351,11 +351,12 @@ Each `["settings", file]` key holds `Settings<T>` of `lib/api/settings.ts`, `{ s
 The zones keep the list, one zone and the records apart under their second part. So a change of a
 zone can read the zone again with no read of its records.
 
-Each `lib/api/<domain>.ts` gives the options of its reads, such as `zoneQuery(id)`, which hold the
+Each `lib/api/<domain>.ts` gives the options of its reads, such as `settingsQuery(file)`, which hold the
 key and the query function. It imports the types of TanStack Query with `import type` only. So
 `lib/` keeps no import of React, and a test of `lib/` still runs in Node. Options that need the
 rules of one page live in `features/<page>/reads.ts`, such as `hourlyQuery(range)` of the overview,
-`cacheQuery(name)` of the cache and `logQuery(filters)` of the query log. Options of a key that
+`cacheQuery(name)` of the cache, `logQuery(filters)` of the query log and `zoneQuery(id)` of the
+zones. Options of a key that
 more than one page reads stay in `lib/api/<domain>.ts`, such as `sourcesQuery()` of the overview and
 the blocklists.
 
@@ -598,10 +599,13 @@ gives the new path of each file.
       is, because it ends the session. (about 300)
 - [ ] Move the change of your own password onto a mutation with `gcTime: 0`, and clear its form
       after a refused submission.
-- [ ] Move the zones list and the actions of a zone: add, remove, turn, freeze, thaw, import,
-      replace and export. (about 380)
+- [x] Move the reads of the zones list and of one zone: `zonesQuery` and `zoneQuery` of
+      `features/zones/reads.ts`, with the time of each read. (about 115)
 - [ ] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
       draft. (about 380)
+- [ ] Move the actions of a zone onto mutations: add, remove, turn, freeze, thaw, import, replace
+      and export. The changes of the page read the records again, so they follow the records.
+      (about 330)
 - [ ] Remove `request`, `nextPanel` and the reads that no page uses. Move the read of the devices in
       `features/query-log/path-panel.tsx` onto `devicesQuery`. Update "How a request travels", "Polling" and "State" of
       `01-architecture.md`, `02-api-client.md`, and "The API client" and "Tests" of
@@ -631,6 +635,8 @@ gives the new path of each file.
   no mutation right after. The add of an account and a password, saved or refused, leave the
   cache as they settle, with no timer. A change
   after the end of the session reads nothing.
+- `tests/features/zones/reads.test.ts`: the list and one zone under their keys, with the time and
+  the tag of the read, and a zone that is gone throws its problem.
 - `tests/features/history/reads.test.ts`: the pages of the list until the end, a server with no
   pages, each outcome of a rollback and what it reads again, "Read again" with the rows on the
   screen, a failed read again that keeps the rows, a late older page that a rollback drops, and a

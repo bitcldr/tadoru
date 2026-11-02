@@ -348,11 +348,12 @@ The menu of the page holds "Turn off" or "Turn on", "Freeze" or "Thaw", and "Rem
   you changed the records and not the serial, turn this on." It sends `thawZone`. The toast says
   "Zone home.arpa thawed as revision 44".
 
-The code is `zoneMenu(zone, role)` in `features/zones/view.ts`, `features/zones/change.ts` (`stampZone`,
+The code is `zoneMenu(zone, role)` in `features/zones/view.ts`, `features/zones/change.ts` (`ReadZone`,
 `questionKeys`, `pageStep`), `features/zones/use-zone-change.ts`, `features/zones/zone-menu.tsx` and
 `features/zones/thaw-dialog.tsx`.
 
-- The read of the page keeps `etag`, with `stampZone`. "Turn off", "Turn on" and "Remove zone" send
+- The read of the page is the query `zoneQuery` of `features/zones/reads.ts`, and the list is
+  `zonesQuery`. The read of the page keeps `etag` (`ReadZone`). "Turn off", "Turn on" and "Remove zone" send
   it in `If-Match`. A read with no tag fails them with the `failed` toast, as the list does.
   "Freeze" and "Thaw" send a key and no tag.
 - `zoneMenu` gives the items by `enabled` and `state`, in this order: "Turn off" or "Turn on",
@@ -797,7 +798,7 @@ the feature fills it. Another page of one object can use the same slot.
   A second `sentFor` during flight gives the same key. A known outcome drops the key.
 - `tests/features/zones/remove.test.ts`: `afterZoneRead` with a tag, with a 404, with another failure and
   with no tag. `rowMenu` is in `view.test.ts`: each role, a stub and a frozen zone.
-- `tests/features/zones/change.test.ts`: `stampZone` keeps the tag. `questionKeys` of each question.
+- `tests/features/zones/change.test.ts`: `questionKeys` of each question.
   `pageStep` of `gone` (back to the list), of the 409 of another change, of a stale tag and of a
   frozen zone, which reads again. `pageStep` of a 422 and of an unknown outcome, in a thaw and in
   the other actions. `zoneMenu` is in

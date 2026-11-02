@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query"
 import { useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -7,19 +8,12 @@ import { Button } from "@/components/ui/button"
 import { AddZoneDialog } from "@/features/zones/add-dialog"
 import { ZoneTable } from "@/features/zones/table"
 import { useSession } from "@/contexts/session"
-import { useRead } from "@/hooks/use-read"
 import { useRemoveZone, useSavedToast } from "@/features/zones/use-remove-zone"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { readZones } from "@/lib/api/zones"
-import { stampRead } from "@/lib/polling/panel"
+import { zonesQuery } from "@/features/zones/reads"
 import { canWrite } from "@/lib/session/store"
 import type { ZonePending } from "@/features/zones/add"
 import { zoneRows } from "@/features/zones/view"
-
-// The zones with the time of the read. The time of a freeze is counted from it.
-async function readZonesNow(signal: AbortSignal) {
-  return stampRead(await readZones(signal))
-}
 
 // The Zones page: the local zones of the server, with their kind, state,
 // records and serial. The design is a draft in docs/06-serve/01-zones.md.
@@ -29,8 +23,8 @@ export function Zones() {
   const role = useSession()?.identity.role ?? null
   const writer = role !== null && canWrite(role)
   // A failed read keeps the rows that the page had, with its problem.
-  const { panel, reading, readAgain } = useRead(readZonesNow)
-  const read = panel.data
+  const { data: read, error, isFetching: reading, refetch } = useQuery(zonesQuery())
+  const readAgain = () => void refetch()
   const lang = i18n.language
   const rows = useMemo(() => (read ? zoneRows(read.data, read.at, lang) : null), [read, lang])
 
@@ -50,8 +44,8 @@ export function Zones() {
   let body: React.ReactNode
   if (rows === null) {
     body =
-      panel.problem && !reading ? (
-        <Failure problem={panel.problem} onRetry={readAgain} busy={reading} />
+      error && !reading ? (
+        <Failure problem={error} onRetry={readAgain} busy={reading} />
       ) : (
         <Loading rows={5} className="h-12" />
       )
@@ -60,7 +54,7 @@ export function Zones() {
   } else {
     body = (
       <>
-        <StaleProblem problem={panel.problem} />
+        <StaleProblem problem={error} />
         <ZoneTable rows={rows} role={role} onRemove={(row) => remove.start(row.id, row.name)} />
       </>
     )
