@@ -497,8 +497,10 @@ stream reply with TC, or a truncated datagram whose stream the bound of queries 
 `Timeout` is no reply in time, and `Failed` is a connection that failed. `Lost` is the half of a
 hedge that the walk did not read: it was dropped while it waited, or its reply came after the other
 half won. A walk never reads the data of such a reply, so no step says what it held. A half that
-ended in an error before that has the word of its error. The queries of a dropped half come from
-`Sends`, the count that the walk already keeps for a dropped exchange. `Purpose::Lookup` is the
+ended in an error has the word of its error. The queries of a dropped half are those of its
+`Sends` whose bytes began to leave (`Sends::left`). A query it took and had not sent, such as the
+stream after a truncated datagram while its connection was still opening, is given back when the
+half drops, and neither the step nor the charge of the address counts it. `Purpose::Lookup` is the
 address of a name server, and `Purpose::Chain` is a question of the DNSSEC chain
 (`07-dnssec-validation/01-chain-of-trust.md`). `Purpose::Probe` is the question of the server's own
 that `Resolution` sends to an upstream at rest before it asks the question of the client
@@ -559,9 +561,9 @@ The steps come from the places that hold each fact today:
   caused has its steps too. An attempt that the loop skips, for an address past its count of
   transmissions, sends nothing and records no step.
 - **The walk.** `Walk` gains `path`. `ask` in `iterate.rs` records a step for each exchange that it
-  books outside a hedge, where the code books its cost today. The halves of a hedge are the next
-  task's. The walk looks up the addresses of servers and asks its chain questions through `ask`
-  with the same `Walk`, so they record their steps too. Their purposes, `lookup` and `chain`, are a
+  books, both halves of a hedge included, where the code books its cost today. The walk looks up
+  the addresses of servers and asks its chain questions through `ask` with the same `Walk`, so they
+  record their steps too. Their purposes, `lookup` and `chain`, are a
   later task's: until it lands, `Walk` keeps the purpose `answer`, and such steps show as
   `answer`. The priming of the root inside a walk records its steps with their purposes already:
   the question `. NS` and the addresses of the servers of the root as `lookup`, and the question of
@@ -574,7 +576,12 @@ The steps come from the places that hold each fact today:
   reply it passed over is its failure code, such as `SERVFAIL`, or `unusable`, such as a lame
   referral. The case escalation is one step over TCP. An exchange whose retry without the client
   subnet option the bound withholds is still a step, with what its first reply said. `Walk` holds
-  the purpose of the exchanges it asks now, and each step takes it.
+  the purpose of the exchanges it asks now, and each step takes it. Both halves of a hedge are
+  steps, in the order they started: the half the walk reads takes the word of its reply, and the
+  other is `lost`, with the queries that left, or the word of the error it ended in. A half that
+  sent nothing, such as one with no socket, is no step. Where that half found no socket and the
+  half read said nothing useful, the walk ends with the limit of this server, after the step of the
+  half read is recorded.
 - **Stub servers by forwarders.** `Iteration::ask_forwarders` resolves the address of a stub server
   through `Resolution`. It calls `resolve_spending` with a child of the path of its `Walk`, and
   absorbs it as `Lookup`.
@@ -759,7 +766,7 @@ what it adds too.
       `name` clears it.
 - [x] The steps of the walk: each exchange of `ask` and of the case escalation. `Iteration::resolve_traced` and
       `StubWalk::resolve_traced`, `resolve_unjudged` and `resolve_sharing` take a path, and `recurse` passes it.
-- [ ] The steps of a hedge: both halves, and the half that the walk did not read as `lost`.
+- [x] The steps of a hedge: both halves, and the half that the walk did not read as `lost`.
 - [ ] The steps of the lookups of server addresses and of the chain questions of the walk, with their purpose,
       bounded by `MAX_STEPS`.
 - [ ] `ask_forwarders` resolves a stub server through `resolve_spending` with a child, absorbed as `Lookup`.

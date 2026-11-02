@@ -1840,12 +1840,13 @@ impl Iteration {
                 // rest of this loop reads, so `address` and `socket` name the server that sent it.
                 // The budget is asked again here, because a lookup before this can have spent
                 // the room for two. Found by review.
-                // A hedge records its halves itself, in a later task of the path of an answer, so
-                // only an exchange outside one is a step here.
-                let mut hedged = false;
+                // Both halves of a hedge are steps: the one the walk reads here, and the other as
+                // `lose` found it, in the order they started.
+                let mut loser: Option<(Exchanged, Outcome)> = None;
+                let mut loser_first = false;
+                let mut no_sockets = None;
                 let (address, socket, exchange, took) = match hedge.take() {
                     Some(plan) if plan.lead == address && walk.permits(2).is_ok() => {
-                        hedged = true;
                         let sent = Outgoing {
                             asking,
                             asked,
@@ -1856,6 +1857,11 @@ impl Iteration {
                         let raced = self
                             .race(walk, &sent, (address, socket), plan, until)
                             .await?;
+                        loser = raced.lost.as_ref().and_then(|lost| lost.step);
+                        no_sockets = raced.no_sockets;
+                        // The second half won, so the half that lost is the lead, which started
+                        // first.
+                        loser_first = raced.address != address;
                         lost = raced.lost;
                         (raced.address, raced.socket, raced.exchange, raced.took)
                     }
@@ -1922,17 +1928,23 @@ impl Iteration {
                     }
                 };
                 // The step of this exchange, recorded once what its reply was is known.
-                let step = Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, took)
-                    .filter(|_| !hedged);
+                let step = Pending {
+                    step: Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, took),
+                    loser,
+                    loser_first,
+                };
                 match query {
                     Query::Whole => walk.charge(socket, &asking.question, exchange.used),
                     Query::Shortened => walk.spend_on(socket, &asking.question, exchange.used),
                 }
+                // The half of a hedge that lost found no socket, and this one said nothing useful.
+                if let Some(limit) = no_sockets {
+                    step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
+                    return Err(IterationError::NoSocketsLeft { limit });
+                }
                 // The bound of the walk stopped the exchange. No other server can relieve it.
                 if spent_bound(&exchange) {
-                    if let Some(step) = step {
-                        step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
-                    }
+                    step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
                     return Err(IterationError::Spent(Bound::Queries));
                 }
                 tried = true;
@@ -1948,15 +1960,12 @@ impl Iteration {
                     // Ours rather than the server's, so another address cannot relieve it. An
                     // exchange whose retry found no socket after its first query left is a step.
                     Err(UpstreamError::NoSocketsLeft { limit }) => {
-                        if let Some(step) = step {
-                            step.record(walk, zone.apex(), asking, Outcome::Failed);
-                        }
+                        // The half of a hedge beside it can be a step too.
+                        step.record(walk, zone.apex(), asking, Outcome::Failed);
                         return Err(IterationError::NoSocketsLeft { limit });
                     }
                     Err(error) => {
-                        if let Some(step) = step {
-                            step.record(walk, zone.apex(), asking, error_outcome(&error));
-                        }
+                        step.record(walk, zone.apex(), asking, error_outcome(&error));
                         tracing::debug!(%error, %socket, "name server did not answer");
                         // A second attempt follows a reply, so a timeout after it is not silence.
                         // Review found a server that truncates and then drops TCP put to rest.
@@ -2014,9 +2023,7 @@ impl Iteration {
                 let judged = match unwalkable_reply(&reply, asked, socket) {
                     true => {
                         unwalkable = true;
-                        if let Some(step) = step {
-                            step.record(walk, zone.apex(), asking, Outcome::Unusable);
-                        }
+                        step.record(walk, zone.apex(), asking, Outcome::Unusable);
                         None
                     }
                     false => {
@@ -2028,9 +2035,7 @@ impl Iteration {
                             Ok(judged) => read_outcome(&reply, judged.as_ref()),
                             Err(_) => Outcome::Unusable,
                         };
-                        if let Some(step) = step {
-                            step.record(walk, zone.apex(), asking, outcome);
-                        }
+                        step.record(walk, zone.apex(), asking, outcome);
                         judged?
                     }
                 };
@@ -2439,6 +2444,7 @@ impl Iteration {
             exchange,
             took: started.elapsed(),
             lost: None,
+            no_sockets: None,
         };
         // The race of two families starts both at once. A timer of zero fires on the next tick of
         // the clock, and a reply that came sooner ended the race before the second query left.
@@ -2505,20 +2511,21 @@ impl Iteration {
                     address: plan.second,
                     socket: second_socket,
                     sends: &second_sends,
+                    elapsed: second_started.elapsed(),
                 };
                 let lost = self.lose(walk, sent, loser, second_done, waited);
                 // A loser that could not get a socket is this server's own limit, and the lead
                 // said nothing useful either. Reading it as the zone's failure caches a failure
-                // the network did not cause. Found by review.
-                if let (false, Some(limit)) = (lead_useful, lost.no_sockets) {
-                    return Err(IterationError::NoSocketsLeft { limit });
-                }
+                // the network did not cause. Found by review. `ask` ends the walk with it, once it
+                // has recorded the steps of both halves.
+                let no_sockets = lost.no_sockets.filter(|_| !lead_useful);
                 return Ok(Raced {
                     address: lead,
                     socket: lead_socket,
                     exchange,
                     took,
                     lost: Some(lost),
+                    no_sockets,
                 });
             }
             if second_useful && let Some((exchange, took)) = second_done {
@@ -2527,6 +2534,7 @@ impl Iteration {
                     address: lead,
                     socket: lead_socket,
                     sends: &lead_sends,
+                    elapsed: waited,
                 };
                 let lost = self.lose(walk, sent, loser, lead_done, Some(waited));
                 return Ok(Raced {
@@ -2535,6 +2543,7 @@ impl Iteration {
                     exchange,
                     took,
                     lost: Some(lost),
+                    no_sockets: None,
                 });
             }
         }
@@ -2545,8 +2554,9 @@ impl Iteration {
     /// waited, where it earns one. A loser that finished is measured as it is outside a hedge. It
     /// is never read for its data.
     ///
-    /// A loser dropped while it waited is charged what its [`Sends`] counted. It can have sent a
-    /// datagram and then a stream before it was dropped. A charge of one let later permits pass the
+    /// A loser dropped while it waited is charged the queries of its [`Sends`] that left
+    /// ([`Sends::left`]). It can have sent a datagram and then a stream before it was dropped. A
+    /// query it took and had not sent yet is given back when it drops, and is not charged. A charge of one let later permits pass the
     /// bound, which review found. A charge of [`Exchange::MOST_QUERIES`] made each silent address
     /// cost four where it sent one, which a live run on a network without IPv6 found.
     fn lose(
@@ -2557,22 +2567,50 @@ impl Iteration {
             address,
             socket,
             sends,
+            elapsed,
         }: Loser<'_>,
         done: Option<(Exchange, Duration)>,
         waited: Option<Duration>,
     ) -> Lost {
+        // What a half dropped while it waited sent: the queries whose bytes began to leave. A query
+        // it took and had not sent yet, such as the stream after a truncated datagram while its
+        // connection was still opening, never leaves, because the drop of the half gives it back.
         let used = done
             .as_ref()
-            .map_or_else(|| sends.used(), |(exchange, _)| exchange.used);
+            .map_or_else(|| sends.left(), |(exchange, _)| exchange.used);
         match sent.query {
             Query::Whole => walk.charge(socket, &sent.asking.question, used),
             Query::Shortened => walk.spend_on(socket, &sent.asking.question, used),
         }
+        // The step of this half (`10-web-console/06-query-log.md`, "The path of an answer"). One
+        // dropped while it waited is lost, with the queries that left, where any did. One
+        // that finished is lost where a reply came, which the walk never reads, and the word of its
+        // error otherwise.
+        let step = match &done {
+            None => (used.total() > 0).then(|| {
+                let dropped = Exchanged {
+                    server: socket,
+                    protocol: crate::resolution::carried_by(UpstreamProtocol::Udp, used),
+                    queries: used.total(),
+                    elapsed,
+                };
+                (dropped, Outcome::Lost)
+            }),
+            Some((exchange, took)) => Exchanged::of(exchange, socket, UpstreamProtocol::Udp, *took)
+                .map(|finished| {
+                    let outcome = match &exchange.reply {
+                        Ok(_) => Outcome::Lost,
+                        Err(error) => error_outcome(error),
+                    };
+                    (finished, outcome)
+                }),
+        };
         let mut lost = Lost {
             address,
             heard: false,
             mismatched: false,
             no_sockets: None,
+            step,
         };
         let Some((exchange, took)) = done else {
             if let Some(waited) = waited {
@@ -3282,6 +3320,36 @@ struct Heard {
     arrived: std::time::Instant,
 }
 
+/// The steps of one exchange of `ask` that wait for its reply to be read: the exchange, and the
+/// half of a hedge that lost beside it, with what that half was.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    step: Option<Exchanged>,
+    loser: Option<(Exchanged, Outcome)>,
+    /// Whether the half that lost started first: the lead, which the second half beat.
+    loser_first: bool,
+}
+
+impl Pending {
+    /// Record the steps in the order they started, the exchange as `outcome`.
+    fn record(self, walk: &mut Walk, zone: &Name<'_>, asking: &Request<'_>, outcome: Outcome) {
+        let loser = |walk: &mut Walk| {
+            if let Some((step, outcome)) = self.loser {
+                step.record(walk, zone, asking, outcome);
+            }
+        };
+        if self.loser_first {
+            loser(walk);
+        }
+        if let Some(step) = self.step {
+            step.record(walk, zone, asking, outcome);
+        }
+        if !self.loser_first {
+            loser(walk);
+        }
+    }
+}
+
 /// What the walk keeps of one exchange until its reply is read: where it went and what it cost
 /// (`10-web-console/06-query-log.md`, "The path of an answer").
 #[derive(Debug, Clone, Copy)]
@@ -3376,6 +3444,9 @@ struct Raced {
     exchange: Exchange,
     took: Duration,
     lost: Option<Lost>,
+    /// The socket budget, where the half that lost found it full and the half read said nothing
+    /// useful: the walk ends with this server's own limit, after it records both halves.
+    no_sockets: Option<usize>,
 }
 
 /// The half of a hedge whose reply the walk does not read. The loop meets its address later in
@@ -3389,6 +3460,9 @@ struct Lost {
     mismatched: bool,
     /// The socket budget, where it was full for this half.
     no_sockets: Option<usize>,
+    /// The step of this half, with what it was: `lost` where the walk did not read it, or the word
+    /// of the error it ended in. `None` where it sent nothing.
+    step: Option<(Exchanged, Outcome)>,
 }
 
 /// The half of a hedge that lost, as [`Iteration::lose`] charges it: where it went, and what it
@@ -3397,6 +3471,8 @@ struct Loser<'s> {
     address: IpAddr,
     socket: SocketAddr,
     sends: &'s Sends,
+    /// How long it ran, where it was dropped while it waited.
+    elapsed: Duration,
 }
 
 /// What one exchange of `ask` sends, which both halves of a hedge share.
@@ -9337,6 +9413,278 @@ mod tests {
             assert!(
                 sampled > Some(Duration::from_millis(10)),
                 "the loser is measured: {sampled:?}"
+            );
+        }
+
+        /// The steps of a traced walk of `www.example.com` to the zone `example.com`, as server,
+        /// outcome and queries, in order.
+        async fn hedged_steps(namespace: &Namespace) -> Vec<(SocketAddr, Outcome, u32)> {
+            let request = Request::new(Question {
+                name: name("www.example.com"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+            let mut path = Path::new();
+            let _ = namespace
+                .iteration
+                .resolve_traced(&request, Instant::now() + Duration::from_secs(3), &mut path)
+                .await;
+            path.steps()
+                .iter()
+                .filter(|step| {
+                    step.zone
+                        .as_ref()
+                        .is_some_and(|zone| zone.to_string() == "example.com.")
+                })
+                .map(|step| (step.server, step.outcome, step.queries))
+                .collect()
+        }
+
+        /// Both halves of a hedge are steps, in the order they started. A slow lead that the
+        /// second half beat is `lost`, with the query it sent, and the second is the answer. A
+        /// lead that answers before a silent second is the answer, and the second, dropped while
+        /// it waited, is `lost`. Breaks: record no step of the half that lost, or record it after
+        /// the half that won whatever started first.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn both_halves_of_a_hedge_are_steps_in_the_order_they_started() {
+            let top = root().await;
+            let late = slow(Arc::new(AtomicU64::new(150))).await;
+            let quick = fast().await;
+            let namespace = Namespace::new(
+                &[(ip(1), &top), (ip(6), &late), (ip(3), &quick)],
+                Limits::default(),
+            );
+            measured(&namespace);
+            assert_eq!(
+                hedged_steps(&namespace).await,
+                vec![
+                    (late.socket, Outcome::Lost, 1),
+                    (quick.socket, Outcome::Answer, 1)
+                ]
+            );
+
+            let top = root().await;
+            let lead = slow(Arc::new(AtomicU64::new(150))).await;
+            let silent = FakeServer::serve(Box::new(|_| None)).await;
+            let namespace = Namespace::new(
+                &[(ip(1), &top), (ip(6), &lead), (ip(3), &silent)],
+                Limits::default(),
+            );
+            measured(&namespace);
+            assert_eq!(
+                hedged_steps(&namespace).await,
+                vec![
+                    (lead.socket, Outcome::Answer, 1),
+                    (silent.socket, Outcome::Lost, 1)
+                ]
+            );
+        }
+
+        /// A server that answers each query with `reply` after `delay`.
+        async fn delayed(
+            delay: Duration,
+            reply: fn(&Message<'_>) -> Message<'static>,
+        ) -> FakeServer {
+            let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+            let address = socket.local_addr().unwrap();
+            let queries = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&queries);
+            let udp = tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let mut wire = Vec::new();
+                    reply(&query).write(&mut wire).unwrap();
+                    let socket = Arc::clone(&socket);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        let _ = socket.send_to(&wire, from).await;
+                    });
+                }
+            });
+            FakeServer {
+                socket: address,
+                queries,
+                tasks: [udp, tokio::spawn(async {})],
+            }
+        }
+
+        fn servfail(query: &Message<'_>) -> Message<'static> {
+            let mut message = reply(query, false);
+            message.set_rcode(Rcode::SERVFAIL);
+            message
+        }
+
+        /// The answer of `example.com` with the question's name in lower case, which a query in a
+        /// random case reads as a reply in another case.
+        fn lowered(query: &Message<'_>) -> Message<'static> {
+            let mut message = answer(query, vec![a("www.example.com", FAST)]);
+            let lower = message.questions[0].name.to_string().to_lowercase();
+            message.questions[0].name = name(&lower);
+            message
+        }
+
+        fn answering(query: &Message<'_>) -> Message<'static> {
+            answer(query, vec![a("www.example.com", FAST)])
+        }
+
+        /// A half dropped while it waited counts the queries that left, and not one it took and
+        /// had not sent: a datagram that left, and a stream after it whose connection was still
+        /// opening, give one query over UDP, both in its step and in the charge of its address.
+        /// Break: count what its sends took, and the step reads TCP with two queries.
+        #[test]
+        fn a_dropped_half_counts_only_the_queries_that_left() {
+            let namespace = Namespace::new(&[], Limits::default());
+            let mut walk = Walk::new(Limits::default()).tracing(Path::new());
+            let request = Request::new(Question {
+                name: name("www.example.com"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+            let zone = name("example.com");
+            let sent = Outgoing {
+                asking: &request,
+                asked: Asked {
+                    name: &request.question.name,
+                    qtype: RecordType::A,
+                    zone: &zone,
+                    query: Query::Whole,
+                },
+                query: Query::Whole,
+                on_mismatch: OnMismatch::MoveOn,
+                deadline: Instant::now() + Duration::from_secs(1),
+            };
+            let sends = Sends::within(Allowance::FULL);
+            let mut datagram = sends
+                .take(UpstreamProtocol::Udp, BoundStep::Initial)
+                .unwrap();
+            datagram.mark_sent();
+            datagram.done();
+            let stream = sends
+                .take(UpstreamProtocol::Tcp, BoundStep::Initial)
+                .unwrap();
+            let socket = SocketAddr::from((Ipv4Addr::LOCALHOST, 53));
+            let loser = Loser {
+                address: IpAddr::V4(ip(3)),
+                socket,
+                sends: &sends,
+                elapsed: Duration::from_millis(5),
+            };
+            let lost = namespace
+                .iteration
+                .lose(&mut walk, &sent, loser, None, None);
+            drop(stream);
+            let (step, outcome) = lost.step.expect("a datagram left");
+            assert_eq!(
+                (step.protocol, step.queries, outcome),
+                (UpstreamProtocol::Udp, 1, Outcome::Lost)
+            );
+            let left = walk.allowance(socket, &request.question);
+            assert_eq!(
+                left.left(UpstreamProtocol::Tcp),
+                Allowance::FULL.left(UpstreamProtocol::Tcp)
+            );
+        }
+
+        /// A lead that finished with a reply the walk did not read, a SERVFAIL before the second
+        /// half answered, is `lost`. A lead that finished with a reply in another case is that
+        /// error's word, `unusable`. Breaks: record a finished half by its reply's code, or every
+        /// finished half as `lost`.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_lead_that_finished_unread_is_lost_and_one_that_failed_is_its_error() {
+            /// How a server answers a query.
+            type Replying = fn(&Message<'_>) -> Message<'static>;
+            let cases: [(Replying, Outcome); 2] =
+                [(servfail, Outcome::Lost), (lowered, Outcome::Unusable)];
+            for (lead_reply, outcome) in cases {
+                let top = root().await;
+                let lead = delayed(Duration::from_millis(60), lead_reply).await;
+                let second = delayed(Duration::from_millis(150), answering).await;
+                let mut namespace = Namespace::new(
+                    &[(ip(1), &top), (ip(6), &lead), (ip(3), &second)],
+                    Limits::default(),
+                );
+                namespace.iteration.client = UpstreamClient::new()
+                    .with_timeout(Duration::from_millis(300))
+                    .with_case_randomisation(true);
+                measured(&namespace);
+                assert_eq!(
+                    hedged_steps(&namespace).await,
+                    vec![
+                        (lead.socket, outcome, 1),
+                        (second.socket, Outcome::Answer, 1)
+                    ],
+                    "{outcome:?}"
+                );
+            }
+        }
+
+        /// A lead that said nothing useful, where the second half found no socket, ends the walk
+        /// with this server's limit, and the lead is still a step with its code. Break: return
+        /// the limit from the race before the lead is recorded.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_lead_beside_a_half_with_no_socket_is_a_step() {
+            let top = root().await;
+            let lead = delayed(Duration::from_millis(60), servfail).await;
+            let second = fast().await;
+            let mut namespace = Namespace::new(
+                &[(ip(1), &top), (ip(6), &lead), (ip(3), &second)],
+                Limits::default(),
+            );
+            namespace.iteration.client = UpstreamClient::new()
+                .with_timeout(Duration::from_millis(300))
+                .with_budget(crate::SocketBudget::new(1));
+            measured(&namespace);
+            let request = Request::new(Question {
+                name: name("www.example.com"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+            let mut path = Path::new();
+            let failed = namespace
+                .iteration
+                .resolve_traced(&request, Instant::now() + Duration::from_secs(3), &mut path)
+                .await;
+            assert!(
+                matches!(failed, Err(IterationError::NoSocketsLeft { .. })),
+                "{failed:?}"
+            );
+            assert_eq!(second.queries(), 0, "the second half had no socket");
+            let zone: Vec<_> = path
+                .steps()
+                .iter()
+                .filter(|step| {
+                    step.zone
+                        .as_ref()
+                        .is_some_and(|zone| zone.to_string() == "example.com.")
+                })
+                .map(|step| (step.server, step.outcome, step.queries))
+                .collect();
+            assert_eq!(zone, vec![(lead.socket, Outcome::Code(Rcode::SERVFAIL), 1)]);
+        }
+
+        /// Where both halves stay silent, the half the walk reads and the half that finished
+        /// beside it are each a timeout, the lead first. A half that finished with an error is
+        /// that error, not `lost`. Break: record a finished half as `lost` whatever it ended in.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_half_that_finished_with_an_error_is_that_error() {
+            let root = root().await;
+            let first = FakeServer::serve(Box::new(|_| None)).await;
+            let second = FakeServer::serve(Box::new(|_| None)).await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &first), (ip(3), &second)],
+                Limits::default(),
+            );
+            measured(&namespace);
+            assert_eq!(
+                hedged_steps(&namespace).await,
+                vec![
+                    (first.socket, Outcome::Timeout, 1),
+                    (second.socket, Outcome::Timeout, 1)
+                ]
             );
         }
 
