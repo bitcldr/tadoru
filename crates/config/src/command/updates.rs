@@ -3047,7 +3047,15 @@ impl ConfigManager {
         // The rows of the zones that the gate judged ahead, before the publish, and its waits.
         self.commit_start_gate(&gate)?;
         if waited || gate.changes_the_publish() || replayed.needs_publish(live, revision) {
+            // Every list of differences starts empty at a start (`command/lists.rs`, ADR-195).
+            let mut emptied = super::lists::EmptiedLists::default();
+            if let Some(listed) = self.with_lists(&snapshot.zones, super::lists::PublishedAs::Start)
+            {
+                snapshot.zones = Arc::new(listed.zones);
+                emptied = listed.emptied;
+            }
             publish(snapshot)?;
+            emptied.log();
         }
         self.settle_replayed(&replayed);
         // The rows of changes of records that the recovery of the start left for the replay,

@@ -12,7 +12,7 @@
 //! reads.
 
 use dns_proto::Name;
-use zone::{Emptied, Origin, Publish, Published, Zone, ZoneId, Zones};
+use zone::{Emptied, Fresh, Origin, Publish, Published, Zone, ZoneId, Zones};
 
 use super::ConfigManager;
 
@@ -44,6 +44,9 @@ pub(in crate::command) enum PublishedAs<'a> {
         base: &'a Zone,
         change: &'a zone::Change,
     },
+    /// The start: every zone starts its list empty, because the lists are memory alone (ADR-195
+    /// Decision 4).
+    Start,
 }
 
 #[cfg(test)]
@@ -77,6 +80,7 @@ impl PublishedAs<'_> {
                 }
             }
             Self::Journal { .. } => Publish::Generation,
+            Self::Start => Publish::Fresh(Fresh::Start),
         }
     }
 
@@ -89,6 +93,7 @@ impl PublishedAs<'_> {
                 OWNERS_BUILT.with(|count| count.set(count.get() + 1));
                 change.owners()
             }
+            Self::Start => Vec::new(),
         }
     }
 }
