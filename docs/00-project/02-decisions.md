@@ -8757,3 +8757,50 @@ The plan pass of Codex (W17P-001 to W17P-007) shaped it.
     the witness.
   - `manual/backup.md` and `manual/troubleshooting.md` name the copy, the merge, the fence, and each
     refusal.
+
+## ADR-318: The pipeline checks a list of differences against its zone by the zone itself and its SOA record in full, and does not compute the digest of the zone again at each answer (amends ADR-195 point 8)
+
+Decided 2026-11-02 by Zeus, on the maintainer's instruction of 2026-10-30 to take the recommended
+option, with task 12b of `12-zone-replication/03-ixfr.md` (decision D1 of the plan of tasks 12 to 14,
+which the plan pass of Codex took).
+
+- **Context:**
+  - ADR-195 point 8 says that a list must match its zone, its SOA in full and its digest, before an
+    IXFR gets differences from it.
+  - `Zone::digest` hashes `Zone::transferable`, which builds the wire form of every record of the
+    zone. At each IXFR from behind, that is time and memory in the size of the whole zone, where an
+    incremental answer costs the size of its differences.
+  - `Zones::with_published` is the one call that sets a list (ADR-311). It computes the digest of
+    each zone of the set after, from that very `Arc`, and keeps it in the list. Every other setter
+    that replaces a zone drops its list, with one exception: `Zones::with_frozen` gives the zone a
+    new `Arc` and keeps its list, because a freeze changes no record, so the digest and the SOA of
+    the frozen zone are those of the zone before it (ADR-195 point 2).
+  - `Zones::differences` gives a list only for the operator's zone that the set holds at its id,
+    the same `Arc`, and never for a copy or a zone of another set.
+- **Decision:**
+  1. The decision of the pipeline takes a zone and its list from one set, through
+     `Zones::differences`, and checks that the list ends at the zone: `Differences::ends_at`
+     compares the SOA of the list with the SOA record of the zone by their exact wire forms, the
+     case and the TTL included. A list that does not end at its zone reads as empty, with the
+     reason `stale`.
+  2. The pipeline does not compute the digest of the zone again. The digest of the list is the
+     digest of that zone, from the publish that set the list, or of the zone that a freeze copied,
+     whose records are the same. Nothing changes a zone in place.
+  3. ADR-195 point 10 says that an IXFR over UDP does no work that depends on the differences, with
+     no read of a list. That holds as follows: the path calls no `Zones::differences`, walks no
+     difference, prices no run and keeps no `Arc<Difference>`. It may read whether the list of its
+     zone is empty and why it started empty, through `Zones::in_whole_zone_time`, so a client of
+     an apex inside its whole-zone time is sent to TCP for the whole zone. ADR-195 is kept as
+     written, because this log is append-only.
+- **Rejected:**
+  - *The digest computed at each decision, as ADR-195 point 8 reads.* It makes an incremental answer
+    as dear as a whole one in time, and it allocates the wire form of each record for each IXFR
+    from behind.
+  - *A digest kept beside each zone in `Zones`, compared with that of the list.* It is the same
+    value from the same call, so it checks nothing that the identity does not.
+- **Consequences:**
+  - `zone` gains `Differences::ends_at`. The tests of `zone` hold that each list of a published set
+    carries the digest of its zone, that a frozen zone keeps a list whose digest and SOA are its
+    own, and the case and the TTL of `ends_at`.
+  - A future setter that keeps a list for a zone whose records it changes breaks this decision.
+    ADR-311 point 2 already forbids it.

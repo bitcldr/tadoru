@@ -4,7 +4,7 @@
 //! three records holds no difference, and its tests would pass for the wrong reason.
 
 use super::*;
-use crate::transfer::{TransferKind, Transfers, run_footprint};
+use crate::transfer::{TransferKind, Transfers, WholeReason, run_footprint};
 use zone::testing::{Secondary, apply_strict};
 use zone::{Fresh, Publish, Published};
 
@@ -168,7 +168,13 @@ fn an_incremental_transfer_sends_the_soa_its_differences_and_the_soa() {
         )
         .expect("room");
     let ctx = context(CLIENT, Transport::Tcp);
-    let whole = Transfer::whole(served(&set), &ixfr(2), &ctx, TransferKind::IxfrWhole, held);
+    let whole = Transfer::whole(
+        served(&set),
+        &ixfr(2),
+        &ctx,
+        (TransferKind::IxfrWhole, None),
+        held,
+    );
     reads_whole_from(&whole, 2, &versions[2]);
 }
 
@@ -218,4 +224,175 @@ async fn the_gate_is_whole_by_default() {
     let whole = transfer(ask(&service, &ixfr(2), context(CLIENT, Transport::Tcp)).await);
     assert_eq!(whole.kind(), TransferKind::IxfrWhole);
     reads_whole_from(&whole, 2, served(&set));
+}
+
+/// A service over `set` with the rules of [`CLIENT`] and the gate `ixfr`.
+fn gated(set: &Arc<zone::Zones>, ixfr: crate::Ixfr) -> DnsService {
+    let service = DnsService::new()
+        .with_transfer_limits(roomy())
+        .with_zones(Arc::clone(set));
+    let settings = crate::Settings {
+        zone_transfer: rules(&[&[CLIENT]]),
+        ixfr,
+        ..service.settings()
+    };
+    service.built_with(settings)
+}
+
+/// What `service` answers an IXFR from `serial` of `client` over TCP.
+async fn ask_from(service: &DnsService, client: &str, serial: u32) -> (Streamed, Vec<u8>) {
+    ask(service, &ixfr(serial), context(client, Transport::Tcp)).await
+}
+
+/// How many times this thread read a list, by `Zones::differences`.
+fn reads() -> usize {
+    zone::testing::DIFFERENCES_READ.with(std::cell::Cell::get)
+}
+
+/// Under the gate `Incremental`, a client that no rule allows gets its refusal, REFUSED with code
+/// 18 and no record, and no list is read for it. The control: the client that the rules allow
+/// gets the run, and its decision reads the list. Break: a list read before the check of the
+/// client moves the count for the stranger.
+#[tokio::test]
+async fn a_stranger_gets_its_refusal_and_no_record_under_the_gate() {
+    let service = gated(&listed(&versions()), crate::Ixfr::Incremental);
+    let before = reads();
+    let refused = ask_from(&service, "198.51.100.7", 2).await;
+    assert_eq!(coded(&refused), prohibited());
+    assert!(single(&refused).0.answers.is_empty());
+    assert_eq!(reads(), before);
+    let allowed = transfer(ask_from(&service, CLIENT, 2).await);
+    assert_eq!(allowed.kind(), TransferKind::IxfrIncremental);
+    assert_eq!(reads(), before + 1);
+}
+
+/// A client at each start of the list gets the differences from it, which apply strictly to its
+/// copy and give the zone that serves. The control: a client at the serial of the zone gets one
+/// SOA. Break: the whole list in place of `since(C)` sends the client at 3 the difference from 2
+/// too, which the strict apply refuses.
+#[tokio::test]
+async fn a_client_at_a_start_of_the_list_gets_the_differences_from_it() {
+    let versions = versions();
+    let service = gated(&listed(&versions), crate::Ixfr::Incremental);
+    for (serial, from) in [(2, &versions[0]), (3, &versions[1])] {
+        let run = transfer(ask_from(&service, CLIENT, serial).await);
+        assert_eq!(run.kind(), TransferKind::IxfrIncremental, "{serial}");
+        assert_eq!(run.reason(), None);
+        assert_eq!(applied(&run, serial, from), Secondary::of(&versions[2]));
+    }
+    let current = ask_from(&service, CLIENT, 4).await;
+    assert_eq!(single(&current).0.answers.len(), 1);
+}
+
+/// A client at a serial that the list does not start at gets the whole zone: before the list
+/// (`not-held`), at a serial behind the zone that it never served (`not-held`), and exactly 2^31
+/// away (`undefined`). Each stream reads back whole. The control: a client at the first serial of
+/// the same list gets the run. Break: `since` by the nearest older serial sends the client at 2 a
+/// run from 3.
+#[tokio::test]
+async fn a_client_where_no_difference_starts_gets_the_whole_zone_with_its_reason() {
+    let versions = versions();
+    // A start at 3 emptied the list there, so it holds the difference from 3 alone.
+    let service = gated(&listed(&versions[1..]), crate::Ixfr::Incremental);
+    let half = 4u32.wrapping_add(1 << 31);
+    for (serial, reason) in [
+        (2, WholeReason::NotHeld),
+        (1, WholeReason::NotHeld),
+        (half, WholeReason::Undefined),
+    ] {
+        let whole = transfer(ask_from(&service, CLIENT, serial).await);
+        assert_eq!(
+            (whole.kind(), whole.reason()),
+            (TransferKind::IxfrWhole, Some(reason)),
+            "{serial}"
+        );
+        reads_whole_from(&whole, serial, &versions[2]);
+    }
+    let run = transfer(ask_from(&service, CLIENT, 3).await);
+    assert_eq!(applied(&run, 3, &versions[1]), Secondary::of(&versions[2]));
+}
+
+/// A zone whose list holds no difference, after a start, and a zone with no list at all, each give
+/// the whole zone with the reason `empty`. The control: one change later, the client at the old
+/// head gets one difference. Break: no list read as `not-held` gives another reason.
+#[tokio::test]
+async fn an_empty_list_or_none_gets_the_whole_zone_empty() {
+    let versions = versions();
+    let none = Arc::new(
+        zone::Zones::new(vec![versions[1].clone()], zone::Served::Upstream).expect("one zone"),
+    );
+    for set in [listed(&versions[1..2]), none] {
+        let service = gated(&set, crate::Ixfr::Incremental);
+        let whole = transfer(ask_from(&service, CLIENT, 2).await);
+        assert_eq!(whole.reason(), Some(WholeReason::Empty));
+        reads_whole_from(&whole, 2, &versions[1]);
+    }
+    let service = gated(&listed(&versions[1..]), crate::Ixfr::Incremental);
+    let run = transfer(ask_from(&service, CLIENT, 3).await);
+    assert_eq!(applied(&run, 3, &versions[1]), Secondary::of(&versions[2]));
+}
+
+/// A transfer keeps the run that its decision took: a publish of the zone at 5 after the decision
+/// does not change what it sends, which ends at 4 and applies strictly to the zone at 4. The
+/// control: a new query after the publish gets the run to 5. Break: a transfer that reads the
+/// live set at each message ends at 5.
+#[tokio::test]
+async fn a_zone_that_changes_after_the_decision_sends_the_old_differences_whole() {
+    let versions = versions();
+    let service = gated(&listed(&versions), crate::Ixfr::Incremental);
+    let run = transfer(ask_from(&service, CLIENT, 2).await);
+    let mut five = versions.to_vec();
+    five.push(padded(5, &[(3, 203), (7, 207), (9, 209)], &["new"]));
+    service.reload_zones(listed(&five), None);
+    assert_eq!(applied(&run, 2, &versions[0]), Secondary::of(&versions[2]));
+    let after = transfer(ask_from(&service, CLIENT, 2).await);
+    assert_eq!(applied(&after, 2, &versions[0]), Secondary::of(&five[3]));
+}
+
+/// Under the gate `Whole`, the answers of `02-axfr.md`: the whole zone with no reason, and no list
+/// read, for a client at each start of the list. The control: the same set under the gate
+/// `Incremental` sends the run. Break: the list read under `Whole` moves the count.
+#[tokio::test]
+async fn under_the_gate_whole_no_list_is_read() {
+    let set = listed(&versions());
+    let service = gated(&set, crate::Ixfr::Whole);
+    let before = reads();
+    for serial in [2, 3] {
+        let whole = transfer(ask_from(&service, CLIENT, serial).await);
+        assert_eq!(
+            (whole.kind(), whole.reason()),
+            (TransferKind::IxfrWhole, None)
+        );
+    }
+    assert_eq!(reads(), before);
+    let open = gated(&set, crate::Ixfr::Incremental);
+    let run = transfer(ask_from(&open, CLIENT, 2).await);
+    assert_eq!(run.kind(), TransferKind::IxfrIncremental);
+}
+
+/// How many times this thread priced a run of differences.
+fn priced() -> usize {
+    crate::transfer::FOOTPRINTS.with(std::cell::Cell::get)
+}
+
+/// A client that finds every place of its address taken gets the SERVFAIL of a limit, and its
+/// IXFR from behind costs no read of the list and no walk of a run: the place comes first
+/// (R-IX12-001 of the review). The control: once one of its transfers ends, the same IXFR reads
+/// the list once, prices its run once, and gets it. Break: the place taken after the list is read
+/// moves both counts for the refused client.
+#[tokio::test]
+async fn a_client_with_no_place_left_costs_no_read_of_the_list() {
+    let versions = versions();
+    let service = gated(&listed(&versions), crate::Ixfr::Incremental);
+    let first = transfer(ask(&service, &axfr(), context(CLIENT, Transport::Tcp)).await);
+    let second = transfer(ask(&service, &axfr(), context(CLIENT, Transport::Tcp)).await);
+    let (read, walked) = (reads(), priced());
+    let refused = ask_from(&service, CLIENT, 2).await;
+    assert_eq!(coded(&refused), (Rcode::SERVFAIL, Vec::new()));
+    assert_eq!((reads(), priced()), (read, walked));
+    drop(first);
+    let run = transfer(ask_from(&service, CLIENT, 2).await);
+    assert_eq!((reads(), priced()), (read + 1, walked + 1));
+    assert_eq!(applied(&run, 2, &versions[0]), Secondary::of(&versions[2]));
+    drop((second, run));
 }
