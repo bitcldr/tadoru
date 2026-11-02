@@ -255,7 +255,7 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         of the accounts, the revisions, the blocklists, the devices groups, the zones and the
         ANAME records.
         (about 250)
-  - [ ] Label the bare values of the headers and the cards. These are the overview cards, the
+  - [x] Label the bare values of the headers and the cards. These are the overview cards, the
         totals of the blocklists and of the cache, the file of a settings form, the note of a rule,
         and the time left, the SOA record and the addresses of the cache and of the stub panel.
         (about 300)

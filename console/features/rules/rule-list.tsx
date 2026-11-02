@@ -170,7 +170,10 @@ export function RuleRows({
                     ) : null}
                   </span>
                   {note === "" ? null : (
-                    <span className={`text-muted-foreground min-w-0 wrap-anywhere ${struck}`}>{note}</span>
+                    <span className="text-muted-foreground min-w-0 wrap-anywhere">
+                      <span className="mr-1.5">{t("rules.dialog.note")}</span>
+                      <span className={struck}>{note}</span>
+                    </span>
                   )}
                 </div>
                 {refused ? (

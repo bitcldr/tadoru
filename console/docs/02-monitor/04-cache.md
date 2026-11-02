@@ -44,7 +44,7 @@ and to remove it. Without this page, the user must wait for the time to live to 
 | . / com / example     [Read again] [Flush this name] [Flush with below]    |
 |                       [Flush all]   (the flush buttons: operator, admin)   |
 +----------------------------------------------------------------------------+
-| 4,120 names, 3.2 MB                                                        |
+| 4,120 names, 3.2 MB in memory                                              |
 | 12 answers for client networks, 40 zone cuts, 3 zones with proven gaps    |
 +----------------------------------------------------------------------------+
 | example.com.                                                               |
@@ -157,6 +157,7 @@ The design stays small, so a change after the review is cheap.
 | -------------------------------- | ----------------------------------------------------------------- |
 | `cache.title`                    | Cache                                                             |
 | `cache.totals`                   | {{count, number}} names                                           |
+| `cache.totalSize`                | {{size}} in memory                                                |
 | `cache.storeTailored`            | {{count, number}} answers for client networks                     |
 | `cache.storeCuts`                | {{count, number}} zone cuts                                       |
 | `cache.storeSpans`               | {{count, number}} zones with proven gaps                          |
@@ -174,6 +175,8 @@ The design stays small, so a change after the review is cheap.
 | `cache.what`                     | What                                                              |
 | `cache.ttl`                      | TTL                                                               |
 | `cache.seconds`                  | {{ttl, number}} s                                                 |
+| `cache.timeLeft`                 | Time left                                                         |
+| `cache.soa`                      | Record of the zone (SOA)                                          |
 | `cache.dnssec`                   | DNSSEC                                                            |
 | `cache.records`                  | Records                                                           |
 | `cache.noRecords`                | No records                                                        |
@@ -186,6 +189,7 @@ The design stays small, so a change after the review is cheap.
 | `cache.validation.indeterminate` | Indeterminate                                                     |
 | `cache.validation.other`         | {{state}}                                                         |
 | `cache.stale`                    | Stale                                                             |
+| `cache.staleSent`                | Stale, sent with a TTL of {{ttl, number}} s                       |
 | `cache.doesNotExist`             | The name does not exist, for any type.                            |
 | `cache.deniedBy`                 | The cache holds a denial of {{name}}, which covers this name too. |
 | `cache.forward`                  | The cache keeps names under <name>{{name}}</name> apart.          |
@@ -195,6 +199,7 @@ The design stays small, so a change after the review is cheap.
 | `cache.network`                  | Network                                                           |
 | `cache.delegation`               | Zone cut                                                          |
 | `cache.servers`                  | Servers                                                           |
+| `cache.addresses`                | Addresses                                                         |
 | `cache.failing`                  | Every server of this zone fails now.                              |
 | `cache.below`                    | Below this name                                                   |
 | `cache.belowCount`               | {{count, number}} names                                           |

@@ -662,6 +662,7 @@ the feature fills it. Another page of one object can use the same slot.
 | `zones.stub.static`            | From its files                                                                                                                                        |
 | `zones.stub.primaries`         | Primaries                                                                                                                                             |
 | `zones.stub.servers`           | Servers                                                                                                                                               |
+| `zones.stub.addresses`         | Addresses                                                                                                                                             |
 | `zones.stub.noServers`         | No servers yet.                                                                                                                                       |
 | `zones.stub.refreshed`         | Last refresh                                                                                                                                          |
 | `zones.stub.notYet`            | Not yet                                                                                                                                               |

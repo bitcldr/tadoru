@@ -55,7 +55,7 @@ source. It also reads again the labels that "Show more" added.
 ## The totals
 
 The first line says how many names the cache holds, such as "4,120 names", and how much memory
-they use, such as "3.2 MB". The line under it counts the other stores of the cache:
+they use, such as "3.2 MB in memory". The line under it counts the other stores of the cache:
 
 - "answers for client networks": answers that the server keeps for one client network each.
 - "zone cuts": the servers that the server knows for each zone.
@@ -83,13 +83,16 @@ The page can also show the parts below. The cache does not always hold them, and
   this name. The server checks the answers of that forwarder with DNSSEC, and keeps them in their
   own part of the cache. An entry from another part says so under "What", as "Kept for ..." or
   "Kept in the main cache".
-- "The name does not exist, for any type.": the cache holds a denial of the whole name.
+- "The name does not exist, for any type.": the cache holds a denial of the whole name. Its
+  lines give the "TTL", "DNSSEC" and the "Record of the zone (SOA)" that came with the denial. A
+  stale denial says "Stale, sent with a TTL of 30 s" in place of its TTL.
 - "The cache holds a denial of ..., which covers this name too.": a name above does not exist,
   so this name does not exist either.
-- "Answers for client networks": an answer for each client network, with the network, the type,
-  the seconds left and the records. When the privacy settings keep no client addresses, the
+- "Answers for client networks": an answer for each client network, with the labels "Network",
+  "Type" and "TTL", and the records. When the privacy settings keep no client addresses, the
   network says "Hidden by privacy settings".
-- "Zone cut": the servers of the zone at this name, and their addresses. "Every server of this
+- "Zone cut": the "Time left" of the names of its servers, then "Servers": each server of the
+  zone at this name, with its "Addresses". "Every server of this
   zone fails now." in red means that the server cannot reach any of them.
 
 When the cache holds nothing for the name, the page says "The cache holds nothing for this name.".

@@ -27,7 +27,10 @@ export function StubPanel({ panel }: { panel: Panel }) {
               <li key={index} className="font-mono wrap-anywhere">
                 <span className="font-medium">{server.name}</span>
                 {server.addresses.length === 0 ? null : (
-                  <span className="text-muted-foreground tabular-nums"> {server.addresses.join(", ")}</span>
+                  <span className="text-muted-foreground tabular-nums">
+                    {" "}
+                    <span className="font-sans">{t("zones.stub.addresses")}</span> {server.addresses.join(", ")}
+                  </span>
                 )}
               </li>
             ))}

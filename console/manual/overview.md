@@ -79,8 +79,10 @@ The five cards count the queries of the time range:
 - "Answered from cache" is the percent of queries that the server answered from its cache.
 - "Rules on lists" is the number of rules of all blocklists. A rule that is in two lists counts
   two times. If the server keeps no blocklists, the card says "No blocklists".
-- "Slowest answers" is the time in which 95 of 100 queries got their answer, in the newest hour.
-  Under it, "Worst hour" gives the slowest such time of the range, and the hour when it started.
+- "Slowest answers" is the time in which 95 of 100 queries got their answer, in the newest hour
+  that had queries. The line under it names that hour. The hour can be some time ago, because an
+  hour with no queries is not kept. The next line gives the slowest such time of the range, and
+  the hour when it started, for example "Slowest hour, at 14:00: 340 ms".
   In the ranges "7 days" and "30 days", the hour has its date. If the range has no queries, the
   card says "No queries in this range".
 

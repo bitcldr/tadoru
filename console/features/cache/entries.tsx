@@ -1,5 +1,5 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useMemo } from "react"
+import { useId, useMemo } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
 import { Empty } from "@/components/feedback/states"
@@ -54,10 +54,25 @@ export function Entries({ view }: { view: CacheView }) {
         <div className="flex flex-col gap-1 rounded-lg border p-4 text-sm">
           <p className="font-medium">{t("cache.doesNotExist")}</p>
           <p className="flex flex-wrap gap-x-4">
-            <Ttl ttl={denial.ttl} stale={denial.stale} />
-            <Validation state={denial.validation} />
+            {/* A stale denial goes out with the TTL of a stale answer, so it
+                says so, and no label calls it the time left. */}
+            {denial.stale ? (
+              <span className="text-ochre font-medium tabular-nums">{t("cache.staleSent", { ttl: denial.ttl })}</span>
+            ) : (
+              <span className="tabular-nums">
+                <Label text={t("cache.ttl")} />
+                {t("cache.seconds", { ttl: denial.ttl })}
+              </span>
+            )}
+            <span>
+              <Label text={t("cache.dnssec")} />
+              <Validation state={denial.validation} />
+            </span>
           </p>
-          <p className="text-muted-foreground font-mono break-all">{denial.soa}</p>
+          <p className="break-all">
+            <Label text={t("cache.soa")} />
+            <span className="text-muted-foreground font-mono">{denial.soa}</span>
+          </p>
         </div>
       ) : null}
       {entries.length > 0 ? <EntryTable view={view} /> : null}
@@ -66,6 +81,11 @@ export function Entries({ view }: { view: CacheView }) {
       {nothing && !root ? <Empty title={t("cache.empty")} description={t("cache.emptyHelp")} /> : null}
     </section>
   )
+}
+
+// The label of a value outside the table, such as "Time left".
+function Label({ text }: { text: string }) {
+  return <span className="text-muted-foreground mr-2">{text}</span>
 }
 
 // The time to live in seconds, and "Stale" in ochre for a value past it.
@@ -198,15 +218,21 @@ function Tailored({ view }: { view: CacheView }) {
           <li key={index} className="flex flex-col gap-1 px-3 py-2.5">
             <p className="flex flex-wrap gap-x-4">
               <span>
-                <span className="text-muted-foreground mr-2">{t("cache.network")}</span>
+                <Label text={t("cache.network")} />
                 {answer.network ? (
                   <span className="font-mono">{answer.network}</span>
                 ) : (
                   <span className="text-muted-foreground">{t("cache.hidden")}</span>
                 )}
               </span>
-              <span className="font-mono">{answer.type}</span>
-              <span className="tabular-nums">{t("cache.seconds", { ttl: answer.ttl })}</span>
+              <span>
+                <Label text={t("cache.type")} />
+                <span className="font-mono">{answer.type}</span>
+              </span>
+              <span className="tabular-nums">
+                <Label text={t("cache.ttl")} />
+                {t("cache.seconds", { ttl: answer.ttl })}
+              </span>
             </p>
             <div className="font-mono break-all">
               {answer.records.map((line, lineIndex) => (
@@ -223,18 +249,30 @@ function Tailored({ view }: { view: CacheView }) {
 // The zone cut at the name: the servers of the zone and their addresses.
 function Delegation({ delegation }: { delegation: NonNullable<CacheView["delegation"]> }) {
   const { t } = useTranslation()
+  const serversId = useId()
   return (
     <div className="flex flex-col gap-2">
       <h3 className="flex flex-wrap items-baseline gap-x-4 font-medium">
         {t("cache.delegation")}
-        <span className="text-sm font-normal tabular-nums">{t("cache.seconds", { ttl: delegation.ttl })}</span>
+        <span className="text-sm font-normal tabular-nums">
+          <Label text={t("cache.timeLeft")} />
+          {t("cache.seconds", { ttl: delegation.ttl })}
+        </span>
       </h3>
       {delegation.failing ? <p className="text-crimson text-sm font-medium">{t("cache.failing")}</p> : null}
-      <ul aria-label={t("cache.servers")} className="flex flex-col divide-y rounded-lg border text-sm">
+      <p id={serversId} className="text-muted-foreground text-sm">
+        {t("cache.servers")}
+      </p>
+      <ul aria-labelledby={serversId} className="flex flex-col divide-y rounded-lg border text-sm">
         {delegation.servers.map((server) => (
-          <li key={server.name} className="flex flex-wrap gap-x-4 px-3 py-2.5 font-mono">
-            <span>{server.name}</span>
-            <span className="text-muted-foreground break-all">{server.addresses.join(" ")}</span>
+          <li key={server.name} className="flex flex-wrap gap-x-4 px-3 py-2.5">
+            <span className="font-mono">{server.name}</span>
+            {server.addresses.length === 0 ? null : (
+              <span className="break-all">
+                <Label text={t("cache.addresses")} />
+                <span className="text-muted-foreground font-mono">{server.addresses.join(" ")}</span>
+              </span>
+            )}
           </li>
         ))}
       </ul>

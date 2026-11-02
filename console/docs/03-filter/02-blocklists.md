@@ -110,7 +110,8 @@ source: [...] }`. The list goes whole and replaces every `[[source]]` block. A l
 
 ```
 +----------------------------------------------------------------------------+
-| Blocklists     3 lists, 224,572 rules, 5.2 MB   [Read again] [Refresh all] |
+| Blocklists  3 lists, 224,572 rules, 5.2 MB in memory                       |
+|                                                 [Read again] [Refresh all] |
 +----------------------------------------------------------------------------+
 | List                     State      Rules     Size     Last read           |
 | hagezi-pro               Serving    224,572   5.2 MB   10-18 21:40:12      |
@@ -273,7 +274,8 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
 
 ```
 +----------------------------------------------------------------------------------+
-| Blocklists    3 lists, 224,572 rules, 5.2 MB  [Read again] [Refresh all] [Add a list] |
+| Blocklists  3 lists, 224,572 rules, 5.2 MB in memory                             |
+|                                          [Read again] [Refresh all] [Add a list] |
 +----------------------------------------------------------------------------------+
 | hagezi-pro  (changed)     Serving    224,572   5.2 MB  10-18 21:40  [Refresh] [...] |
 |  https://cdn.../pro.txt                                                          |
@@ -368,6 +370,7 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
 | `blocklists.title`                               | Blocklists                                                                                                |
 | `blocklists.totalLists`                          | {{count, number}} lists                                                                                   |
 | `blocklists.totalRules`                          | {{count, number}} rules                                                                                   |
+| `blocklists.totalSize`                           | {{size}} in memory                                                                                        |
 | `blocklists.readAgain`                           | Read again                                                                                                |
 | `blocklists.list`                                | List                                                                                                      |
 | `blocklists.state`                               | State                                                                                                     |

@@ -596,6 +596,7 @@ These are the words of the frame of the form. The words of each page, section an
 | Key                               | Text                                                                                                               |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `settings.readAgain`              | Read again                                                                                                         |
+| `settings.fileLabel`              | File                                                                                                               |
 | `settings.header.revision`        | Running revision {{revision}}                                                                                      |
 | `settings.header.byActor`         | Running revision {{revision}}, by {{actor}}: {{summary}}                                                           |
 | `settings.header.byFile`          | Running revision {{revision}}, edited in the file on the server: {{summary}}                                       |

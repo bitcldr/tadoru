@@ -170,7 +170,9 @@ gives the card "Rules on lists" from its own read.
 - Rules on lists: the sum of `serving.rules`. A 503 of the blocklists gives "No blocklists".
   The server names no problem type for that 503, so any 503 gives it.
 - Slowest answers: the `p95_us` of the newest hour, and the highest `p95_us` of the range as
-  "Worst hour", with the start of that hour. In a range of 7 or 30 days, the hour has its date.
+  "Slowest hour, at 14:00: 340 ms", with the start of that hour. The newest hour is the newest
+  bucket that the server sent, which can be hours or days old, so the line under the figure
+  names its start: "95 of 100 answers in the hour at 13:00 came within this time". In a range of 7 or 30 days, the hour has its date.
   Percentiles of hours cannot be added into one percentile of the range.
 
 Each card has its own loading and error state. The error state names the problem and has a
@@ -320,11 +322,13 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
 | `overview.health.zone`                         | The zone {{zone}} takes no update: {{reason}}                             |
 | `overview.cards.queries`                       | Queries                                                                   |
 | `overview.cards.blocked`                       | Blocked                                                                   |
+| `overview.cards.share`                         | {{share}} of queries                                                      |
 | `overview.cards.cached`                        | Answered from cache                                                       |
 | `overview.cards.rules`                         | Rules on lists                                                            |
 | `overview.cards.noLists`                       | No blocklists                                                             |
 | `overview.cards.slowest`                       | Slowest answers                                                           |
-| `overview.cards.worstHour`                     | Worst hour                                                                |
+| `overview.cards.newestAt`                      | 95 of 100 answers in the hour at {{time}} came within this time           |
+| `overview.cards.worstAt`                       | Slowest hour, at {{time}}: {{duration}}                                   |
 | `overview.chart.title`                         | Queries per hour, by answer                                               |
 | `overview.series.cached`                       | Cached                                                                    |
 | `overview.series.answered`                     | Answered                                                                  |
