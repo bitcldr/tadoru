@@ -1146,6 +1146,8 @@ pub(crate) mod testing {
                 chain: blocked.then(|| String::from(r#"["one.example.","tracker.adtech.test."]"#)),
                 // A code on the blocked row alone, so a route that drops the column fails.
                 extended_errors: Some(if blocked { vec![15] } else { Vec::new() }),
+                // The upstream on the forwarded row alone, which the name covers.
+                upstream: (!blocked).then(|| String::from("192.0.2.53:53")),
                 ..state::QueryRow::new(at, 1, 0, source)
             });
         }
