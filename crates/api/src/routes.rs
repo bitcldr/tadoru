@@ -4356,10 +4356,12 @@ pub struct Query {
     /// entry, or from a privacy setting. `block_origin` is absent only for a query no rule
     /// matched, and for a row a build before this column wrote.
     pub policy: String,
-    /// Which upstream answered a forwarded query: the address and port of the server whose reply
-    /// the client got, such as `9.9.9.9:853`, a failure code included. Absent where no upstream
-    /// replied, for an answer this server gave from its cache or its zones, for a recursed answer
-    /// in this build, for a row written with `store_names` off, and for a row an older build wrote.
+    /// Which upstream answered a forwarded or a recursed query: the address and port of the server
+    /// whose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed
+    /// query it is the server whose reply ended the walk, not one that referred the walk on. Absent
+    /// where no upstream replied, for an answer this server gave from its cache or its zones, for
+    /// a failure that this server wrote, for a walk with more steps than its path keeps, for a row
+    /// written with `store_names` off, and for a row an older build wrote.
     /// It follows `store_names`, because the servers of a `[[forward]]` name the suffix that the
     /// name is under, and the redaction of `name` clears it.
     #[serde(skip_serializing_if = "Option::is_none")]

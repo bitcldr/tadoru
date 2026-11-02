@@ -122,7 +122,9 @@ in `dig`".
 `9.9.9.9:853`. It is the server whose reply the client got, so where every upstream failed, it is
 the one whose failure code the client got, and not one that stayed silent after it. A query that
 no upstream replied to has none, and so does an answer from the cache or from a zone of this
-server. A recursed answer has none in this build. Rows that an older build wrote have none.
+server. For a recursed query, it is the name server whose reply ended the walk, and not the servers
+that sent the walk on to it. A walk that failed has none, because the SERVFAIL is this server's, and
+so does a walk with more steps than the log keeps. Rows that an older build wrote have none.
 
 ## Updates
 
