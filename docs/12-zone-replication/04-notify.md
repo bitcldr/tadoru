@@ -1154,7 +1154,7 @@ no datagram of the binary changes.
         keeps its keys, a start past REFRESH, the drop at REFRESH before the pass, a jitter not cut,
         no keys kept by a held-back round, 17 rounds at once, and a recheck of 2 seconds. Each
         fails its test.
-- [ ] `tadoru`: a property test of `Rounds`.
+- [x] `tadoru`: a property test of `Rounds`.
       - Random publishes, ends of rounds, places, revisions and times, from a seeded generator.
         Invariants:
         - At most one round runs for each zone and target.
@@ -1166,6 +1166,37 @@ no datagram of the binary changes.
           16 rounds are in flight.
         - A round in `Sending` ends only at its own end, or where its zone or its target leaves.
       - Control: a plan that cuts a round in `Sending` at a newer serial fails the last invariant.
+      - What it built. `tadoru/src/notify/property.rs`: 300 seeds of 300 steps, each against a
+        model that checks every invariant above at each step. Twelve zones notify a pool of
+        targets. Half the picks fall on three addresses of one `/24`, one of them on two ports, so
+        the places and the starts of one address and one prefix fill. The rest are spread over
+        fourteen more prefixes, so more than 16 rounds can be in flight. A round lasts 0 to 130
+        seconds, and a third of them end with a reply, which claims a place. A transfer in flight
+        has an end of its own, which is no event, as a transfer gives no signal at its end. Two
+        checks go past the lines above:
+        - The wake is never late. Before each next event, a copy of the plan is read at a random
+          instant before its wake, and it must start and drop nothing. It reads the places that
+          the plan read last, and also the places of that instant, once the recheck of a
+          transfer is past. That check found the defect of the round dropped at its REFRESH,
+          which the previous task now holds.
+        - A start never comes past REFRESH, its deadline is the end of that REFRESH, and a drop
+          never comes before it. A REFRESH of 0 is among the values that a zone draws.
+        At the end the zones stop changing, and the run follows the wakes of the plan alone until
+        nothing waits or runs. Each target then holds the latest serial of its zone, sent or
+        dropped. Two controls break the last invariant on purpose, and at least 40 of 50 runs of
+        each must catch it. One cuts the round in flight from outside the plan, with a read of the
+        zones that leaves out its target, and every run catches it. The other ends a round in the
+        plan before the model ends it, which reaches the arm "ended early" (review A-001). The
+        model writes the values of the design table, 2 places, a claim of 30 seconds, 16 rounds
+        and a recheck of one second, not the constants of the plan (review C-002).
+        Breaks run against the plan, each caught: cut the round at a newer serial inside the plan,
+        rounds in `Sending` out of the count, no claim, no drop, no pacing, a waiting serial left
+        old, no wake of the pacing, of a claim or of a transfer, no read of the transfers, no
+        bound of 16, 17 rounds at once, a recheck of 2 seconds, and a start past REFRESH. Without
+        the arm "ended early", its control fails. Two breaks pass the property, and the tests of the previous task catch them.
+        Start rounds before change rounds breaks no invariant of the list above. A dropped round
+        that keeps its keys is rare, and 2 of 300 seeds caught it before the transfers had ends of
+        their own. The run takes about 25 seconds in a debug build.
 - [ ] `tadoru`: the task of NOTIFY, which the binary does not start yet.
       - It wakes on `Live::zones_changed`, on the time of the plan and on the end of a round. It
         reads the live set and `DnsService::transfer_places`, and feeds `Rounds`. It runs the rounds
