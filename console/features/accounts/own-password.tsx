@@ -1,21 +1,23 @@
+import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NewPasswordFields } from "@/features/accounts/form"
 import { TextField } from "@/components/forms/text-field"
 import { Button } from "@/components/ui/button"
-import { changeOwnPassword } from "@/features/accounts/password-change"
+import { type OwnPasswordOutcome, type OwnPasswordStep, ownPasswordStep } from "@/features/accounts/password-change"
+import { ownPasswordChange } from "@/features/accounts/reads"
 import { type PasswordProblem, passwordProblem } from "@/features/accounts/view"
-import { setPassword } from "@/lib/api/accounts"
-import { readTokens } from "@/lib/api/tokens"
 import { problemText } from "@/lib/feedback/problem-message"
 import { failed, saved } from "@/lib/feedback/toast"
 
 // The password form of Your account: the current password, the new password
 // and the new password again, in one column. The fields fill the tab up to
 // the width of a settings field (max-w-3xl). The passwords live in the state
-// of this form only, and go when the page closes. They go to no address, no
-// log and no storage (ADR-003).
+// of this form only, and go when the page closes or the server refuses them.
+// They go to no address, no log and no storage (ADR-003). The change is the
+// mutation ownPasswordChange, which leaves the cache as it settles, and the
+// reset drops its variables from the observer.
 export function OwnPassword({ id, user }: { id: string; user: string }) {
   const { t } = useTranslation()
   const [current, setCurrent] = useState("")
@@ -26,28 +28,40 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
   // The words of the server, under "Current password" or "New password".
   const [currentProblem, setCurrentProblem] = useState<string | null>(null)
   const [newProblem, setNewProblem] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const { mutateAsync: send, reset, isPending: busy } = useMutation(ownPasswordChange())
+
+  // The step after a submission (ownPasswordStep): which fields clear, and
+  // where the words of the server show.
+  function apply(step: OwnPasswordStep) {
+    if (step.clear) {
+      setCurrent("")
+      setPasswordText("")
+      setAgain("")
+    }
+    setCurrentProblem(step.current === null ? null : problemText(step.current, t))
+    setNewProblem(step.fresh === null ? null : problemText(step.fresh, t))
+    // After a change, the session has ended, and the login page opens.
+    if (step.toast === "changed") saved(t("yourAccount.changed"))
+    else if (step.toast !== null) failed(step.toast, t)
+  }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const found = passwordProblem(password, again)
     setCheck(found)
-    setCurrentProblem(null)
-    setNewProblem(null)
-    if (found) return
-    setBusy(true)
-    const outcome = await changeOwnPassword(id, { password, current }, setPassword, readTokens)
-    setBusy(false)
-    // After a change, the session has ended, and the login page opens.
-    if (outcome.kind === "changed") {
-      saved(t("yourAccount.changed"))
+    if (found) {
+      apply(ownPasswordStep({ kind: "checked" }))
       return
     }
-    // A 401 shows under "Current password", and a 422 under "New password".
-    const { problem, place } = outcome
-    if (place === "current") setCurrentProblem(problemText(problem, t))
-    else if (place === "new") setNewProblem(problemText(problem, t))
-    else failed(problem, t)
+    // The fields clear and the mutation resets whatever the send gives,
+    // also where it throws, so no password stays in the form or the observer.
+    let outcome: OwnPasswordOutcome | null = null
+    try {
+      outcome = await send({ id, password: { password, current } })
+    } finally {
+      reset()
+      apply(ownPasswordStep(outcome))
+    }
   }
 
   return (

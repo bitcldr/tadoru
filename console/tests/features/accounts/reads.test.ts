@@ -9,6 +9,7 @@ import {
   accountsQuery,
   editChange,
   makeChange,
+  ownPasswordChange,
   passwordChange,
   removeChange,
   takeSecret,
@@ -17,12 +18,14 @@ import {
   tokensQuery,
 } from "../../../features/accounts/reads.ts"
 import type { AccountChangeRow } from "../../../lib/api/accounts.ts"
+import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import * as session from "../../../lib/session/store.ts"
 import { json, problem, stubFetch } from "../../helpers.ts"
 
 afterEach(() => {
   session.clear()
+  setUnauthorizedHandler(null)
 })
 
 const change = (seq?: number) =>
@@ -240,4 +243,44 @@ test("a change that answers after the end of the session reads nothing", async (
   await pause()
   assert.deepEqual(after(), [])
   stop()
+})
+
+// The change of your own password: its variables hold the current and the new password.
+const OWNER = { identity: { id: "u-1", user: "dana", role: "viewer" as const }, csrf: "token-1" }
+const OWN = { id: "u-1", password: { password: "a long new password", current: "the old password" } }
+
+test("your own password, saved, ends the session as a logout, reads nothing and leaves the cache", async () => {
+  session.set(OWNER)
+  const { lines, send } = server(() => new Response(null, { status: 204 }))
+  const client = makeQueryClient()
+  const own = new MutationObserver(client, ownPasswordChange(send))
+  const watching = own.subscribe(() => undefined)
+  assert.deepEqual(await own.mutate(OWN), { kind: "changed" })
+  assert.equal(client.getMutationCache().getAll().length, 0)
+  own.reset()
+  assert.equal(own.getCurrentResult().variables, undefined)
+  watching()
+  assert.deepEqual(lines(), ["PUT /api/accounts/u-1/password"])
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+})
+
+test("your own password, refused with a 401, keeps the session, reads the tokens once and leaves the cache", async () => {
+  session.set(OWNER)
+  // The handler of the console: a 401 of a call with the handler on ends the session. The PUT of a
+  // wrong current password goes with ignoreUnauthorized, so it must not reach it.
+  setUnauthorizedHandler((generation) => session.clear(generation, "expired"))
+  const { lines, send } = server(
+    () => problem(401, { type: "/problems/unauthenticated", title: "Wrong password" }),
+    () => json([]),
+  )
+  const client = makeQueryClient()
+  const own = new MutationObserver(client, ownPasswordChange(send))
+  const watching = own.subscribe(() => undefined)
+  const outcome = await own.mutate(OWN)
+  assert.equal(outcome.kind === "refused" && outcome.place, "current")
+  await pause()
+  watching()
+  assert.equal(client.getMutationCache().getAll().length, 0)
+  assert.deepEqual(lines(), ["PUT /api/accounts/u-1/password", "GET /api/tokens"])
+  assert.deepEqual(session.get(), OWNER)
 })

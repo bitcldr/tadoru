@@ -58,7 +58,8 @@ Before the console sends the form, it checks the new password:
 - "The two passwords do not match" under "New password again": the two copies are not the same.
   Type them again.
 
-The server can also refuse the change:
+The server can also refuse the change. After each refusal, the form clears the three passwords,
+so you type them again:
 
 - The words of the server under "Current password": the current password is wrong. Type it again.
   Your session goes on.
