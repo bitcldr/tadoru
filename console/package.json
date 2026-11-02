@@ -1,6 +1,6 @@
 {
   "name": "tadoru-console",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "private": true,
   "type": "module",
   "description": "The web console of Tadoru, a DNS and DHCP server. A single-page app that the server embeds and serves.",

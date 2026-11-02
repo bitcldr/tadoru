@@ -69,7 +69,8 @@ that sum.
 
 A tag such as `v0.1.0` on GitHub starts the release workflow. The tag must be the version in
 `package.json`. The workflow runs the checks and builds two times. If the two sums differ, it stops.
-Otherwise, it publishes the zip and its sum.
+Otherwise, it publishes the zip and its sum. A tag with a suffix, such as `v0.1.0-alpha.1`, makes
+a pre-release.
 
 ## Read the API types again
 
