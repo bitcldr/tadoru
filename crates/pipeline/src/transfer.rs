@@ -799,6 +799,7 @@ impl DnsService {
                 Outcome {
                     source: Source::Local,
                     upstream: None,
+                    path: None,
                     blocked: None,
                     policy: state::telemetry::Policy::Applied,
                     validation: None,

@@ -17,6 +17,7 @@ pub mod designation;
 pub mod flattened;
 mod gate;
 mod identity;
+mod path_text;
 pub mod rate;
 pub mod scoped;
 mod search;
@@ -5759,6 +5760,9 @@ impl DnsService {
         // moved into the response.
         let (source, upstream) = (answer.source, answer.upstream.clone());
         let blocked = answer.blocked.clone();
+        // The path of the resolution, behind its `Arc`, so a waiter of a coalesced answer costs a
+        // count here as well.
+        let path = answer.path.clone();
 
         // One line and one count per answer judged, before the writer takes what this client may
         // not read (`07-dnssec-validation/01-chain-of-trust.md`).
@@ -5925,6 +5929,8 @@ impl DnsService {
                 true => Outcome {
                     source: Source::Local,
                     upstream: None,
+                    // The failure is this server's, and no resolution answered it.
+                    path: None,
                     blocked: None,
                     policy: applied,
                     // The answer was replaced by a failure this server wrote, which nobody judged.
@@ -5935,6 +5941,7 @@ impl DnsService {
                 false => Outcome {
                     source,
                     upstream,
+                    path,
                     blocked,
                     policy: applied,
                     validation,
@@ -10850,6 +10857,8 @@ struct Outcome {
     validation: Option<tadoru_core::Validation>,
     /// Which upstream answered, when one did.
     upstream: Option<String>,
+    /// The exchanges of the resolution that made the answer, where one sent anything.
+    path: Option<Arc<resolver::Path>>,
     /// Which rule blocked it, when one did.
     blocked: Option<Blocked>,
     /// Why `blocked` is empty, when it is: a name nobody blocked, or a client the policy
@@ -10935,6 +10944,7 @@ fn row_for(
     let Outcome {
         source,
         upstream,
+        path,
         blocked,
         policy,
         validation,
@@ -10990,6 +11000,12 @@ fn row_for(
         // The servers of a `[[forward]]` name the suffix that the name is under, so the upstream
         // follows `store_names` as the name does (`10-web-console/06-query-log.md`, "Privacy").
         upstream: upstream.filter(|_| settings.store_names),
+        // The steps name the zones that a walk crossed, and the servers of a `[[forward]]` name a
+        // suffix, so the path follows `store_names` too. A forward with names off builds none, and
+        // this holds the rule where a path came anyway.
+        path: path
+            .filter(|_| settings.store_names)
+            .and_then(|path| path_text::path_json(&path)),
         policy,
         // Which list and which rule, for the operator asking why a name was blocked. The rule
         // is a name, so it follows `store_names`: a server told not to store the name asked
@@ -23496,9 +23512,11 @@ mod tests {
     }
 
     /// The row of a forwarded answer names the upstream that answered, and not the one that failed
-    /// before it. With `store_names` off the row has none. The writer filters the upstream too, so
-    /// this holds the two together, and `row_for_leaves_out_the_upstream_with_names_off` holds
-    /// `row_for` alone. Break: drop the upstream of `forward`, and the first row has none.
+    /// before it, and its path holds both attempts in order: a `SERVFAIL` step, then an `answer`
+    /// step. With `store_names` off the row has neither. The writer filters both too, so this holds
+    /// the two together, and `row_for_writes_the_path_under_store_names` holds `row_for` alone.
+    /// Breaks: drop the upstream of `forward`, and the first row has none. Leave the path out of
+    /// the `Outcome`, and the first row has no path.
     #[tokio::test]
     async fn a_forwarded_row_names_the_upstream_that_answered() {
         let failing = coded_upstream(Rcode::SERVFAIL).await;
@@ -23518,6 +23536,29 @@ mod tests {
         assert_eq!(answer.rcode(), Rcode::NOERROR);
         let rows = wait_for_rows(&telemetry.store, 1);
         assert_eq!(rows[0].upstream, Some(good_at.to_string()));
+        let path: serde_json::Value =
+            serde_json::from_str(rows[0].path.as_deref().expect("a path")).unwrap();
+        let steps: Vec<_> = path["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| {
+                (
+                    step["server"].as_str().unwrap().to_owned(),
+                    step["answer"].as_str().unwrap().to_owned(),
+                    step["for"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let step = |at: std::net::SocketAddr, answer: &str| {
+            (at.to_string(), answer.to_owned(), String::from("answer"))
+        };
+        assert_eq!(
+            steps,
+            [step(failing, "SERVFAIL"), step(good_at, "answer")],
+            "{path}"
+        );
+        assert_eq!(path["left_out"], 0);
 
         // Names off in the settings of the query, while the store still writes names: the row
         // that `row_for` hands over carries no upstream.
@@ -23536,6 +23577,43 @@ mod tests {
             .find(|row| row.name.is_none())
             .expect("the row with names off");
         assert_eq!(names_off.upstream, None);
+        assert_eq!(names_off.path, None);
+    }
+
+    /// Every waiter of a coalesced forward gets the path of the one resolution that answered it,
+    /// because that is the work that answered it. One query reaches the upstream, and both rows
+    /// hold the same path of one step. Break: give a waiter no path, and its row has none.
+    #[tokio::test]
+    async fn the_waiters_of_one_resolution_share_its_path() {
+        let (upstream, asked, gate) = gated_upstream(vec![a_record("www.example")]).await;
+        let at = upstream.addresses()[0].socket();
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = DnsService::new()
+            .built_with(Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                ..settings()
+            })
+            .with_query_log(telemetry.log.clone());
+        let www = query_for(b"\x03www\x07example\x00", RecordType::A);
+        let ask = || {
+            let (service, www) = (service.clone(), www.clone());
+            tokio::spawn(async move { answer_from(&service, &www).await })
+        };
+        let (first, second) = (ask(), ask());
+        asked_reaches(&asked, 1).await;
+        settle().await;
+        gate.notify_one();
+        for answer in joined([first, second]).await {
+            assert_eq!(answer.rcode(), Rcode::NOERROR);
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "the two did not coalesce");
+
+        let rows = wait_for_rows(&telemetry.store, 2);
+        let paths: Vec<_> = rows.iter().map(|row| row.path.clone()).collect();
+        let path = paths[0].as_deref().expect("a path");
+        assert!(path.contains(&format!(r#""server":"{at}""#)), "{path}");
+        assert_eq!(paths[0], paths[1]);
     }
 
     /// `row_for` leaves the upstream out where the settings of the query have `store_names` off,
@@ -23556,6 +23634,7 @@ mod tests {
             source: Source::Forwarded,
             validation: None,
             upstream: Some(String::from("192.0.2.53:53")),
+            path: None,
             blocked: None,
             policy: state::telemetry::Policy::default(),
             extended_errors: Vec::new(),
@@ -23575,6 +23654,61 @@ mod tests {
                 Duration::ZERO,
             );
             assert_eq!(row.upstream.as_deref(), upstream, "names {store_names}");
+        }
+    }
+
+    /// `row_for` writes the path of the answer as its text where the settings of the query have
+    /// `store_names` on, and leaves it out with names off, before the row reaches the writer.
+    /// Breaks: drop its filter, and the second row has a path. Leave the path out, and the first
+    /// has none.
+    #[test]
+    fn row_for_writes_the_path_under_store_names() {
+        let request = Message::parse(&query_for(b"\x03www\x07example\x00", RecordType::A))
+            .unwrap()
+            .into_owned();
+        let response = Message::response_to(&request, 512).into_owned();
+        let group = Group::default();
+        let asker = Asker {
+            client: tadoru_core::ClientId::FALLBACK,
+            group: &group,
+        };
+        let mut path = resolver::Path::new();
+        path.record(|| resolver::path::Step {
+            server: "192.0.2.53:53".parse().unwrap(),
+            protocol: resolver::UpstreamProtocol::Udp,
+            zone: None,
+            name: name_of("www.example"),
+            qtype: RecordType::A,
+            outcome: resolver::path::Outcome::Answer,
+            queries: 1,
+            elapsed: Duration::from_micros(250),
+            purpose: resolver::path::Purpose::Answer,
+        });
+        let path = Arc::new(path);
+        let text = path_text::path_json(&path).unwrap();
+        assert!(text.contains(r#""server":"192.0.2.53:53""#), "{text}");
+        for (store_names, expected) in [(true, Some(text.as_str())), (false, None)] {
+            let row = row_for(
+                &request,
+                &response,
+                &context(Transport::Udp),
+                &Settings {
+                    store_names,
+                    ..settings()
+                },
+                asker,
+                Outcome {
+                    source: Source::Forwarded,
+                    validation: None,
+                    upstream: None,
+                    path: Some(Arc::clone(&path)),
+                    blocked: None,
+                    policy: state::telemetry::Policy::default(),
+                    extended_errors: Vec::new(),
+                },
+                Duration::ZERO,
+            );
+            assert_eq!(row.path.as_deref(), expected, "names {store_names}");
         }
     }
 

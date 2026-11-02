@@ -878,7 +878,7 @@ what it adds too.
 - [x] `upstream` of a recursed row, from the last step with the purpose `answer` that replied.
 - [x] Migration 13 in `state`: the column `path`, cleared by `write_batch` and by the redaction, counted by
       `carrying`, and left out whole past `MAX_PATH_TEXT`.
-- [ ] `path` written by `row_for`, cut at `MAX_PATH_TEXT` by dropping steps from the end, with its property test.
+- [x] `path` written by `row_for`, cut at `MAX_PATH_TEXT` by dropping steps from the end, with its property test.
 - [ ] `Query::path` in `api`. `03-config-store-and-api/11-query-log.md` and `12-privacy-levels.md` name the new
       columns. (#341)
 - [ ] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
