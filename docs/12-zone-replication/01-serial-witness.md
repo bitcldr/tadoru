@@ -2465,7 +2465,7 @@ sees. Its line says so with "(ADR-194)".
       but after migration 20 of 13a an older binary refuses `control.sqlite`, as after migration
       19 (W13P-002). The commands and their manual text show only in the commit that opens the
       witness (W13P-007). So 13g lands in it, and 13h to 13j come after it.
-- [ ] 13a1. `state`: migration 20 of `control.sqlite`. It makes `witness_commands` again so that
+- [x] 13a1. `state`: migration 20 of `control.sqlite`. It makes `witness_commands` again so that
       it takes an intent of version 2, with its index of the rows at `received`. It adds the
       columns of the quarantine row and of the stated value to `witness_command_rows`.
       - Tests: a ledger of migration 19 keeps every row and the index through migration 20, with a
