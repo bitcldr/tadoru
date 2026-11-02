@@ -5413,7 +5413,9 @@ impl DnsService {
     ///
     /// A zone transfer is never answered here: every transfer through this entry point is
     /// refused, whatever its transport (`12-zone-replication/02-axfr.md`). A stream transport
-    /// calls [`DnsService::handle_stream`].
+    /// calls [`DnsService::handle_stream`]. An IXFR over UDP, behind the gate
+    /// [`Settings::ixfr`], gets the SOA of its zone here, which is one answer and no transfer
+    /// (`12-zone-replication/03-ixfr.md`).
     pub async fn handle(&self, query: &[u8], ctx: QueryContext, out: &mut Vec<u8>) -> Response {
         match self.answer(query, ctx, out, Entry::Single).await {
             Streamed::Once(response) => response,
@@ -5829,6 +5831,7 @@ impl DnsService {
         response.flags = response
             .flags
             .with_authoritative(answer.authoritative)
+            .with_truncated(answer.truncated)
             .with_authentic_data(authentic)
             // We offer recursion when a forwarder is configured and this client is one we
             // resolve for. Saying so is what tells a client it can ask us for names we do not
@@ -9089,6 +9092,7 @@ impl Forwarder {
                     authorities: aged(authorities, spent),
                     additionals: Vec::new(),
                     required: 0,
+                    truncated: false,
                     // Never. We are repeating somebody else's answer, and AA
                     // would claim this server owns the zone.
                     authoritative: false,
@@ -9721,6 +9725,7 @@ impl Forwarder {
                     authorities: aged(reply.authorities, spent),
                     additionals: Vec::new(),
                     required: 0,
+                    truncated: false,
                     // Never. This server walked to the answer and does not hold the zone.
                     authoritative: false,
                     blocked: None,
@@ -10507,6 +10512,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         authorities: found.authorities,
         additionals: Vec::new(),
         required: 0,
+        truncated: false,
         // Already remembered, which is how it came to be here.
         cacheable: Vec::new(),
         denial: None,
@@ -11075,6 +11081,10 @@ struct Answer<'a> {
     /// referral, without which a resolver cannot reach the servers of the cut (RFC 9471). The
     /// truncating writer sets TC rather than leave one out. Zero for every other answer.
     required: usize,
+    /// Whether the answer sets TC whatever fits, so a client over UDP asks again over TCP. An IXFR
+    /// over UDP into the whole-zone time of its apex is the one answer that sets it
+    /// (`12-zone-replication/03-ixfr.md`). False for every other answer.
+    truncated: bool,
     authoritative: bool,
     /// Which rule blocked it, for the log row. `None` for every answer that no rule decided.
     blocked: Option<Blocked>,
@@ -12582,6 +12592,7 @@ impl<'a> Answer<'a> {
             authorities: Vec::new(),
             additionals: Vec::new(),
             required: 0,
+            truncated: false,
             authoritative: false,
             blocked: None,
             limited: false,
@@ -12778,6 +12789,7 @@ impl<'a> Answer<'a> {
             authorities: Vec::new(),
             additionals: Vec::new(),
             required: 0,
+            truncated: false,
             // Not authoritative. This server holds no zone for the name.
             authoritative: false,
             blocked,
@@ -12964,6 +12976,7 @@ impl<'a> Answer<'a> {
             authorities: Vec::new(),
             additionals: Vec::new(),
             required: 0,
+            truncated: false,
             authoritative: true,
             blocked: None,
             limited: false,
