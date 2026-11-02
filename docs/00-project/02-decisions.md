@@ -8849,3 +8849,41 @@ RK-A02 and RK-C01 to RK-C03 of the review.
     new run makes a second revision with the same content. The message of a run that gives up says
     so, and so do `manual/cli.md` and `manual/troubleshooting.md`.
   - A `500` that lasts costs four tries and about three seconds before the run ends.
+
+## ADR-320: The hourly counts are kept for 5 years by a setting, the top lists have a quarter of the size of the query log, and that size is a setting (amends `13-stats.md` "Retention: buckets outlive rows")
+
+Decided 2026-11-02 by the maintainer, with `10-web-console/07-hourly-stats.md`. Findings G13 of the plan and HS-A05 of
+the review.
+
+- **Context:**
+  - `13-stats.md` keeps every bucket for 400 days (`BUCKET_DAYS`), and the size limit of the query log is a fixed
+    512 MiB that only the rows of `queries` give way to.
+  - `07-hourly-stats.md` adds `stats_blocked`, a list of up to 1001 names an hour, beside `stats_domains` and
+    `stats_clients`. Three lists can hold about 200 KiB an hour, so a year of them is larger than the limit. Nothing
+    prunes them by size, so the rows would give way to them until no row is left.
+  - The counts of an hour are small, about 2.5 KiB at most, and an operator asks about years of them ("how much did
+    this network grow").
+- **Decision:**
+  1. `stats_retention_days` in `server.toml`, 30 to 3650 days, 1826 (5 years) by default, says how long the hourly
+     counts and the lists are kept. It replaces `BUCKET_DAYS`.
+  2. `retention_mib` in `server.toml`, 64 to 65536 MiB, 512 by default, is the most room that the query log and its
+     statistics take. It replaces the fixed 512 MiB.
+  3. The counts are pruned by age alone. A configuration where 5 years of counts, at 60 KiB a day, would pass a
+     quarter of `retention_mib` is refused: `stats_retention_days x 60 KiB <= retention_mib / 4`.
+  4. The three lists together keep at most a quarter of `retention_mib`. Past it, the lists of the oldest hour go from
+     all three tables in one transaction, measured after a fold pass.
+  5. The rows keep the rest. They give way by age and then by size as before, after the counts and the lists are
+     held to their bounds.
+  6. All three settings reload at once, and the next prune applies them. No migration.
+- **Why a quarter:** the rows keep at least half, because they are what an operator reads to find out why a name
+  failed. The counts are held to a quarter by point 3, and the default 5 years fit it. A quarter of the lists holds
+  about two months at the size of a busy home, which covers the day, the week and the month that the console draws.
+  The share is fixed and not a setting, so it follows `retention_mib` and adds no setting to get wrong.
+- **Consequences:**
+  - An old range keeps its counts and loses its names to `other`, oldest first. `top-blocked` answers `exact: false`
+    for it.
+  - On a busy server the rows reach back less far than `retention_days`, as today, because they give way.
+  - The prune reads `dbstat` over the three lists every five minutes, 128 MiB at most at the default.
+  - A restore keeps the file as it is, and the restored configuration prunes it at the next start.
+  - `top` and `top-blocked` answer an object with the list and `names_since`, the oldest hour that still holds
+    names, so a reader can say how far back the names reach. The maintainer chose the new field on 2026-11-02.
