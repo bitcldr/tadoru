@@ -3404,6 +3404,7 @@ fn held_within(
 /// among them, leave the answer no stronger than `Unchecked`. Review found a chain of two Secure
 /// parts read as `Unchecked`.
 fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
+    let path = joined_path(prefix.path.as_deref(), chased.path.as_deref());
     let verdict = joined_verdict(prefix.verdict, chased.verdict.clone());
     let held = chased.held.map(|held| {
         Box::new(tadoru_core::BadAnswer {
@@ -3428,7 +3429,27 @@ fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
         authoritative: prefix.authoritative,
         verdict,
         held,
+        path,
         ..chased
+    }
+}
+
+/// The path of an answer that a chase across two routes joined: the steps of the first route,
+/// then those of the second, in one path that `MAX_STEPS` bounds. So the row shows the route that
+/// sent the alias and the route that answered its end. The maintainer chose this on 2026-11-01
+/// (`10-web-console/06-query-log.md`, "A chase across two routes").
+fn joined_path(
+    first: Option<&resolver::Path>,
+    then: Option<&resolver::Path>,
+) -> Option<Arc<resolver::Path>> {
+    match (first, then) {
+        (None, None) => None,
+        (Some(only), None) | (None, Some(only)) => Some(Arc::new(only.clone())),
+        (Some(first), Some(then)) => {
+            let mut joined = first.clone();
+            joined.absorb(then.clone(), resolver::path::Purpose::Answer);
+            Some(Arc::new(joined))
+        }
     }
 }
 
@@ -6211,8 +6232,11 @@ impl DnsService {
                 let source = segment.source;
                 // The verdict of each route so far, so the part of this route counts.
                 let aliased = match prefix {
+                    // The path of each route so far, so a chain across three routes shows all of
+                    // them (`10-web-console/06-query-log.md`, "A chase across two routes").
                     Some(prefix) => Answer {
                         verdict: joined_verdict(prefix.verdict.clone(), segment.verdict.clone()),
+                        path: joined_path(prefix.path.as_deref(), segment.path.as_deref()),
                         records: prefix.records.into_iter().chain(kept).collect(),
                         source,
                         held: None,
@@ -6853,6 +6877,9 @@ impl DnsService {
                 Route::Zone(zone) => {
                     let authoritative = aliased.authoritative;
                     let source = aliased.source;
+                    // The exchanges that brought the chain here, which the zone's answer does not
+                    // hold.
+                    let before = aliased.path.clone();
                     // The zone chase keeps the AA state of the answer it started from, so a chain of a
                     // stub with nobody to ask past the zone is still no answer. Review found it
                     // reading as the aliases of the zone.
@@ -6880,6 +6907,7 @@ impl DnsService {
                     Answer {
                         authoritative,
                         source,
+                        path: joined_path(before.as_deref(), answer.path.as_deref()),
                         ..answer
                     }
                 }
@@ -6959,6 +6987,7 @@ impl DnsService {
         Answer {
             source: answer.source,
             upstream: answer.upstream,
+            path: answer.path,
             verdict: answer.verdict,
             ..Answer::code(Rcode::SERVFAIL)
         }
@@ -7953,7 +7982,11 @@ impl DnsService {
                     self.suppressed
                         .hold(client, &request.question, Instant::now());
                 }
-                served("failed")
+                // The resolution of this query failed, so its row shows why.
+                Answer {
+                    path: fetched.path.clone(),
+                    ..served("failed")
+                }
             }
             Ok(None) => served("failed"),
             Err(_) => {
@@ -8353,6 +8386,7 @@ impl DnsService {
                 return Answer {
                     source: answer.source,
                     upstream: answer.upstream,
+                    path: answer.path,
                     verdict: answer.verdict,
                     ..Answer::code(Rcode::SERVFAIL)
                 };
@@ -8806,35 +8840,51 @@ impl Forwarder {
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         spend: Option<&Spend>,
     ) -> Answer<'static> {
+        if let Some(walk) = &self.walk {
+            // The deadline of the question, where this is a later half of it.
+            let until = spend
+                .filter(|spend| spend.later())
+                .map(|spend| spend.deadline);
+            return self
+                .recurse(walk, request, policy, seen, spend, until)
+                .await;
+        }
+        // The path of this query: each attempt, and each chain question of the chase, whatever the
+        // answer is, a failure included (`10-web-console/06-query-log.md`, "The path of an answer").
+        let mut path = resolver::Path::new();
+        let answer = self
+            .forward_traced(request, policy, seen, spend, &mut path)
+            .await;
+        answer.with_path(path)
+    }
+
+    /// [`Forwarder::forward`] over the upstreams, recording each exchange in `path`.
+    async fn forward_traced(
+        &self,
+        request: &Request<'_>,
+        policy: &Arc<Policy>,
+        seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
+        spend: Option<&Spend>,
+        path: &mut resolver::Path,
+    ) -> Answer<'static> {
         // The deadline of the question, where this is a later half of it.
         let until = spend
             .filter(|spend| spend.later())
             .map(|spend| spend.deadline);
         // Whether this later half got less than a whole budget, which only then fails alone.
         let inherited = until.is_some() && spend.is_some_and(Spend::reduced);
-        if let Some(walk) = &self.walk {
-            return self
-                .recurse(walk, request, policy, seen, spend, until)
-                .await;
-        }
         // One deadline for the resolution and the chase of its reply.
         let own = tokio::time::Instant::now() + self.resolution.deadline();
         let deadline = until.map_or(own, |until| until.min(own));
         let resolved = match until {
             Some(until) => {
                 self.resolution
-                    .resolve_before(
-                        request,
-                        &self.upstreams,
-                        &self.health,
-                        until,
-                        &mut resolver::Path::off(),
-                    )
+                    .resolve_before(request, &self.upstreams, &self.health, until, path)
                     .await
             }
             None => {
                 self.resolution
-                    .resolve(request, &self.upstreams, &self.health)
+                    .resolve_traced(request, &self.upstreams, &self.health, path)
                     .await
             }
         };
@@ -8873,7 +8923,9 @@ impl Forwarder {
                             None => resolver::Chase::new(&reply, &request.question, speaker),
                         };
                         match self
-                            .chase(validator, chase, request, policy, seen, deadline, spend)
+                            .chase(
+                                validator, chase, request, policy, seen, deadline, spend, path,
+                            )
                             .await
                         {
                             // A later half whose chase ran out of the budget of its question
@@ -8935,6 +8987,7 @@ impl Forwarder {
                     // attempt loop, so naming it needs the resolver to report it
                     // (`11-query-log.md` says which task is waiting on that).
                     upstream: None,
+                    path: None,
                     cacheable: kept.sets,
                     denial: kept.denial,
                     // A Bogus answer is a failed resolution to the failure cache and to
@@ -9050,6 +9103,10 @@ impl Forwarder {
     /// the reply proved, so a waiter that wakes reads the store first. The questions run inside
     /// the resolution's deadline, and they take no permit of their own, because they run in the
     /// task of the leader.
+    ///
+    /// Each chain question that this chase asks is a child of `path`, absorbed as `chain`. A
+    /// question that another chase leads, or that a zone of this server answers, sends nothing
+    /// and records nothing.
     #[allow(clippy::too_many_arguments)]
     async fn chase(
         &self,
@@ -9060,17 +9117,18 @@ impl Forwarder {
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         deadline: tokio::time::Instant,
         spend: Option<&Spend>,
+        path: &mut resolver::Path,
     ) -> Result<resolver::Verdict, Unjudged> {
         let Some(spend) = spend else {
             return self
-                .chase_spending(validator, chase, request, policy, seen, deadline)
+                .chase_spending(validator, chase, request, policy, seen, deadline, path)
                 .await
                 .0;
         };
         let share = spend.take();
         let chase = chase.with_asked(share.asked).with_budget(share.budget);
         let (judged, chase) = self
-            .chase_spending(validator, chase, request, policy, seen, deadline)
+            .chase_spending(validator, chase, request, policy, seen, deadline, path)
             .await;
         spend.give_back(chase);
         judged
@@ -9078,6 +9136,7 @@ impl Forwarder {
 
     /// The chase of [`Forwarder::chase`], with the chase back where it is not lost: a step that ran
     /// past the deadline takes the chase with it, and its budget is spent.
+    #[allow(clippy::too_many_arguments)]
     async fn chase_spending(
         &self,
         validator: &Arc<resolver::Validator>,
@@ -9086,6 +9145,7 @@ impl Forwarder {
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         deadline: tokio::time::Instant,
+        path: &mut resolver::Path,
     ) -> (Result<resolver::Verdict, Unjudged>, Option<resolver::Chase>) {
         use resolver::{Chased, Joined};
         let system_time = std::time::SystemTime::now();
@@ -9153,12 +9213,9 @@ impl Forwarder {
                 }
                 ChainRoute::Unreachable => return (Err(Unjudged::Unknown), Some(chase)),
             };
-            let asked = || async {
-                tokio::time::timeout_at(deadline, route.ask_chain(&question))
-                    .await
-                    .unwrap_or(Err(Unjudged::Unknown))
-                    .map(Arc::new)
-            };
+            // The steps of this question. The deadline goes into the resolution, so an attempt in
+            // flight at the deadline ends as one that its deadline cut short, and keeps its step.
+            let mut child = path.nested();
             let store = route
                 .validator
                 .as_ref()
@@ -9170,7 +9227,7 @@ impl Forwarder {
             for _ in 0..3 {
                 match store.ask(&question) {
                     Joined::Leader(leader) => {
-                        heard = asked().await;
+                        heard = route.ask_chain_until(&question, deadline, &mut child).await;
                         led = Some(leader);
                         break;
                     }
@@ -9199,8 +9256,9 @@ impl Forwarder {
                 }
             }
             if heard.is_err() && led.is_none() {
-                heard = asked().await;
+                heard = route.ask_chain_until(&question, deadline, &mut child).await;
             }
+            path.absorb(child, resolver::path::Purpose::Chain);
             // A chain question to a learned stub past its expire has nobody to ask, as a route with
             // nobody to ask has, and it says so: the answer is SERVFAIL with code 22. Review found
             // it read as any reply that did not come.
@@ -9228,7 +9286,12 @@ impl Forwarder {
     /// The reply to one chain question from this route, with DO and CD set: from the upstreams,
     /// or from the walk. `None` where no usable reply came. Nothing here judges it, because the
     /// chase checks the sets it asked for itself. It reads no cache and writes none.
-    async fn ask_chain(&self, question: &Question<'static>) -> Result<Message<'static>, Unjudged> {
+    async fn ask_chain(
+        &self,
+        question: &Question<'static>,
+        deadline: tokio::time::Instant,
+        path: &mut resolver::Path,
+    ) -> Result<Message<'static>, Unjudged> {
         let kind = match question.qtype {
             RecordType::DS => "ds",
             RecordType::DNSKEY => "dnskey",
@@ -9239,7 +9302,18 @@ impl Forwarder {
             None => "ordinary",
         };
         counter!(telemetry::DNSSEC_CHAIN_QUESTIONS, "type" => kind, "route" => route).increment(1);
-        self.ask_unjudged(question).await
+        self.ask_unjudged(question, deadline, path).await
+    }
+
+    /// [`Self::ask_chain`], with the reply shared, as the single flight of the chain store hands
+    /// it on.
+    async fn ask_chain_until(
+        &self,
+        question: &Question<'static>,
+        deadline: tokio::time::Instant,
+        path: &mut resolver::Path,
+    ) -> Result<Arc<Message<'static>>, Unjudged> {
+        self.ask_chain(question, deadline, path).await.map(Arc::new)
     }
 
     /// Ask this route one question with DO and CD set, and give back the reply nobody judged.
@@ -9248,14 +9322,24 @@ impl Forwarder {
     /// the routes asks the same way and is not a chain question, and counting it would make every
     /// reload look like validation work (`07-dnssec-validation/01-chain-of-trust.md`).
     async fn ask_with_dnssec(&self, question: &Question<'static>) -> Option<Message<'static>> {
-        self.ask_unjudged(question).await.ok()
+        let deadline = tokio::time::Instant::now() + self.resolution.deadline();
+        self.ask_unjudged(question, deadline, &mut resolver::Path::off())
+            .await
+            .ok()
     }
 
     /// The reply of [`Self::ask_with_dnssec`], or why none came: [`Unjudged::StubExpired`] where
     /// this is the walk of a learned stub past its expire.
+    ///
+    /// It ends at `until` at the latest. The upstreams take it as the bound of their resolution, so
+    /// an attempt that it cuts ends with its error and its sample, as a later half of a chase across
+    /// routes ends (ADR-179), and records its step in `path`. The walk is cut from outside. It
+    /// records its steps in a later task of `10-web-console/06-query-log.md`.
     async fn ask_unjudged(
         &self,
         question: &Question<'static>,
+        until: tokio::time::Instant,
+        path: &mut resolver::Path,
     ) -> Result<Message<'static>, Unjudged> {
         let request = Request {
             dnssec_ok: true,
@@ -9265,21 +9349,24 @@ impl Forwarder {
         match &self.walk {
             Some(RouteWalk::Root(walk)) => {
                 let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-                walk.resolve_unjudged(&request, deadline)
+                tokio::time::timeout_at(until, walk.resolve_unjudged(&request, deadline))
                     .await
+                    .unwrap_or(Err(resolver::IterationError::DeadlineSpent))
                     .map_err(|_| Unjudged::Unknown)
             }
             Some(RouteWalk::Stub(walk)) => {
                 let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-                match walk.resolve(&request, deadline).await {
-                    Ok(walked) => Ok(walked.reply),
-                    Err(resolver::IterationError::StubExpired { .. }) => Err(Unjudged::StubExpired),
-                    Err(_) => Err(Unjudged::Unknown),
+                match tokio::time::timeout_at(until, walk.resolve(&request, deadline)).await {
+                    Ok(Ok(walked)) => Ok(walked.reply),
+                    Ok(Err(resolver::IterationError::StubExpired { .. })) => {
+                        Err(Unjudged::StubExpired)
+                    }
+                    Ok(Err(_)) | Err(_) => Err(Unjudged::Unknown),
                 }
             }
             None => self
                 .resolution
-                .resolve(&request, &self.upstreams, &self.health)
+                .resolve_before(&request, &self.upstreams, &self.health, until, path)
                 .await
                 .ok()
                 .filter(|reply| !resolver::is_failure_code(reply.rcode()))
@@ -9362,7 +9449,16 @@ impl Forwarder {
             };
             let chase = resolver::Chase::new(&reply, question, resolver::Speaker::Resolver);
             match self
-                .chase(&validator, chase, &request, policy, None, deadline, None)
+                .chase(
+                    &validator,
+                    chase,
+                    &request,
+                    policy,
+                    None,
+                    deadline,
+                    None,
+                    &mut resolver::Path::off(),
+                )
                 .await
             {
                 Ok(verdict) => states.push(Some(verdict.validation)),
@@ -9455,7 +9551,16 @@ impl Forwarder {
                             }
                         };
                         match self
-                            .chase(validator, chase, request, policy, seen, deadline, spend)
+                            .chase(
+                                validator,
+                                chase,
+                                request,
+                                policy,
+                                seen,
+                                deadline,
+                                spend,
+                                &mut resolver::Path::off(),
+                            )
                             .await
                         {
                             // A later half whose chase ran out of the budget of its question
@@ -9506,6 +9611,7 @@ impl Forwarder {
                     rcode: reply.rcode(),
                     source: Source::Recursed,
                     upstream: None,
+                    path: None,
                     cacheable: kept.sets,
                     denial: kept.denial,
                     failed,
@@ -10295,6 +10401,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         records: found.records,
         source,
         upstream: None,
+        path: None,
         authorities: found.authorities,
         additionals: Vec::new(),
         required: 0,
@@ -10836,6 +10943,11 @@ struct Answer<'a> {
     source: Source,
     /// Which upstream answered, when one did.
     upstream: Option<String>,
+    /// The exchanges of the resolution that made this answer, for the query log
+    /// (`10-web-console/06-query-log.md`, "The path of an answer"). Behind an `Arc`, so each waiter
+    /// of a coalesced answer shares it for a count. `None` where no resolution sent anything: an
+    /// answer from the cache, from this server, or of a route at rest.
+    path: Option<Arc<resolver::Path>>,
     /// The record sets worth remembering, which are not the records being sent.
     /// A reply carries what the upstream chose to include; this is what the
     /// question actually reached (`resolver::cacheable`).
@@ -11815,6 +11927,7 @@ fn held_to_stops(
     Answer {
         source: answer.source,
         upstream: answer.upstream,
+        path: answer.path,
         verdict: answer.verdict,
         ..Answer::code(Rcode::SERVFAIL)
     }
@@ -12268,6 +12381,17 @@ pub const BLOCKED_TTL: Ttl = match Ttl::new(2) {
 };
 
 impl<'a> Answer<'a> {
+    /// The same answer, carrying `path` where the resolution sent anything. A path with no step
+    /// and nothing left out is a resolution that asked nobody, such as a route at rest, and the
+    /// row of such an answer has no path.
+    fn with_path(self, path: resolver::Path) -> Self {
+        let sent = !path.steps().is_empty() || path.left_out() > 0;
+        Self {
+            path: sent.then(|| Arc::new(path)),
+            ..self
+        }
+    }
+
     /// The weakest state of the answer, or `Unchecked` where no route validated it.
     fn validation(&self) -> tadoru_core::Validation {
         self.verdict
@@ -12347,6 +12471,7 @@ impl<'a> Answer<'a> {
             // Decided here, without asking anybody, which is what `local` means.
             source: Source::Local,
             upstream: None,
+            path: None,
             cacheable: Vec::new(),
             denial: None,
             failed: false,
@@ -12542,6 +12667,7 @@ impl<'a> Answer<'a> {
             records,
             source: Source::Blocked,
             upstream: None,
+            path: None,
             cacheable: Vec::new(),
             denial: None,
             failed: false,
@@ -12725,6 +12851,7 @@ impl<'a> Answer<'a> {
             records,
             source: Source::Local,
             upstream: None,
+            path: None,
             // This server owns the name, so there is nothing to remember: the
             // answer is already as close to hand as a cached one would be.
             cacheable: Vec::new(),
@@ -22898,6 +23025,391 @@ mod tests {
                 }
             ),
             "{looked:?}"
+        );
+    }
+
+    /// The name, the type and the purpose of each step of the path of `answer`, in order.
+    fn path_of(answer: &Answer<'_>) -> Vec<(String, RecordType, resolver::path::Purpose)> {
+        answer
+            .path
+            .as_deref()
+            .map(|path| {
+                path.steps()
+                    .iter()
+                    .map(|step| (step.name.to_string(), step.qtype, step.purpose))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The path of a validating forward holds the question, then each chain question that its
+    /// chase asked, marked `chain`, in the order the upstream heard them, all at that upstream. A
+    /// second forward finds the links in the chain store, so its chase sends nothing and records
+    /// nothing. Break: absorb the child of a chain question as `answer`, or do not absorb it.
+    #[tokio::test]
+    async fn a_forwarded_answer_carries_its_question_and_its_chain_questions() {
+        use resolver::path::Purpose::{Answer as Asked, Chain};
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let (service, asked) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let answer = forwarder.forward(&request, &policy, None, None).await;
+        assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
+        let heard: Vec<(String, RecordType, resolver::path::Purpose)> = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(at, (name, qtype))| (name.clone(), *qtype, if at == 0 { Asked } else { Chain }))
+            .collect();
+        assert_eq!(heard.len(), 4, "{heard:?}");
+        assert_eq!(path_of(&answer), heard);
+        let path = answer.path.as_deref().unwrap();
+        let server = path.steps()[0].server;
+        assert!(path.steps().iter().all(|step| step.server == server));
+        assert_eq!(path.answered().map(|step| step.qtype), Some(RecordType::A));
+
+        let again = forwarder.forward(&request, &policy, None, None).await;
+        assert_eq!(
+            path_of(&again),
+            vec![("www.example.".to_string(), RecordType::A, Asked)]
+        );
+    }
+
+    /// Two chases at once of one answer share the chain questions through the flight of the chain
+    /// store: whichever leads a question records it, and a waiter records nothing. So the chain
+    /// steps of the two paths together are the chain questions that the upstream heard, each
+    /// once. Break: record a step for a waiter.
+    #[tokio::test]
+    async fn a_chain_question_is_a_step_of_the_chase_that_asked_it() {
+        use resolver::path::Purpose::Chain;
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let (service, asked) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let (first, second) = tokio::join!(
+            forwarder.forward(&request, &policy, None, None),
+            forwarder.forward(&request, &policy, None, None),
+        );
+        let mut chained: Vec<(String, RecordType)> = [&first, &second]
+            .into_iter()
+            .flat_map(path_of)
+            .filter(|(_, _, purpose)| *purpose == Chain)
+            .map(|(name, qtype, _)| (name, qtype))
+            .collect();
+        let mut heard: Vec<(String, RecordType)> = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, qtype)| !(name == "www.example." && *qtype == RecordType::A))
+            .cloned()
+            .collect();
+        chained.sort();
+        heard.sort();
+        assert_eq!(
+            heard.len(),
+            3,
+            "each chain question went out once: {heard:?}"
+        );
+        assert_eq!(chained, heard);
+    }
+
+    /// A forward that every upstream failed carries the steps of its failure: a refusing upstream
+    /// is one step with its code, and the answer is SERVFAIL with that path. Break: give the path
+    /// only to an answer that succeeded.
+    #[tokio::test]
+    async fn a_failed_forward_carries_the_steps_of_its_failure() {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let at = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.set_rcode(Rcode::REFUSED);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        let settings = Settings {
+            forwarding: Forwarding::to(vec![Upstream::udp([at])]),
+            ..settings()
+        };
+        let service = DnsService::new().built_with(settings);
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let answer = forwarder.forward(&request, &policy, None, None).await;
+        assert_eq!(answer.rcode, Rcode::REFUSED);
+        let path = answer.path.as_deref().expect("the failure has its path");
+        assert!(!path.steps().is_empty());
+        assert!(path.steps().iter().all(|step| step.server == at
+            && step.outcome == resolver::path::Outcome::Code(Rcode::REFUSED)));
+    }
+
+    /// The answer of `service` to the question of `query`, before it becomes a message, for a test
+    /// that reads what the query log is handed, such as the path. It asks as the server's own
+    /// lookup does, under a group that tests nothing.
+    pub(crate) async fn answer_inside(service: &DnsService, query: &[u8]) -> Answer<'static> {
+        let policy = service.policy.load_full();
+        let request = Message::parse(query).unwrap().into_owned();
+        let held = service.sources.load_full();
+        let group = Group {
+            blocking: false,
+            cname_blocking: false,
+            canary: false,
+            ..Group::default()
+        };
+        let deciding = Deciding {
+            asker: Asker {
+                client: tadoru_core::ClientId::FALLBACK,
+                group: &group,
+            },
+            origin: Origin::Server,
+            subnet: Subnet::Absent,
+            held: &held,
+        };
+        let answer = service
+            .resolve_or_answer_locally(&request, &policy, deciding, true)
+            .await;
+        Answer {
+            records: answer.records.into_iter().map(Record::into_owned).collect(),
+            authorities: answer
+                .authorities
+                .into_iter()
+                .map(Record::into_owned)
+                .collect(),
+            additionals: answer
+                .additionals
+                .into_iter()
+                .map(Record::into_owned)
+                .collect(),
+            ..answer
+        }
+    }
+
+    /// A chain question whose one attempt the deadline of the chase cuts keeps that attempt as a
+    /// step: the chase of a validating forward, with an upstream silent on the DS question and a
+    /// deadline shorter than the timeout of an attempt, ends in a `chain` step with a timeout. The
+    /// control is the same upstream answering the DS question, whose path has no timeout. Break:
+    /// cut the resolution of the chain question from outside, and its step is lost.
+    #[tokio::test]
+    async fn a_chain_question_that_the_deadline_cuts_keeps_its_step() {
+        use resolver::path::{Outcome, Purpose};
+        for silent_on_ds in [true, false] {
+            let root = resolver::testing::Signed::around_now(".");
+            let example = resolver::testing::Signed::around_now("example");
+            let mut table = std::collections::HashMap::new();
+            table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+            table.insert(
+                ("example.".to_string(), RecordType::DS),
+                root.sign(vec![example.ds()]),
+            );
+            table.insert(
+                ("example.".to_string(), RecordType::DNSKEY),
+                example.key_set(),
+            );
+            table.insert(
+                ("www.example.".to_string(), RecordType::A),
+                example.sign(vec![a_record("www.example")]),
+            );
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let at = socket.local_addr().unwrap();
+            let asked: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
+            let log = Arc::clone(&asked);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if silent_on_ds && query.questions[0].qtype == RecordType::DS {
+                        continue;
+                    }
+                    let out = scripted_reply(&table, &[], &log, &buffer[..len]);
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            let settings = Settings {
+                forwarding: Forwarding {
+                    resolution: resolver::Resolution::new(
+                        resolver::UpstreamClient::new().with_timeout(Duration::from_secs(2)),
+                        resolver::RetryPolicy {
+                            deadline: Duration::from_millis(400),
+                            max_retries: 0,
+                            backoff: Duration::from_millis(1),
+                        },
+                    ),
+                    ..Forwarding::to(vec![Upstream::udp([at])])
+                },
+                dnssec: Some(validating(root.anchor())),
+                ..settings()
+            };
+            let service = DnsService::new().built_with(settings);
+            let policy = service.policy.load_full();
+            let forwarder = policy.forwarder.clone().unwrap();
+            let request = Request::new(Question {
+                name: Name::from_text("www.example").unwrap(),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+            let answer = forwarder.forward(&request, &policy, None, None).await;
+            let path = answer.path.as_deref().expect("a path");
+            let timed_out: Vec<_> = path
+                .steps()
+                .iter()
+                .filter(|step| step.outcome == Outcome::Timeout)
+                .map(|step| (step.name.to_string(), step.qtype, step.purpose))
+                .collect();
+            match silent_on_ds {
+                true => assert_eq!(
+                    timed_out,
+                    vec![("example.".to_string(), RecordType::DS, Purpose::Chain)]
+                ),
+                false => assert!(timed_out.is_empty(), "{timed_out:?}"),
+            }
+        }
+    }
+
+    /// A later half of a chase across routes resolves until the deadline of its question, and
+    /// records its steps as the first half does. Break: give the later half a path that is off.
+    #[tokio::test]
+    async fn a_later_half_records_its_steps() {
+        let (upstream, _) = answering_upstream(vec![a_record("www.example")]).await;
+        let at = upstream.addresses()[0].socket();
+        let service = DnsService::new().built_with(Settings {
+            forwarding: Forwarding::to(vec![upstream]),
+            ..settings()
+        });
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let spend = Spend::until(tokio::time::Instant::now() + Duration::from_secs(2));
+        spend.follow();
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let answer = forwarder
+            .forward(&request, &policy, None, Some(&spend))
+            .await;
+        assert_eq!(answer.rcode, Rcode::NOERROR);
+        let servers: Vec<_> = answer
+            .path
+            .as_deref()
+            .map(|path| path.steps().iter().map(|step| step.server).collect())
+            .unwrap_or_default();
+        assert_eq!(servers, vec![at]);
+    }
+
+    /// The answer of a forward with validation off, which holds an alias into a zone of this
+    /// server, keeps the step of the upstream through the checks of the answer. Break: drop the
+    /// path where `forward` returns.
+    #[tokio::test]
+    async fn an_alias_into_a_local_zone_keeps_the_step_of_the_upstream() {
+        let (upstream, _) =
+            answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
+        let at = upstream.addresses()[0].socket();
+        let service = housed(
+            tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+            upstream,
+        );
+        let answer = answer_inside(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(answer.rcode, Rcode::NOERROR);
+        let servers: Vec<_> = answer
+            .path
+            .as_deref()
+            .map(|path| path.steps().iter().map(|step| step.server).collect())
+            .unwrap_or_default();
+        assert_eq!(servers, vec![at]);
+    }
+
+    /// A step to `192.0.2.<last>` for the question, for the tests of a joined path.
+    fn step_to(last: u8) -> resolver::path::Step {
+        resolver::path::Step {
+            server: std::net::SocketAddr::from(([192, 0, 2, last], 53)),
+            protocol: resolver::UpstreamProtocol::Udp,
+            zone: None,
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            outcome: resolver::path::Outcome::Answer,
+            queries: 1,
+            elapsed: Duration::from_millis(1),
+            purpose: resolver::path::Purpose::Answer,
+        }
+    }
+
+    /// The answer of a chase across two routes carries both paths, the first route first, in one
+    /// path of 64 steps at most, and each half's own path stays as it was. One half without a path
+    /// gives the other's. Break: keep `..chased` alone for the path.
+    #[test]
+    fn a_chase_across_two_routes_joins_both_paths() {
+        let path = |first: u8, count: u8| {
+            let mut path = resolver::Path::new();
+            for last in first..first + count {
+                path.record(|| step_to(last));
+            }
+            Arc::new(path)
+        };
+        let prefix = Answer {
+            path: Some(path(1, 40)),
+            ..Answer::code(Rcode::NOERROR)
+        };
+        let chased = Answer {
+            path: Some(path(101, 30)),
+            ..Answer::code(Rcode::NOERROR)
+        };
+        let joined = joined_chain(prefix.clone(), chased.clone());
+        let joined = joined.path.as_deref().unwrap();
+        let servers: Vec<u8> = joined
+            .steps()
+            .iter()
+            .map(|step| match step.server.ip() {
+                std::net::IpAddr::V4(address) => address.octets()[3],
+                std::net::IpAddr::V6(_) => unreachable!("the tests use IPv4"),
+            })
+            .collect();
+        let expected: Vec<u8> = (1..=40).chain(101..=124).collect();
+        assert_eq!(servers, expected);
+        assert_eq!(joined.left_out(), 6);
+        assert_eq!(prefix.path.as_deref().unwrap().steps().len(), 40);
+        assert_eq!(chased.path.as_deref().unwrap().steps().len(), 30);
+
+        let alone = joined_chain(Answer::code(Rcode::NOERROR), chased.clone());
+        assert_eq!(alone.path.as_deref().unwrap().steps().len(), 30);
+        let none = joined_chain(Answer::code(Rcode::NOERROR), Answer::code(Rcode::NOERROR));
+        assert!(none.path.is_none());
+    }
+
+    /// A resolution that asked nobody gives an answer with no path, and one that asked gives its
+    /// path. Break: give every answer its path.
+    #[test]
+    fn an_answer_that_asked_nobody_has_no_path() {
+        let empty = Answer::code(Rcode::SERVFAIL).with_path(resolver::Path::new());
+        assert!(empty.path.is_none());
+        let mut path = resolver::Path::new();
+        path.record(|| step_to(1));
+        let asked = Answer::code(Rcode::SERVFAIL).with_path(path);
+        assert_eq!(
+            asked.path.as_deref().map(|path| path.steps().len()),
+            Some(1)
         );
     }
 
@@ -43231,6 +43743,61 @@ mod tests {
                         1,
                         "the forward's part"
                     );
+                }
+
+                /// A chain across three routes carries the path of each, in order: the ordinary
+                /// route's alias into `corp.test`, the forward of `corp.test`'s alias into
+                /// `two.test`, and the forward of `two.test`'s answer. Break: keep the path of the
+                /// routes before alone where the chain crosses a second time, and the forward of
+                /// `corp.test` drops out.
+                #[tokio::test]
+                async fn a_chain_across_three_routes_carries_the_path_of_each() {
+                    let root = Signed::around_now(".");
+                    let (public, dc, other) = (Served::at(60), Served::at(61), Served::at(62));
+                    let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                    delegated(&root, &public, "two.test", &[&other]);
+                    let example = delegated(&root, &public, "example", &[&public]);
+                    public.put(example.sign(vec![record(
+                        "alias.example",
+                        RData::Cname(name("www.corp.test")),
+                    )]));
+                    dc.remove("www.corp.test", RecordType::A);
+                    dc.put(corp.sign(vec![record(
+                        "www.corp.test",
+                        RData::Cname(name("www.two.test")),
+                    )]));
+                    let (dc_at, other_at) = (dc.serve().await, other.serve().await);
+                    let settings =
+                        signed_settings(&root, &public, &[], Vec::new(), Arc::default()).await;
+                    let forward = |suffix: &str, at| {
+                        tadoru_core::Forward::new(
+                            name(suffix),
+                            tadoru_core::Forwarder::Plain(at),
+                            Vec::new(),
+                            tadoru_core::Dnssec::Validate,
+                            true,
+                        )
+                    };
+                    let service = DnsService::new().built_with(Settings {
+                        forwards: tadoru_core::Forwards::of(vec![
+                            forward("corp.test", dc_at),
+                            forward("two.test", other_at),
+                        ]),
+                        ..settings
+                    });
+                    let answer = answer_inside(&service, &alias_query()).await;
+                    assert_eq!(answer.rcode, Rcode::NOERROR);
+                    let path = answer.path.as_deref().expect("a path");
+                    let answering: Vec<(String, std::net::SocketAddr)> = path
+                        .steps()
+                        .iter()
+                        .filter(|step| step.purpose == resolver::path::Purpose::Answer)
+                        .map(|step| (step.name.to_string(), step.server))
+                        .collect();
+                    assert_eq!(answering.len(), 3, "{answering:?}");
+                    assert_eq!(answering[0].0, "alias.example.");
+                    assert_eq!(answering[1], ("www.corp.test.".to_string(), dc_at));
+                    assert_eq!(answering[2], ("www.two.test.".to_string(), other_at));
                 }
 
                 /// With validation off the same answer is what it was: the alias alone, and the

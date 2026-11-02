@@ -28,7 +28,10 @@ pub const MAX_STEPS: usize = 64;
 ///
 /// Invariant: `steps.len() <= room <= MAX_STEPS`, and each step that this path or one of its
 /// children recorded is kept once or counted once in `left_out`.
-#[derive(Debug, PartialEq, Eq)]
+///
+/// `Clone` for the answer of a chase across two routes, which joins the paths of both while each
+/// half's own answer keeps its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Path {
     steps: Vec<Step>,
     /// Steps past the room, counted and not kept.
