@@ -55,15 +55,32 @@ The question opens with the focus on Cancel. The action button has the destructi
 in from the right on a screen of 768 px and wider, and rises from the bottom on a phone, above
 its keyboard. The title and the footer stay, and only the fields scroll. The form puts its
 `FormDrawerBody` and its `FormDrawerFooter` in one `<form>`, with `FormDrawerCancel` in the
-footer, and tells the footer whether it holds a change (`edited`).
+footer, and tells the footer whether it holds a change (`edited`), whether it sends (`sending`),
+and whether its own action is destructive (`destructive`).
+
+Each open starts a new form: the drawer keys its form by a count of the opens, so an open while
+the drawer slides out does not show what the user typed before. On a wide screen, the first field
+takes the focus as the drawer opens. An input out of the tab order, such as the hidden input of a
+zone file, does not count, so a form with no field gives the focus to its first control. On a
+phone, the drawer itself takes the focus.
 
 A form with no change closes at once. With a change, the first click on Cancel arms it: the
 button says `feedback.discardChanges` in the destructive style, and the footer shows the line
 `feedback.discardAgain` in a polite live region. The second click discards and closes. Escape, a
 click outside, the close button and a swipe arm the same button and move the focus to it, so a
 second Escape or a click discards. The button says "Cancel" again when the focus moves to another
-control. Arming drops an action that the form waits to run (`onCloseAsked`). `closeStep`,
-`cancelStep`, `afterBlur`, `afterHold` and `nextShown` in `lib/form-close.ts` hold the rules.
+control. Arming drops an action that the form waits to run (`onCloseAsked`). In a form whose own
+action is destructive, such as "Replace records", the armed button keeps the outline and only its
+text turns red (`cancelLook`), so the footer does not show two red actions.
+
+While the form sends, or reads a file before it sends, nothing closes the drawer: Cancel is off,
+and Escape, a click outside, the close button and a swipe do nothing (the step `hold`). A close by
+code still closes, so a saved outcome closes the drawer. The back gesture of a phone cannot be
+held, so it closes the drawer also during a send. The request still runs to its outcome, and a
+saved change still shows its toast. The page then keeps no pending key for it
+(`pendingAfterSend` of `features/zones/add.ts` for the zones), so the text of a file does not
+stay in memory. `closeStep`, `cancelStep`, `holds`, `closeAction`, `cancelLook`, `afterBlur` and
+`nextShown` in `lib/form-close.ts` hold the rules.
 
 ### The states
 

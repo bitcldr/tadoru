@@ -153,16 +153,16 @@ toasts:
 | Freeze, Thaw               | 409 `zone-frozen` or `zone-not-frozen` | The zone reads again, with the info toast "Another change froze {{name}} first", or "thawed"      |
 | Freeze                     | 422                                    | The `failed` toast with the words of the server. The zone stays as it was                         |
 | Thaw                       | 422                                    | The words of the server in the dialog. The zone stays frozen                                      |
-| Add, Thaw                  | `unknown`                              | The line of a form in the dialog: the same action sends the same key                              |
+| Add, Thaw                  | `unknown`                              | The line of a form in its drawer or dialog: the same action sends the same key                    |
 | Remove, Turn, Freeze       | `unknown`                              | The `failed` toast with the words of the server. The next try of the same zone sends the same key |
-| Add                        | `failed`                               | The words of the server above the fields, and the dialog stays open                               |
+| Add                        | `failed`                               | The words of the server above the fields, and the drawer stays open                               |
 | Every other action         | `failed`                               | The `failed` toast with the words of the server                                                   |
 
 The console always sends a key. So a resend after a lost answer gets the 200 of the first try, not
 a 409. An add sends no `If-Match`, so it never gets a 409 `stale-revision`. A 409 `zone-frozen` of
 a freeze means that another change froze the zone first.
 
-`fieldOfZoneProblem(problem)` gives the field of the Add dialog: Id for `zone-exists`. Every other
+`fieldOfZoneProblem(problem)` gives the field of the Add form: Id for `zone-exists`. Every other
 problem shows above the fields.
 
 The key of each action follows `keyFor` and `pendingAfter` of `lib/drafts/key.ts`. The page keeps
@@ -174,12 +174,15 @@ same action of the same zone sends the same key, and the server answers with the
 The code is in `features/zones/add.ts`: `withName` and `withId` keep Id in step with Name, `addBody`
 builds the body, and `sentFor`, `startPending` and `keepPending` keep the key. `startPending` sets
 the pending change before the send, so a second click during the first try sends the same key. The
-dialog shows no toast of its own: a failure of the server, `zone-exists` excepted, shows above the
+form shows no toast of its own: a failure of the server, `zone-exists` excepted, shows above the
 fields, and a refusal moves the focus to Id or to those lines.
 
-"Add zone" opens a dialog with one column:
+"Add zone" opens the form drawer of ADR-049 with one column, beside the list. With a change, the
+first Cancel arms (`addEdited`), and while the add is in flight nothing closes the drawer. Only
+the back gesture of a phone closes it then: the add still runs to its outcome, and a saved zone
+still shows its toast. The form has one column:
 
-- Name: the apex, such as `home.arpa`. The dialog sends what the user typed, and the server checks
+- Name: the apex, such as `home.arpa`. The form sends what the user typed, and the server checks
   it.
 - Id: `idFromName(name)` fills it as the user types the name. It is lower case. Dots become
   hyphens, other characters go, a hyphen at either end goes, and it stops at 40. `home.arpa.`
@@ -395,7 +398,7 @@ The code is `zoneMenu(zone, role)` in `features/zones/view.ts`, `features/zones/
 - On the page, a 409 `zone-frozen` of a turn or a removal shows "Thaw the zone first." and also
   reads the zone again, because the page is behind the server. The list only shows the toast.
 - A refusal or an unknown outcome in the Thaw dialog moves the focus to the words of the server,
-  as the Add dialog does.
+  as the Add form does.
 
 ### A stub zone
 

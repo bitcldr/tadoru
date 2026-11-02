@@ -84,6 +84,32 @@ export function importBody(draft: AddDraft, text: string): ImportBody {
   return { name: draft.name.trim(), id: draft.id.trim(), text }
 }
 
+// True when the draft differs from the empty form, so a close asks first
+// (ADR-049). A choice counts, such as Stub or a file, and so does the text of
+// a field that the chosen kind hides, because the form keeps it. A change
+// that the user takes back is no change. The flags that say whether the user
+// typed Name or Id do not count: they show nothing.
+export function addEdited(draft: AddDraft): boolean {
+  const changed = SHOWN_KEYS.some((key) => draft[key] !== EMPTY_ADD[key])
+  const servers =
+    draft.servers.length !== EMPTY_ADD.servers.length ||
+    draft.servers.some((row) => row.name !== EMPTY_SERVER.name || row.addresses !== EMPTY_SERVER.addresses)
+  return changed || servers
+}
+
+// The fields of the draft that the user sees, the rows of the servers aside.
+const SHOWN_KEYS = [
+  "kind",
+  "name",
+  "id",
+  "nameServer",
+  "addresses",
+  "primaries",
+  "source",
+  "records",
+  "file",
+] as const satisfies readonly (keyof AddDraft)[]
+
 // The draft after the user typed an id.
 export function withId(draft: AddDraft, id: string): AddDraft {
   return { ...draft, id, idEdited: true }
@@ -198,6 +224,21 @@ export function keepPending(
   if (kept === null) next.delete(slotOf(action, id))
   else next.set(slotOf(action, id), kept)
   return next
+}
+
+// The map after the outcome of a send. A drawer that closed during the send,
+// by the back gesture of a phone, dropped its slot, and the outcome keeps it
+// dropped, so the text of a zone file does not stay in memory. Else as
+// keepPending.
+export function pendingAfterSend(
+  pending: ZonePending,
+  action: ZoneAction,
+  id: string,
+  sent: Pending<unknown>,
+  outcome: SentOutcome<unknown>,
+  closed: boolean,
+): ZonePending {
+  return closed ? dropPending(pending, action, id) : keepPending(pending, action, id, sent, outcome)
 }
 
 // The map without the slot of `action` and `id`. A closed dialog drops its

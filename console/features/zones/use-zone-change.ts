@@ -12,7 +12,7 @@ import { changeZone, freezeZone, removeZone, replaceRecords, thawZone } from "@/
 import { failed, notify, saved } from "@/lib/feedback/toast"
 import { historyHref } from "@/lib/drafts/form"
 import { sendKeyed, type SentOutcome } from "@/lib/drafts/save"
-import { dropPending, keepPending, sentFor, startPending, type ZonePending } from "@/features/zones/add"
+import { dropPending, pendingAfterSend, sentFor, startPending, type ZonePending } from "@/features/zones/add"
 import type { ZoneAction } from "@/features/zones/outcome"
 import { importProblem } from "@/features/zones/import"
 import { noTagProblem } from "@/features/zones/remove"
@@ -62,6 +62,10 @@ export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset }: Opt
   // What the Replace dialog shows after a refusal. `count` moves the focus
   // again when the same line comes twice.
   const [replaceShown, setReplaceShown] = useState<ReplaceShown>(NO_REPLACE)
+  // True once the Replace drawer closed during its send. The back gesture of
+  // a phone can close it then. The replace still runs to its outcome, and
+  // keeps no pending key, so the text of the file does not stay in memory.
+  const replaceClosed = useRef(false)
 
   async function once(change: () => Promise<void>) {
     if (inFlight.current) return
@@ -81,12 +85,13 @@ export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset }: Opt
     action: ZoneAction,
     body: unknown,
     change: (key: string) => Promise<SentOutcome<T>>,
+    closed: () => boolean = () => false,
   ): Promise<SentOutcome<T>> {
     const sent = sentFor(pendingRef.current, action, id, body)
     pendingRef.current = startPending(pendingRef.current, action, id, sent)
     const outcome = await runZoneChange(mutateAsync, changeOf(action, id, "page"), () => change(sent.key), reset)
     if (resetsRecords(changeOf(action, id, "page"), outcome)) onRecordsReset()
-    pendingRef.current = keepPending(pendingRef.current, action, id, sent, outcome)
+    pendingRef.current = pendingAfterSend(pendingRef.current, action, id, sent, outcome, closed())
     return outcome
   }
 
@@ -95,12 +100,13 @@ export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset }: Opt
     action: ZoneAction,
     body: unknown,
     run: (guard: Guard) => Promise<Result<T>>,
+    closed?: () => boolean,
   ): Promise<SentOutcome<T>> | null {
     if (tag === undefined) {
       failed(noTagProblem(), t)
       return null
     }
-    return send(action, { ...(body as object), tag }, (key) => sendKeyed(run, tag, key, { signal: alive() }))
+    return send(action, { ...(body as object), tag }, (key) => sendKeyed(run, tag, key, { signal: alive() }), closed)
   }
 
   function show(step: PageStep) {
@@ -184,7 +190,13 @@ export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset }: Opt
   // busy flag from that read on, so this runs after the flag is set.
   async function replace(text: string, fileName: string) {
     setReplaceShown((shown) => ({ ...NO_REPLACE, count: shown.count }))
-    const outcome = await tagged("replace", { text }, (guard) => replaceRecords(id, text, guard))
+    replaceClosed.current = false
+    const outcome = await tagged(
+      "replace",
+      { text },
+      (guard) => replaceRecords(id, text, guard),
+      () => replaceClosed.current,
+    )
     if (outcome === null) return
     if (outcome.kind === "saved") {
       closeReplace()
@@ -206,6 +218,7 @@ export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset }: Opt
   // A closed dialog drops its pending key, and with it the text of the file.
   function closeReplace() {
     pendingRef.current = dropPending(pendingRef.current, "replace", id)
+    replaceClosed.current = true
     setReplaceOpen(false)
   }
 

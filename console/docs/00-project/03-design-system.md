@@ -80,7 +80,9 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   from the bottom. Its title and its buttons stay in place, and only the fields scroll. The review
   before a save takes the place of the form in the same drawer. To close a form with changes, the
   first Cancel turns into "Discard changes", in the destructive style, with a line that says what
-  a second click does. There is no dialog for it. A question before an action, such as "Remove
+  a second click does. In a form whose own action is destructive, such as "Replace records", the
+  armed Cancel keeps the outline and only its text turns red, so the footer does not show two red
+  actions. There is no dialog for it. A question before an action, such as "Remove
   this record?", stays a small dialog in the middle.
 - A settings form is the exception (ADR-025). When the form is 56rem wide or more, each setting
   is a row of two columns. The name, the help text and the error are on the left, at most about

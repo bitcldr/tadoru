@@ -3,6 +3,7 @@ import { RiCloseLine } from "@remixicon/react"
 import {
   createContext,
   type FocusEvent,
+  Fragment,
   type ReactNode,
   type RefObject,
   use,
@@ -17,23 +18,28 @@ import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } fr
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
   afterBlur,
-  afterHold,
+  cancelLook,
   type CancelState,
   cancelStep,
+  closeAction,
   closeByUser,
   closeStep,
+  holds,
   stateAfter,
 } from "@/lib/form-close"
 import { cn } from "@/lib/utils"
 
-// The first control of the form that takes the focus as the drawer opens.
-const FIRST_FIELD = "input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled])"
+// The first control of the form that takes the focus as the drawer opens. An
+// input out of the tab order, such as the hidden input of a zone file, is
+// left out. A form with no such field gives the focus to its first control.
+const FIRST_FIELD =
+  'input:not([type=hidden]):not([disabled]):not([tabindex="-1"]), select:not([disabled]), textarea:not([disabled])'
 
 // What the drawer needs of its form as a close comes: whether the form holds
-// a change, and what drops the action that it waits to run. FormDrawerFooter
-// writes it, and the drawer reads it only on a close, so a change draws
-// nothing again.
-type FormLink = { edited: boolean; onCloseAsked?: () => void }
+// a change, whether it sends, and what drops the action that it waits to
+// run. FormDrawerFooter writes it, and the drawer reads it only on a close,
+// so a change draws nothing again.
+type FormLink = { edited: boolean; sending: boolean; onCloseAsked?: () => void }
 const FormContext = createContext<RefObject<FormLink> | null>(null)
 
 // What the parts of the footer share with the drawer: the state of Cancel,
@@ -45,6 +51,11 @@ type FooterLink = {
   onBlur: (event: FocusEvent<HTMLButtonElement>) => void
 }
 const FooterContext = createContext<FooterLink | null>(null)
+
+// What Cancel needs of the footer: whether the form sends, when Cancel is
+// off, and whether the action of the form is destructive.
+type CancelLink = { sending: boolean; destructive: boolean }
+const CancelContext = createContext<CancelLink>({ sending: false, destructive: false })
 
 type FormDrawerProps = {
   open: boolean
@@ -72,19 +83,23 @@ type FormDrawerProps = {
 // first field takes the focus as the drawer opens. On a phone, the drawer
 // takes it, so the keyboard does not cover the form before the user picks a
 // field. The focus goes back to the button that opened the drawer as it
-// closes.
+// closes. While the form sends, nothing closes it, and Cancel is off. Each
+// open starts a new form, also an open while the drawer slides out.
 export function FormDrawer({ open, title, description, onClose, children }: FormDrawerProps) {
   const { t } = useTranslation()
   const mobile = useIsMobile()
-  const link = useRef<FormLink>({ edited: false })
+  const link = useRef<FormLink>({ edited: false, sending: false })
   const button = useRef<HTMLButtonElement>(null)
   const form = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<CancelState>("idle")
-  // Each open starts with "Cancel".
+  // Each open starts with "Cancel", and with a new form: the count of the
+  // opens is the key of the form.
   const [wasOpen, setWasOpen] = useState(open)
+  const [opens, setOpens] = useState(0)
   if (open !== wasOpen) {
     setWasOpen(open)
     setState("idle")
+    if (open) setOpens(opens + 1)
   }
 
   function arm() {
@@ -96,8 +111,9 @@ export function FormDrawer({ open, title, description, onClose, children }: Form
     state,
     button,
     onCancel: () => {
+      const step = cancelStep(link.current.edited, state, link.current.sending)
+      if (step === "hold") return
       link.current.onCloseAsked?.()
-      const step = cancelStep(link.current.edited, state)
       if (step === "arm") arm()
       else onClose()
     },
@@ -111,16 +127,12 @@ export function FormDrawer({ open, title, description, onClose, children }: Form
       showSwipeHandle={mobile}
       onOpenChange={(next, details) => {
         if (next) return
-        if (closeByUser(details.reason)) link.current.onCloseAsked?.()
-        if (closeStep(details.reason, link.current.edited, state) === "arm") {
-          details.cancel()
-          // The back gesture of Android closes the drawer anyway.
-          if (afterHold(details.isCanceled) === "arm") {
-            arm()
-            return
-          }
-        }
-        onClose()
+        const step = closeStep(details.reason, link.current.edited, state, link.current.sending)
+        if (step !== "hold" && closeByUser(details.reason)) link.current.onCloseAsked?.()
+        if (holds(step)) details.cancel()
+        const action = closeAction(step, details.isCanceled)
+        if (action === "arm") arm()
+        else if (action === "close") onClose()
       }}
     >
       {/* Around the viewport of the drawer, which takes the keyboard inset. */}
@@ -145,7 +157,9 @@ export function FormDrawer({ open, title, description, onClose, children }: Form
           </div>
           <div ref={form} className="flex min-h-0 flex-1 flex-col">
             <FormContext value={link}>
-              <FooterContext value={footer}>{children}</FooterContext>
+              <FooterContext value={footer}>
+                <Fragment key={opens}>{children}</Fragment>
+              </FooterContext>
             </FormContext>
           </div>
           <DrawerClose render={<Button variant="ghost" className="absolute top-3 right-3" size="icon-sm" />}>
@@ -170,14 +184,23 @@ export function FormDrawerBody({ className, children }: { className?: string; ch
 // The actions of the form, under the body: FormDrawerCancel, then the
 // action. On a phone, the action comes first, over the whole width, and the
 // line of an armed Cancel is above them. `edited` says whether the form holds
-// a change, so a close arms Cancel first. `onCloseAsked` drops an action
-// that the form waits to run, as the user asks to close.
+// a change, so a close arms Cancel first. `sending` is true while the form
+// waits for the server, or reads a file before it sends: nothing closes the
+// drawer then, and Cancel is off. `destructive` says that the action of the
+// form is destructive, such as "Replace records": the armed Cancel then keeps
+// the outline and only its text turns red, so it does not look like a second
+// destructive action. `onCloseAsked` drops an action that the form waits to
+// run, as the user asks to close.
 export function FormDrawerFooter({
   edited,
+  sending = false,
+  destructive = false,
   onCloseAsked,
   children,
 }: {
   edited: boolean
+  sending?: boolean
+  destructive?: boolean
   onCloseAsked?: () => void
   children: ReactNode
 }) {
@@ -185,11 +208,11 @@ export function FormDrawerFooter({
   const footer = use(FooterContext)
   const formRef = use(FormContext)
   useLayoutEffect(() => {
-    if (formRef) formRef.current = { edited, onCloseAsked }
-  }, [formRef, edited, onCloseAsked])
+    if (formRef) formRef.current = { edited, sending, onCloseAsked }
+  }, [formRef, edited, sending, onCloseAsked])
   return (
     <div className="bg-muted/50 flex shrink-0 flex-col-reverse gap-2 border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:flex-row md:items-center md:justify-end">
-      {children}
+      <CancelContext value={{ sending, destructive }}>{children}</CancelContext>
       {/* Stays mounted, so a screen reader reads the line as it comes. */}
       <p aria-live="polite" className="text-muted-foreground text-sm empty:sr-only md:order-first md:mr-auto">
         {footer?.state === "armed" ? t("feedback.discardAgain") : null}
@@ -200,16 +223,22 @@ export function FormDrawerFooter({
 
 // "Cancel" of the form. With a change in the form, the first click makes it
 // "Discard changes", and the second discards. The focus that moves to another
-// control makes it "Cancel" again.
+// control makes it "Cancel" again. It is off while the form sends. In a
+// form whose action is destructive, the armed Cancel keeps the outline, with
+// red text.
 export function FormDrawerCancel() {
   const { t } = useTranslation()
   const footer = use(FooterContext)
-  const armed = footer?.state === "armed"
+  const { sending, destructive } = use(CancelContext)
+  const look = cancelLook(footer?.state ?? "idle", destructive)
+  const armed = look !== "outline"
   return (
     <Button
       ref={footer?.button}
       type="button"
-      variant={armed ? "destructive" : "outline"}
+      disabled={sending}
+      variant={look === "destructive" ? "destructive" : "outline"}
+      className={look === "outlineRed" ? "text-destructive hover:text-destructive" : undefined}
       onClick={footer?.onCancel}
       onBlur={footer?.onBlur}
     >

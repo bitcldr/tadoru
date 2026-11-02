@@ -166,10 +166,17 @@ the body holds only the fields that show.
   and the page names it by where the servers are. The help takes that word as `{{word}}`, from
   `zones.stub.static`, so the two screens cannot drift apart.
 - A vertical group fits long words on a phone. The bar of Kind fits two short words at 360 px.
-- The dialog grows to `sm:max-w-lg`, for the rows of the servers. Its body scrolls inside the
-  dialog, and the buttons stay in view.
-- The default is Primary with "Start with an SOA and an NS record". So the dialog opens as it does
-  today.
+- The form opens in the form drawer of ADR-049, 32rem wide from 768 px and from the bottom below,
+  so the list stays in view beside it. Its fields scroll, and the buttons stay in view.
+  `addEdited(draft)` says whether the form holds a change: each field that the user sees counts,
+  the rows of the servers and a chosen file too, and a change that the user takes back does not.
+  With a change, Cancel arms first. While the add is in flight, nothing closes the drawer, and
+  Cancel is off. The back gesture of a phone still closes it. The add then runs to its outcome, a
+  saved zone shows its toast, and the page keeps no pending key (`pendingAfterSend`). The add in
+  flight belongs to `AddZoneDialog`, which stays on the page, so a drawer that opens again waits
+  for the outcome before it sends.
+- The default is Primary with "Start with an SOA and an NS record". So the form opens as the
+  dialog did before.
 
 `AddDraft` of `features/zones/add.ts` gets `kind`, `records`, `source`, `primaries` and `servers`. The
 component keeps the chosen `File` apart from the draft, because a `File` is not text that a test can
@@ -334,7 +341,12 @@ the whole body, so a change of kind, of a field or of the file gives a new key.
   It is a disabled line, as "Thaw the zone first." is. Its words are "Takes updates: replace its
   records on the server." The way is on the server: freeze the zone, copy the file to its
   `records.zone`, and thaw it. `manual/zones.md` says so.
-- The dialog is `features/zones/replace-dialog.tsx`. It names what goes, as the design system asks
+- The form is `features/zones/replace-dialog.tsx`, in the form drawer of ADR-049, beside the
+  records of the page. A chosen file is its change, so Cancel arms first. While the file is read
+  or sent, nothing closes the drawer, and Cancel is off. The back gesture of a phone still closes
+  it: the replace runs to its outcome, a saved replace shows its toast, and the page keeps no
+  pending key. The armed Cancel keeps the outline with red text, because the action of the form is
+  destructive (ADR-049). It names what goes, as the design system asks
   of a destructive question. It holds `features/zones/zone-file-field.tsx`, the file field that
   task 4 builds for the Add dialog, with the same tests of size and text. The action is "Replace
   records", with the `destructive` variant of the button. The menu item "Replace records from a

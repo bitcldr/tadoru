@@ -3,11 +3,13 @@ import { test } from "node:test"
 
 import {
   afterBlur,
-  afterHold,
+  cancelLook,
   cancelStep,
   closeByUser,
   type CloseReason,
+  closeAction,
   closeStep,
+  holds,
   nextShown,
   type Shown,
   stateAfter,
@@ -69,9 +71,28 @@ test("each close by the user drops the pending action of the form, and a close b
   for (const reason of BY_CODE) assert.equal(closeByUser(reason), false, reason)
 })
 
-test("a close that the drawer could not hold closes the form", () => {
-  assert.equal(afterHold(true), "arm")
-  assert.equal(afterHold(false), "close")
+test("the drawer tries to hold a close only to arm Cancel or while the form sends", () => {
+  assert.equal(holds("arm"), true)
+  assert.equal(holds("hold"), true)
+  assert.equal(holds("close"), false)
+  assert.equal(holds("discard"), false)
+})
+
+test("a held close arms Cancel, or keeps a form that sends as it is", () => {
+  assert.equal(closeAction("arm", true), "arm")
+  assert.equal(closeAction("hold", true), "stay")
+})
+
+test("a close that the drawer could not hold closes the form, also while the form sends", () => {
+  assert.equal(closeAction("arm", false), "close")
+  assert.equal(closeAction("hold", false), "close")
+})
+
+test("a close with no change and a second, confirming close close the form", () => {
+  for (const held of [true, false]) {
+    assert.equal(closeAction("close", held), "close")
+    assert.equal(closeAction("discard", held), "close")
+  }
 })
 
 test("the drawer keeps the last item while it closes", () => {
@@ -89,4 +110,23 @@ test("each open starts a new form, also an open during the slide", () => {
   shown = nextShown(shown, null)
   shown = nextShown(shown, second)
   assert.deepEqual(shown, { item: second, opens: 2 })
+})
+
+test("while the form sends, Cancel and each close by the user hold the drawer", () => {
+  for (const edited of [true, false]) {
+    assert.equal(cancelStep(edited, "idle", true), "hold")
+    assert.equal(cancelStep(edited, "armed", true), "hold")
+    for (const reason of BY_USER) assert.equal(closeStep(reason, edited, "idle", true), "hold", reason)
+  }
+})
+
+test("a close by code closes a form that sends, as after a saved outcome", () => {
+  for (const reason of BY_CODE) assert.equal(closeStep(reason, true, "idle", true), "close", reason)
+})
+
+test("the armed Cancel is the solid destructive button, and keeps the outline with red text in a destructive form", () => {
+  assert.equal(cancelLook("idle", false), "outline")
+  assert.equal(cancelLook("idle", true), "outline")
+  assert.equal(cancelLook("armed", false), "destructive")
+  assert.equal(cancelLook("armed", true), "outlineRed")
 })

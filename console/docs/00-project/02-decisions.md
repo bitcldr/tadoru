@@ -1374,7 +1374,11 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
      once. When the form holds a change, the confirmation stays in the drawer, with no dialog over
      it, as the maintainer asked on 2026-11-02. The first click on Cancel arms it: the button says
      "Discard changes", in the destructive style, and a line beside it says "Click again to close
-     without your changes.", which a screen reader reads. The second click discards and closes.
+     without your changes.", which a screen reader reads. In a form whose own action is
+     destructive, such as "Replace records", the armed button keeps the outline and only its text
+     turns red, so the footer does not show two red actions. The maintainer chose this on
+     2026-11-02. While the form sends, nothing but the back gesture of Android closes it, and
+     Cancel is off. The second click discards and closes.
      Escape, a click outside, the close button and a swipe do not close an edited form: they arm
      the same button and move the focus to it, so a second Escape, a click on it or a click outside
      discards. The armed button says "Cancel" again when the focus moves to another control, such

@@ -1,16 +1,9 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react"
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { ZoneFileField } from "@/features/zones/zone-file-field"
 import type { ReplaceShown } from "@/features/zones/use-zone-change"
 import { type FileError, fileTooLarge, importText } from "@/features/zones/import"
@@ -29,40 +22,27 @@ type ReplaceProps = {
   download: ReactNode
 }
 
-// "Replace records from a file": the question names what goes, the page's
-// download comes first, then the file field and the destructive action. The
-// form lives inside the dialog, so closing it drops the file. A refusal keeps
-// the dialog and its file.
-export function ReplaceDialog({ open, onOpenChange, busy, ...rest }: ReplaceProps) {
-  // True from the read of the file until the outcome, so Cancel and Escape
-  // during the read send nothing.
-  const [reading, setReading] = useState(false)
-  const locked = busy || reading
+// "Replace records from a file", in the form drawer beside the records
+// (ADR-049). The title names what goes, the page's download comes first,
+// then the file field and the destructive action. The form lives inside the
+// drawer, so closing it drops the file. A chosen file is a change, so the
+// first Cancel asks for a second click. While the file is read or sent,
+// nothing closes the drawer. A refusal keeps the drawer and its file.
+export function ReplaceDialog({ open, onOpenChange, name, ...rest }: ReplaceProps) {
+  const { t } = useTranslation()
   return (
-    <Dialog open={open} onOpenChange={(next) => (locked ? undefined : onOpenChange(next))}>
-      <DialogContent
-        showCloseButton={false}
-        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg"
-      >
-        <ReplaceForm locked={locked} setReading={setReading} onClose={() => onOpenChange(false)} {...rest} />
-      </DialogContent>
-    </Dialog>
+    <FormDrawer
+      open={open}
+      title={t("zones.replaceTitle", { name })}
+      description={t("zones.replaceDescription", { name })}
+      onClose={() => onOpenChange(false)}
+    >
+      <ReplaceForm name={name} {...rest} />
+    </FormDrawer>
   )
 }
 
-function ReplaceForm({
-  name,
-  locked,
-  setReading,
-  shown,
-  onReplace,
-  download,
-  onClose,
-}: Omit<ReplaceProps, "open" | "onOpenChange" | "busy"> & {
-  locked: boolean
-  setReading: (reading: boolean) => void
-  onClose: () => void
-}) {
+function ReplaceForm({ name, busy, shown, onReplace, download }: Omit<ReplaceProps, "open" | "onOpenChange">) {
   const { t } = useTranslation()
   const id = useId()
   const problemId = `${id}-problem`
@@ -70,6 +50,10 @@ function ReplaceForm({
   const [file, setFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState<FileError | null>(null)
   const [attempt, setAttempt] = useState(0)
+  // True from the read of the file until the outcome, so Cancel and Escape
+  // during the read send nothing.
+  const [reading, setReading] = useState(false)
+  const locked = busy || reading
   const working = useRef(false)
 
   // A refusal moves the focus to the words of the server or to the line.
@@ -78,7 +62,8 @@ function ReplaceForm({
     document.getElementById(shown.problem !== null ? problemId : lineId)?.focus()
   }, [shown.count, shown.problem, problemId, lineId])
 
-  async function submit() {
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
     if (working.current) return
     // The flag comes before the read of the file.
     working.current = true
@@ -101,12 +86,8 @@ function ReplaceForm({
   const line =
     shown.line === null ? null : t(shown.line === "stale" ? "zones.replaceStale" : "zones.replaceUnknown", { name })
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{t("zones.replaceTitle", { name })}</DialogTitle>
-        <DialogDescription>{t("zones.replaceDescription", { name })}</DialogDescription>
-      </DialogHeader>
-      <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto px-1 py-1">
+    <form onSubmit={(event) => void onSubmit(event)} className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody>
         <ProblemLines problem={shown.problem} id={problemId} />
         {line === null ? null : (
           <p id={lineId} tabIndex={-1} role="alert" className="text-crimson text-sm font-medium outline-none">
@@ -128,15 +109,13 @@ function ReplaceForm({
             }}
           />
         </fieldset>
-      </div>
-      <DialogFooter>
-        <Button type="button" variant="outline" disabled={locked} onClick={onClose}>
-          {t("feedback.cancel")}
-        </Button>
-        <Button type="button" variant="destructive" disabled={locked} aria-busy={locked} onClick={() => void submit()}>
+      </FormDrawerBody>
+      <FormDrawerFooter edited={file !== null} sending={locked} destructive>
+        <FormDrawerCancel />
+        <Button type="submit" variant="destructive" disabled={locked} aria-busy={locked}>
           {t("zones.replaceAction")}
         </Button>
-      </DialogFooter>
-    </>
+      </FormDrawerFooter>
+    </form>
   )
 }
