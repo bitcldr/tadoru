@@ -335,6 +335,14 @@ in an effect. The result shows under the field, after "The console makes this da
 certificate:". A newer result replaces an older one only where its inputs are still the inputs of
 the field. "Add to changes" waits for a result that is still to come.
 
+The text is PEM where it holds `-----BEGIN `. Each block needs its `-----END` line with the same
+label, and base64 with `=` only at the end. The DER walk reads only short tags, and a length of one
+to four bytes in the shortest form, as DER writes it. A certificate has nothing after its
+SEQUENCE, and a SubjectPublicKeyInfo holds a SEQUENCE and a BIT STRING and nothing more. Text
+outside the blocks is left out, such as the subject line that openssl prints. A text of more than
+64 KiB (`PEM_LIMIT`) gets `zones.fields.pemBad` before the walk. A digest that the browser refuses
+gives `zones.fields.noHash`, so the field never waits for ever.
+
 Web Crypto gives `crypto.subtle` only in a secure context: a page over HTTPS, or on `localhost`.
 The server serves the console over plain HTTP until it gets TLS (the first row of
 `server-requests.md`). Over plain HTTP, Full still works, because it needs no hash. A hash from a
@@ -342,10 +350,13 @@ PEM gets the error `zones.fields.noHash`. It says that a hash needs HTTPS, and i
 data and to `tadoru zone tlsa`, which prints the record on the server. The console has no hash code
 of its own and adds no library for it. The maintainer chose this on 2026-10-26.
 
-A text of two or more certificates, such as a chain, is refused with `zones.fields.pemMany`,
-because the record needs one. The user picks the certificate of the server for usage 1 and 3, and
-the certificate of the authority for 0 and 2. A public key with the selector 0 is refused with
-`zones.fields.pemKey`, because a key has no whole certificate.
+The console takes the first block of `CERTIFICATE`, as the server does: `tadoru zone tlsa` reads
+the first certificate of its file, and leaves out blocks of other labels. In a chain, the first
+certificate is the certificate of the server, which usage 1 and 3 need. For usage 0 and 2, the
+user pastes the certificate of the authority alone. A text with no certificate gives its first
+block of `PUBLIC KEY`. A private key anywhere in the text is still refused. The maintainer chose
+the first certificate in place of a refusal of a chain. A public key with the selector 0 is refused
+with `zones.fields.pemKey`, because a key has no whole certificate.
 
 ### Layout at 360 px
 
@@ -572,9 +583,10 @@ fields". Each task adds its words to the table above.
 - `tests/features/zones/certificate.test.ts`: a test certificate in PEM form gives the hex of Full, and
   the SHA-256 and the SHA-512 of the certificate and of its SPKI, each equal to the value that
   `openssl` gives. A certificate with no version field gives its SPKI. A public key in PEM form
-  with the selector 1 works, and with 0 gives `pemKey`. Two certificates give `pemMany`, a private
-  key gives `pemPrivate`, and broken base64 or DER gives `pemBad`. With no `digest`, Full works and
-  a hash gives `noHash`.
+  with the selector 1 works, and with 0 gives `pemKey`. From a chain, the first certificate gives
+  the data, and a block of another label before it is left out. A private key anywhere gives
+  `pemPrivate`. Broken base64 or DER, or a text of more than 64 KiB, gives `pemBad`. With no
+  `digest`, Full works and a hash gives `noHash`, and so does a digest that the browser refuses.
 - `tests/features/zones/words.test.ts`: holds `common.json` to the table of this file, and finds no key
   in two tables.
 - By hand, against a scratch Tadoru: add a record of each type through the fields, and save. Edit
