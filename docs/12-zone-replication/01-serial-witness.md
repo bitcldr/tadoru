@@ -2973,6 +2973,22 @@ sees. Its line says so with "(ADR-194)".
       - Its `state` part lands before the call, with the copy off at every caller of
         `state::backup::write`. The commit of the call turns the copy on, with `manual/backup.md`
         (decision 91).
+      - What it built before the call (`state`). `What::witness`, off at every caller: where it is
+        on and the file stands, `write` copies `serials.sqlite` with the online backup after the
+        generations, under `witness-copy/serials.sqlite`. A read of whether the file stands that
+        fails for any cause but a missing file fails the backup (R-B14-001 of r-b14). The copy then
+        opens as a restore opens it, and one that the restore would refuse, such as a database with
+        no witness schema, stays out with why (`Backed::witness_left_out`, C-002).
+        `Staged::witness_copy` gives the staged directory of the copy from its manifest entry
+        alone. It refuses another entry under `witness-copy/`, and another name beside the copy in
+        the staged directory, such as a `-wal` that no checksum covers and that would replay into
+        the copy. A restore of this build still places and lists such an entry as any other file,
+        as before this task, since nothing merges it yet: the commit of the call skips it, with the
+        merge (C-001). Tests (`state/src/backup/witness_copy_tests.rs`): the copy with the flag and
+        the file, and none without either; a row written between the generations and the copy is
+        in it; a failed read of the file against a missing one; a database with no witness schema
+        and an empty file stay out; a restore places the copy as before; and a name or an entry
+        beside the copy is refused.
 - [ ] 17e1. `config` and `tadoru`: the restore runs the preflight before its mark, the dry run on
       scratch copies of the two databases, the merge after the files, the mark, and the revision
       with the witness held where a store stands (W17P-005, ADR-317 points 6 and 7). Each settle
