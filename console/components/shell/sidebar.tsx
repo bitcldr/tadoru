@@ -14,7 +14,7 @@ import {
   type RemixiconComponentType,
 } from "@remixicon/react"
 import { useLocation, useRouter } from "@tanstack/react-router"
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
@@ -29,7 +29,6 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar"
 import { isCurrentItem, isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
@@ -37,6 +36,7 @@ import type { Session } from "@/lib/session/store"
 
 import { HelpLink } from "./help-link"
 import { LogoMark } from "./logo"
+import { SIDEBAR_TOGGLE_ID } from "./top-bar"
 import { UserMenu } from "./user-menu"
 
 // The icon of each page, by path. Icons stay out of lib/navigation.ts, so
@@ -58,17 +58,37 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
 }
 
 // The sidebar: the name of the console and its tagline at the top, the
-// groups and pages that the role can see, and the user menu at the bottom. On a wide screen it
-// folds to a row of icons, and each icon shows its page name on hover. On a
-// narrow screen it opens as a sheet, and a move to a page closes the sheet.
+// groups and pages that the role can see, the link to the help low in the
+// list, and the user menu at the bottom. It is the inset sidebar of shadcn:
+// it sits on the gray of the sidebar, and the page sits beside it in a
+// rounded panel (SidebarInset in dashboard-frame.tsx). On a wide screen it
+// hides fully, and the panel takes the whole width. On a narrow screen it
+// opens as a sheet, and a move to a page closes the sheet.
 // The leave guard asks before a move while the page holds changes that are
 // not saved.
 export function ShellSidebar({ session }: { session: Session }) {
   const { identity } = session
   const { t } = useTranslation()
   const pathname = useLocation({ select: (location) => location.pathname })
-  const { isMobile, setOpenMobile } = useSidebar()
+  const { isMobile, setOpenMobile, state } = useSidebar()
   const router = useRouter()
+  const container = useRef<HTMLDivElement>(null)
+
+  // On a wide screen, a hidden sidebar only moves off the screen. inert takes
+  // its links out of the Tab order and away from screen readers. When Ctrl+B
+  // hides it while the focus is in it, the browser drops the focus, so the
+  // button of the top bar takes it, and the next Tab goes on from there.
+  const hidden = !isMobile && state === "collapsed"
+  const wasHidden = useRef(hidden)
+  useEffect(() => {
+    if (hidden && !wasHidden.current) {
+      const focused = document.activeElement
+      if (focused === document.body || (focused !== null && container.current?.contains(focused))) {
+        document.getElementById(SIDEBAR_TOGGLE_ID)?.focus()
+      }
+    }
+    wasHidden.current = hidden
+  }, [hidden])
 
   // On a phone the sidebar is a sheet. It closes after each move of the
   // router to another address. A move that the leave guard stops does not
@@ -87,7 +107,7 @@ export function ShellSidebar({ session }: { session: Session }) {
   }
 
   return (
-    <Sidebar collapsible="icon">
+    <Sidebar variant="inset" collapsible="offcanvas" ref={container} inert={hidden}>
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
@@ -126,7 +146,6 @@ export function ShellSidebar({ session }: { session: Session }) {
                     <SidebarMenuItem key={item.path}>
                       <SidebarMenuButton
                         isActive={current}
-                        tooltip={t(item.label)}
                         render={
                           <NavLink
                             to={item.path}
@@ -146,12 +165,17 @@ export function ShellSidebar({ session }: { session: Session }) {
             </SidebarGroupContent>
           </SidebarGroup>
         ))}
+        {/* The secondary group: links that are not pages of the console.
+            mt-auto keeps it at the bottom of the list, above the user menu. */}
+        <SidebarGroup className="mt-auto">
+          <SidebarGroupContent>
+            <HelpLink />
+          </SidebarGroupContent>
+        </SidebarGroup>
       </SidebarContent>
       <SidebarFooter>
-        <HelpLink />
         <UserMenu session={session} />
       </SidebarFooter>
-      <SidebarRail />
     </Sidebar>
   )
 }

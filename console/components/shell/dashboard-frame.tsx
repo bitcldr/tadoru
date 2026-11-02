@@ -17,6 +17,9 @@ import { loginAddress } from "@/lib/session/login-address"
 import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 
 // The frame of every page but login and setup: the sidebar, the top bar and the contract line.
+// On a wide screen, the page sits in a rounded panel with a small margin, on
+// the gray of the sidebar (the inset sidebar of shadcn). The contract line and
+// the top bar are at the top of the panel.
 // BlockingProvider holds the state of the blocking switch, so the top bar
 // and the page share one copy of it. UnsavedProvider is the leave guard of
 // every move of the router and of "Log out". CrumbProvider carries the name
@@ -61,7 +64,7 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
       <SidebarProvider defaultOpen={sidebarOpenFromCookie(document.cookie)}>
         <ShellSidebar session={state.session} />
         <SidebarInset>
-          <ContractLine />
+          <ContractLine className="md:rounded-t-xl" />
           <BlockingProvider>
             <CrumbProvider>
               <TopBar />
