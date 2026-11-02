@@ -176,6 +176,7 @@ export const FIELDS: readonly Field[] = [
     whole("zones.expire", "seconds"),
     whole("zones.minimum", "seconds"),
     text("zones.name_server"),
+    list("zones.notify"),
     list("zones.query_from"),
     whole("zones.refresh", "seconds"),
     text("zones.responsible"),

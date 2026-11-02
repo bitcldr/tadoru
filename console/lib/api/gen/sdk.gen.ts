@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.ts';
-import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckServerData, CheckServerErrors, CheckServerResponses, ClientsData, ClientsErrors, ClientsResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportErrors, ExportResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportErrors, ImportResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadData, ReadErrors, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopData, TopErrors, TopResponses } from './types.gen.ts';
+import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckServerData, CheckServerErrors, CheckServerResponses, ClientsData, ClientsErrors, ClientsResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportErrors, ExportResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportErrors, ImportResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadData, ReadErrors, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopData, TopErrors, TopResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -216,6 +216,23 @@ export const refreshAll = <ThrowOnError extends boolean = false>(options?: Optio
             type: 'apiKey'
         }],
     url: '/api/blocking/refresh',
+    ...options
+});
+
+/**
+ * What the blocking test does with one name for one client: which rule decides, in which list,
+ * for which group, and the other rules that cover the name.
+ *
+ * A reader's credentials. The socket's word counts for nothing here (ADR-093). It writes
+ * nothing: no counter, no log row, no switch.
+ */
+export const search = <ThrowOnError extends boolean = false>(options: Options<SearchData, ThrowOnError>): RequestResult<SearchResponses, SearchErrors, ThrowOnError> => (options.client ?? client).get<SearchResponses, SearchErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: 'tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/blocking/search',
     ...options
 });
 
@@ -548,11 +565,26 @@ export const checkNode = <ThrowOnError extends boolean = false>(options: Options
 export const openapi = <ThrowOnError extends boolean = false>(options?: Options<OpenapiData, ThrowOnError>): RequestResult<OpenapiResponses, OpenapiErrors, ThrowOnError> => (options?.client ?? client).get<OpenapiResponses, OpenapiErrors, ThrowOnError>({ url: '/api/openapi.json', ...options });
 
 /**
- * What was asked, and answered, between two moments.
+ * What was asked, and answered, between two moments, a page at a time.
+ *
+ * A first read sends no cursor and gets the newest rows. Send the `before` of an answer for the
+ * next older page, and its `after` to poll for the rows written since. Each row comes once
+ * across the pages of one walk. A cursor carries no filter: change a filter, and an old cursor
+ * reads the new filter from its place.
+ *
+ * `sort` and `order` give another order, such as the slowest answers first with
+ * `sort=duration`. A `before` walks on in the order it was made in, so send it back with the
+ * same `sort` and `order`. An `after` reads the rows written since under any order.
  *
  * Role: any role.
  */
 export const queries = <ThrowOnError extends boolean = false>(options?: Options<QueriesData, ThrowOnError>): RequestResult<QueriesResponses, QueriesErrors, ThrowOnError> => (options?.client ?? client).get<QueriesResponses, QueriesErrors, ThrowOnError>({
+    querySerializer: { parameters: {
+            qtype: { array: { explode: false } },
+            rcode: { array: { explode: false } },
+            source: { array: { explode: false } },
+            policy: { array: { explode: false } }
+        } },
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
             name: 'tadoru_session',
@@ -607,7 +639,7 @@ export const revisions = <ThrowOnError extends boolean = false>(options?: Option
  *
  * The same comparison as the `changed` of a row, with the running revision before and the
  * revision of the path after, with no bound of files or settings and with the values. A
- * revision whose row says `failed` answers the 422 that a rollback to it answers.
+ * revision whose change failed answers the 422 that a rollback to it answers.
  *
  * Role: any role.
  */
@@ -626,7 +658,8 @@ export const difference = <ThrowOnError extends boolean = false>(options: Option
  *
  * The revisions that a rollback reaches are the rows of `GET /api/revisions` that read
  * `restorable`: a revision whose record and configuration are kept, that does not run, and whose
- * row does not say `failed`. A row that says `failed` is refused.
+ * change did not fail. A row that says `failed` is refused, and so is a row whose refusal the
+ * server could not write, which still says `staged`.
  *
  * Role: `operator` or `admin`.
  */

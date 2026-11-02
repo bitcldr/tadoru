@@ -10,7 +10,7 @@ import { withZone } from "../../helpers.ts"
 const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
 const DAY_SECONDS = 86_400
 
-const BASE: Health = { live: true, revision: 7, listen: ["0.0.0.0:53"], upstreams: 2 }
+const BASE: Health = { live: true, revision: 7, listen: ["0.0.0.0:53"], upstreams: 2, query_log: "ready" }
 
 function clock(state: string): NonNullable<Health["clock"]> {
   return { state, floor: 0, grace: false, graced: 0, now: NOW / 1000, refused: 0, witnessed: true }

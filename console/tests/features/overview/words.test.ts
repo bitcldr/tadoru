@@ -53,6 +53,7 @@ test("each key that the helpers give has a text", () => {
     revision: 1,
     listen: [],
     upstreams: 1,
+    query_log: "ready",
     blocking: { ok: false, serving: 0, sources: 1 },
     certificates,
     clock: { state: "wrong", floor: 0, grace: false, graced: 0, now: 0, refused: 0, witnessed: true },

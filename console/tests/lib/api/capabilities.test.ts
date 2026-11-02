@@ -57,7 +57,7 @@ test("hasParameter finds a parameter of the operation in the fixture", () => {
 })
 
 test("hasParameter answers false for a parameter that is not there", () => {
-  assert.equal(hasParameter(fixture, "GET", "/api/queries", "name"), false)
+  assert.equal(hasParameter(fixture, "GET", "/api/queries", "nosuch"), false)
   assert.equal(hasParameter(fixture, "GET", "/api/queries", "toString"), false)
 })
 
@@ -71,9 +71,9 @@ test("hasParameter finds a parameter on the level of the path", () => {
   const copy = structuredClone(fixture)
   const item = copy.paths?.["/api/queries"]
   assert.ok(item)
-  item.parameters = [{ name: "qtype", in: "query" }]
-  assert.equal(hasParameter(copy, "GET", "/api/queries", "qtype"), true)
-  assert.equal(hasParameter(fixture, "GET", "/api/queries", "qtype"), false)
+  item.parameters = [{ name: "nosuch", in: "query" }]
+  assert.equal(hasParameter(copy, "GET", "/api/queries", "nosuch"), true)
+  assert.equal(hasParameter(fixture, "GET", "/api/queries", "nosuch"), false)
 })
 
 test("hasParameter needs the method even when the path has the parameter", () => {
@@ -99,7 +99,10 @@ test("probeState answers waiting or ready for each kind of probe", () => {
   assert.equal(probeState(fixture, { kind: "field", schema: "Problem", field: "setting" }), "ready")
   assert.equal(probeState(fixture, { kind: "field", schema: "Hour", field: "devices" }), "waiting")
   assert.equal(probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "client" }), "ready")
-  assert.equal(probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "name" }), "waiting")
+  assert.equal(
+    probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "nosuch" }),
+    "waiting",
+  )
 })
 
 const WAITING = { kind: "field", schema: "Hour", field: "devices" } as const

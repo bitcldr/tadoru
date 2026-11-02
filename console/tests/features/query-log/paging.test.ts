@@ -20,6 +20,7 @@ const NOW = 1_760_000_000_000
 function row(at: number, name: string): Query {
   return {
     at,
+    id: 1,
     kind: "query",
     name,
     qtype: 1,

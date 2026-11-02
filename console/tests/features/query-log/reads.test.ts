@@ -23,6 +23,7 @@ afterEach(() => {
 function row(at: number, name: string): Query {
   return {
     at,
+    id: 1,
     kind: "query",
     name,
     qtype: 1,

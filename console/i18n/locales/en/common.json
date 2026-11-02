@@ -521,6 +521,10 @@
           "label": "Primary name server",
           "help": "The name of the main name server of a zone that the API makes, such as ns1.example.com. An address is not allowed. There is no default."
         },
+        "notify": {
+          "label": "Servers to notify",
+          "help": "The secondary servers that a zone tells when its serial number changes, one on each line, such as 192.0.2.53 or [2001:db8::53]:5300. Without a port, the server uses port 53. A zone that has its own list uses that list. Empty means nobody. This release checks the list, but it does not send the notice yet."
+        },
         "query_from": {
           "label": "Who can ask the zones",
           "help": "The networks whose clients get answers from a zone, one on each line. Empty means every address."
