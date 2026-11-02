@@ -43,7 +43,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `answers`     | How many records were in the answer                   |
 | `elapsed_us`  | How long this server took to answer, in microseconds  |
 | `source`      | Cache, forwarded, local, or blocked                   |
-| `upstream`    | Which upstream answered, when one did                 |
+| `upstream`    | Which upstream answered, when one did, subject to the same as `name` |
 | `dnssec`      | The validation state, from phase 07                   |
 | `block_group` | Which client group's policy applied                   |
 | `block_origin`| Which kind of rule matched                            |
@@ -54,6 +54,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `extended_errors` | The Extended DNS Error codes sent, from phase 07  |
 | `kind`        | `query`, or `update` for a dynamic update, from phase 09 |
 | `client_group` | The group of the client, by its name, subject to the same as `client`, from phase 10 |
+| `path`        | The exchanges with servers that made the answer, as JSON, subject to the same as `name`, from phase 10 |
 
 `elapsed_us` runs from the moment the transport handed the query over to the
 moment the answer was written. That is what this server can see. The time on
@@ -75,6 +76,16 @@ where it is not there. A log with no such row is not measured.
 `block_group` names it for a blocked query alone. Migration 11 added it, so a row from before has
 none. It holds the name of the group, as `client_name` holds the name of the client, so a row
 keeps a group that was renamed or removed later.
+
+`path` holds each exchange that forwarding or recursion had with a server for the query: the
+server, the zone and the name asked, the reply, the queries sent, the time and the purpose
+(`10-web-console/06-query-log.md`, "The path of an answer"). Migration 13 added it, so a row from
+before has none, and a query that no resolution answered has none either. It is JSON in the manner
+of `chain`, cut at `MAX_PATH_TEXT`, 8192 bytes, by dropping steps from the end and counting them.
+A text past that, which only a bug writes, is left out whole, because a cut text does not parse.
+The bound of a row grows from about 10 to about 18 kilobytes, so a full queue of 4096 such rows
+holds about 75 megabytes at worst. An ordinary row stays near 200 bytes, and one with a path of a
+few steps near one kilobyte.
 
 The last five are empty until phase 04 and the columns exist now. Adding a
 column later is a migration; having the shape right from the start is free.

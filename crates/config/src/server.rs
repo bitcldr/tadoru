@@ -379,7 +379,8 @@ impl Server {
         &self.negative_anchors
     }
 
-    /// Whether the query log stores the name that was asked for, and the upstream that answered.
+    /// Whether the query log stores the name that was asked for, the upstream that answered, and
+    /// the path of the answer.
     pub fn store_names(&self) -> bool {
         self.store_names
     }
