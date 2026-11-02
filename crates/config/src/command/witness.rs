@@ -24,6 +24,7 @@ use zone::Origin;
 
 use super::{CommandError, ConfigManager};
 
+mod command;
 mod freeze;
 mod gate;
 mod generation;
@@ -31,6 +32,7 @@ mod serial_move;
 mod thaw;
 pub(super) mod writer;
 
+pub use command::{OpenedWitness, WitnessCommandError, WitnessListing, witness_list};
 pub use freeze::STOP_FREEZE_UNCERTAIN;
 pub(super) use freeze::{FreezeDoubt, FreezeDoubts, read_of};
 pub(super) use gate::reason_word;

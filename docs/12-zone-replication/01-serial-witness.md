@@ -2477,9 +2477,10 @@ sees. Its line says so with "(ADR-194)".
         of the quarantine row. The id of the command does not change it. A quarantine row that
         changes between the read of the intent and step 2 refuses step 2. A row out of its form
         does not read.
-- [ ] 13b. `state` and `config`: the open of a command, and `list`. `list` writes nothing: it reads
-      the file as immutable, and a log beside the file is pending until the next start or command
-      folds it in (R-W13-001).
+- [x] 13b. `state` and `config`: the open of a command, and `list`. `list` writes nothing: it reads
+      the file as immutable, under the lock of the state root, so it refuses while a server runs, and where the state root
+      has no lock file yet. A
+      log beside the file is pending until the next start or command folds it in (R-W13-001).
       `accept`, `raise` and `reset` need the mark `witness_since`, and open the store as a start
       does. Then they settle the audit rows left at `received`, and prune (ADR-312).
       - Each tells apart a first start that did not finish, a store that the next open recovers,
@@ -2488,8 +2489,10 @@ sees. Its line says so with "(ADR-194)".
         and a command makes the store again with the mark of a lost history. An audit row left at
         `received` settles before the command. `list` gives a row past the bound apart. `list`
         changes no octet and no name of the store, a log beside it included, and the open of a
-        command is the control that folds it in. With no mark, a damaged file is a loss for `list`
-        and for a command alike, and the command makes the store again (A3).
+        command is the control that folds it in. `list` refuses while the lock is held. With no mark,
+        a damaged file or an orphan log makes the commands refuse and change nothing, and `list`
+        names a start first, since the store can hold a whole history whose mark alone was lost
+        (R-W13B-001).
 - [ ] 13c. `config`: `reset`, and the audit steps that every command shares, with the actor.
       - A zone of the running revision at the apex, turned on or off, gets `Reset`. An apex with no
         zone gets `Forget`, which keeps its quarantine row.
