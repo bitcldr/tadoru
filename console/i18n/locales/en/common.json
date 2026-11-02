@@ -1192,6 +1192,31 @@
         "nameTooLong": "An alias rewrite (DNAME) made a name that is too long."
       }
     },
+    "rule": {
+      "allow": "Allow this name",
+      "block": "Block this name",
+      "about": {
+        "allow": "The name goes to the allowed names of the Rules page, and the server saves it at once. An allowed name wins over every block.",
+        "block": "The name goes to the blocked names of the Rules page, and the server saves it at once."
+      },
+      "add": {
+        "allow": "Add to allowed names",
+        "block": "Add to blocked names"
+      },
+      "saved": {
+        "allow": "{{name}} added to the allowed names, as revision {{revision}}",
+        "block": "{{name}} added to the blocked names, as revision {{revision}}"
+      },
+      "show": "Show in Rules",
+      "unknown": {
+        "allow": "The server did not say whether it saved the name. Click \"Add to allowed names\" again to ask. The same name cannot be added twice.",
+        "block": "The server did not say whether it saved the name. Click \"Add to blocked names\" again to ask. The same name cannot be added twice."
+      },
+      "line": {
+        "stale": "Another change of the rules came first. The dialog read them again. Check the name, and add it again.",
+        "noRevision": "The read of the rules gave no revision, so the name cannot be saved. Close the dialog and open it again."
+      }
+    },
     "clear": {
       "menu": "Clear",
       "names": "Clear the names",

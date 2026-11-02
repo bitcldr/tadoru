@@ -11,7 +11,8 @@ import { english, wordsTable } from "../../helpers.ts"
 const FEATURE = "docs/02-monitor/03-query-log.md"
 
 // The parts of the page that are built: the filters, the columns, the result
-// words, the lines above the table, the line of new rows, and the path panel.
+// words, the lines above the table, the line of new rows, the path panel, and
+// the buttons of a rule in it.
 const BUILT = [
   "queries.range.",
   "queries.device",
@@ -28,6 +29,7 @@ const BUILT = [
   "queries.newRows",
   "queries.older",
   "queries.path.",
+  "queries.rule.",
 ]
 
 test("each key of the built parts has the text of the table", () => {

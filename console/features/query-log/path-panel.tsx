@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next"
 import { NavLink } from "@/components/nav/link"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { useSession } from "@/contexts/session"
 import { type DevicePolicy, devicesQuery } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { useNow } from "@/hooks/use-now"
@@ -13,6 +14,8 @@ import { formatAgo, formatDateTime } from "@/lib/format"
 import { type LogRange, logHref } from "@/lib/polling/log-filters"
 import { markValues, type PathLine, type PathStop, pathOf, splitMarks, typeInfoKey } from "@/features/query-log/path"
 import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib/query-rows"
+import { ruleActionOf } from "@/features/query-log/rule-add"
+import { RuleButton } from "@/features/query-log/rule-button"
 
 // The color of the stop of the decision. A state color marks its state, and
 // the word of the stop names it too.
@@ -75,6 +78,10 @@ function PathBody({ row, range, devices, now }: PathBodyProps) {
   const { t, i18n } = useTranslation()
   const path = pathOf(row, devices, i18n.language)
   const decisionColor = resultOf(row).color
+  // Only a role that may write sees "Allow this name" or "Block this name"
+  // (ADR-007).
+  const session = useSession()
+  const rule = ruleActionOf(row, session?.identity.role ?? null)
   return (
     <>
       <SheetHeader className="pr-12">
@@ -97,15 +104,18 @@ function PathBody({ row, range, devices, now }: PathBodyProps) {
         />
         <Stop label={t("queries.path.stop.answer")} stop={path.answer} last />
       </ol>
-      {present(row.client) ? (
-        <div className="px-4 pb-4">
-          <NavLink
-            {...logHref({ range, device: row.client })}
-            resetScroll={false}
-            className={buttonVariants({ variant: "outline" })}
-          >
-            {t("queries.path.byDevice")}
-          </NavLink>
+      {present(row.client) || rule !== null ? (
+        <div className="flex flex-wrap gap-2 px-4 pb-4">
+          {rule === null ? null : <RuleButton key={`${rule.list} ${rule.name}`} action={rule} />}
+          {present(row.client) ? (
+            <NavLink
+              {...logHref({ range, device: row.client })}
+              resetScroll={false}
+              className={buttonVariants({ variant: "outline" })}
+            >
+              {t("queries.path.byDevice")}
+            </NavLink>
+          ) : null}
         </div>
       ) : null}
     </>

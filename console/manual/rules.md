@@ -82,6 +82,9 @@ does not count a difference of upper and lower case, or a dot at the end. If the
 in the list, click "Undo" on its row to keep it. Where the other list
 holds the name, the dialog says which one wins. An allowed name wins over every block.
 
+The [query log](query-log.md#allow-or-block-the-name) opens the same dialog from the path of a
+query, with the name filled in. There, the dialog saves the name at once.
+
 Did you change your mind? Click "Discard" in the bar. The page asks first, then drops every change
 that you did not save.
 

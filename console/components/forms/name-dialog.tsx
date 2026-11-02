@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useRef, useState } from "react"
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { EditTitle } from "@/components/forms/edit-title"
@@ -28,15 +28,25 @@ type NameDialogProps = {
   other: readonly string[]
   onClose: () => void
   onDone: (entry: Entry) => void
+  // A dialog that saves at once, as in the query log, gives its own words:
+  // the name that it starts with, its title, its line under the title and
+  // its button. `busy` holds the button while a read or a save runs, and
+  // `lines` are the lines of the read and the save above the buttons.
+  start?: string
+  words?: { title: string; about: string; done: string }
+  busy?: boolean
+  lines?: ReactNode
 }
 
-// One blocked or allowed name in a dialog: "Name" and "Note". "Done" puts it
-// in the draft, and "Save changes" sends it. A name that the other list holds
-// gets a line that says which one wins, as the user types.
-export function NameDialog({ list, entry, taken, removed, other, onClose, onDone }: NameDialogProps) {
+// One blocked or allowed name in a dialog: "Name" and "Note". On the Rules
+// page, "Done" puts it in the draft, and "Save changes" sends it. A name that
+// the other list holds gets a line that says which one wins, as the user
+// types.
+export function NameDialog(props: NameDialogProps) {
+  const { list, entry, taken, removed, other, onClose, onDone, start, words, busy = false, lines } = props
   const { t } = useTranslation()
   const id = useId()
-  const [inputs, setInputs] = useState(() => nameInputs(entry))
+  const [inputs, setInputs] = useState(() => nameInputs(entry ?? (start === undefined ? undefined : { name: start })))
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
   const form = useRef<HTMLFormElement>(null)
   const both = otherListLine(list, inputs.name, other)
@@ -44,6 +54,7 @@ export function NameDialog({ list, entry, taken, removed, other, onClose, onDone
   // A failed "Done" moves the focus to the first input with an error.
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (busy) return
     const built = nameEntryOf(inputs, taken, entry, removed)
     if (built.ok) {
       onDone(built.entry)
@@ -87,7 +98,9 @@ export function NameDialog({ list, entry, taken, removed, other, onClose, onDone
     )
   }
 
-  const title = entry ? (
+  const title = words ? (
+    words.title
+  ) : entry ? (
     <EditTitle text={String(entry.name ?? "")} />
   ) : (
     t(list === "block" ? "rules.addBlock" : "rules.addAllow")
@@ -99,15 +112,18 @@ export function NameDialog({ list, entry, taken, removed, other, onClose, onDone
           <DialogHeader>
             {/* A long name breaks anywhere, so the title fits a phone. */}
             <DialogTitle className="pr-6 leading-snug break-all">{title}</DialogTitle>
-            <DialogDescription>{t("rules.dialog.about")}</DialogDescription>
+            <DialogDescription>{words?.about ?? t("rules.dialog.about")}</DialogDescription>
           </DialogHeader>
           {field("name", true)}
           {field("note", false)}
+          {lines}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
               {t("feedback.cancel")}
             </Button>
-            <Button type="submit">{t("settings.table.done")}</Button>
+            <Button type="submit" disabled={busy} aria-busy={busy}>
+              {words?.done ?? t("settings.table.done")}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
