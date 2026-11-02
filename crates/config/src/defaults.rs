@@ -968,6 +968,14 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # query_from = ["0.0.0.0/0", "::/0"]
 
+#: The secondaries that a zone notifies when its serial changes, for every zone
+#: whose zone.toml names no list of its own. Up to 16 entries, each an address
+#: with a port after it or left out for 53, such as 192.0.2.53 or
+#: [2001:db8::53]:5300. Nobody by default. This release reads and checks the
+#: list, and sends no NOTIFY yet.
+
+# notify = []
+
 #: Who can transfer a zone to a secondary, for every zone whose zone.toml names
 #: no rules of its own. No address can, by default, loopback included. Each rule
 #: is a block with the networks it allows, 1 to 64 entries, and a file holds 16
@@ -1643,7 +1651,7 @@ mod tests {
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`. `zones` is one of the 42, a table, and its own
-        // keys are counted next: nine, without `name_server`, which has no default either.
+        // keys are counted next: ten, without `name_server`, which has no default either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
             42
@@ -1664,7 +1672,7 @@ mod tests {
             named, typed,
             "[zones] and its type do not name the same settings"
         );
-        assert_eq!(named.len(), 9);
+        assert_eq!(named.len(), 10);
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),
             "server.toml documents root_hints"

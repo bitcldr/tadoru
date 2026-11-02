@@ -48,6 +48,7 @@ mod footprint;
 pub mod journal;
 mod learned_stub;
 mod master;
+mod notify;
 mod policy;
 mod publish;
 mod refreshed;
@@ -81,6 +82,7 @@ pub use learned_stub::{
 #[cfg(fuzzing)]
 pub use master::crlf_escapes_for_fuzzing;
 pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, read_owner};
+pub use notify::NotifyTargets;
 pub use policy::{Aging, AgingNow, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
 pub use refreshed::Refreshed;
@@ -1484,6 +1486,7 @@ pub struct Overrides {
     serial: Option<SerialScheme>,
     query_from: Option<Vec<dns_proto::IpNet>>,
     transfer: Option<TransferRules>,
+    notify: Option<NotifyTargets>,
 }
 
 impl Overrides {
@@ -1499,6 +1502,7 @@ impl Overrides {
             serial,
             query_from,
             transfer: None,
+            notify: None,
         }
     }
 
@@ -1507,6 +1511,13 @@ impl Overrides {
     #[must_use]
     pub fn with_transfer(self, transfer: Option<TransferRules>) -> Self {
         Self { transfer, ..self }
+    }
+
+    /// These values with the notify list of the zone's `zone.toml`, or with `None` where it names
+    /// none, so the list of `[zones]` decides (ADR-313). `Some` of an empty list notifies nobody.
+    #[must_use]
+    pub fn with_notify(self, notify: Option<NotifyTargets>) -> Self {
+        Self { notify, ..self }
     }
 
     /// The lifetime of a record that the API adds to the zone without one.
@@ -1527,6 +1538,11 @@ impl Overrides {
     /// Who can transfer the zone. `Some` with no rule closes it.
     pub fn transfer(&self) -> Option<&TransferRules> {
         self.transfer.as_ref()
+    }
+
+    /// Whom the zone notifies when its serial changes. `Some` with no target notifies nobody.
+    pub fn notify(&self) -> Option<&NotifyTargets> {
+        self.notify.as_ref()
     }
 }
 

@@ -4011,7 +4011,9 @@ pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, C
         } => match blocks::array_of(path, setting) {
             // A list of tables replaces every block of an array of tables (ADR-092).
             Some(array) => blocks::replace_blocks(file, text, array, Some(value)),
-            None => set_in_text(file, text, setting, value),
+            // A notify list that checks to the one of the file keeps the text (ADR-313).
+            None => set_in_text(file, text, setting, value)
+                .map(|changed| crate::notify::kept(file, path, setting, text, changed)),
         },
         Payload::Unset { path, setting } => {
             // An array of tables goes whole: every block of it leaves the file (ADR-092).

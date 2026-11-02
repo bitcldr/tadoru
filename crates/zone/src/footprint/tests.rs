@@ -170,8 +170,17 @@ fn the_warnings_the_policy_the_overrides_and_a_stop_count() {
     let rules = TransferRules::new(vec![TransferRule::new(networks.clone()).unwrap(); 16]).unwrap();
     let overrides = Overrides::new(None, None, Some(networks)).with_transfer(Some(rules));
     let net = size_of::<IpNet>();
-    let opened = zone("").with_overrides(overrides);
+    let opened = zone("").with_overrides(overrides.clone());
     assert!(more(&opened, &base) >= 17 * 64 * net, "the overrides");
+    let targets: Vec<std::net::SocketAddr> = (1..=16u8)
+        .map(|n| std::net::SocketAddr::new([192, 0, 2, n].into(), 53))
+        .collect();
+    let notifying = zone("")
+        .with_overrides(overrides.with_notify(Some(crate::NotifyTargets::new(targets).unwrap())));
+    assert!(
+        more(&notifying, &opened) >= 16 * size_of::<std::net::SocketAddr>(),
+        "the notify list"
+    );
 
     let mut stopped = zone("");
     stopped.stopped = Some(Arc::from("r".repeat(1_000)));
