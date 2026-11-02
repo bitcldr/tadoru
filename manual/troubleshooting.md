@@ -638,7 +638,7 @@ and the `zones` list of the health route names each zone with the reason.
 | State       | The zone answers           | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ----------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `off`       | No name                    | `zone.toml` sets `enabled = false`. A name of the zone goes to the zone above it, a `[[forward]]`, a zone that this server holds itself, or the upstream. Set `enabled = true` to serve it again                                                                                                                                                                                                                                                                                |
-| `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, holds other updates than the ones that the server wrote, or holds an update that does not apply to the files. Or `the marks of the journal are out of order`: an update after a freeze, two freezes, or a thaw with no freeze before it. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed |
+| `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, holds other updates than the ones that the server wrote, or holds an update that does not apply to the files. Or `the marks of the journal are out of order`: an update after a freeze, two freezes, or a thaw with no freeze before it. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed. Or the serial witness stops it, as [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) says |
 | `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal                                                                                          |
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration                                                                                                                                                                                                                                                                           |
 | `frozen`    | As before                  | `tadoru zone freeze` or `POST /api/zones/{id}/freeze` froze it, so you can edit its files. It answers REFUSED to an update until its thaw. After a day, the entry carries a `note`, because a freeze that was forgotten refuses every update of a DHCP server. Run `tadoru zone thaw`                                                                                                                                                                                           |
@@ -922,6 +922,215 @@ update with SERVFAIL. The zone stays `at_files` with one of these reasons:
 The reason stays until an update makes the journal, an update finds the journal in place, or the
 server starts again. For the first reason, follow the steps for a lost journal above. For the
 others, fix what E names, for example a full disk, and send the update again.
+
+## A zone that the serial witness stops
+
+The server keeps the serial witness in `serials.sqlite` in the state root. For the apex of each
+zone, it holds the first and the last serial that the zone served, a digest of its records, and the
+largest SOA EXPIRE that it served. A secondary server follows a zone by its serial. A serial that
+goes back, or one serial with two sets of records, splits a secondary from this server with no word
+in a log. So every change of a zone counts its serial from the witness, and where the witness cannot
+say which serials a zone served, the server stops the zone. The zone answers SERVFAIL for every
+name, its SOA included, and takes no update. The health report names it `stopped`, and its reason
+starts with one of these:
+
+| Reason starts with      | Why                                                                                                                                                 | Way out                                                                                                                                                                                                                  |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `witness-history-lost:` | The witness was lost: `serials.sqlite` is gone, or it does not read. The apex has no row                                                           | Stop the server. Run `tadoru zone witness raise <apex> <serial>` with the serial that the secondaries of the zone hold. Or run `tadoru zone witness accept` where no secondary holds a serial ahead of the one the zone serves now |
+| `witness-fenced:`       | The row of the apex came from a restore, and the server cannot tell which serials the secondaries hold                                             | Stop the server, and run `tadoru zone witness accept`, or `tadoru zone witness raise <apex> <serial>`                                                                                                                  |
+| `witness-bound:`        | The zone cannot serve or move inside 2^31 from the first serial of its row. Or a change found no next serial there, and the row holds the mark that the history of the apex is spent, which a restart keeps | Stop the server, and run `tadoru zone witness reset <apex>`. That starts the history of the apex again on purpose. A secondary of the zone then needs a fresh transfer, as the command prints                         |
+| `witness:`              | The serial of the zone moves past the serial that it served, or waits for something to let it move. The rest of the reason says which             | As the reason says: nothing where the stop lifts in the same start, `tadoru zone thaw <zone-id> --serial-bump` for a frozen zone behind its row, or a restart after a rollback or a failed write                      |
+| `freeze-uncertain:`     | Nothing says whether the zone was frozen, as [The freeze state of a zone is not certain](#the-freeze-state-of-a-zone-is-not-certain) says          | `tadoru zone journal settle-freeze <zone-id>` with the server stopped                                                                                                                                                   |
+
+Where another stop holds the zone too, its reason comes first, then `The serial witness stops it
+too:` and the reason of the witness.
+
+The server cannot check the serial that you give `raise`, or the EXPIRE that you give
+`--max-expire`. Read the serial from a secondary, for example with `dig soa @secondary <apex>`.
+
+`tadoru zone witness list`, with the server stopped, prints each row, with the first and the last
+serial and whether the history of the apex is spent.
+
+### A lost witness
+
+Where the state root holds the mark that the witness exists, and `serials.sqlite` is gone or does
+not read, the history of every zone is lost. A `serials.sqlite` that does not read is a loss even
+where no mark stands, because a witness existed: the start then writes the mark first. The start
+makes a new `serials.sqlite` with a mark of the loss, and logs `the serial witness is lost, and
+every zone with no row stops` at error. The line names the path, and with `moved` each file that
+it moved aside. Every zone stops with `witness-history-lost`, and so does a zone that you make
+later, until a command names its apex. The mark of the loss stays for good, and each start logs the
+line again.
+
+A file does not read where SQLite reads it as no database, where it is larger than its rows can
+make it, where its integrity check finds a fault, or where a part of its schema or a row is wrong.
+Such a file moves aside to `serials.sqlite.damaged`, with its `-wal` and its `-shm` where they are
+still there. A second such file goes to `serials.sqlite.damaged.2`, and on. A `-wal` or a `-shm`
+with no file beside it moves aside the same way, because a store existed. While it moves them, the
+start keeps the name aside in `serials.sqlite.aside` until the new `serials.sqlite` opens, so a
+start that stopped halfway puts the rest under the same name, and names every file of the group.
+The server never reads the files aside. They are for you, and you can delete them with the server
+stopped.
+
+Where `serials.sqlite` cannot be opened for another cause, the start stops, and the message says
+`the serial witness ... cannot be opened, and nothing was moved`. Examples are the permissions of
+the file, a full disk, and a file of a newer build of the server. Fix the cause and start again.
+Where the file cannot come back, move it aside with the server stopped. The next start then reads
+the witness as lost.
+
+Where the start cannot make the new store, the message says `the serial witness was lost, and the
+start could not make it again`, with the step that failed and each file that it had moved aside.
+Fix the cause, such as a full disk, and start again: the next start goes on where this one
+stopped. Where it cannot settle the commands that did not finish, the message says how many it
+settled before the failure, and the log names each. The next start settles the rest. Where it
+cannot prune the entries of the witness, the message says so. Neither changes a row of the
+witness.
+
+The serial witness holds for the commands of this server alone. Do not copy, edit or roll back
+`serials.sqlite` by hand. Use `tadoru backup` and `tadoru restore`, which carry it and merge it.
+
+### The first start of the witness
+
+The first start of a build with the witness makes `serials.sqlite`. It starts the history of each
+zone that serves at the serial that the zone serves, and logs `made the serial witness, and the
+zones start their history now` at warning, with the count of zones. Where the start stops before
+it writes the mark of the witness, the next start does the same again, and keeps each row that it
+finds. Until one start has made it, `tadoru zone witness accept`, `raise` and `reset` refuse with
+`the serial witness does not exist yet: no start of the server made it`, and `list` says so.
+
+### A command of the witness that did not finish
+
+Where `tadoru zone witness accept`, `raise` or `reset` did not finish, the next start settles it,
+and logs the id of the command with the rows that it intended. The next command of the witness
+settles it the same way, and prints the line:
+
+- `...: it landed`, at info. Nothing to do.
+- `...: it did not land, so run it again`, at warning. Run the command again.
+- `... as unknown: nothing proves whether it landed`, at error. For example, the witness was lost
+  after the command started. Compare the rows of the witness with the rows that the line names, and
+  run the command again where they differ.
+- `... entry ... as unknown: its audit row is gone`, at error. This comes after `control.sqlite`
+  was made again: the line names the id alone, because the rows that the command intended went with
+  its audit row. Read the rows of the witness, and run the command again where they are not what
+  you meant.
+
+### A change that the serial witness refuses or stops
+
+Each change of a zone writes its row of the witness before the change itself, and syncs it. Where
+that write fails, the change is refused and nothing else is written: a dynamic update answers
+SERVFAIL, a change of records through `POST /api/zones/{id}/records` answers `503` with the problem
+`unavailable`, and a change of the configuration is refused with the reason. The zone keeps serving
+the version that it served. The log says `a write of the serial witness failed, so the change of a
+zone is refused`, with the zone, the serial and the error. Fix the cause, such as a full disk, and
+send the change again. Where the rows of the witness do not read back after the failure, the zone
+stops with `witness:` until a restart.
+
+Where a change finds no next serial inside 2^31 from the first serial of its row, the history of
+the apex is spent. The change is refused, the row takes the mark of a spent history, and the zone
+stops with `witness-bound:`. A restart keeps the stop. Stop the server, and run `tadoru zone witness
+reset <apex>`.
+
+Where the witness holds a serial too far past the serial of the zone for one change to pass it, the
+change stops the zone with `witness:` for the rest of the process. Restart the server: the start
+moves the serial past the row.
+
+### A rollback that stops a zone
+
+A rollback never refuses for a serial. Where it cannot choose a serial ahead of every serial that
+the apex of a zone served or serves now, or the file cannot take the serial, it lands, and the zone
+stops with `witness: the rollback puts zone ... back at serial ...`. A restart lifts the stop: the
+start judges the zone against the serial witness alone, and moves its serial past it.
+
+### A thaw that the serial witness refuses
+
+A thaw keeps the serial of the zone ahead of the last serial that its apex served:
+
+| The refusal says                                                     | Way out                                                                                                                                                       |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `... served serial W, and the thaw would serve serial S ...`         | Run `tadoru zone thaw <zone-id> --serial-bump`, which writes the serial that the refusal names, or write a serial ahead of W in the SOA record and thaw again |
+| `... the last serial inside 2^31 from its first serial F, so no thaw can move past it` | The history of the apex is spent. Stop the server, and run `tadoru zone witness reset <apex>`, then the thaw as the refusal says                    |
+| `... no serial lies one step ahead of H and ahead of W ...`          | No thaw frame from the serial of the freeze reaches past the row. Stop the server, and run `tadoru zone thaw <zone-id> --serial-bump` with the server stopped, then start the server: the start moves the serial past W in more than one step |
+
+A zone that is frozen behind its row stops with `witness:` and the words `Run tadoru zone thaw
+<zone-id> --serial-bump`. A cut or a remake of its journal does not drop the freeze, so neither is a
+way out.
+
+### The refusals of `accept`, `raise` and `reset`
+
+| The refusal says                                              | What to change                                                                                                                              |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `the serial witness does not exist yet`                       | Start the server once, which makes it, then stop it and run the command again                                                               |
+| `the first start of the serial witness did not finish`        | Start the server, which finishes it, then stop it and run the command again                                                                 |
+| `the mark that the serial witness exists is gone, and serials.sqlite does not read` | Start the server first, which reads it as a lost witness and makes it again, then stop it and run the command again   |
+| `this needs the state root to itself`                         | Stop the server, run the command again, and start the server afterwards                                                                     |
+| `a restore of this state root started and did not finish`     | Run the same archive again with `tadoru restore --yes`, which finishes it                                                                   |
+| `at or past 2^31 from its first serial`                       | `raise` refuses a row past the bound. Run `tadoru zone witness reset <apex>` first                                                         |
+| A serial that is not ahead of the row, or has no room after it | Give `raise` a serial ahead of the row, which leaves one more serial inside 2^31 from the first serial                                     |
+| A refusal that names the thaw                                 | The zone is frozen or `freeze-uncertain`, and the serial lies too far from the head of its journal. Thaw the zone first, as the refusal says |
+| An apex that no zone holds, with no `--max-expire`            | Give `--max-expire` with the largest SOA EXPIRE that a secondary of the apex can hold                                                       |
+| `the quarantine of the serial witness holds 100000 apexes, its limit` | A quarantine row goes once its deadline passes. Run the command again after the first one goes, or `reset` an apex that no zone holds |
+
+`accept` names each zone that it leaves out, with its reason and its way out, writes the others,
+and exits 1. A zone whose serial equals its row with other records is left out with `raise` to a
+serial ahead, or `reset`. A frozen zone too far behind its row is left out with the thaw.
+
+`reset` and `raise` print what a secondary of the apex needs. A secondary that holds a serial of
+the history before a reset can take the next serials for older ones, so start a fresh transfer of
+the whole zone on it, or wait until its copy expires.
+
+Where step 2 of a command fails, the command says whether its rows landed: `its rows landed all
+the same`, `no row changed`, or `nothing proves yet whether its rows landed`. In the last case the
+next start or command settles it: read the rows with `tadoru zone witness list` before you run it
+again.
+
+### The freeze state of a zone is not certain
+
+A frozen zone holds its freeze in its journal, `updates.jnl`. Where the journal is lost, does not
+read to its end, or was replaced by a cut or a remake that could not read the old one, a freeze in
+it can be lost. A zone whose freeze is lost would thaw with no thaw, and serve a hand edit of its
+files with a serial that a secondary does not take. So the start stops such a zone with
+`freeze-uncertain:`, with one of these causes in the log field `cause`:
+
+| Cause         | Why                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------ |
+| `unread`      | The journal does not read to its end. Cut or remake it first, with the server stopped                  |
+| `gone`        | The journal is gone, and the ledger or the running revision knows that the zone had one                |
+| `cut`         | A cut made the journal, and it could not read what it dropped                                          |
+| `remake`      | A remake made the journal, and it could not read the journal that it replaced                          |
+| `older-build` | A cut or a remake of a build before this one made the journal, and that build recorded nothing of what it read. From the first start after an upgrade on, each start stops such a zone until `settle-freeze` states it |
+| `unknown`     | The ledger does not hold the journal, or its read failed, as the reason says                           |
+
+A cut or a remake of a damaged journal says so as it ends, with the statement to make before the
+next start.
+
+Only you know whether the zone was frozen: a zone that you froze with `tadoru zone freeze` and did
+not thaw is frozen, at the serial at the head of its journal. One that you never froze, or that you
+thawed, is not. With the server stopped, state it:
+
+```bash
+tadoru zone journal settle-freeze <zone-id> --not-frozen
+tadoru zone journal settle-freeze <zone-id> --frozen-at <serial>
+```
+
+The server cannot check either statement. `--frozen-at` appends a freeze frame at the head of the
+journal, or, where the journal ends in that freeze already, writes no frame and records the
+statement alone. Either way the next start serves the zone frozen, and `tadoru zone thaw` then ends the freeze as
+usual. A journal that is gone takes `--not-frozen` alone. Where the zone was frozen when its
+journal went, its freeze is gone with it. Finish the edit of its files first, because the next start
+takes it in as an edit of a zone that is not frozen, and moves its serial past the serial that the
+zone served. State `--not-frozen`, and start the server. A freeze of the zone is refused until its
+first update makes the journal again; freeze it again after that, where you need to.
+
+While the freeze state of a zone is not certain, an edit of its files in the configuration root
+waits there: the server takes it in only after the statement and the next start, as an edit of a
+zone that is not frozen with `--not-frozen`, or with the thaw after `--frozen-at`. A command that a
+frozen zone refuses, such as `tadoru zone checkpoint`, refuses such a zone too.
+
+`settle-freeze` refuses a zone whose freeze state is certain, a journal that does not read with
+either flag, `--not-frozen` on a journal that ends in a freeze that stands, and `--frozen-at` at a
+serial other than the head of the journal, on a gone journal, on a zone that serves its files, on
+a journal with updates past its files, and where no thaw from that serial can pass the serial
+witness. Each refusal names its way out.
 
 ## An `$INCLUDE` that is refused
 
@@ -1964,6 +2173,44 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 
 Delete `prune.lock` only with no server, backup or restore running. A process that holds the
 lock holds that file, and a new file under the name is another lock.
+
+## A restore that the serial witness refuses
+
+A restore merges the copy of the serial witness that the archive carries into `serials.sqlite` of
+this node, as [Backup and restore](backup.md#the-serial-witness) says. Before its mark, it reads the
+witness of the node, settles each command of the witness that did not finish, and runs the merge on
+a copy. A refusal there replaces nothing. The dry run, with no `--yes`, runs the same steps on
+copies of the two databases, and prints each refusal as `with --yes, ...`. Each line of a settle
+that a refusal wrote comes first.
+
+| The refusal says                                                       | What to change                                                                                                    |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `... so the serial witness there is not the state root's alone`        | `serials.sqlite`, its `-wal`, its `-shm` or `serials.sqlite.aside` is a link, not a regular file, or a file with a second name. Put the file itself there, alone, and run the restore again |
+| `the copy of the serial witness in this archive does not read`         | The archive is damaged. Restore another archive                                                                   |
+| `the manifest names ... beside the copy of the serial witness`, `the archive holds ... beside the copy` | The archive is not one that `tadoru backup` wrote. Use one that it wrote                  |
+| `the serial witness would hold N apexes after the restore`             | Stop the server, and run `tadoru zone witness reset <apex>` for the apexes that no secondary follows any more, then restore again |
+| `a restore would leave N apexes in the quarantine of the serial witness` | A quarantine row goes once its deadline passes. Restore again after the first one goes, or restore another archive |
+| `the archive and the serial witness here each hold command C with another intent` | One id names two commands. Restore another archive                                                     |
+| `a restore would leave N entries of audited commands in the serial witness` | An entry goes 30 days after its command settles. Restore again after that, or restore another archive        |
+| `the entry of command C of the serial witness is open`                 | Run the same archive again, which settles it first                                                                |
+| `the copy of the serial witness in the archive holds serial S of A, at or past 2^31 from its first serial` | The copy is damaged or was edited. Restore another archive, or reset the apex on the node that made it and back it up again |
+| `holds a quarantine row of A with the deadline ...`                    | The copy is damaged. Restore another archive                                                                      |
+| `the restore could not settle the commands of the serial witness that did not finish` | Fix the cause that it names, such as a full disk, and run the same archive again                    |
+| `the command log of this archive could not be written whole in the staging directory` | The restore could not fold the mark of the witness into the ledger that it puts in place. Free space on the disk of `TMPDIR`, and run it again |
+| `zone Z is frozen at serial H by its journal here, and the serial witness holds serial S ... too far past it` | Thaw the zone first with `tadoru zone thaw Z`, then restore. Where its journal holds a damaged frame after the freeze, the refusal names the cut, the statement of the freeze, a start and the thaw |
+| `the journal of zone Z here does not say whether the zone is frozen`   | With the server stopped, cut or remake the journal where it does not read, state its freeze state with `tadoru zone journal settle-freeze Z`, and restore |
+
+The check of the frozen journals reads only where a witness stands after the restore. It holds a
+zone frozen on this node against the serial that the witness holds for its apex after the merge:
+a thaw must pass that serial in one step, or the zone would stop after the restore with no way to
+thaw.
+
+Where the merge refuses after the files are in place, the message starts with `the files are
+restored, and`. The mark of the restore stands, so the server refuses to start. Change what the
+message says, and run the same archive again, which merges where it stopped.
+
+A restore that cannot open the witness of the node for its revision says `the files are restored
+and the serial witness could not be opened`. Fix the cause, and run the same archive again.
 
 ## A journal that its prune finds damaged
 

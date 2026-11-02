@@ -223,3 +223,52 @@ fn the_page_of_metrics_names_every_metric() {
         );
     }
 }
+
+/// `manual/backup.md` on a frozen journal at a restore (task 18b, decision 91 BP-002). A restore
+/// refuses a frozen journal that the serial witness after it leaves out of reach of a thaw, so the
+/// page no longer says that every frozen journal that no thaw takes gives a warning and the restore
+/// goes on, and it names the refusal and its way out. The words are read with the line breaks
+/// folded, so a break inside the old sentence does not hide it. Break: put the old sentence back.
+#[test]
+fn the_backup_page_names_the_refusal_of_a_frozen_journal() {
+    let page = std::fs::read_to_string(manual().join("backup.md")).expect("backup.md reads");
+    let folded = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        !folded.contains(
+            "a frozen journal that no thaw can take gives a warning, and the restore goes on"
+        ),
+        "manual/backup.md still says that the restore goes on over every such journal"
+    );
+    for words in [
+        "too far past the freeze for a thaw to pass it in one step, the restore is refused",
+        "the cut, the statement of the freeze, a start and the thaw",
+        "`tadoru zone journal settle-freeze`",
+        "A frozen journal inside the reach of a thaw gives a warning, and the restore goes on",
+    ] {
+        assert!(
+            folded.contains(words),
+            "manual/backup.md does not say {words:?}"
+        );
+    }
+}
+
+/// `manual/zones.md` on a hand edit of a zone with no update rule (R-B8-003 of r-b8). Once the
+/// serial witness is open, a crash after the row of a change and before the change leaves the
+/// zone a journal entry at the next start, so a hand edit waits for its checkpoint: the page names
+/// that exception beside the rule that such a zone takes a hand edit at once. Break: drop it.
+#[test]
+fn the_zones_page_names_the_hand_edit_that_a_crash_holds_back() {
+    let page = std::fs::read_to_string(manual().join("zones.md")).expect("zones.md reads");
+    let folded = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    for words in [
+        "A zone without an update rule takes a hand edit at once.",
+        "where the server stopped after it wrote the serial witness of a change and before the \
+         change itself",
+        "a hand edit is then refused until its checkpoint, five minutes after it",
+    ] {
+        assert!(
+            folded.contains(words),
+            "manual/zones.md does not say {words:?}"
+        );
+    }
+}

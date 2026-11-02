@@ -1,0 +1,278 @@
+//! The serial witness of `tadoru restore`: the copy of the archive, the dry run, the preflight
+//! before the mark, the check of the frozen journals, and the merge after the files (tasks 17d,
+//! 17e1 and 18b of `docs/12-zone-replication/01-serial-witness.md`, ADR-317).
+//!
+//! A restore has no log, so each step prints its lines. The words come from `config`, which its
+//! tests hold.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use config::{ConfigManager, Roots};
+
+/// The copy of the serial witness of the archive, from its manifest entry alone, opened once and
+/// before anything else opens it: an open makes the `-wal` and the `-shm` of the copy beside it
+/// (C-004 of r-b14). `None` where the archive carries none, as one of an older build.
+pub(super) fn copy_of(
+    staged: &state::backup::Staged,
+) -> Result<Option<state::SerialWitness>, String> {
+    let Some(directory) = staged
+        .witness_copy()
+        .map_err(|error| format!("{error}. Nothing was replaced"))?
+    else {
+        return Ok(None);
+    };
+    state::SerialWitness::open_copy(&directory)
+        .map(Some)
+        .map_err(|error| {
+            format!(
+                "the copy of the serial witness in this archive does not read: {error}. Nothing \
+                 was replaced. Restore another archive"
+            )
+        })
+}
+
+/// The directory of the ledger that the restore puts in place: the staged one of an archive that
+/// carries one, and the one of this node otherwise, which stays.
+fn ledger_put_back(roots: &Roots, staged: &state::backup::Staged) -> PathBuf {
+    match super::carries_ledger(&staged.manifest) {
+        true => staged.directory.path().join("state"),
+        false => roots.state.path.clone(),
+    }
+}
+
+/// A scratch directory of the witness under the staging directory, which the restore removes.
+/// It lies beside the staged state root, so no entry of the manifest names it.
+fn scratch(staged: &state::backup::Staged, name: &str) -> Result<PathBuf, String> {
+    let path = staged.directory.path().join(name);
+    std::fs::create_dir_all(&path).map_err(|error| {
+        format!(
+            "could not make {} for the serial witness of the restore: {error}. Nothing was \
+             replaced",
+            path.display()
+        )
+    })?;
+    Ok(path)
+}
+
+/// The revision that the restore puts back, read from its staged generation, for the judgment of
+/// each zone against the rows after the restore.
+fn put_back(roots: &Roots, staged: &state::backup::Staged) -> Result<config::Unserved, String> {
+    let refused = |error: String| {
+        format!(
+            "this archive holds a configuration this server cannot use, so nothing was replaced: \
+             {error}"
+        )
+    };
+    let generations = config::Generations::new(&staged.directory.path().join("state"));
+    let revision = generations
+        .current()
+        .map_err(|error| refused(error.to_string()))?
+        .ok_or_else(|| refused(String::from("it names no active configuration")))?;
+    config::snapshot_in(&generations.directory(revision), roots, revision)
+        .map_err(|error| refused(error.to_string()))
+}
+
+/// The roots of a manager over the scratch copy of the ledger of the dry run, which reads the
+/// records of the cuts and the remakes there and writes nothing of this node.
+fn scratch_roots(here: &Path) -> Roots {
+    let decided = |name: &str| config::Decided {
+        path: here.join(name),
+        source: config::Source::Flag,
+    };
+    Roots {
+        config: decided("config"),
+        state: config::Decided {
+            path: here.to_path_buf(),
+            source: config::Source::Flag,
+        },
+        runtime: decided("run"),
+    }
+}
+
+/// What the dry run says, and the zones whose frozen journals refuse the run with `--yes`.
+pub(super) struct Preview {
+    pub lines: Vec<String>,
+    pub refused: BTreeSet<zone::ZoneId>,
+}
+
+/// The dry run of the witness: the preflight on scratch copies of `control.sqlite`,
+/// `serials.sqlite` and the ledger that the restore puts in place, which changes no file of this
+/// node (D6 of the plan of the batch), what it would settle, the preview of the merge, what the
+/// revision of the restore does with each zone, and each refusal of the run with `--yes`. The
+/// caller holds the claim of the state root, so no writer of SQLite runs while the copies are made
+/// (R-B14A-C02).
+pub(super) fn preview(
+    roots: &Roots,
+    staged: &state::backup::Staged,
+    copy: Option<&state::SerialWitness>,
+    now: i64,
+) -> Result<Preview, String> {
+    let rerun = state::backup::unfinished(&roots.state.path);
+    let scratch = scratch(staged, "witness-dry-run")?;
+    let mut preview = Preview {
+        lines: Vec::new(),
+        refused: BTreeSet::new(),
+    };
+    let preflight = match config::WitnessRestore::dry_run(
+        &roots.state.path,
+        &ledger_put_back(roots, staged),
+        copy,
+        rerun,
+        now,
+        &scratch,
+    ) {
+        Ok(preflight) => preflight,
+        Err(refused) => {
+            let mut lines = refused.lines();
+            let refusal = lines.pop().unwrap_or_default();
+            preview.lines = lines;
+            preview.lines.push(format!("with --yes, {refusal}"));
+            return Ok(preview);
+        }
+    };
+    preview.lines.extend(preflight.lines());
+    if !preflight.witnessed {
+        return Ok(preview);
+    }
+    let restored = put_back(roots, staged)?;
+    preview.lines.extend(
+        config::restore_judgments(&restored, &preflight, now)
+            .iter()
+            .map(config::RestoreJudgment::line),
+    );
+    // The records of the cuts and the remakes, from the copy of the ledger that the dry run
+    // settled, so the check reads what the run reads and opens no database of this node.
+    let manager = ConfigManager::open_beside(&scratch_roots(&scratch.join("here"))).ok();
+    for refusal in
+        config::frozen_past_restore(&roots.state.path, &restored, &preflight, manager.as_ref())
+    {
+        preview.refused.insert(frozen_zone(&refusal).clone());
+        preview
+            .lines
+            .push(format!("with --yes, this restore is refused: {refusal}"));
+    }
+    Ok(preview)
+}
+
+/// The zone of a frozen journal that refuses a restore.
+fn frozen_zone(refusal: &config::FrozenPastRestore) -> &zone::ZoneId {
+    match refusal {
+        config::FrozenPastRestore::PastReach { zone, .. }
+        | config::FrozenPastRestore::Unread { zone, .. } => zone,
+    }
+}
+
+/// The preflight, under the claim and the lock of the prune and before the mark (ADR-317 point
+/// 4): it settles the audit rows of this node, previews the merge, and writes the mark that the
+/// witness exists into the ledger that the restore puts in place where the witness here is lost.
+/// That ledger is closed and its log folded into its file here, because the restore puts the file
+/// in place alone (R-B14A-C01). Then the check of the frozen journals against the rows after the
+/// restore (task 18b). It prints its lines, and a refusal prints each settle that stands first
+/// (C-003). Nothing of the installation is replaced on a refusal.
+pub(super) fn preflight(
+    roots: &Roots,
+    staged: &state::backup::Staged,
+    copy: Option<&state::SerialWitness>,
+    now: i64,
+) -> Result<config::WitnessPreflight, String> {
+    let state_root = &roots.state.path;
+    let rerun = state::backup::unfinished(state_root);
+    let here = state::ControlStore::open(state_root).map_err(|error| {
+        format!("the ledger of this state root cannot be opened: {error}. Nothing was replaced")
+    })?;
+    let put_back_ledger = match super::carries_ledger(&staged.manifest) {
+        true => Some(
+            state::ControlStore::open(&staged.directory.path().join("state"))
+                .map_err(|error| format!("this archive's command log cannot be opened: {error}"))?,
+        ),
+        false => None,
+    };
+    let restore = config::WitnessRestore {
+        state_root,
+        ledger: &here,
+        copy,
+        now,
+    };
+    let preflight = restore
+        .preflight(
+            put_back_ledger.as_ref().unwrap_or(&here),
+            rerun,
+            &scratch(staged, "witness-preflight")?,
+        )
+        .map_err(|refused| {
+            let mut lines = refused.lines();
+            let refusal = lines.pop().unwrap_or_default();
+            super::print_lines(&lines);
+            refusal
+        })?;
+    if let Some(ledger) = put_back_ledger {
+        ledger.close().map_err(|error| {
+            format!(
+                "the command log of this archive could not be written whole in the staging \
+                 directory, a folder under TMPDIR that the restore removes ({error}). Nothing was \
+                 replaced. Run the restore again"
+            )
+        })?;
+    }
+    drop(here);
+    super::print_lines(&preflight.lines());
+    if preflight.witnessed {
+        let restored = put_back(roots, staged)?;
+        let manager = ConfigManager::open_beside(roots).ok();
+        let refused: Vec<String> =
+            config::frozen_past_restore(state_root, &restored, &preflight, manager.as_ref())
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+        if !refused.is_empty() {
+            return Err(refused.join("\n"));
+        }
+    }
+    Ok(preflight)
+}
+
+/// The merge, after the files of the restore are in place (ADR-317 points 5 and 6): it settles
+/// the restored ledger, opens the witness as a start does, merges the copy, and writes the mark
+/// where a store stands. It gives what it did and its lines, for the report of the restore. The
+/// mark of the restore stands on a refusal, so a run of the same archive takes it up again.
+///
+/// `here` is what the preflight found of the witness of this node, before the files. Where it
+/// found none of its own, the ledger in place is the archive's, whose mark reads as a lost
+/// witness to the open: the lines say what the preflight said, that the node had no witness of
+/// its own (A-02 of r-b8).
+pub(super) fn merge(
+    roots: &Roots,
+    copy: Option<&state::SerialWitness>,
+    here: config::WitnessHereKind,
+    now: i64,
+) -> Result<(config::WitnessRestored, Vec<String>), String> {
+    let state_root = &roots.state.path;
+    let ledger = state::ControlStore::open(state_root).map_err(|error| {
+        format!(
+            "the files are restored and the ledger could not be opened: {error}. Run the same \
+             archive again"
+        )
+    })?;
+    let restore = config::WitnessRestore {
+        state_root,
+        ledger: &ledger,
+        copy,
+        now,
+    };
+    let mut restored = restore.merge().map_err(|refused| {
+        let mut lines = refused.lines();
+        let refusal = lines.pop().unwrap_or_default();
+        super::print_lines(&lines);
+        format!("the files are restored, and {refusal}")
+    })?;
+    if here == config::WitnessHereKind::Absent
+        && let Some(state::WitnessFound::Lost { moved }) = &restored.found
+    {
+        restored.found = Some(state::WitnessFound::Unowned {
+            moved: moved.clone(),
+        });
+    }
+    let lines = restored.lines();
+    Ok((restored, lines))
+}

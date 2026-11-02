@@ -481,6 +481,58 @@ impl ControlStore {
         &self.path
     }
 
+    /// Close the store, and fold its write-ahead log into its file first: for the ledger that a
+    /// restore stages, writes in its preflight and then puts in place, which copies the file alone
+    /// (task 17e1 of `12-zone-replication/01-serial-witness.md`, R-B14A-C01). A write that stayed
+    /// in the `-wal` would not reach the state root, such as the mark that the witness exists.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Failed`] where the checkpoint fails or leaves a frame in the log, where the
+    /// close fails, and where a `-wal` with frames stands after the close.
+    pub fn close(self) -> Result<(), StoreError> {
+        let failed = |problem: String| StoreError::Failed {
+            operation: "folding the log of the ledger into its file",
+            problem,
+        };
+        let path = self.path;
+        let connection = self
+            .connection
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        if FAIL_NEXT_CLOSE.with(|fail| fail.replace(false)) {
+            return Err(failed(String::from("a test failed the checkpoint")));
+        }
+        // TRUNCATE: every frame folded in, and the log cut to nothing. The first column is 1
+        // where another connection kept a frame in it.
+        let folded: (i64, i64, i64) = connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|error| failed(error.to_string()))?;
+        connection
+            .close()
+            .map_err(|(_, error)| failed(error.to_string()))?;
+        if folded.0 != 0 {
+            return Err(failed(format!(
+                "another connection kept {} of its frames in the log",
+                folded.1.saturating_sub(folded.2)
+            )));
+        }
+        let wal = side_file(&path, "-wal");
+        match std::fs::metadata(&wal) {
+            Ok(found) if found.len() > 0 => Err(failed(format!(
+                "{} still holds {} bytes after the close",
+                wal.display(),
+                found.len()
+            ))),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(failed(format!("{}: {error}", wal.display()))),
+        }
+    }
+
     /// Open the record under the state root to read and nothing else, for a command line that
     /// holds the lock of the state root and reads the ledger as the start reads it: `tadoru zone
     /// export` with the server stopped (`09-authoritative-zones/04-zone-files.md`).
@@ -558,6 +610,14 @@ impl ControlStore {
             "UPDATE commands SET state = ?2, generation = ?3 WHERE id = ?1",
             params![id.as_str(), CommandState::Staged.label(), generation],
         );
+    }
+
+    /// Fail the next [`ControlStore::close`] on this thread before its checkpoint, as a checkpoint
+    /// that fails does, for a test of a restore that must then refuse before its mark.
+    #[doc(hidden)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn fail_next_close_for_tests() {
+        FAIL_NEXT_CLOSE.with(|fail| fail.set(true));
     }
 
     /// A build without debug assertions holds neither hook above. Twins of their names make such a
@@ -2708,6 +2768,12 @@ fn readable(path: &Path) -> Result<(), StoreError> {
     })
 }
 
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+thread_local! {
+    /// Set by [`ControlStore::fail_next_close_for_tests`]: the next close on this thread fails.
+    static FAIL_NEXT_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The side file `suffix` of the database at `path`, such as `-wal`.
 fn side_file(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -2802,6 +2868,58 @@ mod testing {}
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A write that the log holds is in the file after [`ControlStore::close`], so a copy of the
+    /// file alone carries it, and no log stays (R-B14A-C01). A close that fails says so. The
+    /// control: a copy of the file alone while the store is open misses the write. Break: close
+    /// with no checkpoint, with a connection open beside it.
+    #[test]
+    fn a_closed_ledger_holds_in_its_file_what_its_log_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        store.mark_witness_since(77).unwrap();
+        let alone = dir.path().join("alone");
+        std::fs::create_dir_all(&alone).unwrap();
+        std::fs::copy(dir.path().join(FILE), alone.join(FILE)).unwrap();
+        let copied = ControlStore::open(&alone).unwrap();
+        assert_eq!(
+            copied.witness_since().unwrap(),
+            None,
+            "the log held the write"
+        );
+        drop(copied);
+
+        // A reader beside it holds the frames of the log, so the fold cannot finish.
+        let reader = Connection::open(dir.path().join(FILE)).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT COUNT(*) FROM commands;")
+            .unwrap();
+        let held = ControlStore::open(dir.path()).unwrap();
+        held.lock()
+            .busy_timeout(std::time::Duration::from_millis(10))
+            .unwrap();
+        drop(store);
+        let refused = held.close().unwrap_err().to_string();
+        assert!(
+            refused.contains("folding the log of the ledger"),
+            "{refused}"
+        );
+        drop(reader);
+
+        let store = ControlStore::open(dir.path()).unwrap();
+        ControlStore::fail_next_close_for_tests();
+        assert!(store.close().is_err(), "the hook fails the close");
+
+        let store = ControlStore::open(dir.path()).unwrap();
+        store.close().unwrap();
+        let wal = side_file(&dir.path().join(FILE), "-wal");
+        assert!(std::fs::metadata(&wal).map_or(true, |found| found.len() == 0));
+        std::fs::copy(dir.path().join(FILE), alone.join(FILE)).unwrap();
+        assert_eq!(
+            ControlStore::open(&alone).unwrap().witness_since().unwrap(),
+            Some(77)
+        );
+    }
 
     /// The entry of an ACME record is written with its row, and a repeat writes nothing. The add is
     /// held until a removal of the same digest settles: `activated` lets it go, through any

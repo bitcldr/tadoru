@@ -65,6 +65,9 @@ one command's own.
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
+| `zone journal settle-freeze` | Refused. It writes the journal and `control.sqlite`, which the server holds |
+| `zone witness list` | Refused. It reads `serials.sqlite`, which the server writes, as a file that nothing changes |
+| `zone witness accept`, `raise`, `reset` | Refused. They write `serials.sqlite` and `control.sqlite`, which the server holds |
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
@@ -72,12 +75,15 @@ one command's own.
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 
-Five commands need the server stopped. `restore` replaces the files the server is reading, so it
+Ten commands need the server stopped. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `blocklist import` writes `blocking.toml` without the socket, so it
 takes the lock as well. `acme rotate-account-key` writes the account key, which the
 running server writes too. `zone journal
-remake` and `zone journal cut` write the journal of a zone and `control.sqlite`, which the server
-holds. `zone checkpoint`, `zone freeze` and `zone thaw` write them too. While the server runs, they
+remake`, `zone journal cut` and `zone journal settle-freeze` write the journal of a zone and
+`control.sqlite`, which the server holds. The four commands of `zone witness` read or write the
+serial witness, `serials.sqlite`, which the server writes at each change of a zone. Each of those
+five also refuses while the mark of a restore that did not finish stands, as `zone export` does,
+and writes nothing. `zone checkpoint`, `zone freeze` and `zone thaw` write them too. While the server runs, they
 go to it over the socket, which does the checkpoint, the freeze or the thaw itself.
 
 A `config` command asks the socket first. A configuration change writes files and flips
@@ -251,17 +257,22 @@ It is also the way out of a damaged generation, which
 [When something is refused](troubleshooting.md) covers.
 
 A rollback keeps the serial of each zone going forward, so that a secondary takes the zone that it
-puts back. Where the old `records.zone` of a zone has a serial behind a serial that the zone serves
-now, the rollback writes the next serial by the `serial` scheme of the zone into the SOA line of
-that file. It counts from the served serial that is ahead of the others. The served serials are
-these:
+puts back. It counts from the serial witness, `serials.sqlite`: the last serial that the name of
+the zone, its apex, served under any zone id, and each serial that the apex serves now, under any
+zone id. The served serials are these:
 
-- the serial of the zone in the running server, a stopped zone with the SOA of its files
-- the serial of the files of the running revision
+- the serial of each zone at the apex in the running server, a stopped zone with the SOA of its
+  files
+- the serial of the files of each zone of the running revision at the apex
 - for a dynamic zone, the serial after the last whole update in its journal, where the running
   revision marks that journal and does not list the zone as unmarked
 
-A serial that is the same as the served one moves too, where the records differ. The rest of the
+Where one of them is ahead of the serial witness, and the old `records.zone` of the zone has a
+serial behind it, the rollback writes the next serial by the `serial` scheme of the zone into the
+SOA line of that file. It counts from the served serial that is ahead of the others. Where the
+serial witness is ahead of each, or equal, the rollback keeps the serial of the old revision, and
+the revision moves it past the serial witness as it serves the zone, once, with no change of a
+record. A serial that is the same as the served one moves too, where the records differ. The rest of the
 file stays as the old revision wrote it. Where an `$INCLUDE` line splits the file, the rollback
 writes the whole zone into `records.zone`, and the log has a warning. The file that the line named
 stays, and nothing reads it. A `records.zone` that ends in a backslash that escapes nothing is
@@ -269,11 +280,23 @@ written whole too, with the same records and without the backslash. A `records.z
 backslash right before a CRLF line end keeps its layout: the rollback writes each such backslash as
 `\013`, so the word keeps the CR and the warning goes.
 
-The serial stays as the old revision wrote it for a zone that the running revision does not hold,
-such as one deleted since. It also stays, with a warning in the log, in three cases: the name of
-the zone changed since, the file with the new serial passes the size bound of one file or of the
-whole configuration, or no serial is ahead of every serial that the zone serves. A serial never
-stops a rollback.
+A zone that the running revision does not hold, such as one deleted since, counts from the serial
+witness of its apex, which still holds the serials that the zone served. A zone whose name changed
+since counts from the name that the old revision gives it: the serials of the other name do not
+count.
+
+A serial never refuses a rollback. Where no serial can be chosen, the rollback lands, and the zone
+stops: it answers SERVFAIL for every name with the reason `witness`, and the health report names
+it. That happens where no serial is ahead of every serial that the apex served or serves now, or
+where the file with the new serial passes the size bound of one file or of the whole
+configuration, or cannot take the serial. A restart lifts the stop: the start judges the zone
+against the serial witness alone, and moves its serial past it.
+
+A rollback with the server stopped holds no serial witness, and an apex with no row has nothing
+in it to count from. Such a rollback counts from what the zone serves now alone. With the server
+stopped, where it cannot choose a serial, it keeps the serial of the old revision with a warning
+in the log, and the zone does not stop: the next start judges the zone against the serial witness,
+and moves its serial past it.
 
 It reaches the ten revisions before the one running now. Their content stays on disk, and
 each change deletes what is older than that. The history is longer than the content, because
@@ -499,7 +522,8 @@ the one to look at first.
 Print a record that a tool computes, list the zones of the running server, print the records of
 one, make a zone in it, delete one or turn one on or off, take a zone out of the configuration as
 one master file, put one in, write the updates of a zone into its files, freeze a zone for a hand
-edit and thaw it, or make the journal of a zone again.
+edit and thaw it, make the journal of a zone again, state whether a zone was frozen, or read and
+write the serial witness.
 
 `zone tlsa` prints the TLSA record that matches a certificate. A DANE client compares the
 certificate that a TLS server shows with this record, and a wrong hash makes it refuse the
@@ -529,6 +553,11 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone thaw`   | A zone, by its directory under `zones/`          | `--serial-bump`                                                          |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
 | `zone journal cut` | A zone, by its directory under `zones/`     | `--at`                                                                   |
+| `zone journal settle-freeze` | A zone, by its directory under `zones/` | `--not-frozen` or `--frozen-at`                                  |
+| `zone witness list` | none                                           | none                                                                     |
+| `zone witness accept` | none                                         | `--max-expire`                                                           |
+| `zone witness raise` | An apex, and a serial                         | `--max-expire`                                                           |
+| `zone witness reset` | An apex                                       | none                                                                     |
 
 | Option       | Default    | Values                                                     |
 | ------------ | ---------- | ---------------------------------------------------------- |
@@ -832,7 +861,18 @@ record must be ahead of the serial of the freeze, so a secondary takes the chang
 refuses a change at the serial of the freeze, and names both serials. With `--serial-bump`, it moves
 the serial for you instead: the SOA line of `records.zone` takes the next serial by the `serial`
 scheme of the zone, and the rest of the file stays as you wrote it. A `records.zone` with an
-`$INCLUDE` line takes no bump, so raise its serial by hand. A `records.zone` that ends in a
+`$INCLUDE` line takes no bump, so raise its serial by hand.
+
+The thaw keeps the serial ahead of the serial witness too: the last serial that the apex of the
+zone served, which an update or a move of the zone while it was frozen, or an earlier zone at that
+apex, can put ahead of the serial of the freeze. A thaw with no `--serial-bump` whose serial is not
+ahead of it is refused, and the refusal names the serial that `--serial-bump` writes. With
+`--serial-bump`, the serial moves past the serial witness, with no change of a record needed. Where
+no serial lies one step ahead of the serial of the freeze and ahead of the serial witness, inside
+2^31 from the first serial of the apex, no thaw can move past it, and the refusal names the way
+out: `tadoru zone witness reset` with the server stopped, a start and the thaw again, or
+`tadoru zone thaw --serial-bump` with the server stopped, whose next start moves the serial past it
+in more than one step. A `records.zone` that ends in a
 backslash that escapes nothing takes no bump either, and the command names its line. A thaw refuses
 a `.zone` file of the zone that you changed and that holds a backslash right before a CRLF line end,
 with the bump and without it, and names its line. It refuses a file that does not read,
@@ -917,6 +957,116 @@ tadoru zone journal cut home-arpa --at 1
 # 2 updates of zone home-arpa past update 1 are gone
 # cut the journal of zone home-arpa at update 1 as journal 5f0c…. Start the server
 ```
+
+A cut or a remake that could not read the journal that it replaces, such as a damaged one, cannot
+say whether the zone was frozen. It prints a last line that says so, and the next start stops the
+zone as `freeze-uncertain` until you state it:
+
+```text
+the freeze state of zone home-arpa is not certain after this cut, so the next start stops the zone with freeze-uncertain. Before that start, state it with `tadoru zone journal settle-freeze home-arpa --not-frozen`, or with `tadoru zone journal settle-freeze home-arpa --frozen-at <serial>` and the serial at the head of its journal where the zone was frozen
+```
+
+`zone journal settle-freeze` states whether a zone that the server stops as `freeze-uncertain` was
+frozen, so that the next start serves it. It takes exactly one of two flags, and refuses neither
+and both with `state one of --not-frozen or --frozen-at <serial>`, before it reads anything:
+
+- `--not-frozen` states that no freeze stands. It writes no frame into the journal. Where an edit
+  of the files of the zone waits in the configuration root, the command says so: the next start
+  takes it in as an edit of a zone that is not frozen.
+- `--frozen-at <SERIAL>` states that the zone is frozen at the serial at the head of its journal,
+  and appends one freeze frame there, as `zone freeze` writes one. Where the journal ends in that
+  freeze already, it writes no frame and records the statement alone. The serial is the check that
+  you froze the version that the zone holds now. A thaw then compares your edit with it.
+
+The server cannot check what you state. A zone that you froze and did not thaw is frozen; one that
+you never froze, or thawed, is not. [The freeze state of a zone is not
+certain](troubleshooting.md#the-freeze-state-of-a-zone-is-not-certain) says how to tell. The
+command needs the server stopped, and records the statement in the audit with the uid of the
+process, as `uid:1000`. It refuses a zone whose freeze state is certain, a journal that does not
+read with either flag, so cut or remake it first, and `--not-frozen` on a journal that ends in a
+freeze that stands. It refuses `--frozen-at` on a journal that is gone, on a zone that serves its
+files, on a journal that holds updates past its files, at a serial that is not the serial at the
+head of the journal, and where no thaw from that serial can move past the serial witness. It
+refuses while an update, another command or a thaw of the zone waits for the next start. A run
+that finds the statement of an earlier run that did not finish settles it, and says so.
+
+```bash
+tadoru zone journal settle-freeze home-arpa --not-frozen
+# stated that zone home-arpa is not frozen as command zone-journal-settle-freeze:home-arpa:1761480000.123456789
+# the statement binds journal 5f0c… at update 2, with serial 9 at its head
+# zone home-arpa serves again at the next start
+```
+
+### The serial witness
+
+A secondary server follows a zone by its serial, and takes a serial only where it is ahead of the
+one it holds. So a serial that goes back, or one serial with two sets of records, splits a
+secondary from this server with no word in a log. The server keeps `serials.sqlite` in the state
+root to prevent that: for the apex of each zone, the first and the last serial that the zone served,
+and a digest of its records. Every change of a zone counts from it. Where it cannot say which
+serials a zone served, the zone stops: it answers SERVFAIL for every name until a command of
+`zone witness` names it, as [A zone that the serial witness
+stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) says.
+
+The four commands of `zone witness` need the server stopped. They take the lock of the state root,
+and refuse while the mark of a restore that did not finish stands. `accept`, `raise` and `reset`
+write the audit row of their command first and settle it last, with the uid of the process, as
+`uid:1000`. A command that did not finish is settled by the next start or command, which prints a
+line for it. Where the witness is lost, the first of these commands makes it again with the mark
+of a lost history, as a start does. Where no start of this build made the witness yet, `accept`,
+`raise` and `reset` refuse, and `list` says so: start the server once first.
+
+`zone witness list` prints each row: the apex, the first and the last serial, whether it holds a
+digest, its state, the id of its zone, the time and the largest SOA EXPIRE that it served. Then each
+row at or past 2^31 from its first serial with its way out, and the end of the whole-zone time of
+each apex that has one. It writes nothing, not even the log beside the file, which the next start
+or command folds in, so it lists no row while one waits.
+
+```bash
+tadoru zone witness list
+# the serial witness was made at 2026-11-02 09:14:05 UTC, lineage 3c9e…
+# home.arpa.: first 7, serial 12, served, digest, zone home-arpa, at 2026-11-02 10:01:44 UTC, max-expire 604800
+```
+
+`zone witness accept` writes a row for each zone of the running revision that the witness stops as
+fenced or with a lost history, from the serial and the records of the zone now, and lifts those
+stops. Run it where no secondary holds a serial ahead of the one each zone serves now. It keeps the
+first serial of a row that exists. It leaves a zone out, with its reason and its way out, where its
+serial is behind its row or too far ahead of it, where its serial equals its row with other
+records, and where a frozen zone lies too far behind its row for a thaw to pass it. It writes the
+others in one command, and then exits 1. It changes nothing, and exits 0, where no zone is stopped
+so. On a zone that is frozen or `freeze-uncertain`, it writes the serial at the head of the journal.
+
+`zone witness raise <APEX> <SERIAL>` writes the row of one apex at a serial ahead of its row, with
+no digest. Run it with the serial that the secondaries of the apex hold, which you read from a
+secondary, as with `dig soa @secondary home.arpa`: the server cannot check it. The next start moves
+the zone at the apex past it. For an apex with no row, the serial is its first and its last serial.
+For an apex with a row, the first serial stays, and the serial must leave one more serial inside
+2^31 from it: from a first serial of 0, the highest that it takes is 2^31 - 2. On a zone that is
+frozen or `freeze-uncertain`, the serial must also stay less than 2^31 - 1 ahead of the head of its
+journal, and the refusal names the thaw first. It refuses a row at or past 2^31 from its first
+serial, and names `reset`.
+
+`zone witness reset <APEX>` starts the history of one apex again on purpose: the first serial of its
+row becomes its last serial, which lifts a stop at the end of its history. Where no zone of the
+running revision holds the apex, the row goes. A secondary that holds a serial of the history
+before the reset can take the next serials for older ones, so the command prints what it needs: a
+fresh transfer of the whole zone, or a wait until its copy expires.
+
+```bash
+tadoru zone witness raise home.arpa 2026110204
+# home.arpa.: first 2026110204, serial 2026110204, served, a new row
+# home.arpa.: its whole-zone time ends at 2026-11-30 10:01:44 UTC (max-expire 2419200): until then, no IXFR answer of this node sends differences of the apex
+# raise landed as command 7d1e…
+```
+
+`--max-expire <SECONDS>` of `accept` and `raise` is the largest SOA EXPIRE that a secondary of the
+zone can hold. Each of the three commands writes the time until which this node answers every
+incremental transfer of the apex with the whole zone: the time of the command plus that EXPIRE, or
+the largest EXPIRE that the row served, whichever is later. Left out, `accept` and `raise` take the
+EXPIRE of the SOA of the zone at the apex in the running revision. A `raise` of an apex that no zone
+holds needs the flag, and is refused without it. After a lost witness, no row says what EXPIRE this
+node gave out, so give the largest that any copy of the zone carried. The server cannot check it.
 
 ## `tadoru blocking`
 
@@ -1130,6 +1280,10 @@ checked, rather than every one on disk. [Backup and restore](backup.md) has the 
 Run `restore` as the user of the server. Run as root, it refuses a state root that another user
 owns, before it makes a root or takes the lock, because the files it writes would be root's and the
 server could not open them.
+
+`backup` carries a copy of the serial witness, `serials.sqlite`, and `restore` merges it into the
+witness of the node, as [Backup and restore](backup.md#the-serial-witness) says. A restore of an
+archive with no copy, from an older build, keeps the witness of the node as it is.
 
 `restore` without `--yes` lists the files it replaces and the files it deletes, and
 replaces nothing. That is the preview, and reading it is the point of having one. It does

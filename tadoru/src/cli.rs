@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use config::{ConfigManager, Owner, Payload, Roots};
 
+mod restore_witness;
+mod witness;
 mod zone_change;
 
 /// What `tadoru config` can do.
@@ -396,12 +398,68 @@ pub enum ZoneCommand {
         #[arg(value_name = "ZONE")]
         zone: String,
     },
-    /// Make the journal of dynamic updates of a zone again, or cut it, where the server cannot use it.
+    /// Make the journal of dynamic updates of a zone again, or cut it, where the server cannot use
+    /// it, or state whether a zone was frozen.
     ///
     /// It needs the server stopped, because it writes the journal and `control.sqlite`.
     Journal {
         #[command(subcommand)]
         what: ZoneJournalCommand,
+    },
+    /// Read or write the serial witness: for the apex of each zone, the first and the last serial
+    /// that the zone served, which keeps a serial from going back.
+    ///
+    /// Each command needs the server stopped, and takes the lock of the state root.
+    Witness {
+        #[command(subcommand)]
+        what: ZoneWitnessCommand,
+    },
+}
+
+/// What a `zone witness` command asks for.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum ZoneWitnessCommand {
+    /// Print each row of the serial witness: the apex, the first and the last serial, whether it
+    /// holds a digest, its state, its zone, its time and its largest EXPIRE, and the end of the
+    /// whole-zone time of each apex that has one.
+    ///
+    /// It writes nothing, not even a log beside the file, and needs the server stopped.
+    List,
+    /// Write a row for each zone of the running revision that the serial witness stops as fenced
+    /// or with a lost history, from the serial and the records of the zone now.
+    ///
+    /// A zone that it cannot write is named with its reason and its way out, the other zones are
+    /// written, and the command exits 1. It changes nothing where no zone is stopped so.
+    Accept {
+        /// The largest SOA EXPIRE, in seconds, that a secondary of these zones can hold. Left
+        /// out, the EXPIRE of the SOA of each zone. The server cannot check it.
+        #[arg(long, value_name = "SECONDS")]
+        max_expire: Option<u32>,
+    },
+    /// Write the row of one apex at a serial ahead of its row, with no digest.
+    ///
+    /// The serial must be ahead of the row, with one more serial still inside 2^31 from the first
+    /// serial. The next start moves the zone at the apex past it.
+    Raise {
+        /// The apex, such as `home.arpa`.
+        #[arg(value_name = "APEX")]
+        apex: String,
+        /// The serial to write, such as the serial that a secondary of the zone holds.
+        #[arg(value_name = "SERIAL")]
+        serial: u32,
+        /// The largest SOA EXPIRE, in seconds, that a secondary of the apex can hold. Left out,
+        /// the EXPIRE of the SOA of the zone at the apex. An apex that no zone holds needs it.
+        #[arg(long, value_name = "SECONDS")]
+        max_expire: Option<u32>,
+    },
+    /// Start the history of one apex again on purpose: its first serial becomes its last serial.
+    ///
+    /// Where no zone holds the apex, the row goes. The command prints what a secondary of the apex
+    /// needs after it.
+    Reset {
+        /// The apex, such as `home.arpa`.
+        #[arg(value_name = "APEX")]
+        apex: String,
     },
 }
 
@@ -431,6 +489,25 @@ pub enum ZoneJournalCommand {
         /// The last update to keep. The last good frame where it is left out.
         #[arg(long, value_name = "SEQUENCE")]
         at: Option<u64>,
+    },
+    /// State whether a zone that the server stops as `freeze-uncertain` was frozen, so that the
+    /// next start serves it.
+    ///
+    /// Give exactly one of the two flags. The server cannot check what you state, so read it from
+    /// what you did: a zone that you froze and did not thaw is frozen at the serial at the head of
+    /// its journal.
+    SettleFreeze {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+        /// State that no freeze stands. The command writes no frame into the journal.
+        #[arg(long)]
+        not_frozen: bool,
+        /// State that the zone is frozen at this serial, the serial at the head of its journal.
+        /// The command appends one freeze frame there. Where the journal ends in that freeze
+        /// already, it writes no frame and records the statement alone.
+        #[arg(long, value_name = "SERIAL")]
+        frozen_at: Option<u32>,
     },
 }
 
@@ -558,6 +635,31 @@ pub fn zone(
                 .and_then(|roots| cut_journal(&roots, &zone, at))
                 .map(|said| print!("{said}")),
         ),
+        ZoneCommand::Journal {
+            what:
+                ZoneJournalCommand::SettleFreeze {
+                    zone,
+                    not_frozen,
+                    frozen_at,
+                },
+        } => (
+            "journal settle-freeze",
+            // The flags first, so neither and both refuse before anything is read.
+            config::stated_from_flags(not_frozen, frozen_at)
+                .and_then(|stated| {
+                    roots().and_then(|roots| witness::settle_freeze(&roots, &zone, stated))
+                })
+                .map(|said| print_lines(&said)),
+        ),
+        ZoneCommand::Witness { what } => {
+            let word = match &what {
+                ZoneWitnessCommand::List => "witness list",
+                ZoneWitnessCommand::Accept { .. } => "witness accept",
+                ZoneWitnessCommand::Raise { .. } => "witness raise",
+                ZoneWitnessCommand::Reset { .. } => "witness reset",
+            };
+            (word, roots().and_then(|roots| witness::run(&roots, what)))
+        }
     };
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -1951,6 +2053,9 @@ fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String> {
     };
     let waiting = remake.waiting.clone();
     let gone = remake.gone;
+    // Where the remake did not read the journal that it replaces, the freeze state of the zone is
+    // not certain, and the next start stops it until a statement (ADR-309, task 15e).
+    let freeze_line = remake.freeze_line();
     let now = state::backup::now();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1999,6 +2104,7 @@ fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String> {
         "made the journal of zone {id} again as journal {}. Start the server",
         hex(&journal)
     ));
+    said.extend(freeze_line);
     Ok(said.join("\n") + "\n")
 }
 
@@ -2028,6 +2134,8 @@ fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<String, Str
     };
     let waiting = cut.waiting().to_vec();
     let (point, gone) = (cut.at(), cut.gone());
+    // As for a remake: a cut that did not read what it replaces leaves the freeze state in doubt.
+    let freeze_line = cut.freeze_line();
     let now = state::backup::now();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2058,6 +2166,7 @@ fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<String, Str
         "cut the journal of zone {id} at update {point} as journal {}. Start the server",
         hex(&journal)
     ));
+    said.extend(freeze_line);
     Ok(said.join("\n") + "\n")
 }
 
@@ -2311,9 +2420,9 @@ fn backup_reporting(
         passphrase,
         revision,
         version: version.to_string(),
-        // The copy of the serial witness comes with the commit that opens the witness
-        // (decision 91).
-        witness: false,
+        // The copy of the serial witness, `witness-copy/serials.sqlite`, after the generations,
+        // which a restore merges into the witness of its node (ADR-317 point 1).
+        witness: true,
     };
     let backed = state::backup::write(&what, &archive).map_err(|error| error.to_string())?;
 
@@ -2406,6 +2515,16 @@ fn backup_reporting(
             ))?;
         }
     }
+    // A file at the name of the witness that a restore could not read stays out, and the archive
+    // restores as one of a node with no witness (C-002 of r-b14).
+    if let Some(why) = &backed.witness_left_out {
+        say(format!(
+            "the archive carries no copy of the serial witness, because {} is no witness that \
+             a restore can read: {why}. A restore of this archive keeps the witness of its node, \
+             and merges no row into it",
+            roots.state.path.join(state::witness::FILE).display()
+        ))?;
+    }
     if backed.manifest.encryption.is_some() {
         say(String::from(
             "the secrets are encrypted with the passphrase you gave. It is not stored, \
@@ -2456,9 +2575,13 @@ fn restore(
 /// files alone. It opens no database, so the preview writes nothing past the roots and the lock
 /// (review FR2-002). Which of them refuses the run with `--yes` takes the ledger
 /// ([`frozen_at_restore`]).
-fn frozen_preview(roots: &Roots) {
+fn frozen_preview(roots: &Roots, refused: &std::collections::BTreeSet<zone::ZoneId>) {
     use config::journal::FrozenJournal;
     for (zone, journal) in config::journal::frozen_zones(&roots.state.path) {
+        // The dry run of the serial witness named the refusal of this one already.
+        if refused.contains(&zone) {
+            continue;
+        }
         match journal {
             FrozenJournal::Whole(freeze) => println!(
                 "with --yes, this restore is refused while zone {zone} is frozen at serial {}, \
@@ -2616,6 +2739,11 @@ fn restore_reporting(
             staged.sealed.len()
         );
     }
+    // The copy of the serial witness, which the restore merges and puts in no place (ADR-317
+    // points 1 and 2). It opens once, from its manifest entry alone, and before anything else
+    // opens it.
+    let copy = restore_witness::copy_of(&staged)?;
+    let at = state::backup::now();
 
     let replacing = state::backup::would_replace(&staged, &roots.state.path);
     print_lines(&listing("this replaces", &replacing, ("file", "files")));
@@ -2676,7 +2804,14 @@ fn restore_reporting(
     // and the restore goes on, because no thaw takes it. A dry run names each frozen journal after
     // its plan from the files alone, and opens no database (review FR2-002).
     if !yes {
-        frozen_preview(roots);
+        // The dry run of the serial witness, on scratch copies of its stores, while the claim of
+        // the state root holds every writer of them off (R-B14A-C02).
+        restore_step("before the dry run")?;
+        let preview = restore_witness::preview(roots, &staged, copy.as_ref(), at)?;
+        for line in &preview.lines {
+            reported(report, line)?;
+        }
+        frozen_preview(roots, &preview.refused);
         // Replaced, rather than written. The roots and the lock file are there by now,
         // which review was right to call a write. Nothing of the installation was
         // touched, and that is what an operator is reading this line for.
@@ -2689,9 +2824,6 @@ fn restore_reporting(
     // Whether the ledger here stays, which an archive with no ledger keeps. The check above held
     // it to a regular file (F4-003).
     let keeps_ledger = !carries_ledger(&staged.manifest) && matches!(ledger_here, Ok(true));
-    if let Some(problem) = frozen_at_restore(roots) {
-        return Err(problem);
-    }
     // The lock of the prune of a journal, exclusive, after the lock of the state root and before
     // anything is replaced, until the mark goes (ADR-151, point 6). A backup beside the server
     // that still copies holds it shared, and a restore under it would replace the ledger, the
@@ -2730,6 +2862,16 @@ fn restore_reporting(
             )
         })?;
     }
+
+    // The preflight of the serial witness, before the mark, and the check of the frozen journals
+    // against the rows after the restore (ADR-317 point 4, task 18b). Then the frozen journals of
+    // the running configuration, whose warnings say that the restore goes on, so they come once
+    // nothing of the witness refuses it.
+    let here = restore_witness::preflight(roots, &staged, copy.as_ref(), at)?.here;
+    if let Some(problem) = frozen_at_restore(roots) {
+        return Err(problem);
+    }
+    restore_step("after the preflight")?;
 
     // Before anything is replaced. A restore is several durability domains and
     // cannot be one atomic step, so a failure halfway leaves configuration from the
@@ -2773,6 +2915,15 @@ fn restore_reporting(
     }
     restore_step("after the era")?;
 
+    // The merge of the copy into the witness of this node, after its files, which settles the
+    // restored ledger and writes the mark that the witness exists where a store stands (ADR-317
+    // points 5 and 6).
+    let (restored_witness, merged) = restore_witness::merge(roots, copy.as_ref(), here, at)?;
+    for line in merged {
+        writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
+    }
+    restore_step("after the merge")?;
+
     // The sessions the archive carried belong to the machine that made them. A session
     // is node-local (ADR-023): a cookie one server issued, which a restore onto another
     // machine has no business handing out again. The accounts stay, because they are
@@ -2795,6 +2946,20 @@ fn restore_reporting(
 
     let manager = open(roots)?;
     restore_step("after the manager")?;
+
+    // The process of the restore holds the witness while it records its revision, so the gate of
+    // that revision moves each restored serial in its text and stops each zone that a fence or a
+    // lost history stops (ADR-317 point 7). Only where a store stands after the merge: where the
+    // node has no witness and the archive no copy, the next start is a first start (D5).
+    if config::restore_holds_witness(&restored_witness, &roots.state.path) {
+        manager.open_witness(at).map_err(|error| {
+            format!(
+                "the files are restored and the serial witness could not be opened: {error}. Run \
+                 the same archive again"
+            )
+        })?;
+    }
+    restore_step("after the witness")?;
 
     // A file of the restored revision under a name that the walk skips, read before the adoption,
     // which reads the restored revision by the walk and so leaves the file out of the revision it
@@ -8659,6 +8824,11 @@ mod tests {
     /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
     #[cfg(debug_assertions)]
     mod restore_query_log;
+    /// The serial witness of a restore: the ledger that it puts in place, and the claim of its dry
+    /// run (task 17e1).
+    mod restore_witness;
+    /// The commands of `tadoru zone witness` and `zone journal settle-freeze` (13k, 15e, 15g).
+    mod witness_commands;
 
     /// A data directory with one adopted generation, the way a first start
     /// leaves it.
@@ -12911,6 +13081,22 @@ mod tests {
             .collect()
     }
 
+    /// Whether the line of the journal that a cut or a remake made, which starts with `made`, is the
+    /// last of `lines`, or comes right before the line that the freeze state of the zone is not
+    /// certain, which a cut or a remake of a damaged journal prints last (task 15e).
+    #[cfg(debug_assertions)]
+    fn made_last(lines: &[&str], made: &str, case: &str) -> bool {
+        let freeze = format!(
+            "the freeze state of zone home-arpa is not certain after this {case}, so the next \
+             start stops the zone with freeze-uncertain"
+        );
+        match lines {
+            [.., line] if line.starts_with(made) => true,
+            [.., line, last] => line.starts_with(made) && last.starts_with(&freeze),
+            _ => false,
+        }
+    }
+
     /// A cut or a remake whose new journal fails at its write records nothing, and says that a run
     /// again decides afresh. It says nothing of what is gone, because nothing is. The run again
     /// works, and says what it dropped before its last line (plan pass CBP-003).
@@ -12934,10 +13120,7 @@ mod tests {
             let lines: Vec<&str> = said.lines().collect();
             let (first, last) = journal_command_lines(case);
             assert_eq!(lines.first(), Some(&first), "{case}: {said}");
-            assert!(
-                lines.last().is_some_and(|line| line.starts_with(last)),
-                "{case}: {said}"
-            );
+            assert!(made_last(&lines, last, case), "{case}: {said}");
             assert_eq!(journal_command_rows(&roots, case), 1, "{case}");
         }
     }
@@ -12970,10 +13153,7 @@ mod tests {
             let said = run_journal_command(&roots, case).unwrap();
             let lines: Vec<&str> = said.lines().collect();
             assert_eq!(lines.first(), Some(&first), "{case}: {said}");
-            assert!(
-                lines.last().is_some_and(|line| line.starts_with(last)),
-                "{case}: {said}"
-            );
+            assert!(made_last(&lines, last, case), "{case}: {said}");
             assert_eq!(journal_command_rows(&roots, case), 1, "{case}");
             assert_eq!(
                 journal_id_of(&roots, "updates.jnl.replaced"),

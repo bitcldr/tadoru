@@ -3037,6 +3037,23 @@ pub fn set_within_bounds<'a>(
     Ok(())
 }
 
+/// The revision `revision` in the generation directory `directory`, read as
+/// [`ConfigManager::snapshot_of`] reads one, with no manager: for a restore, which judges the
+/// revision that it puts back from its staged generation before anything is replaced (task 17e1 of
+/// `12-zone-replication/01-serial-witness.md`). `roots` names the config root of the messages.
+///
+/// # Errors
+///
+/// A generation that does not read, and one that the checks of a revision refuse.
+pub fn snapshot_in(
+    directory: &std::path::Path,
+    roots: &Roots,
+    revision: u64,
+) -> Result<crate::Unserved, CommandError> {
+    let files = read_set(directory).map_err(CommandError::Invalid)?;
+    validate(&files, roots, revision)
+}
+
 /// Read a directory tree into a file set.
 ///
 /// Bounded in depth, count and bytes, because this reads a directory a person
