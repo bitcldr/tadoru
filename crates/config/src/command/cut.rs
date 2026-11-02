@@ -79,6 +79,13 @@ impl Cut {
     pub fn freeze_read(&self) -> state::FreezeRead {
         self.freeze_read
     }
+
+    /// The line that `tadoru zone journal cut` prints where the cut records `unread`: the freeze
+    /// state of the zone is not certain, and the statement to make before the next start (ADR-309,
+    /// task 15e). `None` where it records `read`.
+    pub fn freeze_line(&self) -> Option<String> {
+        super::remake::unread_line(&self.zone, "cut", self.freeze_read)
+    }
 }
 
 /// What [`ConfigManager::decide_cut`] found.

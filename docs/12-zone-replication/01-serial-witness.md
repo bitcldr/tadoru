@@ -2789,6 +2789,16 @@ sees. Its line says so with "(ADR-194)".
       `manual/cli.md` land in the commit of the call (decision 91).
       - Tests: a running server refuses it and it writes nothing. Neither flag and both give the
         message. The actor of the row is the uid of the process. The line of a cut and a remake.
+      - What it built before the call. `StatementMade::lines`, which reads the new field `zone`:
+        the statement and its command, the journal that it binds with the serial at its head, what
+        the next start does, and an edit that waits. `statement_finished_line` for a run that
+        settled the statement of an earlier run. `stated_from_flags` gives the message of the
+        table for neither flag and for both; it is a function of `config`, since `Stated` lives in
+        `state`, which holds no words of the command line. `Cut::freeze_line` and
+        `Remake::freeze_line` give the line of a cut or a remake that records `unread`, and none
+        for `read`. Tests (`witness/tests/statement_lines.rs`): the flags, each kind of next start
+        and the edit that waits, the line of a finished statement, and a cut and a remake of a
+        damaged journal with the control of a remake that records `read`.
 - [ ] 15f. `manual/troubleshooting.md` and `manual/zones.md`: `freeze-uncertain`, its causes, how
       to tell whether the zone was frozen, the two statements, that the server cannot check them,
       that a cut or a remake of a damaged journal under the witness leaves the zone

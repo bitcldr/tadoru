@@ -982,6 +982,7 @@ mod start;
 mod stated;
 mod statement_crashes;
 mod statement_journals;
+mod statement_lines;
 mod statement_steps;
 mod statements;
 #[cfg(debug_assertions)]
