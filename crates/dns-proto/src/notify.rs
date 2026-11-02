@@ -1,10 +1,11 @@
 //! NOTIFY (RFC 1996): the request that a primary sends to tell a secondary that a zone changed,
-//! and the check of its reply.
+//! the check of its reply, and the reader of a request.
 //!
 //! [`Notify`] is the request that this server writes, and [`Notify::check_reply`] holds a reply to
-//! it to the profile of RFC 1996 section 4.7. The round, its socket and its retries belong to
-//! `resolver`, and the plan of the rounds to `tadoru`. No IO here, as in the rest of the crate
-//! (`docs/12-zone-replication/04-notify.md`).
+//! it to the profile of RFC 1996 section 4.7. [`Received`] reads a request that this server gets,
+//! and holds it to the profile of section 4.5. The round, its socket and its retries belong to
+//! `resolver`, the plan of the rounds to `tadoru`, and the answer to a request to `pipeline`. No IO
+//! here, as in the rest of the crate (`docs/12-zone-replication/04-notify.md`).
 //!
 //! The order of the checks of [`Notify::check_reply`]:
 //!
@@ -22,6 +23,10 @@
 //!    question cannot show that it answers this request (section 3.6). Else `Question`.
 //! 6. The answer, authority and additional sections are not read past that walk. A damaged record
 //!    there does not fail a reply that matches (RFC 1996 sections 3.3 and 3.9).
+
+mod received;
+
+pub use received::Received;
 
 use crate::message::MAX_MESSAGE_LEN;
 use crate::{
