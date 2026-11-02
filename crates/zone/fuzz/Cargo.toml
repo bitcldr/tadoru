@@ -20,8 +20,11 @@ blake3 = "1"
 [dependencies.dns-proto]
 path = "../../dns-proto"
 
+# The strict apply of `zone_differences`, which the feature opens in a build with debug assertions,
+# as every fuzz build is.
 [dependencies.zone]
 path = ".."
+features = ["test-support"]
 
 [[bin]]
 name = "zone_read"
@@ -82,6 +85,13 @@ bench = false
 [[bin]]
 name = "edit_line"
 path = "fuzz_targets/edit_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zone_differences"
+path = "fuzz_targets/zone_differences.rs"
 test = false
 doc = false
 bench = false
