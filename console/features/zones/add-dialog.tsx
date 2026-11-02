@@ -2,10 +2,10 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
 import { KindBar } from "@/features/zones/kind-bar"
@@ -19,10 +19,11 @@ import { sendKeyed } from "@/lib/drafts/save"
 import {
   type AddDraft,
   addBody,
+  addEdited,
   EMPTY_ADD,
   importBody,
   dropPending,
-  keepPending,
+  pendingAfterSend,
   missingAddress,
   sentFor,
   startPending,
@@ -51,39 +52,61 @@ type AddZoneProps = {
 
 // "Add zone": the kind, the name, the id and, for a primary, the name server
 // and, where the server needs them, its addresses. A stub takes its
-// primaries or the servers that the user lists. The form lives inside the dialog, so closing it drops what the
-// user typed. An unknown outcome keeps the dialog and the key.
+// primaries or the servers that the user lists. The form opens in the form
+// drawer beside the list (ADR-049), and lives inside it, so closing it drops
+// what the user typed. With a change, the first Cancel asks for a second
+// click. While the add is in flight, nothing closes the drawer. An unknown
+// outcome keeps the drawer and the key.
+//
+// The add in flight belongs to this part, which stays on the page, and not
+// to the form, which goes with each close. The back gesture of a phone
+// closes the drawer even during a send. The add then still runs to its
+// outcome, and a saved zone still shows its toast. A drawer that opens
+// again in that time waits for the outcome before it sends.
 export function AddZoneDialog({ open, onOpenChange, pendingRef, ...rest }: AddZoneProps) {
   const { t } = useTranslation()
-  const [busy, setBusy] = useState(false)
-  // A closed dialog drops its pending add, and with it the text of a file.
-  function close(next: boolean) {
-    if (!next) pendingRef.current = dropPending(pendingRef.current, "add", "")
-    onOpenChange(next)
+  const [sending, setSending] = useState(false)
+  // `on` while an add is in flight, and `closed` once its drawer closed.
+  const flight = useRef({ on: false, closed: false })
+  // A closed drawer drops its pending add, and with it the text of a file.
+  function close() {
+    pendingRef.current = dropPending(pendingRef.current, "add", "")
+    flight.current.closed = true
+    onOpenChange(false)
+  }
+  const add: Flight = {
+    sending,
+    begin: () => {
+      if (flight.current.on) return false
+      flight.current = { on: true, closed: false }
+      setSending(true)
+      return true
+    },
+    end: () => {
+      flight.current.on = false
+      setSending(false)
+    },
+    closed: () => flight.current.closed,
   }
   return (
-    <Dialog open={open} onOpenChange={(next) => (busy ? undefined : close(next))}>
-      <DialogContent
-        showCloseButton={false}
-        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-lg"
-      >
-        <DialogHeader>
-          <DialogTitle>{t("zones.addTitle")}</DialogTitle>
-        </DialogHeader>
-        <AddZoneForm busy={busy} setBusy={setBusy} onClose={() => close(false)} pendingRef={pendingRef} {...rest} />
-      </DialogContent>
-    </Dialog>
+    <FormDrawer open={open} title={t("zones.addTitle")} onClose={close}>
+      <AddZoneForm onClose={close} pendingRef={pendingRef} flight={add} {...rest} />
+    </FormDrawer>
   )
 }
 
+// The add in flight. `begin` is false while another add is in flight, and
+// `closed` is true once the drawer of the add closed.
+type Flight = { sending: boolean; begin: () => boolean; end: () => void; closed: () => boolean }
+
 type FormProps = Omit<AddZoneProps, "open" | "onOpenChange"> & {
-  busy: boolean
-  setBusy: (busy: boolean) => void
   onClose: () => void
+  flight: Flight
 }
 
-function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: FormProps) {
+function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps) {
   const { t } = useTranslation()
+  const busy = flight.sending
   const { mutateAsync, reset } = useMutation(zoneChange())
   const [draft, setDraftState] = useState(EMPTY_ADD)
   const [problem, setProblem] = useState<Problem | null>(null)
@@ -103,7 +126,6 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
   // The refusal of the zone file, and a count that moves the focus again.
   const [fileError, setFileError] = useState<FileError | null>(null)
   const [fileAttempt, setFileAttempt] = useState(0)
-  const working = useRef(false)
   const fromFile = draft.kind === "primary" && draft.records === "file"
 
   function refuseFile(error: FileError) {
@@ -121,7 +143,7 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (working.current) return
+    if (busy) return
     if (draft.kind === "stub" && draft.source === "listed") {
       const row = missingAddress(draft.servers, draft.name)
       if (row !== null) {
@@ -130,18 +152,21 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
         return
       }
     }
-    // The busy flag comes before the read, so Cancel and a second click do
-    // nothing while the file is read.
-    working.current = true
-    setBusy(true)
+    // The flight starts before the read, so Cancel and a second click do
+    // nothing while the file is read. It ends whatever the outcome.
+    if (!flight.begin()) return
+    try {
+      await sendAdd()
+    } finally {
+      flight.end()
+    }
+  }
+
+  async function sendAdd() {
     let text = ""
     if (fromFile) {
       const read = await importText(draft.file)
-      if (!read.ok) {
-        working.current = false
-        setBusy(false)
-        return refuseFile(read.error)
-      }
+      if (!read.ok) return refuseFile(read.error)
       text = read.text
     }
     const body = fromFile ? importBody(draft, text) : addBody(draft)
@@ -160,11 +185,12 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
         { signal: signal() },
       )
     const outcome = await runZoneChange(mutateAsync, changeOf("add", "", "list"), send, reset)
-    pendingRef.current = keepPending(pendingRef.current, "add", "", sent, outcome)
-    working.current = false
-    setBusy(false)
+    const closed = flight.closed()
+    pendingRef.current = pendingAfterSend(pendingRef.current, "add", "", sent, outcome, closed)
     if (outcome.kind === "saved") {
-      onClose()
+      // A drawer that closed during the send, and maybe opened again, stays
+      // as it is.
+      if (!closed) onClose()
       onAdded(body.name, outcome.answer.revision)
       return
     }
@@ -189,8 +215,8 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
   }
 
   return (
-    <form onSubmit={(event) => void onSubmit(event)} className="flex min-h-0 flex-col gap-4">
-      <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto px-1 py-1">
+    <form onSubmit={(event) => void onSubmit(event)} className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody>
         <ProblemLines problem={problem} id={PROBLEM_ID} />
         {unknown ? (
           <p role="alert" className="text-crimson text-sm font-medium">
@@ -273,15 +299,13 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
             </>
           )}
         </fieldset>
-      </div>
-      <DialogFooter>
-        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
-          {t("feedback.cancel")}
-        </Button>
+      </FormDrawerBody>
+      <FormDrawerFooter edited={addEdited(draft)} sending={busy}>
+        <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("zones.add")}
         </Button>
-      </DialogFooter>
+      </FormDrawerFooter>
     </form>
   )
 }

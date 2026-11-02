@@ -4,6 +4,7 @@ import { test } from "node:test"
 
 import {
   addBody,
+  addEdited,
   addServer,
   type AddDraft,
   MAX_SERVERS,
@@ -13,6 +14,7 @@ import {
   withServer,
   EMPTY_ADD,
   keepPending,
+  pendingAfterSend,
   lines,
   sentFor,
   startPending,
@@ -244,4 +246,72 @@ test("a listed stub with all rows blank sends an empty list of servers", () => {
     ],
   }
   assert.deepEqual(addBody(draft).servers, [])
+})
+
+test("an empty Add form holds no change, and the flags of Name and Id alone are none", () => {
+  assert.equal(addEdited(EMPTY_ADD), false)
+  assert.equal(addEdited({ ...EMPTY_ADD, nameEdited: true, idEdited: true }), false)
+})
+
+test("each field of the Add form that the user sees counts as a change", () => {
+  const file = new File(["$ORIGIN home.arpa.\n"], "home.arpa.zone")
+  const changed: Partial<AddDraft>[] = [
+    { kind: STUB },
+    { name: "home.arpa" },
+    { id: "home" },
+    { nameServer: "ns.home.arpa" },
+    { addresses: "192.168.1.2" },
+    { primaries: "192.168.1.2" },
+    { source: "listed" },
+    { records: "file" },
+    { file },
+  ]
+  for (const change of changed) assert.equal(addEdited({ ...EMPTY_ADD, ...change }), true, JSON.stringify(change))
+  // A field the draft gains later must count too, or say why it does not.
+  const seen = new Set([...changed.flatMap((change) => Object.keys(change)), "servers", "nameEdited", "idEdited"])
+  assert.deepEqual(
+    Object.keys(EMPTY_ADD).filter((key) => !seen.has(key)),
+    [],
+  )
+})
+
+test("a server row counts as a change, also an empty row that the user added", () => {
+  assert.equal(addEdited(withServer(EMPTY_ADD, 0, { name: "dc1.corp.example" })), true)
+  assert.equal(addEdited(withServer(EMPTY_ADD, 0, { addresses: "10.0.0.1" })), true)
+  assert.equal(addEdited(addServer(EMPTY_ADD)), true)
+  assert.equal(addEdited(removeServer(addServer(EMPTY_ADD), 1)), false)
+})
+
+test("a change that the user takes back is no change", () => {
+  // A name typed and then erased: Id followed it, so both are empty again.
+  assert.equal(addEdited(withName(withName(EMPTY_ADD, "home.arpa"), "")), false)
+  // An id typed and then erased. Id no longer follows Name, but the form
+  // shows nothing new.
+  assert.equal(addEdited(withId(withId(EMPTY_ADD, "home"), "")), false)
+  // Stub, then Primary again.
+  const stub: AddDraft = { ...EMPTY_ADD, kind: STUB }
+  assert.equal(addEdited({ ...stub, kind: "primary" }), false)
+  // "From a zone file", then the defaults again, with no file chosen.
+  const fromFile: AddDraft = { ...EMPTY_ADD, records: "file" }
+  assert.equal(addEdited({ ...fromFile, records: "defaults" }), false)
+  // "Servers that you list", a server typed, then erased, then "Learned".
+  const listed = withServer({ ...stub, source: "listed" }, 0, { name: "dc1.corp.example" })
+  assert.equal(addEdited({ ...withServer(listed, 0, { name: "" }), kind: "primary", source: "learned" }), false)
+})
+
+test("a kept choice with text in a hidden field is still a change", () => {
+  const typed = withName(EMPTY_ADD, "home.arpa")
+  assert.equal(addEdited({ ...typed, kind: STUB }), true)
+  assert.equal(addEdited({ ...EMPTY_ADD, primaries: "192.168.1.2", kind: "primary" }), true)
+})
+
+test("an outcome after the drawer closed keeps no pending key, and an open drawer keeps an unknown one", () => {
+  const sent = sentFor(new Map(), "add", "", { name: "a", text: "zone text" })
+  const flying = startPending(new Map(), "add", "", sent)
+  const unknown = { kind: "unknown", problem: PROBLEM } as const
+  assert.equal(pendingAfterSend(flying, "add", "", sent, unknown, true).has("add:"), false)
+  assert.equal(pendingAfterSend(flying, "add", "", sent, unknown, false).get("add:"), sent)
+  // A closed drawer of one zone leaves the key of another zone alone.
+  const both = startPending(flying, "replace", "home-arpa", sent)
+  assert.equal(pendingAfterSend(both, "add", "", sent, unknown, true).has("replace:home-arpa"), true)
 })

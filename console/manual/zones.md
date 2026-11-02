@@ -68,10 +68,12 @@ such as home.arpa."
 
 ## Add a zone
 
-An operator and an admin click "Add zone". A dialog opens with a "Kind" bar of two parts,
+An operator and an admin click "Add zone". A panel opens at the right side of the page, beside the
+list. On a phone, it rises from the bottom. The buttons stay at the bottom of the panel, and the
+fields scroll above them. The panel starts with a "Kind" bar of two parts,
 "Primary" and "Stub". It starts on "Primary". Use the arrow keys to change the part. Then fill in
 the fields of the kind that you chose. A field that the chosen kind hides keeps what you typed, but
-the dialog does not send it.
+the panel does not send it.
 
 These fields are for both kinds:
 
@@ -85,14 +87,14 @@ These fields are for a primary zone:
 - "Records": where the records of the new zone come from. Pick one of two choices.
   - "Start with an SOA and an NS record": the server makes a zone with these two records. The
     fields "Name server" and "Addresses of the name server" show.
-  - "From a zone file": you give the records in a file. Those two fields hide, and the dialog does
+  - "From a zone file": you give the records in a file. Those two fields hide, and the panel does
     not send them. The field "Zone file" shows.
 - "Zone file": click "Choose a file", then pick a master file on your computer. It is the kind of
   file that "Download zone file" saves. The file must hold every record of the zone, the SOA and
   NS records too. It must be UTF-8 text with no `$INCLUDE` line. It can be 16 MiB at most. The
-  dialog shows the name and the size of the file, such as `home.arpa.zone, 12 KiB`. Does the name
-  of the file end with `.zone`? Then the dialog fills "Name" with the rest, such as `home.arpa`.
-  Did you type a name before? Then the dialog keeps it. When you click "Add zone", the dialog
+  panel shows the name and the size of the file, such as `home.arpa.zone, 12 KiB`. Does the name
+  of the file end with `.zone`? Then the panel fills "Name" with the rest, such as `home.arpa`.
+  Did you type a name before? Then the panel keeps it. When you click "Add zone", the panel
   reads the file. It sends the file to this server and nowhere else.
 - "Name server": the name of the main name server of the zone. Leave it empty to use the name
   server of the DNS settings.
@@ -119,13 +121,13 @@ These fields are for a stub zone:
 - "Addresses", under a server: one address on each line, eight at most. This field shows for a
   name inside the zone, such as `dc1.corp.example` in `corp.example`. A name such as
   `mycorp.example` is not inside `corp.example`. A server outside the zone needs no address, and the
-  dialog does not send one.
+  panel does not send one.
 
 A name must be a full name. Say you write `dc1` alone. The server reads it as the name `dc1.` at the
 root. It is not a server of your zone. The row then says so in yellow-brown and shows the name to
 write, such as `dc1.corp.example`. The hint does not stop you from adding the zone.
 
-A server inside the zone must have an address. Say you leave "Addresses" empty. The dialog then
+A server inside the zone must have an address. Say you leave "Addresses" empty. The panel then
 sends nothing and moves the focus to the field. Under the field, it shows this line:
 
 > dc1.corp.example is inside the zone, so it needs an address.
@@ -133,14 +135,14 @@ sends nothing and moves the focus to the field. Under the field, it shows this l
 If no server can be reached, the server refuses a static stub.
 
 A new stub tests its answers with DNSSEC, and it refuses answers with private addresses, such as
-`10.0.0.53`. The dialog cannot change that yet. To change it, edit `rebind_protection` and `dnssec`
+`10.0.0.53`. The panel cannot change that yet. To change it, edit `rebind_protection` and `dnssec`
 in the `zone.toml` of the zone on the server.
 
-Click "Add zone" in the dialog. The page then shows the toast "Zone home.arpa added" with "Show in
-History", closes the dialog and reads the list again.
+Click "Add zone" in the panel. The page then shows the toast "Zone home.arpa added" with "Show in
+History", closes the panel and reads the list again.
 
 The field "Zone file" refuses these cases with a red line under it, and moves the focus to "Choose
-a file". The dialog sends nothing:
+a file". The panel sends nothing:
 
 - You did not choose a file: "Choose a zone file."
 - The file is over 16 MiB: the line gives its size and the limit. Choose a smaller file.
@@ -148,16 +150,26 @@ a file". The dialog sends nothing:
   again.
 - The browser cannot read the file. Choose it again.
 
-The server can find an error in the file. Then the dialog shows its words above the fields, with the
+The server can find an error in the file. Then the panel shows its words above the fields, with the
 name of the file, such as "home.arpa.zone: line 7: ...". Fix the file, then choose it again. A large
 file over a slow link can end in a time-out. Then run `tadoru zone import` on the server.
 
 If the id is in use, the words of the server show under "Id". If the server refuses something
-else, such as a name that is not valid, its words show above the fields. The dialog stays open,
+else, such as a name that is not valid, its words show above the fields. The panel stays open,
 and you can fix the field and click "Add zone" again.
 
-If the server does not say whether it added the zone, the dialog stays open and says so. Click
+If the server does not say whether it added the zone, the panel stays open and says so. Click
 "Add zone" again to send it again. The same request cannot add the zone twice.
+
+"Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
+swipe close it too. If you changed the form, the panel does not close at once. "Cancel" turns red
+and says "Discard changes", and a line beside it says "Click again to close without your
+changes." Click it again, or press Escape again, to close the panel and drop what you typed. To
+keep the form, click a field: the button says "Cancel" again. A choice counts as a change, such
+as "Stub" or a file. While the console sends the zone, "Cancel" is off and the panel stays open.
+The back gesture of a phone still closes the panel then. The request still goes to the server,
+and if it adds the zone, the toast shows as usual. Open "Add zone" again before the answer
+comes, and the panel waits for it before it sends.
 
 ## Remove a zone
 
@@ -561,17 +573,23 @@ off while a change or a read is in progress, so you cannot send two changes at o
   History". If the server refuses the files, the dialog stays open and the focus moves to the
   words. It shows the words of the server, which name the file and the line. The zone stays
   frozen. Fix the file and click "Thaw" again.
-- "Replace records from a file" opens a dialog that asks "Replace the records of home.arpa?" The
-  server deletes every record of the zone, also the records that are off, and serves the records
-  of your file in their place. The serial comes from the file. The dialog offers "Download zone
+- "Replace records from a file" opens a panel at the right side of the page, or from the bottom on
+  a phone. It asks "Replace the records of home.arpa?" The server deletes every record of the
+  zone, also the records that are off, and serves the records of your file in their place. The serial comes from the file. The panel offers "Download zone
   file" first, so you can keep a copy. Click "Choose a file", pick a zone file, and click "Replace
   records". The file must be UTF-8 text, up to 16 MiB. The toast says "Records of home.arpa
   replaced" with "Show in History", and the page reads the zone and its records again. If the
-  server refuses the file, the dialog stays open with your file, and the focus moves to the words
+  server refuses the file, the panel stays open with your file, and the focus moves to the words
   of the server. They name the file and the line. Fix the file, choose it again, and click
   "Replace records". A file over the limit (413), a slow link (408) or a busy server (503) shows a
-  toast with the words of the server. The dialog stays open with your file. A zone that is off
+  toast with the words of the server. The panel stays open with your file. A zone that is off
   stays off with its new records. A frozen zone has no "Replace records from a file".
+  "Cancel" closes the panel. After you choose a file, the first "Cancel", Escape or click outside
+  turns "Cancel" into "Discard changes", and a second one closes the panel and drops the file.
+  "Discard changes" keeps its outline here, with red text, so it does not look like "Replace
+  records". While the console reads or sends the file, "Cancel" is off and the panel stays open.
+  The back gesture of a phone still closes it then. The request still goes to the server, and if
+  it replaces the records, the toast shows as usual.
 - "Takes updates: replace its records on the server." is a disabled line. A zone with an update
   rule takes changes from other programs, so the console cannot replace its records. To replace
   them, freeze the zone, copy the file to its `records.zone` on the server, and thaw the zone.
@@ -586,7 +604,7 @@ Somebody else can change the zone at the same time. Then the page says so and re
 - If the zone froze after the page read it, "Turn off", "Turn on" and "Remove zone" show "Thaw the
   zone first." and the page reads the zone again.
 - If the zone changed after the page read it, the page reads the zone again. A turn or a removal
-  closes the question. Look at the zone, then try again. "Replace records" keeps the dialog and
+  closes the question. Look at the zone, then try again. "Replace records" keeps the panel and
   your file. It says: home.arpa changed after the page read it. Look at its records. Then click
   "Replace records" again.
 - "Another change froze home.arpa first" and "Another change thawed home.arpa first" say that the
@@ -596,6 +614,6 @@ Somebody else can change the zone at the same time. Then the page says so and re
 
 If the server does not say whether a change worked, a toast shows the words of the server. Click
 the same item again to send the same request. It cannot apply twice. The Thaw dialog says so in
-its own lines and stays open. The Replace dialog does the same, with its own line: The server did
+its own lines and stays open. The Replace panel does the same, with its own line: The server did
 not say whether it replaced the records. Click "Replace records" to ask again. The same request
 cannot apply twice.

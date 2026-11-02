@@ -25,31 +25,58 @@ export type CancelState = "idle" | "armed"
 //   "Discard changes", with the focus on it.
 // - "discard": Cancel was armed, so the request confirms. The drawer closes
 //   and drops the changes.
-export type CloseStep = "close" | "arm" | "discard"
+// - "hold": the form sends, so nothing closes it, and Cancel does not arm.
+//   The outcome of the send decides whether the drawer closes.
+export type CloseStep = "close" | "arm" | "discard" | "hold"
 
-// A click on Cancel.
-export function cancelStep(edited: boolean, state: CancelState): CloseStep {
+// A click on Cancel. `sending` is true while the form waits for the answer
+// of the server, or reads a file before it sends.
+export function cancelStep(edited: boolean, state: CancelState, sending = false): CloseStep {
+  if (sending) return "hold"
   if (!edited) return "close"
   return state === "armed" ? "discard" : "arm"
 }
 
 // Any other way to close: Escape, a click outside, the close button, a swipe
 // or the back gesture. A close by code closes.
-export function closeStep(reason: CloseReason, edited: boolean, state: CancelState): CloseStep {
-  return closeByUser(reason) ? cancelStep(edited, state) : "close"
+export function closeStep(reason: CloseReason, edited: boolean, state: CancelState, sending = false): CloseStep {
+  return closeByUser(reason) ? cancelStep(edited, state, sending) : "close"
 }
 
-// What follows an "arm", after the drawer tried to hold the close. The back
-// gesture of Android cannot be held, so the drawer closes anyway. Then the
-// page closes the form too, so that it does not stay open with no drawer.
-export function afterHold(held: boolean): "arm" | "close" {
-  return held ? "arm" : "close"
+// True when the drawer tries to hold a request to close: to arm Cancel, or
+// while the form sends.
+export function holds(step: CloseStep): boolean {
+  return step === "arm" || step === "hold"
+}
+
+// What the drawer does with a request to close, after it tried to hold it:
+// - "close": the page closes the form.
+// - "arm": Cancel becomes "Discard changes", with the focus on it.
+// - "stay": nothing changes, because the form sends.
+// The back gesture of Android cannot be held (`held` is false), so the drawer
+// closes anyway, also while the form sends. Then the page closes the form
+// too, so that it does not stay open with no drawer.
+export function closeAction(step: CloseStep, held: boolean): "close" | "arm" | "stay" {
+  if (!holds(step) || !held) return "close"
+  return step === "arm" ? "arm" : "stay"
 }
 
 // The state of Cancel after a step. It also starts "idle" with each open of
 // the drawer.
 export function stateAfter(step: CloseStep): CancelState {
   return step === "arm" ? "armed" : "idle"
+}
+
+// How Cancel looks: "outline" for "Cancel", "destructive" for "Discard
+// changes", and "outlineRed" for "Discard changes" in a form whose own action
+// is destructive, such as "Replace records". There the outline stays and only
+// the text turns red, so the footer does not show two red actions. The
+// maintainer chose this on 2026-11-02.
+export type CancelLook = "outline" | "destructive" | "outlineRed"
+
+export function cancelLook(state: CancelState, destructive: boolean): CancelLook {
+  if (state === "idle") return "outline"
+  return destructive ? "outlineRed" : "destructive"
 }
 
 // The state of Cancel after the focus leaves it. The armed state ends when
