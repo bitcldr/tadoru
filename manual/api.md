@@ -1178,7 +1178,7 @@ Role: `operator` or `admin`.
 | body | `stale_reset_ttl` | integer | no | After a failed refresh, how long stale data answers at once with no new attempt, in seconds. 1 to 300, and 30 by default. |
 | body | `stale_ttl` | integer | no | How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767). 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off. |
 | body | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
-| body | `store_names` | boolean | no | Whether the query log stores the name that was asked for, and the upstream that answered. On by default, and turning it off stops new rows carrying them. |
+| body | `store_names` | boolean | no | Whether the query log stores the name that was asked for, the upstream that answered, and the path of the answer. On by default, and turning it off stops new rows carrying them. |
 | body | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
 | body | `zones.default_ttl` | integer | no | The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and 3600 by default. |
 | body | `zones.expire` | integer | no | How long a secondary serves the zone without a check, in seconds. At least `refresh` plus `retry`, at most 2147483647, and 1209600 (two weeks) by default. |
@@ -1315,7 +1315,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | body | `stale_reset_ttl` | integer | no | After a failed refresh, how long stale data answers at once with no new attempt, in seconds. 1 to 300, and 30 by default. |
 | body | `stale_ttl` | integer | no | How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767). 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off. |
 | body | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
-| body | `store_names` | boolean | no | Whether the query log stores the name that was asked for, and the upstream that answered. On by default, and turning it off stops new rows carrying them. |
+| body | `store_names` | boolean | no | Whether the query log stores the name that was asked for, the upstream that answered, and the path of the answer. On by default, and turning it off stops new rows carrying them. |
 | body | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
 | body | `zones.default_ttl` | integer | no | The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and 3600 by default. |
 | body | `zones.expire` | integer | no | How long a secondary serves the zone without a check, in seconds. At least `refresh` plus `retry`, at most 2147483647, and 1209600 (two weeks) by default. |
@@ -4398,6 +4398,7 @@ One row of the query log, as the API answers it.
 | `id` | integer | yes | The identifier of the row. The server gives a larger one to each row it writes, and never gives one twice. |
 | `kind` | string | yes | What kind of request the row records: `query` for a question, `update` for a dynamic update. An update names the zone it changes in `name`, with `qtype` 6, and the code of its answer. `source` is `local` for it, and `policy` means nothing for it. Every row a build before this field wrote is a `query`. Neither privacy setting clears it. |
 | `name` | string | no | The name asked for, or for an update the zone, in lower case: the letters A to Z are folded, and a byte outside ASCII stays as its escape, such as `\195`. A row of this build or of an earlier release holds it so. Absent for a row written with `store_names` off. |
+| `path` | [`QueryPath`](#schema-querypath) | no | The path of the answer: each exchange that forwarding or recursion had with a server for this query, in the order they started, and how many steps were left out. A query that coalesced with another holds the path of the one resolution that answered both. A stale answer that went out because its refresh failed holds the path of that refresh. A stale answer that went out while its refresh still ran, one whose refresh did not start, and one held after a failure have none. Absent where no resolution sent anything, such as an answer from the cache or from a zone of this server, for a row written with `store_names` off, and for a row an older build wrote. It follows `store_names`, because its steps name the zones that a walk crossed and the servers of a `[[forward]]`, and the redaction of `name` clears it. |
 | `policy` | string | yes | Whether the blocking policy ran for this query. `applied` covers a query it ran for, whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy skipped entirely. `disabled` is the switch that turns blocking off for a while. `group-off` is a group that tests nothing. `block_group`, `block_list` and `block_rule` can be absent under `applied` too, from a query no rule matched, from an operator's own entry, or from a privacy setting. `block_origin` is absent only for a query no rule matched, and for a row a build before this column wrote. |
 | `qtype` | integer | yes | The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX. |
 | `rcode` | integer | yes | The response code answered: 0 is NOERROR, 2 is SERVFAIL, 3 is NXDOMAIN. |
@@ -4420,6 +4421,18 @@ One of `opening`, `ready`, `off`.
 A word of `order`: which way the rows run.
 
 One of `desc`, `asc`.
+
+<a id="schema-querypath"></a>
+
+### QueryPath
+
+The exchanges that forwarding or recursion had with a server for one query, in the order they
+started.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `left_out` | integer | yes | How many steps the server counted and did not keep: past 64 steps for one query, or past the 8192 bytes that the column holds. The steps kept are the first ones. |
+| `steps` | array of [`QueryStep`](#schema-querystep) | yes | One exchange with one server each. A second query inside one exchange, such as a datagram asked again over TCP because it was cut short, shows as `queries` 2 and not as a second step. |
 
 <a id="schema-querypolicy"></a>
 
@@ -4444,6 +4457,42 @@ One of `time`, `duration`.
 A word of `source`: where an answer came from.
 
 One of `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local`, `blocked`.
+
+<a id="schema-querystep"></a>
+
+### QueryStep
+
+One exchange with one server.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `answer` | string | yes | What the reply was: `answer`, `referral`, `nodata`, `nxdomain`, `unusable` for a reply the server refused to use, `timeout`, `failed` for a connection that failed, `lost` for the half of a hedge that the walk did not read, or the name of another response code, such as `SERVFAIL`. |
+| `elapsed_us` | integer | yes | How long the exchange took, in microseconds. |
+| `for` | [`QueryStepPurpose`](#schema-querysteppurpose) | yes | Why the server asked. |
+| `name` | string | yes | The name that went out. Where the walk shortens names to hide the rest (QNAME minimisation), it is the shorter name. |
+| `protocol` | [`QueryStepProtocol`](#schema-querystepprotocol) | yes | The transport of the last query of the exchange. |
+| `qtype` | integer | yes | The record type asked, as its number. |
+| `queries` | integer | yes | The queries that this exchange sent. |
+| `server` | string | yes | The address and port of the server, such as `192.0.2.1:53` or `[2001:db8::1]:853`. |
+| `zone` | string | no | The zone that the walk asked, such as `com.`. Absent in the forwarding mode. |
+
+<a id="schema-querystepprotocol"></a>
+
+### QueryStepProtocol
+
+The transport of a step.
+
+One of `udp`, `tcp`, `tls`, `https`, `quic`.
+
+<a id="schema-querysteppurpose"></a>
+
+### QueryStepPurpose
+
+Why the server asked: `answer` for the question of the query, `lookup` for the address of a
+name server, `chain` for a question of the chain of trust, `probe` for the server's own check
+of an upstream at rest.
+
+One of `answer`, `lookup`, `chain`, `probe`.
 
 <a id="schema-rank"></a>
 
@@ -4743,7 +4792,7 @@ answer has none.
 | `stale_reset_ttl` | integer | no | After a failed refresh, how long stale data answers at once with no new attempt, in seconds. 1 to 300, and 30 by default. |
 | `stale_ttl` | integer | no | How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767). 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off. |
 | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
-| `store_names` | boolean | no | Whether the query log stores the name that was asked for, and the upstream that answered. On by default, and turning it off stops new rows carrying them. |
+| `store_names` | boolean | no | Whether the query log stores the name that was asked for, the upstream that answered, and the path of the answer. On by default, and turning it off stops new rows carrying them. |
 | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
 | `zones` | [`ZoneDefaults`](#schema-zonedefaults) | no | The values a zone gets where nobody wrote one: the lifetime of a record that the API adds, the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone. A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted name, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each dynamic update and `query_from` on each query, and a later release acts on the rest. |
 
@@ -4797,7 +4846,7 @@ The body of `PATCH /api/server`: the settings of `server.toml` to change, with e
 | `stale_reset_ttl` | integer | no | After a failed refresh, how long stale data answers at once with no new attempt, in seconds. 1 to 300, and 30 by default. |
 | `stale_ttl` | integer | no | How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767). 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off. |
 | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
-| `store_names` | boolean | no | Whether the query log stores the name that was asked for, and the upstream that answered. On by default, and turning it off stops new rows carrying them. |
+| `store_names` | boolean | no | Whether the query log stores the name that was asked for, the upstream that answered, and the path of the answer. On by default, and turning it off stops new rows carrying them. |
 | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
 | `zones.default_ttl` | integer | no | The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and 3600 by default. |
 | `zones.expire` | integer | no | How long a secondary serves the zone without a check, in seconds. At least `refresh` plus `retry`, at most 2147483647, and 1209600 (two weeks) by default. |
@@ -4975,7 +5024,7 @@ A value the log still holds after the setting that writes it was turned off.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `clear_with` | string | yes | What to call to clear them. Keeping them is the default, and this is the other choice. |
-| `column` | string | yes | `name` or `client`. `name` covers the name asked for, the rule and the name that matched, the alias chain, and the upstream that answered. `client` covers the address, the client's name, the relay and the group. |
+| `column` | string | yes | `name` or `client`. `name` covers the name asked for, the rule and the name that matched, the alias chain, the upstream that answered, and the path of the answer. `client` covers the address, the client's name, the relay and the group. |
 | `rows` | integer | no | How many rows still carry it. Absent where the count is not known: the query log is still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with something in it. |
 
 <a id="schema-stubkind"></a>
