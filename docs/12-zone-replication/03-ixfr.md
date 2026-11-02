@@ -1255,40 +1255,64 @@ A task that needs an ADR says so.
       - Test of the statement: after a lost witness and `accept --max-expire 3628800`, every IXFR
         gets the whole zone until the command time plus 3,628,800 seconds, and a difference after
         it.
-- [ ] 12. `pipeline`: the kind `IxfrIncremental` and the gate `Settings::ixfr` (ADR-195).
-      - The rows of the table of the decision, the check of the full SOA and of the digest, and the
-        messages.
+- [ ] 12a. `pipeline`: the gate `Settings::ixfr`, the kind `IxfrIncremental`, and a transfer that
+      carries a run of differences (ADR-195).
+      - `Ixfr` and `Settings::ixfr`, `Whole` by default and in the binary. A `Transfer` sends the
+        whole zone or a run of differences with the SOA of its zone, and a run holds no
+        `Arc<Zone>`. `Transfers::place` takes the places and the octets of any transfer, then
+        `Held::with_run` holds the run, which shares the retained budget with every version held.
+        Both kinds of IXFR keep the label `ixfr` until task 15.
+      - Tests: an incremental transfer reads back through `Reader` and applies through
+        `apply_strict`. It holds no version of its zone. With a whole version held, a run is
+        admitted at a budget of both footprints exactly, and refused one octet below. The gate is
+        `Whole` by default.
+- [ ] 12b. `pipeline`: the rows of the decision over TCP (ADR-195, ADR-318).
+      - The rows of the table of the decision, the check that the list ends at the SOA record of
+        its zone in full, and the reasons `undefined`, `empty`, `not-held` and `stale`. A zone with
+        no list reads as `empty`.
       - Tests, the denial first: a client that no rule allows gets its refusal and no record.
       - Tests: a client at a start of the list gets the differences, read back through `Reader` and
         applied through `apply_strict`. One before the list, one at a serial never served, and one
         after an empty list each get the whole zone with its reason. A zone that changes after the
         decision still sends the old differences whole. With the gate at `Whole`, every answer is
         the answer of `02-axfr.md`.
-- [ ] 13. `pipeline`: the descendants, the owners of the differences, the retained budget and the
-      metrics (ADR-195, ADR-303).
+- [ ] 13. `pipeline`: the descendants, the owners of the differences and the retained budget
+      (ADR-195, ADR-303).
       - The descendant check of `02-axfr.md` for an IXFR, the second guard at the NS and DS owners
-        of the differences, the fall back to the whole zone past `RETAINED_BUDGET`, the reasons,
-        `dns_ixfr_answers_total` and the fields of the log line.
+        of the differences, and the fall back to the whole zone past `RETAINED_BUDGET`, through the
+        admission of the version, which can give SERVFAIL. The reason `whole-zone-time` comes from
+        the reason that the list started empty, which `zone::Differences` keeps.
       - Tests: a client that a descendant refuses gets REFUSED with code 18 and the text of the
-        descendant, over TCP and over UDP, for a descendant at a cut, one below a cut and one with
-        no cut, and for a cut of a hosted zone that a difference adds and a later one removes. Each
-        control, a client that the descendant allows, gets the differences. Differences larger than
-        the room left in the budget give the reason `budget`.
+        descendant, over TCP, for a descendant at a cut, one below a cut and one with no cut, and
+        for a cut of a hosted zone that a difference adds and a later one removes. Each control, a
+        client that the descendant allows, gets the differences. With the zone held by a whole
+        transfer, differences one octet past the room left in the budget give the reason
+        `budget`, and differences that fit it exactly go.
       - Test: the check of the owners alone, called with a hosted zone at an owner that refuses the
         client, gives the reason `child`. No test through the decision reaches it (ADR-303).
+      - Test: a list that started empty for the whole-zone time gives `whole-zone-time`.
 - [ ] 14. `pipeline`: IXFR over UDP (ADR-195).
       - The check of the transport behind the gate, the SOA alone in place of a transfer, outside the
-        admission of a transfer, and the row of the query log.
-      - Tests: over UDP, a client that no rule allows gets REFUSED. An allowed client at the serial
-        gets the SOA, and one behind gets the SOA alone. Seven queries a minute over UDP do not stop
-        a transfer of the same address over TCP. An AXFR over UDP stays REFUSED.
-      - Test of zero work that depends on the differences, over a run of IXFR over UDP. A
-        `cfg(test)` count of the reads of `Differences` stays at zero. The `Arc::strong_count` of
-        each difference of the list is the same before and after the run. Its control, the same run
-        over TCP, moves both.
-- [ ] 15. `tadoru`: incremental answers open for one node.
+        admission of a transfer, and the row of the query log. A refusal over UDP carries the codes
+        of TCP where the OPT record of the query allows them (ADR-195 point 10).
+      - Tests: over UDP, a client that no rule allows gets REFUSED, and a descendant that refuses
+        the client gets REFUSED with code 18 and its text. An allowed client at the serial gets the
+        SOA, and one behind gets the SOA alone. Seven queries a minute over UDP do not stop a
+        transfer of the same address over TCP. An AXFR over UDP stays REFUSED.
+      - Test of a large SOA over UDP: at 512 octets with no OPT record, and under a payload size of
+        512 in the OPT record, the answer sets TC and holds no SOA.
+      - Test of zero work that depends on the differences, over a run of IXFR over UDP. A count of
+        the calls of `Zones::differences`, the one accessor that hands out a list, stays at zero.
+        The `Arc::strong_count` of each difference of the list is the same before and after the
+        run. Its control, the same run over TCP, moves both. The path may read whether the list
+        is empty and why it started empty, for the whole-zone time (ADR-318).
+- [ ] 15. `tadoru`: incremental answers open for one node (needs task 11).
       - `tadoru` sets `Settings::ixfr` to `Incremental` for a server of one node. The
         two gauges and the counter of empty lists.
+      - `dns_ixfr_answers_total`, the fields `from`, `differences` and `reason` of the line `sent a
+        zone transfer`, the debug line `answered an IXFR with the SOA`, and the labels
+        `ixfr-whole` and `ixfr-incremental` of the line. Tasks 12 to 14 change nothing that an
+        operator sees, so these wait for the gate to open.
       - Tests: a built server takes an update, and `dig ixfr=<serial>` over TCP gets one difference.
         After a restart, the same query gets the whole zone.
 - [ ] 16. The manual and the RFC index.
