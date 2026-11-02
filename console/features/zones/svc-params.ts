@@ -3,7 +3,7 @@
 // docs/06-serve/03-record-fields.md.
 import type { Phrase } from "../../lib/phrase.ts"
 import { type DataWord, quoted, stringBytes } from "./record-text.ts"
-import { base64Error, ipv6, strictIpv4 } from "./value-checks.ts"
+import { base64Error, serverIpv6, strictIpv4 } from "./value-checks.ts"
 
 // The keys that the server reads by name, in the order of their numbers
 // (RFC 9460 section 14.3.2, RFC 9461 section 5).
@@ -189,7 +189,7 @@ function valueData(key: SvcKey, value: string): string {
   if (key === "ech") return value.trim()
   if (key === "port") return portError(value) === null ? String(Number(value.trim())) : value.trim()
   const list = items(value)
-  if (key === "ipv6hint") return list.map((item) => hintIpv6(item) ?? item).join(",")
+  if (key === "ipv6hint") return list.map((item) => serverIpv6(item) ?? item).join(",")
   if (key === "alpn" && !list.every((item) => BARE_PROTOCOL.test(item)))
     return quoted(list.map((item) => item.replace(/\\/g, "\\\\")).join(","))
   const numbers = list.map(namedKey)
@@ -199,17 +199,6 @@ function valueData(key: SvcKey, value: string): string {
     .sort((a, b) => a - b)
     .map(keyName)
     .join(",")
-}
-
-// An IPv6 address as the server writes it, or null: the form of RFC 5952,
-// and an IPv4-mapped address with its last four bytes in dots.
-export function hintIpv6(text: string): string | null {
-  const canonical = ipv6(text)?.replace(/^\[|\]$/g, "")
-  if (canonical === undefined) return null
-  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical)
-  if (mapped === null) return canonical
-  const [high, low] = [Number.parseInt(mapped[1] ?? "", 16), Number.parseInt(mapped[2] ?? "", 16)]
-  return `::ffff:${[high >> 8, high & 0xff, low >> 8, low & 0xff].join(".")}`
 }
 
 // A protocol of alpn that the field can write bare: printable ASCII, with no
@@ -228,7 +217,7 @@ function valueError(key: SvcKey, value: string, held: Set<number> | null): Phras
   if (key === "ipv4hint")
     return list.every((item) => strictIpv4(item) !== null) ? null : phrase("zones.fields.ipv4hintBad")
   if (key === "ipv6hint")
-    return list.every((item) => hintIpv6(item) !== null) ? null : phrase("zones.fields.ipv6hintBad")
+    return list.every((item) => serverIpv6(item) !== null) ? null : phrase("zones.fields.ipv6hintBad")
   // A protocol holds 1 to 255 bytes. One that cannot stand bare is written
   // in quotes.
   if (key === "alpn")

@@ -642,7 +642,7 @@ fields". Each task adds its words to the table above.
 - [x] Check the dialog in Chrome against a scratch Tadoru, with screenshots before and after in
       both themes and at 360 px. Read `manual/zones.md` whole against the screens, and write what
       the check found under Testing. About 80 lines.
-- [ ] Write an AAAA address in the form the server writes, lower case with the longest run of
+- [x] Write an AAAA address in the form the server writes, lower case with the longest run of
       zeros as `::`, so a line the dialog builds equals the line the server keeps. The check in
       Chrome found `2001:DB8:0::10` kept as typed. About 60 lines.
 
@@ -731,3 +731,7 @@ Each type that the dialog offers now has fields, so the sentence now says that, 
 What the check found and left: the note of `zones.form.nameDoubled` ends with two dots, as in
 "This name becomes www.home.arpa.home.arpa.. End it with a dot", because the name ends with its
 final dot. The key belongs to `01-zones.md`.
+
+The check also found that the line of an AAAA record kept the address as typed, such as
+`2001:DB8:0::10`, where the server writes `2001:db8::10`. This is fixed: the line writes the
+address in the form of the server.

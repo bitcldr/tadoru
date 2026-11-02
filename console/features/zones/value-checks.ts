@@ -1,6 +1,6 @@
 // The checks of a value of record data that more than one type shares: an
-// address and base64, as the server reads them. This file imports no other
-// file of the feature, so each file of the feature can import it.
+// address and base64, as the server reads and writes them. This file imports
+// no other file of the feature, so each file of the feature can import it.
 import type { Phrase } from "../../lib/phrase.ts"
 
 // An IPv4 address as the server reads it: four numbers, each 0 to 255, with
@@ -19,6 +19,18 @@ export function ipv6(text: string): string | null {
   } catch {
     return null
   }
+}
+
+// An IPv6 address as the server writes it, or null: the form of RFC 5952,
+// and an IPv4-mapped address with its last four bytes in dots, as Ipv6Addr
+// of Rust writes it.
+export function serverIpv6(text: string): string | null {
+  const canonical = ipv6(text)?.replace(/^\[|\]$/g, "")
+  if (canonical === undefined) return null
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical)
+  if (mapped === null) return canonical
+  const [high, low] = [Number.parseInt(mapped[1] ?? "", 16), Number.parseInt(mapped[2] ?? "", 16)]
+  return `::ffff:${[high >> 8, high & 0xff, low >> 8, low & 0xff].join(".")}`
 }
 
 // Base64 as the server reads it (base64::read): whole groups of four, at

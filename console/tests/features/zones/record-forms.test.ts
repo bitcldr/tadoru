@@ -72,6 +72,47 @@ test("a name in the fields with no final dot goes under the zone", () => {
   assert.equal(formData({ type: "MX", preference: " 20 ", exchange: "mail" }, APEX), "20 mail.home.arpa.")
 })
 
+test("an AAAA address in the fields is written as the server writes it", () => {
+  const data = (address: string) => formData({ type: "AAAA", address }, APEX)
+  assert.equal(data(" 2001:DB8:0::10 "), "2001:db8::10")
+  assert.equal(data("2001:0db8:0000:0000:0000:0000:0000:0010"), "2001:db8::10")
+  // The longest run of zeros, the first of two runs of the same length, and
+  // no "::" for one group of zero.
+  assert.equal(data("2001:db8:0:0:1:0:0:0"), "2001:db8:0:0:1::")
+  assert.equal(data("2001:db8:0:0:1:0:0:1"), "2001:db8::1:0:0:1")
+  assert.equal(data("2001:db8:0:1:1:1:1:1"), "2001:db8:0:1:1:1:1:1")
+  assert.equal(data("0:0:0:0:0:0:0:1"), "::1")
+  assert.equal(data("::"), "::")
+  // An IPv4-mapped address keeps its last four bytes in dots.
+  assert.equal(data("::FFFF:c000:0201"), "::ffff:192.0.2.1")
+  assert.equal(data("::ffff:192.0.2.1"), "::ffff:192.0.2.1")
+  // An IPv4 address inside an address that is not IPv4-mapped is written in hex.
+  assert.equal(data("::192.0.2.1"), "::c000:201")
+  assert.equal(data("::ffff:0:192.0.2.1"), "::ffff:0:c000:201")
+  // An address that does not read stays as typed, and its field has the error.
+  for (const typed of ["2001:db8::zz", "fe80::1%eth0", "2001:db8::/64"]) {
+    assert.equal(data(typed), typed)
+    assert.equal(formErrors({ type: "AAAA", address: typed }).address?.key, "zones.fields.ipv6Bad", typed)
+  }
+})
+
+test("an AAAA record of the server opens in the fields and its edit adds no change", () => {
+  for (const kept of ["2001:db8::10", "::ffff:192.0.2.1", "fe80::1:2"]) {
+    const form = formOf("AAAA", kept, APEX)
+    assert.deepEqual(form, { type: "AAAA", address: kept })
+    if (form !== null) assert.equal(editOfRow(`www.home.arpa. 300 IN AAAA ${kept}`, formData(form, APEX)), null)
+  }
+  // An address typed in another form gives the line of the server.
+  assert.deepEqual(
+    editOfRow("www.home.arpa. 300 IN AAAA 2001:db8::10", formData({ type: "AAAA", address: "2001:DB8::11" }, APEX)),
+    {
+      kind: "edit",
+      old: "www.home.arpa. 300 IN AAAA 2001:db8::10",
+      line: "www.home.arpa. IN AAAA 2001:db8::11",
+    },
+  )
+})
+
 test("an empty field builds no name", () => {
   assert.equal(formData({ type: "CNAME", target: "" }, APEX), "")
   assert.equal(formData({ type: "MX", preference: "10", exchange: "" }, APEX), "10")

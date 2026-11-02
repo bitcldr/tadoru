@@ -6,7 +6,6 @@ import { sameData } from "../../../features/zones/records-draft.ts"
 import { dataWords } from "../../../features/zones/record-text.ts"
 import {
   aliasParams,
-  hintIpv6,
   nextRow,
   paramErrors,
   paramNotes,
@@ -16,6 +15,7 @@ import {
   type SvcParam,
   withKey,
 } from "../../../features/zones/svc-params.ts"
+import { serverIpv6 } from "../../../features/zones/value-checks.ts"
 
 const APEX = "home.arpa."
 
@@ -266,10 +266,10 @@ test("the address hints, ech, dohpath and another key write as the server writes
   )
   // RFC 9460 figure 8: an IPv4 address inside an IPv6 address that is not
   // IPv4-mapped is written in hex.
-  assert.equal(hintIpv6("2001:db8:122:344::192.0.2.33"), "2001:db8:122:344::c000:221")
-  assert.equal(hintIpv6("::ffff:0:0"), "::ffff:0.0.0.0")
-  assert.equal(hintIpv6("::1"), "::1")
-  assert.equal(hintIpv6("fe80::1%eth0"), null)
+  assert.equal(serverIpv6("2001:db8:122:344::192.0.2.33"), "2001:db8:122:344::c000:221")
+  assert.equal(serverIpv6("::ffff:0:0"), "::ffff:0.0.0.0")
+  assert.equal(serverIpv6("::1"), "::1")
+  assert.equal(serverIpv6("fe80::1%eth0"), null)
 })
 
 test("the address hints, ech and dohpath have the format of their key", () => {
