@@ -1063,11 +1063,19 @@ no datagram of the binary changes.
         let the system pick for a family that the list lacks, fall back as `bind_ephemeral` does,
         a seventh send, a reply that ends the round unchecked, `HostUnreachable` left out of the
         mapping, and one pick of a port. Each fails its test.
-- [ ] `pipeline`: `DnsService::transfer_places`, the places of a transfer that an address and its
+- [x] `pipeline`: `DnsService::transfer_places`, the places of a transfer that an address and its
       prefix hold now.
       - Tests: two transfers of one address read 2 and 2, a transfer of another address of the
         prefix reads 0 and 1, and a dropped transfer gives its place back. Break: count the prefix
         as the address, and the second test fails.
+      - What it built. `transfer_places(IpAddr) -> TransferPlaces`, with the fields `address` and
+        `prefix`, read under the lock of the counts of a transfer. The address is read canonical,
+        so the IPv6 form of an IPv4 address reads the same, and the test holds it. An IPv6 prefix
+        is a `/56`. `pipeline::rate::prefix_of` is public, so the plan of the rounds groups its
+        targets by the same rule. The break above fails the test. It reads the counts that the
+        limit of the places reads, which `Transfers::place` takes for every transfer, so a place
+        alone, a run of an incremental transfer and a version of a whole one each count. A test
+        holds the three. Break: count the holders of the versions alone, and it fails.
 - [ ] `tadoru`: `Rounds`, the plan of the rounds, pure.
       - The states and the transitions of "The states of a round":
         - a newer serial in each state, which waits behind a round in `Sending`
