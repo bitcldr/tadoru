@@ -10,6 +10,7 @@ import {
   createAccount,
   type NewAccount,
   readAccountHistory,
+  type NewPassword,
   readAccounts,
   removeAccount,
   setPassword,
@@ -20,6 +21,7 @@ import { keys, startChange } from "../../lib/api/keys.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
 import { type Created, createToken, readTokens, revokeToken } from "../../lib/api/tokens.ts"
 import { makeAccount, type MakeOutcome } from "./make.ts"
+import { changeOwnPassword, type OwnPasswordOutcome } from "./password-change.ts"
 import { pageBelow } from "../../lib/older-pages.ts"
 import { FIRST_HISTORY_PAGE, HISTORY_PAGE, pagesHistory } from "./paging.ts"
 
@@ -74,10 +76,13 @@ function change<V, R>(kind: "account" | "token", run: (variables: V) => Promise<
   }
 }
 
+// The options of a change, of which only the run is needed.
+type Options<V, R> = Pick<ReturnType<typeof change<V, R>>, "mutationFn"> & Partial<ReturnType<typeof change<V, R>>>
+
 // A change whose variables hold a password, or whose answer holds the secret of a token. It never
 // waits in the cache: it leaves it as it settles, by the identity of its variables, so no timer
 // keeps the secret (gcTime 0 is the fallback). Its variables are an object of their own.
-function secret<V extends object, R>(options: ReturnType<typeof change<V, R>>) {
+function secret<V extends object, R>(options: Options<V, R>) {
   return {
     ...options,
     gcTime: 0,
@@ -137,6 +142,22 @@ export function passwordChange(send?: typeof fetch) {
     ok,
   )
   return secret(options)
+}
+
+// The change of your own password, with the current password (changeOwnPassword). A change that
+// worked ends the session, so it marks nothing: the login page opens. A refusal changed nothing.
+// setPassword sends it with ignoreUnauthorized, so a 401 for a wrong current password does not end
+// the session. The one read of the tokens after a 401 runs with the handler on.
+export function ownPasswordChange(send?: typeof fetch) {
+  return secret({
+    mutationFn: ({ id, password }: { id: string; password: NewPassword }): Promise<OwnPasswordOutcome> =>
+      changeOwnPassword(
+        id,
+        password,
+        (account, body) => setPassword(account, body, send),
+        () => readTokens(undefined, send),
+      ),
+  })
 }
 
 export function removeChange(send?: typeof fetch) {

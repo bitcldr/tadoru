@@ -4,7 +4,8 @@ import { afterEach, test } from "node:test"
 import type { NewPassword } from "../../../lib/api/accounts.ts"
 import type { Result } from "../../../lib/api/client.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
-import { changeOwnPassword } from "../../../features/accounts/password-change.ts"
+import { changeOwnPassword, ownPasswordStep } from "../../../features/accounts/password-change.ts"
+import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { clear, get, set, state } from "../../../lib/session/store.ts"
 
 const SESSION = { identity: { id: "u-1", user: "dana", role: "admin" as const }, csrf: "token-1" }
@@ -79,4 +80,36 @@ test("a 422 shows under the new password, and a 429 in the toast, with no read",
   assert.equal(busy.kind === "refused" && busy.place, "toast")
   assert.equal(checks, 0)
   assert.deepEqual(get(), SESSION)
+})
+
+function refusal(status: number, type = "/problems/x"): Problem {
+  return { type, title: "x", status }
+}
+
+test("each answer of the server clears the three fields, and the check of the console does not", () => {
+  assert.deepEqual(ownPasswordStep({ kind: "changed" }), { clear: true, current: null, fresh: null, toast: "changed" })
+  const wrong = refusal(401)
+  assert.deepEqual(ownPasswordStep({ kind: "refused", problem: wrong, place: "current" }), {
+    clear: true,
+    current: wrong,
+    fresh: null,
+    toast: null,
+  })
+  const weak = refusal(422)
+  assert.deepEqual(ownPasswordStep({ kind: "refused", problem: weak, place: "new" }), {
+    clear: true,
+    current: null,
+    fresh: weak,
+    toast: null,
+  })
+  for (const problem of [refusal(429), refusal(503), refusal(0, NETWORK_PROBLEM_TYPE)]) {
+    assert.deepEqual(ownPasswordStep({ kind: "refused", problem, place: "toast" }), {
+      clear: true,
+      current: null,
+      fresh: null,
+      toast: problem,
+    })
+  }
+  assert.deepEqual(ownPasswordStep(null), { clear: true, current: null, fresh: null, toast: null })
+  assert.deepEqual(ownPasswordStep({ kind: "checked" }), { clear: false, current: null, fresh: null, toast: null })
 })

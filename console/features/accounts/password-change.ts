@@ -34,3 +34,25 @@ export async function changeOwnPassword(
   if (place === "current") void check()
   return { kind: "refused", problem: answer.problem, place }
 }
+
+// What the form does after a submission. Each answer of the server clears the three fields, so no
+// password stays in the state of the form: a change that worked, every refusal, and a send that
+// threw (null). The check of the console ("checked", a password too short or two that differ)
+// keeps them, so the user can fix them. `current` and `fresh` are the problems under "Current
+// password" and "New password". `toast` is "changed", the problem of the failed toast, or null.
+export type OwnPasswordStep = {
+  clear: boolean
+  current: Problem | null
+  fresh: Problem | null
+  toast: "changed" | Problem | null
+}
+
+export function ownPasswordStep(outcome: OwnPasswordOutcome | { kind: "checked" } | null): OwnPasswordStep {
+  const step: OwnPasswordStep = { clear: true, current: null, fresh: null, toast: null }
+  if (outcome === null) return step
+  if (outcome.kind === "checked") return { ...step, clear: false }
+  if (outcome.kind === "changed") return { ...step, toast: "changed" }
+  if (outcome.place === "current") return { ...step, current: outcome.problem }
+  if (outcome.place === "new") return { ...step, fresh: outcome.problem }
+  return { ...step, toast: outcome.problem }
+}

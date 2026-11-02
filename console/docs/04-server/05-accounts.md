@@ -229,7 +229,13 @@ script.
   characters and that the two match. Its problem names the field that it shows under. Then
   `changeOwnPassword` in `features/accounts/password-change.ts` sends `setPassword` with `current`. After
   a 204, it ends the session of the console. After a 401, it reads the tokens once, as the next
-  points say.
+  points say. The change is the mutation `ownPasswordChange` of `features/accounts/reads.ts`. It
+  leaves the cache as it settles, saved or refused (`secret`, with `gcTime: 0`), and the form
+  resets the mutation, so no password stays in the observer.
+- After each answer of the server, the form clears the three fields and resets the mutation, also
+  where the send throws, so no password stays in the state of the form. The words of the server
+  stay under their field. The check of the console keeps the fields. `ownPasswordStep` in
+  `features/accounts/password-change.ts` holds this rule.
 - A 401 puts the words of the server under "Current password". A 422 puts them under "New
   password". A 429 and a 503 show the `failed` toast. `ownPasswordPlace(problem)` in
   `features/accounts/view.ts` holds this rule: "current", "new" or "toast" for every other problem.

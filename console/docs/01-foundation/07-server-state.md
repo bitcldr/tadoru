@@ -441,7 +441,8 @@ of pages.
   the cache when it ends, and its variables keep no step or signal of a closed page. The
   changes of the accounts and the tokens give the `Result` of their route, or the outcome of
   `makeAccount`, and never throw either. The add of an account, a password set by an admin and
-  the add of a token leave the cache as they settle (`secret` of `features/accounts/reads.ts`,
+  the add of a token, and the change of your own password, leave the cache as they settle
+  (`secret` of `features/accounts/reads.ts`,
   with `gcTime: 0` behind it), because their variables hold a password or their answer holds the
   secret of a token.
 - Problem documents. A failed read throws its `Problem` into `query.error`. A failed change gives
@@ -613,8 +614,8 @@ gives the new path of each file.
 - [x] Move the changes of the accounts onto mutations: add, change, remove, the passwords, and
       the tokens, the add of a token with `gcTime: 0`. The change of the own password stays as it
       is, because it ends the session. (about 300)
-- [ ] Move the change of your own password onto a mutation with `gcTime: 0`, and clear its form
-      after a refused submission.
+- [x] Move the change of your own password onto a mutation with `gcTime: 0`, and clear its form
+      after a refused submission. (about 100)
 - [x] Move the reads of the zones list and of one zone: `zonesQuery` and `zoneQuery` of
       `features/zones/reads.ts`, with the time of each read. (about 115)
 - [x] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
@@ -659,7 +660,9 @@ gives the new path of each file.
   the server refused, and a removal or a revoke with a 404 or no answer. A refused change reads
   nothing. `takeSecret` takes the secret of a new token out of the mutation, and the cache holds
   no mutation right after. The add of an account and a password, saved or refused, leave the
-  cache as they settle, with no timer. A change
+  cache as they settle, with no timer. So does the change of your own password: saved, it ends the
+  session as a logout and reads nothing; refused with a 401, it keeps the session and reads the
+  tokens once. A change
   after the end of the session reads nothing.
 - `tests/features/zones/reads.test.ts`: the list and one zone under their keys, with the time and
   the tag of the read, and a zone that is gone throws its problem. The records read page by page
