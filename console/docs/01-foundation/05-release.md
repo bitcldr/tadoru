@@ -70,6 +70,7 @@ same files. The build ID of Next.js from the git commit went with the move to Vi
 3. Run the checks.
 4. Build two times, and compare the digests.
 5. Publish the zip file and its SHA-256 to the GitHub release of the tag, with `gh release create`.
+   A tag with a suffix, such as `v0.1.0-alpha.1`, makes a pre-release.
 
 `jdx/mise-action` installs Node and pnpm in the versions of `mise.toml`. Each action is pinned to
 the SHA of its commit.

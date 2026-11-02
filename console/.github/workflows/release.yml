@@ -53,9 +53,12 @@ jobs:
             exit 1
           fi
 
+      # A tag with a suffix, such as v0.1.0-alpha.1, is a pre-release.
       - name: Publish the zip file and its SHA-256
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          pre=()
+          case "${GITHUB_REF_NAME}" in *-*) pre=(--prerelease) ;; esac
           gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/*.zip.sha256 \
-            --verify-tag --title "${GITHUB_REF_NAME}" --notes-file dist/*.zip.sha256
+            --verify-tag --title "${GITHUB_REF_NAME}" --notes-file dist/*.zip.sha256 "${pre[@]}"
