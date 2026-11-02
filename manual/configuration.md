@@ -1135,10 +1135,11 @@ The `[zones]` table holds the values that a zone of yours gets where nobody wrot
 table, so write it below every setting of the file: a setting written after `[zones]` belongs to
 the table.
 
-This release reads and checks every value of the table. Two of them act: `serial` moves the
-serial of a zone on each dynamic update and on `tadoru zone thaw --serial-bump`, and `query_from`
-decides who gets answers from your zones. A later release creates zones with the rest through the API. A value out of its range is
-refused now, so a file that this release accepts is one the later release reads.
+This release reads and checks every value of the table. Three of them act: `serial` moves the
+serial of a zone on each dynamic update and on `tadoru zone thaw --serial-bump`, `query_from`
+decides who gets answers from your zones, and `transfer` decides who can transfer them. A later
+release creates zones with the rest through the API. A value out of its range is refused now, so a
+file that this release accepts is one the later release reads.
 
 ```toml
 [zones]
@@ -1265,8 +1266,8 @@ the third `node.toml`, which each machine keeps for itself, so two machines can 
 empty `outbound_addresses` gives no warning, because the system then picks the source address.
 
 `[[zones.transfer.allow]]` names who can transfer a zone. A zone transfer copies a whole zone to
-another server, a secondary. This release reads and checks the rules, and answers no transfer yet.
-A later release acts on them.
+another server, a secondary, over plain TCP. [Local Zones](zones.md#zone-transfers) says what a
+transfer sends, and how to test one with `dig`.
 
 No address can transfer a zone until a rule names it, loopback included. A rule is one block. A
 client that one rule allows can transfer the zone. Inside one rule, every condition must match.
@@ -2014,7 +2015,7 @@ types = ["A"]
 
 A zone can name who can transfer it, in place of the rules of `[[zones.transfer.allow]]` in
 `server.toml` ([Defaults of a zone](#defaults-of-a-zone)). A rule here takes the keys of a rule
-there. This release reads and checks the rules, and answers no transfer yet.
+there.
 
 ```toml
 # zones/example-com/zone.toml

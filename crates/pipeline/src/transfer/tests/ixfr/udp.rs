@@ -102,7 +102,7 @@ async fn over_udp_the_gate_whole_and_an_axfr_stay_refused() {
 
 /// The other transports stay as `02-axfr.md` has them under the gate: an IXFR over DNS over TLS,
 /// HTTPS and QUIC gets REFUSED with code 18, and so does one through `handle` over plain TCP,
-/// which a listener uses until the binary opens the serial witness. The control: the same IXFR
+/// because a transfer over TCP goes through the stream entry alone. The control: the same IXFR
 /// over UDP gets the SOA. Break: the check of the transport opened for every entry of one message
 /// answers them all.
 #[tokio::test]

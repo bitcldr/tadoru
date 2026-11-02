@@ -161,16 +161,16 @@ pub(crate) struct Profile<C> {
 pub(crate) enum Transfers {
     /// Every query goes through `DnsService::handle`, which refuses each transfer at its check of
     /// the transport: REFUSED, with Extended DNS Error 18 where the query carries an OPT record.
-    /// The listeners that [`serve_bound`] and DNS over TLS run take this, until the binary opens
-    /// the serial witness, so no rule of a file opens a transfer before the witness holds its
-    /// serials (ADR-191).
+    /// DNS over TLS takes this until `06-xfr-over-tls-quic.md`.
     Refused,
-    /// Every query goes through `DnsService::handle_stream`, and a transfer streams.
+    /// Every query goes through `DnsService::handle_stream`, and a transfer streams. The listener
+    /// of plain TCP that [`serve_bound`] runs takes this: the binary opens the serial witness
+    /// before it serves, so each zone that a transfer sends holds its serials (ADR-191).
     Streamed,
 }
 
 /// The profile of plain TCP: an idle timeout of 10 seconds, and a close that shuts the write side.
-/// It streams the transfers that the pipeline admits. [`serve_bound`] refuses them instead.
+/// It streams the transfers that the pipeline admits.
 fn plain<S>() -> Profile<fn(S) -> ShutDown<S>> {
     Profile {
         transport: Transport::Tcp,
@@ -489,18 +489,13 @@ pub async fn serve_bound(
                         relayed
                     }
                 };
-                // Every transfer is refused here until the binary opens the serial witness.
-                let profile = Profile {
-                    transfers: Transfers::Refused,
-                    ..plain()
-                };
                 serve_admitted(
                     stream,
                     admission,
                     (client, arrived_on),
                     service,
                     max_udp_payload,
-                    profile,
+                    plain(),
                     relayed,
                 )
                 .await;

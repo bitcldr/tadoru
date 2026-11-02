@@ -51,6 +51,17 @@ jobs:
       - name: Make sure that python3 is here for the benchmark test
         run: python3 --version
 
+      # `tadoru/tests/zone_transfer.rs` takes a zone transfer with `dig`, a client that this
+      # project did not write. It skips where dig is absent, and TADORU_REQUIRE_DIG below makes it
+      # fail here instead, so the skip cannot hide.
+      - name: Install dig for the zone transfer test
+        run: |
+          command -v dig >/dev/null || {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends dnsutils
+          }
+          dig -v
+
       # Includes the regression tests, which replay every input the fuzzer has
       # ever crashed on. The tests of `scripts/fetch-console.sh` skip where bash, curl, unzip,
       # python3 or sha256sum is missing, where there is no UTF-8 locale, where they run as root,
@@ -59,6 +70,7 @@ jobs:
         run: cargo test --all
         env:
           TADORU_REQUIRE_FETCH_TESTS: "1"
+          TADORU_REQUIRE_DIG: "1"
 
       # One crate's tests in release as well, because a release build can behave differently and
       # nothing else here would notice. The zone index was built inside a `debug_assert!` once: a

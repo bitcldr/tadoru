@@ -489,8 +489,8 @@ pub struct ZoneDefaults {
     pub notify: Option<Vec<String>>,
     /// Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`
     /// rules, written after every other key of `[zones]`. No rule by default, so no address can
-    /// transfer a zone, loopback included. This release reads and checks the rules, and answers
-    /// no transfer yet. A later release acts on them.
+    /// transfer a zone, loopback included. A client also needs to be inside `query_from`. A
+    /// transfer goes over plain TCP alone.
     pub transfer: Option<ZoneTransfer>,
 }
 
@@ -974,7 +974,7 @@ pub struct Zone {
     pub notify: Option<Vec<String>>,
     /// Who can transfer this zone, as `[[transfer.allow]]` rules, in place of those of `[zones]`
     /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary
-    /// alone. This release reads and checks the rules, and answers no transfer yet.
+    /// alone.
     pub transfer: Option<ZoneTransfer>,
 }
 

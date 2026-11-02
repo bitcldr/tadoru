@@ -180,6 +180,16 @@ the rate limit stops has no row. Updates are left out of the statistics, and an 
 updates has no hourly statistics. The metric `dns_updates_total` counts each update once by what the
 server did: `applied`, `unchanged`, `refused` or `failed`.
 
+## Zone transfers
+
+A zone transfer request is a row too, with `kind` set to `query`, as for any query. Its `qtype` is
+252 (AXFR) or 251 (IXFR), and its `rcode` is the code of its first message: `NOERROR` for a
+transfer, or the code of its refusal, such as `REFUSED`. The row of a transfer has `source` set to
+`local`. The server writes the row as the transfer starts, so the row does not say whether the
+transfer went on to its end. The log line `sent a zone transfer` or `cut a zone transfer` says
+that, and so does the metric `dns_transfers_total`, which [Logs and metrics](observability.md)
+lists.
+
 ## Reading it
 
 ```bash

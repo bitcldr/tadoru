@@ -189,9 +189,11 @@ Twenty-two: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NA
 | DHCID | What a DHCP server keeps beside a name it set, in base64 | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
-order. Nothing transfers a zone in this build, so the refresh, the retry and the expiry change
-no behavior. The minimum is one of the two numbers that set how long a resolver remembers that
-a name is not there. The other is the lifetime of the SOA record itself.
+order. The refresh, the retry and the expiry are for a secondary server that copies the zone: how
+often it asks for the serial, how soon it asks again after a failure, and how long it keeps
+answering with no word from this server. This server does not act on them. The minimum is one of
+the two numbers that set how long a resolver remembers that a name is not there. The other is the
+lifetime of the SOA record itself.
 
 The serial travels to clients, inside the SOA of every negative answer. A secondary server takes a
 new copy of a zone only where the serial is ahead of the one it holds, so raise it each time you
@@ -802,6 +804,74 @@ Where the witness cannot say which serials a zone served, the zone stops until a
 zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) says
 what to run.
 
+## Zone transfers
+
+A secondary server, such as BIND, can copy a zone of yours and answer for it too. It asks this
+server for a zone transfer, AXFR, which sends the whole zone over plain TCP
+([RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936)). No address can transfer a zone until a
+rule names it, loopback included:
+
+```toml
+# zones/home-arpa/zone.toml, below the name and the kind of the zone
+[[transfer.allow]]
+from = ["192.168.1.53"]
+```
+
+The rules of `[[zones.transfer.allow]]` in `server.toml` cover every zone that names none of its
+own. [Configuration](configuration.md) has both, with their bounds and their warnings. A client can
+transfer a zone only where all three hold:
+
+- A rule of the zone names its address.
+- Its address is inside the `query_from` of the zone.
+- Its address is inside the `query_from` of each zone of yours below this one, at a delegation or
+  not. A transfer holds every record of the zone, the records below such a zone included, so a
+  client that one of them refuses is refused the whole transfer.
+
+A transfer sends every record that the zone serves, at the serial of its SOA record, which comes
+first and last. A record turned off with `;off` does not go. The transfer reads one version of the
+zone from its start to its end, so a change of the zone while it runs goes in the next transfer.
+The serial of the zone moves with every change of its records, as [The serial](#the-serial) says,
+so a secondary that polls the SOA record sees each change.
+
+These zones do not transfer:
+
+- A zone that holds an ANAME. A secondary cannot read an ANAME, and the addresses that it gives
+  change with no new serial. The transfer gets REFUSED, with the text `the zone holds an ANAME,
+  which no transfer carries`.
+- A stub zone, a zone that is turned off, and the zones that the server answers itself, such as
+  `localhost`. They answer as a name outside every zone: REFUSED.
+- A zone that is stopped, such as a zone that the serial witness stops. While it is stopped, its
+  transfer gets SERVFAIL, as every other name of the zone does.
+
+An incremental transfer, IXFR, asks for the changes since the serial of the secondary
+([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995)). This build answers it over TCP with
+the whole zone, in the form of an AXFR. Where the secondary already holds the serial of the zone, or
+a newer one, the answer is the SOA record alone. Over UDP an IXFR gets REFUSED, and a secondary
+then asks over TCP.
+
+A transfer goes over plain TCP alone. DNS over TLS, HTTPS and QUIC refuse it. A rule trusts the
+network of an address, and is no proof of who sent the request: TCP proves that the reply reached
+the address, and not which program on that machine asked. So keep this server and its secondaries
+on a network that you trust, such as a VPN between them. This build has no signed transfer and no
+transfer over TLS.
+
+Each client gets a share of the server. One address runs at most 2 transfers at once and starts at
+most 6 a minute. One range, a `/24` of IPv4 or a `/56` of IPv6, runs at most 2 at once and starts
+at most 12 a minute. The server runs at most 10 at once. One address takes at most 1 GiB of
+transfers an hour, and one transfer runs for 10 minutes at most. A transfer past a limit gets
+SERVFAIL, and the connection goes on. [When something is
+refused](troubleshooting.md#a-zone-transfer-that-is-refused) has each refusal.
+
+Test a rule from the machine of the secondary, with the address that the rule names:
+
+```bash
+dig axfr @192.168.1.2 home.arpa
+```
+
+The answer lists every record of the zone, with the SOA record first and last, and ends with a line
+such as `;; XFR size: 12 records (messages 1, bytes 412)`. A client that the rules refuse gets
+`; Transfer failed.` and no record.
+
 ## Changing the records of a zone through the API
 
 `POST /api/zones/{id}/records` changes the records of one zone with no update rule: an account
@@ -1018,16 +1088,16 @@ create` makes primary zones alone. [The API](api.md) has the request, and
 
 ## What this build does not do
 
-- No zone transfers, in or out. A query of type AXFR or IXFR is refused, with Extended DNS Error
-  18 (Prohibited) over a connection where it carries an OPT record.
-- No secondary zones. `kind` takes `primary` or `stub`.
+- No secondary zones. `kind` takes `primary` or `stub`. A zone of yours transfers out to a
+  secondary, as [Zone transfers](#zone-transfers) says, and no zone transfers in.
+- No incremental transfer of the changes alone. An IXFR gets the whole zone.
+- No NOTIFY. A secondary learns of a change when it polls the SOA record, at the refresh time of
+  the zone.
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).
 - No aging of records. A record that an update added stays until another update removes it.
 - No command turns a record off or on. Edit the `;off` line in the file.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
-- Nothing transfers a zone yet. This server still keeps each serial going forward, as [The
-  serial](#the-serial) says, so that a secondary can follow the zone once transfers open.
 
 ## Checking a zone
 

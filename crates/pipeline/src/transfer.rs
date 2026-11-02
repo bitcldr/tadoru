@@ -569,8 +569,8 @@ impl DnsService {
         // An IXFR over UDP behind the gate `Incremental` takes the checks of the shape, the zone,
         // the client, the state and the descendants of TCP, with the same codes, and gets the SOA
         // of the zone alone (`03-ixfr.md`, "IXFR over UDP", ADR-195 point 10). `handle` over plain
-        // TCP stays refused: it is the entry of a listener that refuses every transfer until the
-        // binary opens the serial witness.
+        // TCP stays refused: a transfer over TCP goes through the stream entry alone, which the
+        // listener of plain TCP calls.
         let datagram = entry == Entry::Single
             && ctx.transport == Transport::Udp
             && question.qtype == RecordType::IXFR

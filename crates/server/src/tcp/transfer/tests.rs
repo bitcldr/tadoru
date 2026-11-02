@@ -1503,38 +1503,36 @@ fn a_drain_during_a_half_close_keeps_the_half_close_bound() {
     );
 }
 
-/// The listener of [`crate::tcp::serve_bound`], which the binary runs for plain TCP, refuses a
-/// transfer that the rules allow: REFUSED with Extended DNS Error 18, and the connection goes on.
-/// The control is the same service on a connection of `plain()`, which streams the zone. So no rule
-/// of a file opens a transfer until the binary opens the serial witness (ADR-191).
+/// The listener of [`crate::tcp::serve_bound`], which the binary runs for plain TCP, streams a
+/// transfer that the rules allow, from 127.0.0.1, whole. A client that no rule names, 127.0.0.2,
+/// gets REFUSED with Extended DNS Error 18 and no record, and its connection answers the next
+/// query. Break: give the connections of `serve_bound` `Transfers::Refused`, and the first half
+/// gets REFUSED too.
 #[tokio::test]
-async fn the_listener_of_the_binary_refuses_a_transfer_that_the_rules_allow() {
-    let service = open(&texts(20), &["127.0.0.1", "192.0.2.1"]);
+async fn the_listener_of_the_binary_streams_a_transfer_that_the_rules_allow() {
+    let service = open(&texts(20), &["127.0.0.1"]);
     // With an OPT record, so a refusal can carry its Extended DNS Error.
     let mut query = asked(0x1601, RecordType::AXFR);
     query[11] = 1;
     query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
 
-    let (mut client, task) = connected(service.clone(), 64 * 1024);
-    write_message(&mut client, &query).await.unwrap();
-    let mut read = vec![read_message(&mut client).await.unwrap()];
-    while read_back(0x1601, &read) == Err(TransferError::Unfinished) {
-        read.push(read_message(&mut client).await.unwrap());
-    }
-    assert_eq!(
-        whole(read_back(0x1601, &read)),
-        Ok(records_of(20)),
-        "the control"
-    );
-    drop(client);
-    task.await.unwrap();
-
     let bound = crate::tcp::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let address = bound.address();
     let serving = tokio::spawn(crate::tcp::serve_bound(bound, service, 1232));
-    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
-    write_message(&mut stream, &query).await.unwrap();
-    let refused = read_message(&mut stream).await.unwrap();
+
+    let mut allowed = tokio::net::TcpStream::connect(address).await.unwrap();
+    write_message(&mut allowed, &query).await.unwrap();
+    let mut read = vec![read_message(&mut allowed).await.unwrap()];
+    while read_back(0x1601, &read) == Err(TransferError::Unfinished) {
+        read.push(read_message(&mut allowed).await.unwrap());
+    }
+    assert_eq!(whole(read_back(0x1601, &read)), Ok(records_of(20)));
+
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+    let mut stranger = socket.connect(address).await.unwrap();
+    write_message(&mut stranger, &query).await.unwrap();
+    let refused = read_message(&mut stranger).await.unwrap();
     let refused = Message::parse(&refused).unwrap();
     assert_eq!(refused.id, 0x1601);
     assert_eq!(refused.rcode(), Rcode::REFUSED);
@@ -1551,10 +1549,10 @@ async fn the_listener_of_the_binary_refuses_a_transfer_that_the_rules_allow() {
         .unwrap_or_default();
     assert_eq!(codes, [18]);
     // The connection answers the next query.
-    write_message(&mut stream, &asked(0x1602, RecordType::A))
+    write_message(&mut stranger, &asked(0x1602, RecordType::A))
         .await
         .unwrap();
-    let answer = read_message(&mut stream).await.unwrap();
+    let answer = read_message(&mut stranger).await.unwrap();
     let answer = Message::parse(&answer).unwrap();
     assert_eq!((answer.id, answer.rcode()), (0x1602, Rcode::NOERROR));
     serving.abort();

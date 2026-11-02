@@ -906,10 +906,10 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: their own, so uncomment [zones] with them, and keep it below every setting
 #: above: a setting written after [zones] belongs to the table.
 #:
-#: This release reads and checks every value here. Two of them act: serial
-#: moves the serial of a zone on each dynamic update, and query_from decides
-#: who gets answers from your zones. A later release creates zones with the
-#: rest.
+#: This release reads and checks every value here. Three of them act: serial
+#: moves the serial of a zone on each dynamic update, query_from decides who
+#: gets answers from your zones, and transfer decides who can transfer them. A
+#: later release creates zones with the rest.
 
 # [zones]
 
@@ -986,7 +986,9 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #:     [[zones.transfer.allow]]
 #:     from = ["192.0.2.53", "2001:db8::53"]
 #:
-#: This release reads and checks the rules, and answers no transfer yet.
+#: A client also needs to be inside query_from. A transfer goes over plain TCP
+#: alone, and an address is no proof of who sent it: keep the servers on a
+#: network that you trust.
 
 #: }}}
 
