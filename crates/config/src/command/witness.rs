@@ -49,8 +49,8 @@ pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
 pub use lines::command_settle_line;
 pub use restore::{
     RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight,
-    WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, restore_judgments,
-    restore_settle_line,
+    WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored,
+    restore_holds_witness, restore_judgments, restore_settle_line,
 };
 pub use restore_frozen::{FrozenPastRestore, frozen_past_restore};
 pub use serial_move::MoveOutcome;

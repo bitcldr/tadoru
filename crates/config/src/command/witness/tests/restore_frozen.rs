@@ -66,8 +66,10 @@ fn preflight_of(rows: &[(&str, u32)]) -> WitnessPreflight {
         merge: None,
         witnessed: true,
         lost: false,
+        lost_cause: None,
         rows,
         past_bound: BTreeMap::new(),
+        dry_run: false,
     }
 }
 

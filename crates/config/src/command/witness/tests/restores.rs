@@ -9,7 +9,7 @@ use crate::command::witness::{RestoreStage, WitnessHereKind, WitnessRestore, Wit
 
 /// The copy of the witness of `dir` that a backup carries, opened as a restore opens it, with the
 /// directory that holds it.
-fn copy_of(dir: &tempfile::TempDir) -> (tempfile::TempDir, SerialWitness) {
+pub(super) fn copy_of(dir: &tempfile::TempDir) -> (tempfile::TempDir, SerialWitness) {
     let copy = tempfile::tempdir().unwrap();
     state::backup::online_backup(
         &state_root(dir).join(state::witness::FILE),
@@ -21,14 +21,14 @@ fn copy_of(dir: &tempfile::TempDir) -> (tempfile::TempDir, SerialWitness) {
 }
 
 /// A ledger of its own, as the staged `control.sqlite` of an archive.
-fn ledger() -> (tempfile::TempDir, ControlStore) {
+pub(super) fn ledger() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
     let ledger = ControlStore::open(dir.path()).unwrap();
     (dir, ledger)
 }
 
 /// A node that served `example.test` through one start, stopped again.
-fn served_node() -> tempfile::TempDir {
+pub(super) fn served_node() -> tempfile::TempDir {
     let (dir, manager, _live) = serving();
     drop(manager);
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
@@ -38,7 +38,7 @@ fn served_node() -> tempfile::TempDir {
 }
 
 /// The served row of `name` at F and W `serial`.
-fn served_row(name: &str, serial: u32) -> WitnessRow {
+pub(super) fn served_row(name: &str, serial: u32) -> WitnessRow {
     WitnessRow {
         apex: wire(name),
         first: serial,
