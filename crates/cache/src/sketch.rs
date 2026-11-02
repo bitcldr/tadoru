@@ -88,7 +88,7 @@ impl Sketch {
             // with `checked_add` because `then_some` computes its argument
             // whether the condition holds or not, so the obvious version
             // overflows at the top of the range.
-            let _ = cell.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            let _ = cell.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 count.checked_add(1)
             });
         }
@@ -125,14 +125,14 @@ impl Sketch {
         // Whoever takes the count back to zero does the work, and the others
         // find it already at zero and leave.
         //
-        // `fetch_update` and not a single `compare_exchange`. A comparison
+        // `try_update` and not a single `compare_exchange`. A comparison
         // against the exact threshold loses the moment two threads increment
         // past it before either elects itself: neither sees the value it is
         // comparing against, the count never returns to zero, and the sketch
         // stops ageing for good. Found by review.
         if self
             .seen
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |seen| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |seen| {
                 (seen >= self.age_at).then_some(0)
             })
             .is_err()
@@ -140,7 +140,7 @@ impl Sketch {
             return;
         }
         for cell in &self.counters {
-            let _ = cell.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            let _ = cell.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 Some(count / 2)
             });
         }

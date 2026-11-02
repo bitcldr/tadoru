@@ -517,7 +517,7 @@ impl Spans {
         // saturates anyway, because a wrapped count would drop every zone at the next fill.
         let _ = self
             .bytes
-            .fetch_update(Atomic::Relaxed, Atomic::Relaxed, |held| {
+            .try_update(Atomic::Relaxed, Atomic::Relaxed, |held| {
                 Some(held.saturating_sub(bytes))
             });
     }

@@ -59,7 +59,7 @@ impl SocketBudget {
         let limit = self.counts.limit;
         self.counts
             .in_flight
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
                 (taken < limit).then_some(taken + 1)
             })
             .map(|_| Permit(self.clone()))
