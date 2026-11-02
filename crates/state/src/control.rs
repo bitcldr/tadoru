@@ -375,6 +375,13 @@ const MIGRATIONS: &[Migration] = &[
                 CHECK (freeze_read IS NULL OR freeze_read IN ('read', 'unread', 'held'));
         ",
     },
+    // The intent of version 2 of an audited command of the serial witness: the stated EXPIRE and
+    // the quarantine row of each apex (ADR-195, task 13a). An older build refuses the file after
+    // it, as after any migration.
+    Migration {
+        version: 20,
+        statements: witness_commands::MIGRATION_20,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index

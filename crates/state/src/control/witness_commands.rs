@@ -74,6 +74,48 @@ pub(super) const MIGRATION_17: &str = "
     ) STRICT;
 ";
 
+/// Migration 20 of `control.sqlite`: an intent of version 2 holds, for each apex, the EXPIRE that
+/// the command states and the quarantine row that it writes, before and after (ADR-195). The table
+/// of the commands is made again, because its check of `intent_version` takes 1 alone, with its
+/// index of the rows at `received`. The migration runs with foreign keys off, so the rows of
+/// `witness_command_rows` stay, and their key names the table again after the rename. A row of
+/// version 1 holds NULL in the new columns.
+pub(super) const MIGRATION_20: &str = "
+    CREATE TABLE witness_commands_next (
+        command        BLOB    PRIMARY KEY CHECK (length(command) = 16),
+        kind           TEXT    NOT NULL CHECK (kind IN ('accept', 'raise', 'reset')),
+        actor          TEXT    NOT NULL,
+        lineage        BLOB    NOT NULL CHECK (length(lineage) = 16),
+        history_lost   INTEGER,
+        intent_version INTEGER NOT NULL CHECK (intent_version IN (1, 2)),
+        fingerprint    BLOB    NOT NULL CHECK (length(fingerprint) = 32),
+        summary        TEXT    NOT NULL,
+        state          TEXT    NOT NULL
+            CHECK (state IN ('received', 'applied', 'failed', 'unknown')),
+        received_at    INTEGER NOT NULL,
+        settled_at     INTEGER,
+        CHECK ((state = 'received') = (settled_at IS NULL))
+    ) STRICT;
+    INSERT INTO witness_commands_next
+        SELECT command, kind, actor, lineage, history_lost, intent_version, fingerprint, summary,
+               state, received_at, settled_at
+        FROM witness_commands;
+    DROP TABLE witness_commands;
+    ALTER TABLE witness_commands_next RENAME TO witness_commands;
+    CREATE INDEX witness_commands_received ON witness_commands (state, received_at);
+
+    -- The stated EXPIRE, and the quarantine row before (q_old_*) and after (q_new_*). A row of
+    -- version 1, and an apex whose row did not change, hold NULL in q_new_until.
+    ALTER TABLE witness_command_rows ADD COLUMN stated_expire INTEGER
+        CHECK (stated_expire IS NULL OR stated_expire BETWEEN 0 AND 4294967295);
+    ALTER TABLE witness_command_rows ADD COLUMN q_old_until INTEGER;
+    ALTER TABLE witness_command_rows ADD COLUMN q_old_expire INTEGER
+        CHECK (q_old_expire IS NULL OR q_old_expire BETWEEN 0 AND 4294967295);
+    ALTER TABLE witness_command_rows ADD COLUMN q_new_until INTEGER;
+    ALTER TABLE witness_command_rows ADD COLUMN q_new_expire INTEGER
+        CHECK (q_new_expire IS NULL OR q_new_expire BETWEEN 0 AND 4294967295);
+";
+
 /// The version of the canonical form of an intent that this build writes.
 const INTENT_VERSION: i64 = 1;
 
@@ -492,3 +534,7 @@ fn with_rows(transaction: &Transaction<'_>, head: Head) -> Result<WitnessAudit, 
     }
     Ok(audit)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

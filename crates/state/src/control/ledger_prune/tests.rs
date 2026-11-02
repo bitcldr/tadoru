@@ -271,6 +271,36 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 20 {
+        // The table of the audit rows as migration 17 wrote it, with its own text, and the five
+        // columns of migration 20 gone. The rename keeps the key of `witness_command_rows`, which
+        // names the table by its name.
+        let migration_17 = super::super::witness_commands::MIGRATION_17;
+        let start = migration_17
+            .find("CREATE TABLE witness_commands (")
+            .unwrap();
+        let end = start + migration_17[start..].find(") STRICT;").unwrap() + ") STRICT;".len();
+        connection
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 PRAGMA legacy_alter_table = ON;
+                 ALTER TABLE witness_commands RENAME TO witness_commands_gone;
+                 {}
+                 INSERT INTO witness_commands SELECT * FROM witness_commands_gone;
+                 DROP TABLE witness_commands_gone;
+                 CREATE INDEX witness_commands_received ON witness_commands (state, received_at);
+                 PRAGMA legacy_alter_table = OFF;
+                 ALTER TABLE witness_command_rows DROP COLUMN q_new_expire;
+                 ALTER TABLE witness_command_rows DROP COLUMN q_new_until;
+                 ALTER TABLE witness_command_rows DROP COLUMN q_old_expire;
+                 ALTER TABLE witness_command_rows DROP COLUMN q_old_until;
+                 ALTER TABLE witness_command_rows DROP COLUMN stated_expire;
+                 DELETE FROM schema_version WHERE version = 20;
+                 PRAGMA foreign_keys = ON;",
+                &migration_17[start..end]
+            ))
+            .unwrap();
+    }
     if version < 19 {
         connection
             .execute_batch(
@@ -628,7 +658,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 19,
+                found: 20,
                 known: 13,
                 ..
             })
