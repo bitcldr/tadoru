@@ -893,9 +893,18 @@ So one step from H always reaches past W:
   W plus 1 ahead of H, and inside the bound from F. Where W lies behind H, N is H plus 1 (ADR-304).
   Where W plus 1 passes the bound, the thaw is refused with `tadoru zone witness reset`
   (`Witnessed::thaw_to`, W10-002). Where none of the three lies one step ahead of H, the thaw is
-  refused, and its refusal names no command. A cut or a remake does not drop a standing freeze, and
-  a reset keeps W, so none of them is a way out. Task 13 owns the way out of that case (R-W10-003,
-  R-W102-003).
+  refused. A cut or a remake does not drop a standing freeze, and a reset keeps W, so neither is the
+  way out of that alone.
+- The way out of a thaw that no frame reaches (ADR-312, task 13f). By RFC 1982 order, a serial one
+  step ahead of H and ahead of W exists unless W - H, modulo 2^32, is 2^31 - 1, 2^31 or 2^31 + 1
+  (`zone::thaw_reaches`). Where it exists, the bound from F is the cause, and the refusal names the
+  reset, a start and the thaw again. Where it does not, the refusal names a thaw with the server
+  stopped, `tadoru zone thaw <id> --serial-bump`, and a start. A command with the server stopped
+  holds no witness, so the thaw lands in one frame by the rules of phase 09. The start then moves
+  the serial past W with a `SerialMove` of up to three steps. With `Exhausted` there, the reset
+  comes first. Where W lies 2^31 - 1 behind H and W is not F, a thaw that keeps H makes the first
+  start stop the zone with `witness-bound`. That stop names the reset, and the start after it
+  serves H.
 - A thaw whose edit turns the zone off is not judged against the row, as the serve gate judges no
   zone turned off. Phase 09 refuses it, because a freeze takes no zone turned off (R-W102-002).
 - A thaw that moves a frozen zone to an apex that a stop of the witness holds, a fenced row, a row
@@ -1410,7 +1419,7 @@ Task 6 built the merge in `state`, and settled these points:
 | After the row of a `SerialMove`, before its publish       | The source at N, the row at N               | `Same`, and the zone serves              |
 | During the merge of a restore                             | The restore holds its mark (`restore-unfinished`) | The restore runs again, with the result of "Backup and restore" |
 | During a thaw that moves past its row, after its stage    | The staged thaw, the row before it or at its serial | The start finishes the generation and appends the thaw. Its gate writes the row before it serves |
-| The same, where the start cannot finish the generation    | The old frozen zone, the row at the serial of the thaw | The zone waits frozen, and the next bump writes the serial after it: one extra serial. Where the serial of the thaw was the last one inside the bound, the zone stops with `witness-bound` and the thaw is refused: it fails closed (R-W10A-002). The stop names the reset, which keeps W and so does not free this zone. Task 13 owns its way out (R-W102-003) |
+| The same, where the start cannot finish the generation    | The old frozen zone, the row at the serial of the thaw | The zone waits frozen, and the next bump writes the serial after it: one extra serial. Where the serial of the thaw was the last one inside the bound, the zone stops with `witness-bound` and the thaw is refused: it fails closed (R-W10A-002). The stop names the reset, and then the thaw with the server stopped and a start, which moves the serial past W in more than one step (ADR-312) |
 | After the flip of a thaw, before its frame                | The thaw that the running generation records | The start appends the thaw, and judges `Same` (R-W10-006) |
 | A rollback that stopped its zone, then a restart          | The files that the rollback put back, the row | The start judges the zone against the row alone, and serves or moves it |
 | Before the mark of a first start                          | A file with no mark                         | The start reconciles the file, and writes the mark |
@@ -1461,8 +1470,11 @@ of the state root:
 - `tadoru zone witness list` prints each row: the apex, the first and the last serial, whether it
   has a digest, its state, the id and the time. It also prints `max_expire`, and the end of the
   whole-zone time of each apex that has a quarantine row (ADR-195).
-- `tadoru zone witness accept` writes a row for each zone of the running revision from its serial
-  and its digest now. It lifts the stops `witness-fenced` and `witness-history-lost` of those zones.
+- `tadoru zone witness accept` writes a row for each zone of the running revision that the witness
+  stops with `witness-fenced` or `witness-history-lost`, from its serial and its digest now. It
+  lifts those stops (ADR-312). A zone with a served row is left to the start. A zone that it cannot
+  write is left out with its reason and its way out. The rest land in one audited command, and the
+  command exits 1.
   It keeps the first serial of a row that exists. It refuses a zone whose serial is behind its row
   or outside the bound, and names `raise`. It refuses a zone whose serial equals its row with
   another digest or another digest version. That refusal names `raise` to a serial ahead, or
@@ -1708,9 +1720,11 @@ sees. Its line says so with "(ADR-194)".
         side.
 - [ ] 7. `config` and `tadoru`: the first start, a reconcile, a lost witness, and the settle at a
       start (ADR-194). The code of `state` and `config` is done. The call of the binary at the
-      start, with its text in `manual/`, waits for tasks 13, 15 and 17. The maintainer chose 13
-      and 17 on 2026-10-29, and 15 with D5 of task 12: once the binary opens the witness,
-      `freeze-uncertain` stops zones, and only `settle-freeze` lifts it.
+      start, with its text in `manual/`, waits for tasks 11g, 13, 15 and 17. The maintainer chose
+      13 and 17 on 2026-10-29, and 15 with D5 of task 12: once the binary opens the witness,
+      `freeze-uncertain` stops zones, and only `settle-freeze` lifts it. 11g2 came with the plan
+      pass of task 13 (W13P-001). Without its mark, a restart serves a zone that a writer stopped
+      at the end of its history.
       - The durable order of the first start, with a new lineage, and the reconcile of a file with
         no mark.
       - An open of the store that reports `WitnessOpened::New` while the mark `witness_since`
@@ -2266,6 +2280,7 @@ sees. Its line says so with "(ADR-194)".
         the mark where W stays, and the store marks exactly where `Witnessed::thaw_to` gives
         `Exhausted`, over the edges of the circle.
 - [ ] 11g2. `config` and `tadoru`: a writer writes the mark, and the start stops its apex from it.
+      The call of the binary of task 7 waits for this task (W13P-001).
       - The writer sends `Spend` before it publishes the stop. A failed write keeps the stop in
         memory, logs the line of a failed write, and reads the rows back. `open_witness` stops
         each apex with a mark with `witness-bound`, and warns once for each apex whose marked row
@@ -2445,58 +2460,108 @@ sees. Its line says so with "(ADR-194)".
         now a doubt of the freeze state, so the helper records the journal in place as its writer
         does.
 - [ ] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
-      (ADR-194).
-      - The manual text that task 10 owes lands with the call of the binary, as D6 of task 10
-        chose: in `manual/cli.md`, the rollback counts from the serial witness, and a serial never
-        refuses a rollback, but where no serial can be chosen its zone stops until a restart; in
-        `manual/cli.md` and `manual/zones.md`, `--serial-bump` moves past the serial witness with no
-        change of a record, and a plain thaw behind it is refused; in `manual/troubleshooting.md`,
-        the stop `witness` of a rollback, the refused plain thaw, a thaw refused with the reset
-        where the history of the apex is spent, and a thaw refused where no serial lies one step
-        ahead of both the freeze and the row, with the way out that this task chooses for it. No
-        page names a cut or a remake as a way out of a thaw (R-W102-005).
-      - The call of the binary that task 7 left lands with this task and with task 17: the start
-        opens the witness, and its text goes into `manual/troubleshooting.md` and
-        `manual/install.md`.
-      - The manual text of the journal writers of task 11 lands with that call too: in
-        `manual/troubleshooting.md`, the SERVFAIL of an update and the `503` `unavailable` of a
-        change of records whose row of the witness cannot be written, and a zone that a change
-        stops with `witness-bound` where its history has no next serial.
-      - Each with the server stopped, the protocol of the audit, the reserve of `applied`, and
-        `manual/cli.md`.
-      - Tests: delete the file, `raise` one apex, and the other zones still answer SERVFAIL. The
-        start after `accept` moves nothing. `reset` lifts `witness-bound`, and deletes the row of an
-        apex with no zone.
-      - Tests: from F at 0, a `raise` to 2^31 - 1 is refused, and a `raise` to 2^31 - 2 is taken.
-        The next start moves the zone to 2^31 - 1 and serves it. A `raise` and an `accept` of a row
-        that exists leave F as it was. An `accept` of new content at the serial of its row is
-        refused, and names `raise` and `reset`. Its control: the same content at that serial is
-        taken.
-      - Test (R-W10-003, R-W102-003): a thaw refused with `Exhausted` where W lies less than
-        2^31 - 1 ahead of H, as F = 0 with H = W = 2^31 - 1, names `tadoru zone witness reset`. Run
-        the advised reset with the server stopped, start, and thaw: the thaw lands. A thaw refused
-        with `OutOfReach` names no command in task 10. A reset keeps W, so where W lies 2^31 - 1
-        or 2^31 ahead of H, no serial is one step ahead of both after it either, and `Exhausted`
-        with W 2^31 - 1 ahead of H is the same case. This task chooses the way out of that case
-        and names it in the refusal, and its test runs that way out and then thaws: the thaw lands.
+      (ADR-194, ADR-312). The plan pass of Codex (W13P-001 to W13P-007) split it into 13a to 13j.
+      13a to 13f land before the call of the binary of task 7. No path of the binary reaches them,
+      but after migration 20 of 13a an older binary refuses `control.sqlite`, as after migration
+      19 (W13P-002). The commands and their manual text show only in the commit that opens the
+      witness (W13P-007). So 13g lands in it, and 13h to 13j come after it.
+- [ ] 13a1. `state`: migration 20 of `control.sqlite`. It makes `witness_commands` again so that
+      it takes an intent of version 2, with its index of the rows at `received`. It adds the
+      columns of the quarantine row and of the stated value to `witness_command_rows`.
+      - Tests: a ledger of migration 19 keeps every row and the index through migration 20, with a
+        fresh ledger as the control. A build of migration 19 refuses the ledger after it.
+- [ ] 13a2. `state`: the intent of version 2, which covers the quarantine row and the stated EXPIRE
+      (ADR-195).
+      - Tests: an audit row of `intent_version` 1 left at `received` still settles by its own
+        fingerprint. The fingerprint of version 2 changes with the stated value and with each side
+        of the quarantine row. The id of the command does not change it. A quarantine row that
+        changes between the read of the intent and step 2 refuses step 2. A row out of its form
+        does not read.
+- [ ] 13b. `state` and `config`: the open of a command, and `list`. `list` writes nothing: it reads
+      the file as immutable, and a log beside the file is pending until the next start or command
+      folds it in (R-W13-001).
+      `accept`, `raise` and `reset` need the mark `witness_since`, and open the store as a start
+      does. Then they settle the audit rows left at `received`, and prune (ADR-312).
+      - Each tells apart a first start that did not finish, a store that the next open recovers,
+        and a real loss, each with its control (W13P-006).
+      - Tests: with no mark, no command makes a file. A mark and no file: `list` moves nothing,
+        and a command makes the store again with the mark of a lost history. An audit row left at
+        `received` settles before the command. `list` gives a row past the bound apart. `list`
+        changes no octet and no name of the store, a log beside it included, and the open of a
+        command is the control that folds it in. With no mark, a damaged file is a loss for `list`
+        and for a command alike, and the command makes the store again (A3).
+- [ ] 13c. `config`: `reset`, and the audit steps that every command shares, with the actor.
+      - A zone of the running revision at the apex, turned on or off, gets `Reset`. An apex with no
+        zone gets `Forget`, which keeps its quarantine row.
+      - The crash after the remake of a lost witness and before audit step 1 leaves the store with
+        the mark of a lost history and no audit row, with a seam (W13P-003).
+      - `reset` waits for a command or a thaw that the next start decides, as `accept` and `raise`
+        do, since that start can serve a zone at the apex (R-W13-C2). A read of the rows that
+        fails after step 3 leaves the command done, with the failed read in its answer (R-W13-C4).
+      - Tests: `reset` lifts `witness-bound`, and deletes the row of an apex with no zone. `list`
+        then gives its quarantine row with no witness row. A failed step 2 leaves the witness rows
+        and the quarantine rows together, or neither. The crash before step 1 after a remake, with
+        a healthy store as its control. A reset beside a staged command that adds the apex is
+        refused, and the start after it never serves behind the row. A read that fails after step
+        3 still gives the rows and an applied audit row.
+- [ ] 13d. `config`: `raise`, and the zones at their head read with the server stopped.
       - `accept` and `raise` read whether a zone is `freeze-uncertain` from the doubt of task 12,
         called with the server stopped (`witness/freeze.rs`), and add that caller.
-      - Tests: on a frozen zone and on a `freeze-uncertain` zone with head H, a `raise` to H plus
-        2^31 and to H plus 2^31 plus 1 are refused and name the thaw, and a `raise` to H plus 2^31 -
-        2 is taken. An `accept` there writes H, and one over a W 2^31 - 1 or more past H is refused.
-        No refusal of the bound from H names `reset`.
-      - The whole-zone time (ADR-195): each command writes the quarantine rows and prints `until`,
-        and `list` shows `max_expire` and `until`. `accept` and `raise` take
-        `--max-expire <seconds>` after a lost witness, with its default and its refusal. The intent
-        of the audit row holds the quarantine row and the stated value, as `intent_version` 2. A
-        migration of `control.sqlite` adds them, and the fingerprint covers both. `manual/cli.md` gains
-        the flag. `manual/troubleshooting.md` names the refusal of a full quarantine (ADR-177).
-      - Test: an audit row of `intent_version` 1 left at `received` still settles by its own
-        fingerprint.
-      - Tests: after a lost witness, `accept` with no flag counts the EXPIRE of the current SOA, and
-        `accept --max-expire 3628800` counts 3,628,800, with the value and the actor in the audit
-        row. A `raise` of an apex that no zone holds is refused without the flag. A crash of each
-        command leaves its witness rows and its quarantine rows together, or neither.
+      - Tests: from F at 0, a `raise` to 2^31 - 1 is refused, and a `raise` to 2^31 - 2 is taken.
+        The next start moves the zone to 2^31 - 1 and serves it. A `raise` of a row that exists
+        leaves F as it was. Delete the file, `raise` one apex, and the other zones stay stopped.
+        Take a frozen zone, and a `freeze-uncertain` zone, with head H. A `raise` to H plus 2^31
+        and to H plus 2^31 plus 1 is refused and names the thaw. A `raise` to H plus 2^31 - 2 is
+        taken. No refusal of the bound from H names `reset`. A `raise` of an apex that no zone
+        holds is refused without `--max-expire`.
+- [ ] 13e. `config`: `accept` (ADR-312).
+      - Tests: the start after `accept` moves nothing. An `accept` of new content at the serial of
+        its row is refused, and names `raise` and `reset`. Its control, the same content at that
+        serial, is taken. An `accept` of a row that exists leaves F. An `accept` of a frozen zone
+        writes H. An `accept` over a W 2^31 - 1 or more past H is refused, and names the thaw.
+        After a lost witness, `accept` with no flag counts the EXPIRE of the current SOA.
+        `accept --max-expire 3628800` counts 3,628,800. The audit row holds the value and the
+        actor. A zone left out is named with its reason, and the others land.
+- [ ] 13f. `zone` and `config`: the way out of a thaw that no frame reaches (ADR-312, R-W10-003,
+      R-W102-003). It adds `zone::thaw_reaches`. It changes three refusals: of a thaw, of the
+      start gate at the bound of a frozen zone, and of a generation over a kept frozen journal.
+      The last one named a cut or a remake (R-W102-005).
+      - Tests: a property that holds `thaw_reaches` to `Witnessed::thaw_to` after a reset. A thaw
+        refused with `Exhausted` names `tadoru zone witness reset` where W lies less than
+        2^31 - 1 ahead of H, as F = 0 with H = W = 2^31 - 1. After the reset with the server
+        stopped and a start, the thaw lands. `OutOfReach` where W lies 2^31 - 1 or 2^31 ahead of H names the
+        thaw with the server stopped: that thaw and a start serve the zone past W. `Exhausted` with
+        W 2^31 - 1 ahead of H names the reset and then that thaw. W 2^31 - 1 behind H with W not F
+        takes two rounds. The first start stops the zone with `witness-bound`. After a reset, the
+        second start serves H. The control, W = F, serves after the first start (W13P-004).
+      - The way out of `accept` and `raise` for a row that a zone cannot pass (R-W13-C3, A1, A2):
+        where a `raise` past W has room inside the bound and one thaw frame from H, they name that
+        `raise`, a start and the thaw. Where it has none, they name the reset first, then the thaw
+        with the server stopped or in the server, as `zone::thaw_reaches` says. A `raise` with no
+        room past W names the reset. Tests run each printed way out until the zone serves, each
+        with a control that has room.
+- [ ] 13g. `tadoru`: the commands of `tadoru zone witness` and `manual/cli.md`. It lands in the
+      commit that opens the witness (task 7, W13P-007).
+      - The four commands, `--max-expire`, the rows of "Which commands need the server stopped",
+        and the manual text that task 10 owes in `manual/cli.md`: the rollback counts from the
+        serial witness, a serial never refuses a rollback, and where no serial can be chosen its
+        zone stops until a restart. `--serial-bump` moves past the serial witness with no change of
+        a record. A plain thaw behind it is refused.
+      - `accept` exits 1 where it left a zone out, and 0 where it wrote every zone or found none
+        stopped.
+- [ ] 13h. `tadoru`: a test of the built binary, after the call: delete the file, start, `raise`
+      one apex, and the other zones still answer SERVFAIL. `accept` lifts the rest, and the start
+      after it moves nothing.
+- [ ] 13i. `manual/troubleshooting.md`, after the call: the stop `witness` of a rollback, the
+      refused plain thaw, a thaw refused with the reset where the history of the apex is spent, and
+      a thaw that no frame reaches with its way out, without a cut or a remake (R-W102-005). The
+      SERVFAIL of an update and the `503` `unavailable` of a change of records whose row of the
+      witness cannot be written, and a zone that a change stops with `witness-bound` (task 11).
+      Each refusal of `accept`, `raise` and `reset`, and a full quarantine (ADR-177).
+- [ ] 13j. `manual/zones.md`, after the call: `--serial-bump` moves past the serial witness with no
+      change of a record, a plain thaw behind it is refused, and a thaw that no frame reaches runs
+      with the server stopped. The sentence on a hand edit that keeps its serial changes in the
+      commit of the call, where it becomes false.
 - [ ] 14. `tadoru`: the crashes of an audited command (ADR-194).
       - Tests: for each of `accept`, `raise` and `reset`, a crash through a seam at each row of the
         table of the audit. The next start settles the audit row by the id, the lineage and the
