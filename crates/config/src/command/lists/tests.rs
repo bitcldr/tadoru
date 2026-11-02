@@ -1,0 +1,468 @@
+//! The lists of differences of each publish (`docs/12-zone-replication/03-ixfr.md`, tasks 9 and
+//! 10). Each list is checked by the strict apply of `zone::testing`: the differences from a copy
+//! of a version that served give the zone that serves now.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+
+use dns_proto::{Name, Update};
+use tadoru_core::{ChangeOrigin, Transport};
+use zone::testing::{Secondary, apply_strict};
+use zone::{Differences, Origin, SerialScheme, ZoneId};
+
+use super::{DifferenceLists, PublishedAs};
+use crate::command::tests::{id, manager};
+use crate::command::updates::tests::generation;
+use crate::command::{Command, ConfigManager, Payload};
+use crate::live::Live;
+
+/// The sender of every update, which the policy of each zone names.
+const SENDER: [u8; 4] = [192, 0, 2, 1];
+
+/// The `zone.toml` of a zone at `apex` whose policy lets [`SENDER`] change every type at every
+/// name, with `extra` after it.
+fn policy(apex: &str, extra: &str) -> String {
+    format!(
+        "name = \"{apex}\"\nkind = \"primary\"\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
+         names = [\"{apex}\", \"*.{apex}\"]\ntypes = [\"*\"]\n{extra}"
+    )
+}
+
+/// The records of a zone at `apex` at serial `serial`: the SOA, the NS, `ns`, and the hosts `h00`
+/// to `h23` at `192.0.2.100` to `192.0.2.123`. A difference fits only where the records of the
+/// zone outweigh two SOA records and twice what it deletes (`03-ixfr.md`, "The bounds"), and a
+/// zone of three records holds none.
+fn padded(apex: &str, serial: u32) -> String {
+    let mut text = format!(
+        "$TTL 300\n@ IN SOA ns.{apex}. admin.{apex}. ( {serial} 3600 600 604800 300 )\n\
+         @ IN NS ns.{apex}.\nns IN A 192.0.2.1\n"
+    );
+    for host in 0..24u8 {
+        text.push_str(&format!("h{host:02} IN A 192.0.2.{}\n", 100 + host));
+    }
+    text
+}
+
+/// The batch that makes zone `label-test` with `meta` and `records`.
+fn zone_files(label: &str, meta: &str, records: &str) -> Payload {
+    let file = |name: &str, content: &str| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/{label}-test/{name}")),
+        content: content.into(),
+    };
+    Payload::Batch(vec![file("zone.toml", meta), file("records.zone", records)])
+}
+
+/// A manager that publishes into its live pointer, with `lists`.
+fn manager_with(lists: DifferenceLists) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager) = manager();
+    let live = Arc::new(Live::starting());
+    let manager = manager
+        .with_live(Arc::clone(&live))
+        .with_difference_lists(lists);
+    (dir, manager, live)
+}
+
+/// A manager that keeps the lists and serves `example.test`, padded, at serial 2, with an update
+/// policy and `extra` in its `zone.toml`.
+fn kept_with(extra: &str) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, live) = manager_with(DifferenceLists::Kept);
+    let meta = policy("example.test", extra);
+    let records = padded("example.test", 2);
+    generation(
+        &manager,
+        "add-example",
+        zone_files("example", &meta, &records),
+        100,
+    );
+    (dir, manager, live)
+}
+
+fn kept() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    kept_with("")
+}
+
+/// The update of `apex` whose update section holds one A record for each of `records`: the
+/// owner below the apex, the last octet of its address in `192.0.2.0/24`, and whether it is added
+/// at 300, or else deleted as that one record.
+fn update_of(apex: &str, records: &[(&str, u8, bool)]) -> Update<'static> {
+    let wire = |text: &str| Name::from_text(text).unwrap().wire().to_vec();
+    let count = u8::try_from(records.len()).unwrap();
+    let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, count, 0, 0];
+    bytes.extend(wire(apex));
+    bytes.extend([0, 6, 0, 1]);
+    for (owner, last, added) in records {
+        bytes.extend(wire(&format!("{owner}.{apex}")));
+        bytes.extend([0, 1]);
+        match added {
+            true => bytes.extend([0, 1, 0, 0, 1, 0x2c]),
+            false => bytes.extend([0, 0xfe, 0, 0, 0, 0]),
+        }
+        bytes.extend([0, 4, 192, 0, 2, *last]);
+    }
+    Update::parse(&bytes).unwrap().into_owned()
+}
+
+/// The command of `update` of zone `zone`, sent by [`SENDER`].
+fn sent(name: &str, zone: &str, update: Update<'static>) -> Command {
+    Command {
+        id: id(name),
+        origin: ChangeOrigin::DynamicUpdate { zone: zone.into() },
+        revision: None,
+        payload: Payload::ZoneUpdate {
+            zone: ZoneId::new(zone).unwrap(),
+            update,
+            sender: IpAddr::from(SENDER),
+            transport: Transport::Tcp,
+        },
+    }
+}
+
+/// The operator's zone `zone` that `live` serves.
+fn zone_of(live: &Live, zone: &str) -> zone::Zone {
+    live.load()
+        .zones
+        .iter()
+        .find(|held| held.origin() == Origin::Operator && held.id().as_str() == zone)
+        .unwrap()
+        .clone()
+}
+
+/// The older and the newer serial of each difference of the list of `zone` in `zones`, or `None`
+/// where the zone has no list.
+fn serials_in(zones: &zone::Zones, zone: &str) -> Option<Vec<(u32, u32)>> {
+    let held = zones
+        .iter()
+        .find(|held| held.origin() == Origin::Operator && held.id().as_str() == zone)?;
+    zones.differences(held).map(|list| {
+        list.iter()
+            .map(|difference| (difference.older_serial(), difference.newer_serial()))
+            .collect()
+    })
+}
+
+fn serials(live: &Live, zone: &str) -> Option<Vec<(u32, u32)>> {
+    serials_in(&live.load().zones, zone)
+}
+
+/// Where the list of `zone` in `zones` lives, to tell one list from an equal one.
+fn list_at(zones: &zone::Zones, zone: &str) -> Option<*const Differences> {
+    let held = zones
+        .iter()
+        .find(|held| held.origin() == Origin::Operator && held.id().as_str() == zone)?;
+    zones.differences(held).map(std::ptr::from_ref)
+}
+
+/// The differences of the list of `zone` in `zones` from the serial of `copy`, applied strictly
+/// to the copy of it, give the copy of the zone of `zones`.
+fn applies_in(zones: &zone::Zones, zone: &str, copy: &zone::Zone) {
+    let held = zones
+        .iter()
+        .find(|held| held.origin() == Origin::Operator && held.id().as_str() == zone)
+        .unwrap();
+    let list = zones.differences(held).expect("a list");
+    let from = list
+        .since(copy.soa().serial)
+        .expect("a difference from the copy");
+    let applied = apply_strict(
+        &Secondary::of(copy),
+        from.iter().map(|difference| difference.as_ref()),
+    )
+    .unwrap();
+    assert_eq!(applied, Secondary::of(held));
+}
+
+fn applies(live: &Live, zone: &str, copy: &zone::Zone) {
+    applies_in(&live.load().zones, zone, copy);
+}
+
+/// What `run` logs at the level of debug and above, with no colours, so a test reads the reason
+/// of each list that starts empty (`03-ixfr.md`, "Log lines").
+fn logged_debug(run: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    // The capture of the warnings keeps a second dispatcher alive for the whole test binary, so
+    // the interest of a callsite comes from every dispatcher alive.
+    drop(crate::zones::tests::capture());
+    let kept = Kept::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(kept.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    tracing::dispatcher::with_default(&tracing::Dispatch::new(subscriber), run);
+    String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+}
+
+/// Each line of `logs` that says that the list of `zone` started empty, as its reason.
+fn emptied(logs: &str, zone: &str) -> Vec<String> {
+    logs.lines()
+        .filter(|line| line.contains("the differences of a zone start empty"))
+        .filter(|line| line.contains(&format!("zone={zone} ")))
+        .filter_map(|line| line.split("reason=").nth(1))
+        .map(|rest| {
+            rest.split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches('"')
+                .to_owned()
+        })
+        .collect()
+}
+
+fn example() -> ZoneId {
+    ZoneId::new("example-test").unwrap()
+}
+
+/// The time `seconds` since 1970.
+fn at(seconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+/// An update adds one difference, from the serial before it to its own, at the owners of its
+/// change: here a record deleted alone at `h07`, a new address at `h03` and a new name. The strict
+/// apply of the copy at the serial before gives the zone after. The control is
+/// [`no_list_exists_where_the_switch_is_off`]. Breaks: the zone of the update named fresh gives an
+/// empty list, and owners from the added records alone miss `h07`, which the strict apply finds.
+#[test]
+fn an_update_adds_one_difference_at_the_owners_of_its_change() {
+    let (_dir, manager, live) = kept();
+    let prime = update_of("example.test", &[("p", 50, true)]);
+    manager
+        .submit_update(sent("u0", "example-test", prime), 200)
+        .unwrap();
+    let before = zone_of(&live, "example-test");
+    let held = serials(&live, "example-test").expect("a list").len();
+    let change = update_of(
+        "example.test",
+        &[
+            ("h07", 107, false),
+            ("h03", 103, false),
+            ("h03", 203, true),
+            ("new", 51, true),
+        ],
+    );
+    manager
+        .submit_update(sent("u1", "example-test", change), 210)
+        .unwrap();
+    let after = zone_of(&live, "example-test");
+    let (from, to) = (before.soa().serial, after.soa().serial);
+    assert_eq!(to, from + 1);
+    let list = serials(&live, "example-test").unwrap();
+    assert_eq!(list.len(), held + 1, "{list:?}");
+    assert_eq!(list.last(), Some(&(from, to)));
+    applies(&live, "example-test", &before);
+}
+
+/// A zone that an update of another zone puts back by its `Arc`, because its last append did not
+/// settle, keeps its list itself (risk K3 of the plan, ADR-316). `Zones::with_zones_from` drops
+/// the list of each zone that it puts back, and the journal publish names every operator's zone,
+/// so rule 3 gives it back. `example.test` takes two updates, then a third whose zones hook panics,
+/// which leaves its head unsettled and its list as it was. An update of `other.test` then reads
+/// `example.test` as a held zone. The control: the list of `other.test` grows. Break: a journal
+/// publish that names the zone of the update alone leaves `example.test` with no list.
+#[test]
+fn a_zone_whose_head_did_not_settle_keeps_its_list_through_an_update_of_another() {
+    let (dir, manager) = manager();
+    let live = Arc::new(Live::starting());
+    let armed = Arc::new(AtomicBool::new(false));
+    let hook = Arc::clone(&armed);
+    let manager = manager
+        .with_live(Arc::clone(&live))
+        .with_difference_lists(DifferenceLists::Kept)
+        .with_zones_commit(Box::new(move |_| {
+            if hook.swap(false, Ordering::SeqCst) {
+                panic!("a zones hook that fails once");
+            }
+        }));
+    for (label, now) in [("example", 100), ("other", 110)] {
+        let apex = format!("{label}.test");
+        let (meta, records) = (policy(&apex, ""), padded(&apex, 2));
+        let files = zone_files(label, &meta, &records);
+        generation(&manager, &format!("add-{label}"), files, now);
+    }
+    for (name, last, now) in [("u0", 50, 200), ("u1", 51, 210)] {
+        let update = update_of("example.test", &[(name, last, true)]);
+        manager
+            .submit_update(sent(name, "example-test", update), now)
+            .unwrap();
+    }
+    let update = update_of("other.test", &[("o0", 60, true)]);
+    manager
+        .submit_update(sent("o0", "other-test", update), 215)
+        .unwrap();
+    armed.store(true, Ordering::SeqCst);
+    let update = update_of("example.test", &[("u2", 52, true)]);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        manager.submit_update(sent("u2", "example-test", update), 220)
+    }));
+    assert!(panicked.is_err());
+    let list = list_at(&live.load().zones, "example-test").expect("a list");
+    assert!(!serials(&live, "example-test").unwrap().is_empty());
+    let other = serials(&live, "other-test").unwrap().len();
+    let update = update_of("other.test", &[("o1", 61, true)]);
+    manager
+        .submit_update(sent("o1", "other-test", update), 230)
+        .unwrap();
+    assert_eq!(serials(&live, "other-test").unwrap().len(), other + 1);
+    assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
+    drop(dir);
+}
+
+/// A journal publish whose zone that serves is not the zone that its change was applied to takes
+/// the difference over every owner: here the base is an equal copy, in another place, so the zone
+/// publishes as `Generation`. The control: the zone that serves as the base publishes as
+/// `Journal`, the cheap walk of the owners. Both give the exact difference, the deletion of
+/// `h05`. Breaks: drop the check of the base, and the copy publishes as `Journal`; a check that
+/// always fails, and the zone that serves publishes as `Generation` (R-IX9A-003).
+#[test]
+fn a_journal_publish_off_its_base_walks_every_owner() {
+    let (_dir, manager, live) = kept();
+    let prime = update_of("example.test", &[("p", 50, true)]);
+    manager
+        .submit_update(sent("u0", "example-test", prime), 200)
+        .unwrap();
+    let snapshot = live.snapshot();
+    let copy = zone_of(&live, "example-test");
+    let applied = copy
+        .update(
+            &update_of("example.test", &[("h05", 105, false)]),
+            SerialScheme::Increment,
+            at(1_791_374_400),
+        )
+        .unwrap();
+    let owners = applied.change.owners();
+    let after = snapshot.zones.with_zone(applied.zone.clone()).unwrap();
+    let serving = snapshot
+        .zones
+        .iter()
+        .find(|held| held.origin() == Origin::Operator && held.id() == &example())
+        .unwrap();
+    for (base, exact) in [(&copy, false), (serving, true)] {
+        let how = PublishedAs::Journal {
+            id: &example(),
+            base,
+            change: &applied.change,
+        };
+        let publish = how.of(&applied.zone, &snapshot.zones, &owners);
+        match exact {
+            true => assert!(
+                matches!(publish, zone::Publish::Journal { .. }),
+                "{publish:?}"
+            ),
+            false => assert_eq!(publish, zone::Publish::Generation),
+        }
+        let listed = manager.with_lists(&after, how).unwrap();
+        applies_in(&listed.zones, "example-test", &copy);
+    }
+}
+
+/// A manager whose switch nobody set keeps no list: no zone gets one through a generation and
+/// two updates, and no owners of a change are built for one (R-IX9-001). The control: the same
+/// run with the lists kept gives the zone a list, and builds the owners of each update once.
+/// Breaks: a manager that keeps the lists by default, and owners built before the check of the
+/// switch.
+#[test]
+fn no_list_exists_where_the_switch_is_off() {
+    for lists in [DifferenceLists::Off, DifferenceLists::Kept] {
+        let (dir, manager) = manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager.with_live(Arc::clone(&live));
+        let manager = match lists {
+            DifferenceLists::Off => manager,
+            DifferenceLists::Kept => manager.with_difference_lists(lists),
+        };
+        let meta = policy("example.test", "");
+        let records = padded("example.test", 2);
+        generation(
+            &manager,
+            "add-example",
+            zone_files("example", &meta, &records),
+            100,
+        );
+        super::OWNERS_BUILT.with(|count| count.set(0));
+        for (name, last, now) in [("u0", 50, 200), ("u1", 51, 210)] {
+            let update = update_of("example.test", &[(name, last, true)]);
+            manager
+                .submit_update(sent(name, "example-test", update), now)
+                .unwrap();
+        }
+        let built = super::OWNERS_BUILT.with(core::cell::Cell::get);
+        match lists {
+            DifferenceLists::Off => {
+                assert_eq!(serials(&live, "example-test"), None);
+                assert_eq!(live.load().zones.differences_count(), 0);
+                assert_eq!(built, 0, "the owners of a change built for no list");
+            }
+            DifferenceLists::Kept => {
+                assert!(!serials(&live, "example-test").unwrap().is_empty());
+                assert_eq!(built, 2);
+            }
+        }
+        drop((manager, live, dir));
+    }
+}
+
+/// The line of a list that starts empty goes out once the publish of its set lands, and never for
+/// a publish that fails after its lists were decided (R-IX9A-004). An update that deletes 20 of
+/// the 24 hosts gives a difference past the octets of a whole answer of the zone after, so its list
+/// starts empty with `bound`. The first try stops after the row of the witness, before its append,
+/// as a crash there does: it logs no line, and the list stays as it was. The control: the same
+/// update again lands and logs the line. Break: log the lines where the lists are decided.
+#[test]
+fn the_line_of_an_empty_list_goes_out_once_its_publish_lands() {
+    let (_dir, manager, live) = kept();
+    let prime = update_of("example.test", &[("p", 50, true)]);
+    manager
+        .submit_update(sent("u0", "example-test", prime), 200)
+        .unwrap();
+    let list = list_at(&live.load().zones, "example-test").expect("a list");
+    let owners: Vec<String> = (0..20).map(|host| format!("h{host:02}")).collect();
+    let records: Vec<(&str, u8, bool)> = owners
+        .iter()
+        .zip(100..)
+        .map(|(owner, last)| (owner.as_str(), last, false))
+        .collect();
+    let crash = crate::command::witness::writer::WriterCrash::Row;
+    crate::command::witness::writer::WRITER_CRASH.with(|step| step.set(Some(crash)));
+    let logs = logged_debug(|| {
+        let update = update_of("example.test", &records);
+        let failed = manager.submit_update(sent("u1", "example-test", update), 210);
+        assert!(failed.is_err(), "{failed:?}");
+    });
+    assert_eq!(
+        emptied(&logs, "example-test"),
+        Vec::<String>::new(),
+        "{logs}"
+    );
+    assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
+    let logs = logged_debug(|| {
+        let update = update_of("example.test", &records);
+        manager
+            .submit_update(sent("u2", "example-test", update), 220)
+            .unwrap();
+    });
+    assert_eq!(emptied(&logs, "example-test"), ["bound"], "{logs}");
+    assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+}

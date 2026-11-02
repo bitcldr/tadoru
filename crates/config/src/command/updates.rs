@@ -1756,6 +1756,14 @@ impl ConfigManager {
         }
 
         let zones = self.set_with(&published, held, applied.zone)?;
+        // The list of each zone, decided against the zones that serve now, before anything of the
+        // update is written (`03-ixfr.md`, "Each publish, and its `Publish`", ADR-316).
+        let publish = super::lists::PublishedAs::Journal {
+            id,
+            base: before,
+            change: &applied.change,
+        };
+        let (zones, emptied) = self.listed(zones, publish);
 
         let mut journal = match bound {
             Bound::Journal(journal) => journal,
@@ -1807,6 +1815,8 @@ impl ConfigManager {
             (place, history),
             carried,
         );
+        // The lists that started empty, now that the zones that hold them serve.
+        emptied.log();
         if let super::witness::Written::Row {
             moved: Some(moved), ..
         } = &written

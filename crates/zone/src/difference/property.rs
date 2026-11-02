@@ -16,7 +16,7 @@ use super::*;
 use crate::digest::wire_form;
 use crate::edit::{Edit, Edited, Item, Lists, Sent};
 use crate::testing::{Draw, Secondary, StrictError, apply_strict};
-use crate::{Applied, SerialScheme, ZoneId};
+use crate::{SerialScheme, ZoneId};
 
 fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
@@ -169,19 +169,6 @@ fn drawn_edit(draw: &mut Draw, zone: &Zone) -> Option<Edit> {
     Edit::new(lists).ok()
 }
 
-/// The owners of the records of a change, as the journal names them.
-fn owners(applied: &Applied) -> Vec<Name<'static>> {
-    let change = &applied.change;
-    change
-        .removed
-        .iter()
-        .chain(&change.added)
-        .chain(&change.off_removed)
-        .chain(&change.off_added)
-        .map(|record| record.name.clone())
-        .collect()
-}
-
 fn forms(difference: &Difference) -> Vec<Vec<u8>> {
     difference.records().map(wire_form).collect()
 }
@@ -225,7 +212,7 @@ fn the_difference_of_the_owners_of_a_change_is_the_whole_difference_and_applies(
                 continue;
             }
             cases += 1;
-            let names = owners(&applied);
+            let names = applied.change.owners();
             let all = zone.difference(after, Owners::All, usize::MAX).unwrap();
             let of = zone
                 .difference(after, Owners::Of(&names), usize::MAX)

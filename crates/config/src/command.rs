@@ -449,6 +449,7 @@ mod held_projection;
 mod held_walk;
 mod journal_prune;
 mod ledger_prune;
+mod lists;
 mod prune_rounds;
 pub mod record_answer;
 pub mod record_change;
@@ -480,6 +481,7 @@ pub use freeze::Freeze;
 pub(crate) use freeze::JOURNAL_READS;
 pub(crate) use freeze::{Held, Waiting};
 pub use journal_prune::Pruned;
+pub use lists::DifferenceLists;
 pub use prune_rounds::{
     HoldPhase, Marked, PruneEvent, PruneFailure, PruneKind, ROUND_BATCHES, ROUND_TIME, Rounds,
     RoundsEnd,
@@ -627,6 +629,8 @@ pub struct ConfigManager {
     /// What the start and the generations of this process found of the freeze state of each zone
     /// that they read (ADR-309, `command/witness/freeze.rs`).
     freeze_doubts: Mutex<witness::FreezeDoubts>,
+    /// Whether each publish keeps the differences of its zones (`command/lists.rs`, `03-ixfr.md`).
+    difference_lists: DifferenceLists,
 }
 
 /// Run before the zones of an RFC 2136 update are published, to make them the ones being served.
@@ -766,6 +770,7 @@ impl ConfigManager {
             ledger_frame: Mutex::default(),
             witness: Mutex::default(),
             freeze_doubts: Mutex::default(),
+            difference_lists: DifferenceLists::Off,
         }
     }
 
