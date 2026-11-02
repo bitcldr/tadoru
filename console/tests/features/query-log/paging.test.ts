@@ -42,18 +42,18 @@ function state(parts: Partial<RowsState> = {}): RowsState {
 }
 
 test("the first page sends no to, and asks for a full page", () => {
-  const read = firstPage({ range: "1h", device: "192.168.1.20" }, NOW)
+  const read = firstPage({ range: "1h", device: "192.168.1.20", sort: "time", order: "desc" }, NOW)
   assert.deepEqual(read, { from: NOW - 3_600_000, device: "192.168.1.20", limit: PAGE_SIZE })
   assert.equal("to" in read, false)
 })
 
 test("the first page starts each range at its length before now", () => {
-  assert.equal(firstPage({ range: "24h", device: null }, NOW).from, NOW - 86_400_000)
-  assert.equal(firstPage({ range: "7d", device: null }, NOW).from, NOW - 604_800_000)
+  assert.equal(firstPage({ range: "24h", device: null, sort: "time", order: "desc" }, NOW).from, NOW - 86_400_000)
+  assert.equal(firstPage({ range: "7d", device: null, sort: "time", order: "desc" }, NOW).from, NOW - 604_800_000)
 })
 
 test("the first page of everything and of any device sends neither from nor client", () => {
-  assert.deepEqual(firstPage({ range: "all", device: null }, NOW), { limit: PAGE_SIZE })
+  assert.deepEqual(firstPage({ range: "all", device: null, sort: "time", order: "desc" }, NOW), { limit: PAGE_SIZE })
 })
 
 test("olderPage keeps the oldest millisecond inside and counts its known rows", () => {
@@ -160,4 +160,11 @@ test("showPending puts the waiting rows on top", () => {
   const after = showPending(before)
   assert.deepEqual(names(after.rows), ["x", "a"])
   assert.deepEqual(after.pending, [])
+})
+
+test("the first page of a sort sends its sort and order, and newest first sends neither", () => {
+  const slowest = firstPage({ range: "all", device: null, sort: "duration", order: "desc" }, NOW)
+  assert.deepEqual(slowest, { limit: PAGE_SIZE, sort: "duration", order: "desc" })
+  const oldest = firstPage({ range: "all", device: null, sort: "time", order: "asc" }, NOW)
+  assert.deepEqual(oldest, { limit: PAGE_SIZE, sort: "time", order: "asc" })
 })

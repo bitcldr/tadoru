@@ -7,11 +7,11 @@ import type { MutationFunctionContext, QueryClient, QueryFunctionContext } from 
 
 import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
-import type { Problem } from "../../lib/api/problem.ts"
+import { BAD_CURSOR_PROBLEM_TYPE, type Problem } from "../../lib/api/problem.ts"
 import { type Cleared, clearColumn, type ClearColumn, readQueries } from "../../lib/api/queries.ts"
 import type { LogFilters } from "../../lib/polling/log-filters.ts"
 import { readsAgain } from "./clear.ts"
-import { applyNewer, applyOlder, firstLog, type LogState, olderQuery, pollPlan } from "./log.ts"
+import { applyCount, applyNewer, applyOlder, firstLog, type LogState, olderQuery, pollPlan } from "./log.ts"
 import { firstPage } from "./paging.ts"
 
 export function logQuery(filters: LogFilters, send?: typeof fetch) {
@@ -20,7 +20,7 @@ export function logQuery(filters: LogFilters, send?: typeof fetch) {
   return {
     queryKey: keys.queryPage(filters),
     queryFn: async ({ signal }: QueryFunctionContext): Promise<LogState> =>
-      firstLog(unwrap(await readQueries(firstPage(filters, Date.now()), signal, send))),
+      firstLog(unwrap(await readQueries(firstPage(filters, Date.now()), signal, send)), filters),
   }
 }
 
@@ -36,6 +36,14 @@ async function merge(client: QueryClient, filters: LogFilters, next: (state: Log
   client.setQueryData<LogState>(queryKey, (state) => (state !== undefined && fits(state) ? next(state) : undefined))
 }
 
+// A cursor that the server refuses, such as after a restore of the query log, cannot go on. The
+// first page is read again, with no toast and no failure of the poll. Any other problem stays.
+async function restartOnBadCursor(client: QueryClient, filters: LogFilters, problem: Problem) {
+  if (problem.type !== BAD_CURSOR_PROBLEM_TYPE) return problem
+  await client.resetQueries({ queryKey: keys.queryPage(filters), exact: true })
+  return null
+}
+
 // The current rows of the first page, or undefined before the first read.
 export function logOf(client: QueryClient, filters: LogFilters): LogState | undefined {
   return client.getQueryData<LogState>(keys.queryPage(filters))
@@ -43,7 +51,9 @@ export function logOf(client: QueryClient, filters: LogFilters): LogState | unde
 
 // One poll (pollPlan). With no row, it reads the first page through its query, and joins a read
 // of it in flight. That read keeps its problem in the query. Else it reads the newer rows and
-// merges them. It gives the problem of a failed read of newer rows, or null. `atTop` is asked
+// merges them. Under a sort, it counts the rows written since, and the table does not change. A
+// refused cursor reads the first page again (restartOnBadCursor). It
+// gives the problem of a failed read of newer rows, or null. `atTop` is asked
 // when the answer lands. A stopped read gives null, because the page has closed or has new filters.
 export async function pollLog(
   client: QueryClient,
@@ -59,6 +69,14 @@ export async function pollLog(
     await client.refetchQueries({ queryKey, exact: true, type: "active" }, { cancelRefetch: false })
     return null
   }
+  if (plan.kind === "count") {
+    const { step } = plan
+    const result = await readQueries(step.query, signal, send)
+    if (signal.aborted) return null
+    if (!result.ok) return restartOnBadCursor(client, filters, result.problem)
+    await merge(client, filters, (state) => applyCount(state, step, result.data))
+    return null
+  }
   const result = await readQueries(plan.step.query, signal, send)
   if (signal.aborted) return null
   if (!result.ok) return result.problem
@@ -67,8 +85,9 @@ export async function pollLog(
   return null
 }
 
-// "Load older queries". With no older read left, the log is complete. It gives the problem of a
-// failed read, or null, also for a stopped read.
+// "Load older queries", or "Load more queries" under a sort. With no older read left, the log is
+// complete. It gives the problem of a failed read, or null, also for a stopped read and for a
+// refused cursor, which reads the first page again.
 export async function readOlder(
   client: QueryClient,
   filters: LogFilters,
@@ -84,15 +103,15 @@ export async function readOlder(
   }
   const result = await readQueries(step.query, signal, send)
   if (signal.aborted) return null
-  if (!result.ok) return result.problem
+  if (!result.ok) return restartOnBadCursor(client, filters, result.problem)
   await merge(client, filters, (now) => applyOlder(now, step, result.data))
   return null
 }
 
-// "Show the newest", after more than a full page of new rows: the first page is read again, and it
-// replaces the rows. It replaces only the rows of its start, so a late answer after a reset, such
-// as by a clear, never brings the cleared rows back. With no rows, it reads nothing. It gives the
-// problem of a failed read, or null.
+// "Show the newest", after more than a full page of new rows, or "Sort again" under a sort: the
+// first page is read again, and it replaces the rows. It replaces only the rows of its start, so
+// a late answer after a reset, such as by a clear, never brings the cleared rows back. With no
+// rows, it reads nothing. It gives the problem of a failed read, or null.
 export async function readNewest(
   client: QueryClient,
   filters: LogFilters,
@@ -104,7 +123,7 @@ export async function readNewest(
   const result = await readQueries(firstPage(filters, Date.now()), signal, send)
   if (signal.aborted) return null
   if (!result.ok) return result.problem
-  await merge(client, filters, (state) => (state === from ? firstLog(result.data) : state))
+  await merge(client, filters, (state) => (state.origin === from.origin ? firstLog(result.data, filters) : state))
   return null
 }
 

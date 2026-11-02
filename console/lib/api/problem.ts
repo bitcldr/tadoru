@@ -52,6 +52,11 @@ export const SUPERSEDED_PROBLEM_TYPE = "console/superseded"
 // session.
 export const FORGERY_TOKEN_PROBLEM_TYPE = "/problems/forgery-token"
 
+// The server refuses a cursor with this type and the status 400 when it did
+// not write it, or when it belongs to another sort, such as after a restore of
+// the query log. The query log then reads its first page again.
+export const BAD_CURSOR_PROBLEM_TYPE = "/problems/bad-cursor"
+
 // True when the problem means that the session of the store is over: a 401,
 // or a 403 that refuses the forgery token.
 export function endsSession(problem: Problem): boolean {

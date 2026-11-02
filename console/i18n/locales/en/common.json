@@ -1101,6 +1101,14 @@
     "newRows_one": "{{count}} new query. Show it",
     "newRowsFull": "More than 1,000 new queries. Show the newest",
     "older": "Load older queries",
+    "more": "Load more queries",
+    "newSorted": "{{count}} new queries since this sort. Sort again",
+    "newSorted_one": "{{count}} new query since this sort. Sort again",
+    "sorted": {
+      "time": { "desc": "Sorted by time, newest first.", "asc": "Sorted by time, oldest first." },
+      "duration": { "desc": "Sorted by time taken, slowest first.", "asc": "Sorted by time taken, fastest first." },
+      "reset": "Show newest first"
+    },
     "result": {
       "answered": "Answered",
       "cached": "Cached",

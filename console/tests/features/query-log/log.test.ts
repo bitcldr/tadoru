@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 import type { Queries, Query } from "../../../lib/api/queries.ts"
 import {
+  applyCount,
   applyNewer,
   applyOlder,
   firstLog,
@@ -10,6 +11,7 @@ import {
   newerQuery,
   newestRow,
   olderQuery,
+  pageParts,
   pollPlan,
 } from "../../../features/query-log/log.ts"
 import { PAGE_SIZE } from "../../../features/query-log/paging.ts"
@@ -36,18 +38,20 @@ function names(rows: readonly Query[]): string[] {
   return rows.map((each) => each.name ?? "")
 }
 
-function answer(rows: Query[], dropped = 0): Queries {
+function answer(rows: Query[], dropped = 0, cursors: Partial<Queries> = {}): Queries {
   return {
     rows,
     dropped_in_range: dropped,
     after: "v1.0",
     caught_up: true,
     limit: PAGE_SIZE,
-    sort: "time",
-    order: "desc",
+    ...SORTED,
     unreadable: 0,
+    ...cursors,
   }
 }
+
+const SORTED = { sort: "time", order: "desc" } as const
 
 // A full page of rows, one per millisecond, newest first, from `newest` down.
 function fullPage(newest: number): Query[] {
@@ -55,19 +59,20 @@ function fullPage(newest: number): Query[] {
 }
 
 function log(parts: Partial<LogState> = {}): LogState {
-  return { rows: [], pending: [], full: false, dropped: 0, complete: false, ...parts }
+  return { rows: [], pending: [], full: false, dropped: 0, complete: false, cursor: null, origin: {}, ...parts }
 }
 
-const ANY_HOUR = { range: "1h", device: null } as const
+const ANY_HOUR = { range: "1h", device: null, sort: "time", order: "desc" } as const
 
 test("the first page gives the rows, the dropped count, and whether older rows exist", () => {
-  const short = firstLog(answer([row(NOW, "a"), row(NOW - 1, "b")], 120))
+  const short = firstLog(answer([row(NOW, "a"), row(NOW - 1, "b")], 120), ANY_HOUR)
   assert.deepEqual(names(short.rows), ["a", "b"])
   assert.deepEqual(short.pending, [])
   assert.equal(short.full, false)
   assert.equal(short.dropped, 120)
   assert.equal(short.complete, true)
-  assert.equal(firstLog(answer(fullPage(NOW))).complete, false)
+  assert.equal(short.cursor, null)
+  assert.equal(firstLog(answer(fullPage(NOW)), ANY_HOUR).complete, false)
 })
 
 test("the newest row is the newest pending row, or the top row", () => {
@@ -80,7 +85,11 @@ test("the newest row is the newest pending row, or the top row", () => {
 
 test("the poll reads from the newest row, with the device, and no to", () => {
   const top = row(NOW, "a")
-  const step = newerQuery(log({ rows: [top, row(NOW - 1, "b")] }), { range: "1h", device: "fd00::1" }, NOW + 9)
+  const step = newerQuery(
+    log({ rows: [top, row(NOW - 1, "b")] }),
+    { range: "1h", device: "fd00::1", sort: "time", order: "desc" },
+    NOW + 9,
+  )
   assert.ok(step)
   assert.deepEqual(step.query, { from: NOW, device: "fd00::1", limit: PAGE_SIZE })
   assert.deepEqual(step.read, { from: NOW, skip: 1 })
@@ -135,13 +144,13 @@ test("a full poll at the top becomes the new first page, with older rows to load
 test("a full poll that ends with the known rows of its millisecond leaves them to the older read", () => {
   const known = row(NOW - 2000, "known")
   const state = log({ rows: [known], complete: true })
-  const step = newerQuery(state, { range: "all", device: null }, NOW + 9)
+  const step = newerQuery(state, { range: "all", device: null, sort: "time", order: "desc" }, NOW + 9)
   assert.ok(step)
   const page = [...fullPage(NOW).slice(0, PAGE_SIZE - 1), known]
   const next = applyNewer(state, step, answer(page), true)
   assert.deepEqual(names(next.rows), names(page.slice(0, PAGE_SIZE - 1)))
   assert.equal(next.complete, false)
-  const older = olderQuery(next, { range: "all", device: null }, NOW + 9)
+  const older = olderQuery(next, { range: "all", device: null, sort: "time", order: "desc" }, NOW + 9)
   assert.ok(older)
   const filled = applyOlder(next, older, answer([row(NOW - PAGE_SIZE + 2, "r" + String(NOW - PAGE_SIZE + 2)), known]))
   assert.equal(filled.rows.at(-1), known)
@@ -166,7 +175,7 @@ test("a poll further down keeps the old rows under the reader", () => {
 
 test("the range all drops no row", () => {
   const state = log({ rows: [row(NOW, "a"), row(1, "first")] })
-  const step = newerQuery(state, { range: "all", device: null }, NOW + 9)
+  const step = newerQuery(state, { range: "all", device: null, sort: "time", order: "desc" }, NOW + 9)
   assert.ok(step)
   assert.equal(step.start, null)
   const next = applyNewer(state, step, answer([row(NOW + 1, "new")]), true)
@@ -193,8 +202,12 @@ test("a poll that was read for other rows changes nothing", () => {
 
 test("the older read keeps the oldest millisecond inside the range", () => {
   const oldest = row(NOW - 1, "b")
-  const step = olderQuery(log({ rows: [row(NOW, "a"), oldest] }), { range: "1h", device: "10.0.0.2" }, NOW)
-  assert.ok(step)
+  const step = olderQuery(
+    log({ rows: [row(NOW, "a"), oldest] }),
+    { range: "1h", device: "10.0.0.2", sort: "time", order: "desc" },
+    NOW,
+  )
+  assert.ok(step?.kind === "time")
   assert.deepEqual(step.query, { from: NOW - 3_600_000, device: "10.0.0.2", limit: PAGE_SIZE, to: NOW - 1 })
   assert.deepEqual(step.read, { to: NOW - 1, skip: 1 })
   assert.equal(step.oldest, oldest)
@@ -203,14 +216,14 @@ test("the older read keeps the oldest millisecond inside the range", () => {
 test("the older read still runs when the range starts at the oldest row", () => {
   const state = log({ rows: [row(NOW - 3_600_000, "a")] })
   const step = olderQuery(state, ANY_HOUR, NOW)
-  assert.ok(step)
+  assert.ok(step?.kind === "time")
   assert.equal(step.query.from, step.read.to)
 })
 
 test("no older read once the range starts after the oldest row", () => {
   const state = log({ rows: [row(NOW - 3_600_001, "a")] })
   assert.equal(olderQuery(state, ANY_HOUR, NOW), null)
-  assert.ok(olderQuery(state, { range: "all", device: null }, NOW))
+  assert.ok(olderQuery(state, { range: "all", device: null, sort: "time", order: "desc" }, NOW))
   assert.equal(olderQuery(log(), ANY_HOUR, NOW), null)
 })
 
@@ -226,7 +239,7 @@ test("older rows go below, without the known rows of the oldest millisecond", ()
 
 test("a full older page leaves more rows to load", () => {
   const state = log({ rows: [row(NOW + PAGE_SIZE, "a")] })
-  const step = olderQuery(state, { range: "all", device: null }, NOW)
+  const step = olderQuery(state, { range: "all", device: null, sort: "time", order: "desc" }, NOW)
   assert.ok(step)
   const next = applyOlder(state, step, answer(fullPage(NOW + PAGE_SIZE - 1)))
   assert.equal(next.rows.length, PAGE_SIZE + 1)
@@ -258,4 +271,73 @@ test("the poll reads newer rows after the newest row", () => {
 // page every interval, so the poll waits for "Show the newest".
 test("the poll reads nothing while the table is full", () => {
   assert.deepEqual(pollPlan(log({ rows: [row(NOW, "a")], full: true }), ANY_HOUR, NOW + 9), { kind: "wait" })
+})
+
+// A sort other than newest first pages with the cursor of the server, and its poll counts the
+// rows written since. The table never changes under a sort until the first page is read again.
+const SLOWEST = { range: "1h", device: null, sort: "duration", order: "desc" } as const
+
+test("a sorted first page keeps the cursors, and an answer without before is the last page", () => {
+  const first = firstLog(answer([row(NOW, "a")], 0, { before: "b1", after: "a1" }), SLOWEST)
+  assert.deepEqual(first.cursor, { before: "b1", after: "a1", fresh: 0 })
+  assert.equal(first.complete, false)
+  assert.equal(firstLog(answer(fullPage(NOW), 0, { after: "a1" }), SLOWEST).complete, true)
+})
+
+test("the next page under a sort sends before with the sort, and goes below the rows", () => {
+  const state = log({ rows: [row(NOW, "a")], cursor: { before: "b1", after: "a1", fresh: 0 } })
+  const step = olderQuery(state, SLOWEST, NOW)
+  assert.ok(step?.kind === "cursor")
+  assert.deepEqual(step.query, {
+    from: NOW - 3_600_000,
+    limit: PAGE_SIZE,
+    sort: "duration",
+    order: "desc",
+    before: "b1",
+  })
+  const next = applyOlder(state, step, answer([row(NOW - 9, "b")], 0, { before: "b2" }))
+  assert.deepEqual(names(next.rows), ["a", "b"])
+  assert.deepEqual(next.cursor, { before: "b2", after: "a1", fresh: 0 })
+  assert.equal(next.complete, false)
+  assert.equal(applyOlder(next, step, answer([row(NOW - 10, "c")])), next)
+  assert.equal(applyOlder(state, step, answer([])).complete, true)
+  assert.equal(olderQuery(log({ cursor: { before: null, after: "a1", fresh: 0 } }), SLOWEST, NOW), null)
+})
+
+test("the poll under a sort counts the new rows, and leaves the table", () => {
+  const state = log({ rows: [row(NOW, "a")], cursor: { before: null, after: "a1", fresh: 0 } })
+  const plan = pollPlan(state, SLOWEST, NOW + 9)
+  assert.ok(plan.kind === "count")
+  assert.deepEqual(plan.step.query, {
+    from: NOW + 9 - 3_600_000,
+    limit: PAGE_SIZE,
+    sort: "duration",
+    order: "desc",
+    after: "a1",
+  })
+  const counted = applyCount(state, plan.step, answer([row(NOW + 2, "n"), row(NOW + 1, "m")], 0, { after: "a2" }))
+  assert.equal(counted.rows, state.rows)
+  assert.deepEqual(counted.cursor, { before: null, after: "a2", fresh: 2 })
+  assert.equal(applyCount(counted, plan.step, answer([row(NOW + 3, "o")], 0, { after: "a3" })), counted)
+  assert.equal(applyCount(state, plan.step, answer([], 0, { after: "a1" })), state)
+})
+
+test("a poll under a sort with no row and a new after moves after, and keeps the count", () => {
+  const state = log({ rows: [row(NOW, "a")], cursor: { before: null, after: "a1", fresh: 2 } })
+  const plan = pollPlan(state, SLOWEST, NOW)
+  assert.ok(plan.kind === "count")
+  const moved = applyCount(state, plan.step, answer([], 0, { after: "a2", caught_up: false }))
+  assert.deepEqual(moved.cursor, { before: null, after: "a2", fresh: 2 })
+})
+
+test("newest first, a page with no row is empty, and under a sort it can still have a next page", () => {
+  assert.deepEqual(pageParts(log()), { empty: true, next: false })
+  assert.deepEqual(pageParts(log({ rows: [row(NOW, "a")] })), { empty: false, next: true })
+  assert.deepEqual(pageParts(log({ rows: [row(NOW, "a")], complete: true })), { empty: false, next: false })
+  const sorted = { before: "b1", after: "a1", fresh: 0 }
+  assert.deepEqual(pageParts(log({ cursor: sorted })), { empty: false, next: true })
+  assert.deepEqual(pageParts(log({ cursor: { ...sorted, before: null }, complete: true })), {
+    empty: true,
+    next: false,
+  })
 })

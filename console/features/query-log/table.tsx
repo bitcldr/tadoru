@@ -1,3 +1,4 @@
+import { RiArrowDownLine, RiArrowUpDownLine, RiArrowUpLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { type KeyboardEvent, type MouseEvent, type RefObject, useMemo, useRef, useState } from "react"
@@ -8,7 +9,7 @@ import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Query } from "@/lib/api/queries"
 import { formatDateTime, formatDuration } from "@/lib/format"
-import type { LogRange } from "@/lib/polling/log-filters"
+import type { LogFilters, LogRange, LogSort } from "@/lib/polling/log-filters"
 import { deviceLabel, HIDDEN_KEY, present, type ResultColor, resultOf, timeOf, typeName } from "@/lib/query-rows"
 import { spacerHeights } from "@/lib/virtual"
 
@@ -35,7 +36,45 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> =
   name: { head: "", cell: "" },
   type: { head: "w-24", cell: "font-mono" },
   result: { head: "w-40", cell: "font-medium" },
-  elapsed: { head: "w-28 text-right", cell: "text-right tabular-nums" },
+  elapsed: { head: "w-32 text-right", cell: "text-right tabular-nums" },
+}
+
+// The columns that the server sorts by, and the sort of each one. No other
+// column sorts.
+const SORT_OF: Readonly<Partial<Record<ColumnId, LogSort>>> = { time: "time", elapsed: "duration" }
+
+type SortState = Pick<LogFilters, "sort" | "order">
+
+// The head of a column that sorts: a button that sorts by the column, or
+// turns the order round when the column already sorts. The arrow shows the
+// order of the column that sorts. The head of a column on the right puts its
+// arrow first, so the words line up with the numbers.
+function SortButton({
+  label,
+  active,
+  order,
+  end,
+  onClick,
+}: {
+  label: string
+  active: boolean
+  order: SortState["order"]
+  end: boolean
+  onClick: () => void
+}) {
+  const Arrow = !active ? RiArrowUpDownLine : order === "desc" ? RiArrowDownLine : RiArrowUpLine
+  const arrow = <Arrow aria-hidden="true" className={`size-3.5 shrink-0 ${active ? "" : "opacity-40"}`} />
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`hover:text-foreground focus-visible:outline-ring -mx-1 inline-flex items-center gap-1 rounded-sm px-1 font-medium whitespace-nowrap focus-visible:outline-2 ${active ? "text-foreground" : ""}`}
+    >
+      {end ? arrow : null}
+      {label}
+      {end ? null : arrow}
+    </button>
+  )
 }
 
 // The class of the head of a column. The time of a range longer than one
@@ -139,11 +178,14 @@ type QueryTableProps = {
   box: RefObject<HTMLDivElement | null>
   // The time range of the page, for the link "Show queries of this device".
   range: LogRange
+  // The sort of the rows, and the click on the head of a column that sorts.
+  sort: SortState
+  onSort: (sort: LogSort) => void
 }
 
 // The rows of the query log, newest first, and the path panel of the row that
 // the user opens. A click or Enter on a row opens the panel.
-export function QueryTable({ rows, box, range }: QueryTableProps) {
+export function QueryTable({ rows, box, range, sort, onSort }: QueryTableProps) {
   const phone = useIsMobile()
   const [open, setOpen] = useState<Query | null>(null)
   // The time of the last open, so "2 minutes ago" is fresh from the first
@@ -158,8 +200,24 @@ export function QueryTable({ rows, box, range }: QueryTableProps) {
   return (
     <>
       {/* A new layout counts new row heights, so the table mounts again. */}
-      <RowTable key={phone ? "phone" : "wide"} rows={rows} box={box} phone={phone} range={range} onOpen={onOpen} />
-      <PathPanel row={open} openedAt={openedAt} range={range} opener={opener} onClose={() => setOpen(null)} />
+      <RowTable
+        key={phone ? "phone" : "wide"}
+        rows={rows}
+        box={box}
+        phone={phone}
+        range={range}
+        sort={sort}
+        onSort={onSort}
+        onOpen={onOpen}
+      />
+      <PathPanel
+        row={open}
+        openedAt={openedAt}
+        range={range}
+        sort={sort}
+        opener={opener}
+        onClose={() => setOpen(null)}
+      />
     </>
   )
 }
@@ -169,6 +227,8 @@ type RowTableProps = {
   box: RefObject<HTMLDivElement | null>
   phone: boolean
   range: LogRange
+  sort: SortState
+  onSort: (sort: LogSort) => void
   onOpen: (row: Query, element: HTMLElement) => void
 }
 
@@ -176,7 +236,7 @@ type RowTableProps = {
 // row above and one below them hold the height of the other rows. Names and
 // addresses use the mono face. On a phone, each row shows two lines in one
 // cell (PhoneCell).
-function RowTable({ rows, box, phone, range, onOpen }: RowTableProps) {
+function RowTable({ rows, box, phone, range, sort, onSort, onOpen }: RowTableProps) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const columns = useMemo(
@@ -260,15 +320,31 @@ function RowTable({ rows, box, phone, range, onOpen }: RowTableProps) {
           <thead className="bg-background text-muted-foreground sticky top-0 z-10 text-left">
             {table.getHeaderGroups().map((group) => (
               <tr key={group.id} className="h-10 border-b">
-                {group.headers.map((header) => (
-                  <th
-                    key={header.id}
-                    scope="col"
-                    className={`px-3 font-medium ${headClass(header.column.id as ColumnId, range)}`}
-                  >
-                    <table.FlexRender header={header} />
-                  </th>
-                ))}
+                {group.headers.map((header) => {
+                  const id = header.column.id as ColumnId
+                  const by = SORT_OF[id]
+                  const active = by === sort.sort
+                  return (
+                    <th
+                      key={header.id}
+                      scope="col"
+                      aria-sort={active ? (sort.order === "desc" ? "descending" : "ascending") : undefined}
+                      className={`px-3 font-medium ${headClass(id, range)}`}
+                    >
+                      {by === undefined ? (
+                        <table.FlexRender header={header} />
+                      ) : (
+                        <SortButton
+                          label={String(header.column.columnDef.header)}
+                          active={active}
+                          order={sort.order}
+                          end={id === "elapsed"}
+                          onClick={() => onSort(by)}
+                        />
+                      )}
+                    </th>
+                  )
+                })}
               </tr>
             ))}
           </thead>

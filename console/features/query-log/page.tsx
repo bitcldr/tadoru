@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useSearch } from "@tanstack/react-router"
+import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useCallback, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
@@ -9,7 +9,9 @@ import { PollBar } from "@/components/polling/poll-bar"
 import { ClearLog } from "@/features/query-log/clear-log"
 import { Filters } from "@/features/query-log/filters"
 import { QueryTable, ROW_HEIGHT } from "@/features/query-log/table"
+import { NavLink } from "@/components/nav/link"
 import { Button } from "@/components/ui/button"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { usePolling } from "@/hooks/use-polling"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { keys } from "@/lib/api/keys"
@@ -18,8 +20,8 @@ import type { Query } from "@/lib/api/queries"
 import { failed } from "@/lib/feedback/toast"
 import { pollFailure } from "@/lib/polling/panel"
 import { isAddress } from "@/features/query-log/address"
-import { type LogFilters, parseFilters } from "@/lib/polling/log-filters"
-import { type LogState, newestRow } from "@/features/query-log/log"
+import { type LogFilters, logHref, type LogSort, newestFirst, nextSort, parseFilters } from "@/lib/polling/log-filters"
+import { type LogState, newestRow, pageParts } from "@/features/query-log/log"
 import { showPending } from "@/features/query-log/paging"
 import { logOf, logQuery, pollLog, readNewest, readOlder } from "@/features/query-log/reads"
 
@@ -46,16 +48,25 @@ export function QueryLog() {
 // The poll bar belongs to the poll, but it sits at the end of the row of the
 // device filter. The filters keep an empty place there, and the poll fills it
 // through a portal. So a new poll does not mount the device field again, and
-// the text in the field stays.
+// the text in the field stays. A new sort mounts a new poll too, so the
+// cursor of the old sort goes, and the page reads the first page of the new one.
 function FilteredLog() {
   const filters = parseFilters(useSearch({ from: "/dashboard/queries" }))
+  const navigate = useNavigate()
   const valid = filters.device === null || isAddress(filters.device)
   const [pollPlace, setPollPlace] = useState<HTMLDivElement | null>(null)
+  const onSort = (sort: LogSort) =>
+    void navigate({ ...logHref({ ...filters, ...nextSort(filters, sort) }), resetScroll: false })
   return (
     <>
       <Filters filters={filters} invalid={!valid} pollPlace={setPollPlace} />
       {valid ? (
-        <LogPanel key={`${filters.range} ${filters.device ?? ""}`} filters={filters} pollPlace={pollPlace} />
+        <LogPanel
+          key={`${filters.range} ${filters.device ?? ""} ${filters.sort} ${filters.order}`}
+          filters={filters}
+          pollPlace={pollPlace}
+          onSort={onSort}
+        />
       ) : null}
     </>
   )
@@ -67,8 +78,11 @@ type PollProblem = { problem: Problem; newest: Query | undefined }
 
 // The rows are the query of features/query-log/reads.ts. The poll, "Load older queries" and
 // "Show the newest" merge their rows into it.
-function LogPanel({ filters, pollPlace }: { filters: LogFilters; pollPlace: HTMLDivElement | null }) {
+type LogPanelProps = { filters: LogFilters; pollPlace: HTMLDivElement | null; onSort: (sort: LogSort) => void }
+
+function LogPanel({ filters, pollPlace, onSort }: LogPanelProps) {
   const { t } = useTranslation()
+  const phone = useIsMobile()
   const client = useQueryClient()
   const query = useQuery(logQuery(filters))
   const [polled, setPolled] = useState<PollProblem | null>(null)
@@ -142,7 +156,8 @@ function LogPanel({ filters, pollPlace }: { filters: LogFilters; pollPlace: HTML
       <Loading rows={8} className="h-10" />
     )
   } else {
-    const { dropped, pending, full, complete } = log.data
+    const { dropped, pending, full, cursor, rows } = log.data
+    const parts = pageParts(log.data)
     body = (
       <>
         {dropped > 0 ? (
@@ -151,7 +166,11 @@ function LogPanel({ filters, pollPlace }: { filters: LogFilters; pollPlace: HTML
           </p>
         ) : null}
         <div aria-live="polite" className="empty:hidden">
-          {full ? (
+          {cursor && cursor.fresh > 0 ? (
+            <Button variant="link" className="h-auto p-0" disabled={newestBusy} onClick={showNewest}>
+              {t("queries.newSorted", { count: cursor.fresh })}
+            </Button>
+          ) : full ? (
             <Button variant="link" className="h-auto p-0" disabled={newestBusy} onClick={showNewest}>
               {t("queries.newRowsFull")}
             </Button>
@@ -161,16 +180,20 @@ function LogPanel({ filters, pollPlace }: { filters: LogFilters; pollPlace: HTML
             </Button>
           ) : null}
         </div>
-        {log.data.rows.length === 0 ? (
+        {/* The heads show the sort on a wide screen. A phone has no heads,
+            and an empty page has no table, so a line names the sort. */}
+        {!newestFirst(filters) && (phone || rows.length === 0) ? <SortLine filters={filters} /> : null}
+        {/* Under a sort, a page can hold no row and still have a next one. */}
+        {rows.length > 0 ? (
+          <QueryTable rows={rows} box={box} range={filters.range} sort={filters} onSort={onSort} />
+        ) : parts.empty ? (
           <Empty title={t("queries.empty")} />
-        ) : (
-          <QueryTable rows={log.data.rows} box={box} range={filters.range} />
-        )}
-        {complete || log.data.rows.length === 0 ? null : (
+        ) : null}
+        {parts.next ? (
           <Button variant="outline" className="self-center" disabled={olderBusy} onClick={loadOlder}>
-            {t("queries.older")}
+            {t(cursor ? "queries.more" : "queries.older")}
           </Button>
-        )}
+        ) : null}
       </>
     )
   }
@@ -180,5 +203,22 @@ function LogPanel({ filters, pollPlace }: { filters: LogFilters; pollPlace: HTML
       {pollPlace === null ? null : createPortal(<PollBar polling={polling} failure={pollFailure([log])} />, pollPlace)}
       {body}
     </>
+  )
+}
+
+// The sort of the page in words, with a link back to newest first.
+function SortLine({ filters }: { filters: LogFilters }) {
+  const { t } = useTranslation()
+  return (
+    <p className="text-muted-foreground flex flex-wrap items-baseline gap-x-3 text-sm">
+      {t(`queries.sorted.${filters.sort}.${filters.order}`)}
+      <NavLink
+        {...logHref({ ...filters, sort: "time", order: "desc" })}
+        resetScroll={false}
+        className="text-primary focus-visible:outline-ring rounded-sm font-medium underline-offset-4 hover:underline focus-visible:outline-2"
+      >
+        {t("queries.sorted.reset")}
+      </NavLink>
+    </p>
   )
 }
