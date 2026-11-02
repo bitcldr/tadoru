@@ -60,6 +60,10 @@ pub use command::{
     WitnessListing, ZoneState, command_id, command_id_against, command_id_for_key, edit_text,
     holds_record, record_tag_of, skipped_record_refusal, witness_list,
 };
+pub use command::{
+    RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight, WitnessRestore,
+    WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, restore_settle_line,
+};
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use journal::fail_next_new_journal_for_tests;
 // Re-exported so a caller that builds a command does not need `tadoru-core`

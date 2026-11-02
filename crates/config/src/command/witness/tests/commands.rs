@@ -238,7 +238,7 @@ fn list_gives_a_row_past_the_bound_apart() {
 
 /// Step 1 of an audited `raise` of `example.test` to W `serial`, with the id `command`, at `at`,
 /// and step 2 too where `landed`: what a run that stopped before its settle leaves.
-fn raised_by_hand(
+pub(super) fn raised_by_hand(
     dir: &tempfile::TempDir,
     control: &ControlStore,
     command: [u8; 16],
