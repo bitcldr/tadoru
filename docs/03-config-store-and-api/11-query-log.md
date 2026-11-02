@@ -195,7 +195,8 @@ By time, by client and time, and by name and time. Those are the three shapes of
 the question people ask, and each one without its index is a table scan.
 
 Every index is also a cost on every insert, which is why there are three and not
-one per column.
+one per column. A fourth, `queries_by_duration`, came with the sort by time taken
+(`10-web-console/06-query-log.md`, "The index of the sort by time taken").
 
 ## Design
 

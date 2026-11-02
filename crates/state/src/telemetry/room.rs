@@ -26,6 +26,15 @@ pub(super) const COPY: u32 = 10;
 /// The migration that folds the names of `queries` to lower case in place.
 pub(super) const FOLD: u32 = 11;
 
+/// The migration that builds `queries_by_duration`, the index of the sort by time taken.
+pub(super) const INDEX: u32 = 12;
+
+/// The bytes that one entry of `queries_by_duration` can take in the file, at most. An entry holds
+/// three integers of up to 8 bytes each, a record header of 4 and a cell header of 2, and its
+/// pointer in the page of 2: 32 bytes. Twice that covers leaves that are half full, and the
+/// interior pages above them.
+pub(super) const INDEX_BYTES_PER_ROW: u64 = 64;
+
 /// The pages that the fold of one row can write, past the pages of its text: the leaf of the
 /// table, the last page of its overflow, the two leaves of `queries_by_name` that its old and its
 /// new key sit in, and a split of the new one with its parent.
@@ -72,6 +81,12 @@ pub(super) fn prepare(
             String::from("the stop gave up on the open, so the fold does not begin"),
         )),
         FOLD => fold_room(connection, path),
+        INDEX if cancelled() => Err(refused(
+            path,
+            INDEX,
+            String::from("the stop gave up on the open, so the index does not begin"),
+        )),
+        INDEX => index_room(connection, path),
         _ => return Ok(()),
     };
     match checked {
@@ -293,6 +308,62 @@ fn fold_room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
         });
     }
     Ok(())
+}
+
+/// Refuse the index of migration 12 where the file system of the database has less free space
+/// than it can need.
+///
+/// The rows are counted, a read of the smallest index and no row: a bound from the span of the
+/// ids counted the gaps that pruning leaves, and refused a log whose index fits (QS-C01). Each row
+/// takes [`INDEX_BYTES_PER_ROW`] at most. The new pages go to the write-ahead log first, each with
+/// the header of its frame. The checkpoint after the step moves them into the file, which reuses
+/// its free pages first and grows by the rest (QS-A01). So the room is the pages in the log, the
+/// growth of the file past its free pages, and the margin. The temporary files of the sort that
+/// builds the index are not counted: SQLite writes them past its page cache, in `SQLITE_TMPDIR`
+/// or `TMPDIR`. A full disk there fails the step, which rolls back, and the next start builds it
+/// again.
+fn index_room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+    let rows: i64 = connection
+        .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+        .map_err(|error| refused(path, INDEX, format!("reading queries: {error}")))?;
+    // A table with no row builds its index in milliseconds.
+    if rows <= 0 {
+        return Ok(());
+    }
+    let Some(free) = measured_free(connection, path) else {
+        return Ok(());
+    };
+    let needed = index_needed(
+        rows.unsigned_abs(),
+        pragma(connection, path, INDEX, "page_size")?,
+        pragma(connection, path, INDEX, "freelist_count")?,
+    );
+    tracing::info!(
+        rows,
+        needed,
+        free,
+        "the query log builds the index of the sort by time taken once"
+    );
+    if needed > free {
+        return Err(StoreError::NoRoom {
+            path: path.to_path_buf(),
+            needed,
+            free,
+        });
+    }
+    Ok(())
+}
+
+/// The free space that the index of `rows` rows needs, in a file of pages of `page_size` bytes
+/// that holds `free_pages` free pages already.
+pub(super) fn index_needed(rows: u64, page_size: u64, free_pages: u64) -> u64 {
+    let page_size = page_size.max(1);
+    let index = rows.saturating_mul(INDEX_BYTES_PER_ROW);
+    let logged = index
+        .div_ceil(page_size)
+        .saturating_mul(page_size.saturating_add(FRAME_HEADER));
+    let grown = index.saturating_sub(free_pages.saturating_mul(page_size));
+    logged.saturating_add(grown).saturating_add(ROOM_MARGIN)
 }
 
 /// The free space that the fold of `rows` rows, with `text` bytes of text between them, needs in a
