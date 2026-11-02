@@ -743,12 +743,31 @@ impl ConfigManager {
         else {
             return NextStart::Unknown;
         };
-        if let Some(reason) = at_head.stopped {
-            return NextStart::Stopped(vec![reason]);
-        }
         let zone = at_head.zone;
+        let apex = zone.apex().wire().to_ascii_lowercase();
+        let look = state::SerialWitness::look(&self.roots.state.path);
+        // The mark of a spent history stops the zone at the start whatever its candidate, as a row
+        // past the bound does (ADR-308, task 11g2). Beside a stop of the replay, the start gives
+        // both, composed as it composes them (R-SP-002).
+        let spent = match &look {
+            Ok(state::WitnessLook::Store { rows, .. }) => rows
+                .rows
+                .iter()
+                .find(|row| row.apex == apex && row.spent_at.is_some())
+                .map(|row| super::witness::spent_reason(zone.apex(), row.first, row.serial)),
+            _ => None,
+        };
+        if let Some(reason) = at_head.stopped {
+            return NextStart::Stopped(vec![match spent {
+                Some(spent) => super::witness::with_witness_stop(&reason, &spent),
+                None => reason,
+            }]);
+        }
+        if let Some(spent) = spent {
+            return NextStart::Stopped(vec![spent]);
+        }
         let marked = matches!(self.control.witness_since(), Ok(Some(_)));
-        let (file, rows) = match state::SerialWitness::look(&self.roots.state.path) {
+        let (file, rows) = match look {
             Ok(state::WitnessLook::Store { file, rows }) => (file, rows),
             // No witness yet: a start of this build makes it, and seeds the zone.
             Ok(state::WitnessLook::Absent | state::WitnessLook::NoSchema) if !marked => {
@@ -756,7 +775,6 @@ impl ConfigManager {
             }
             _ => return NextStart::Unknown,
         };
-        let apex = zone.apex().wire().to_ascii_lowercase();
         if let Some(past) = rows.past_bound.iter().find(|row| row.apex == apex) {
             return NextStart::Stopped(vec![super::witness::past_bound_reason(
                 zone.apex(),
