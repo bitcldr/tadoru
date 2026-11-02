@@ -562,6 +562,8 @@ pub(super) struct Landing<'a> {
     /// What the serial witness writes for the change: the row, written after step 13 and before
     /// step 14.
     pub(super) written: super::super::witness::Written,
+    /// The lists that the publish starts empty, whose lines go out once the change serves.
+    pub(super) emptied: super::super::lists::EmptiedLists,
 }
 
 impl ConfigManager {
@@ -594,6 +596,7 @@ impl ConfigManager {
             carried,
             live,
             written,
+            emptied,
         } = landing;
         let id = submission.change().zone();
         let internal = |detail: &str| RecordChangeAnswer::Internal {
@@ -711,6 +714,7 @@ impl ConfigManager {
             (landed, history),
             carried,
         );
+        emptied.log();
         if let super::super::witness::Written::Row {
             moved: Some(moved), ..
         } = &written

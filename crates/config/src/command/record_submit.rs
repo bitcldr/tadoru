@@ -940,6 +940,14 @@ impl ConfigManager {
             }
             Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
         };
+        // The list of each zone, decided as an update decides it, before anything of the change
+        // is written (`command/lists.rs`, ADR-316).
+        let publish = super::lists::PublishedAs::Journal {
+            id,
+            base: zone,
+            change: &applied.change,
+        };
+        let (zones, emptied) = self.listed(zones, publish);
         // Step 12: every bound of a row that writes a journal, before the journal is made, so a
         // change past one makes no journal (step 13). The start stays the authority. The bases
         // are read once for the request, under the lock, for the admission and for the start of
@@ -995,6 +1003,7 @@ impl ConfigManager {
             carried,
             live,
             written,
+            emptied,
         }))
     }
 
