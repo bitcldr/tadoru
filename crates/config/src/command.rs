@@ -1975,6 +1975,15 @@ impl ConfigManager {
                 // The snapshot that this generation replaces, for the zones whose update policy
                 // it takes away.
                 let before = self.live.as_ref().map(|live| live.snapshot());
+                // The list of each zone, decided against the zones that serve now, after the
+                // stops of the process took the zones that they hold (`command/lists.rs`).
+                let mut emptied = lists::EmptiedLists::default();
+                if let Some(listed) =
+                    self.with_lists(&snapshot.zones, lists::PublishedAs::Generation)
+                {
+                    snapshot.zones = Arc::new(listed.zones);
+                    emptied = listed.emptied;
+                }
                 match (&self.commit, &self.live) {
                     (commit, Some(live)) => {
                         live.publish_after(snapshot.clone(), |snapshot| {
@@ -1986,6 +1995,8 @@ impl ConfigManager {
                     (Some(commit), None) => commit(&snapshot),
                     (None, None) => {}
                 }
+                // The lists that started empty, now that the generation serves.
+                emptied.log();
 
                 // The head of the journal of a zone that this generation no longer holds goes
                 // with the zone, so a zone made again is another zone (`command/updates.rs`).

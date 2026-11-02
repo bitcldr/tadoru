@@ -44,6 +44,10 @@ pub(in crate::command) enum PublishedAs<'a> {
         base: &'a Zone,
         change: &'a zone::Change,
     },
+    /// A generation of the configuration: a hand edit, `PATCH`, an import, a thaw, a rollback, a
+    /// checkpoint. Every zone takes the difference over every owner. The first publish of a
+    /// process, which the reconcile of the start makes, is the start.
+    Generation,
     /// The start: every zone starts its list empty, because the lists are memory alone (ADR-195
     /// Decision 4).
     Start,
@@ -79,7 +83,7 @@ impl PublishedAs<'_> {
                     false => Publish::Generation,
                 }
             }
-            Self::Journal { .. } => Publish::Generation,
+            Self::Journal { .. } | Self::Generation => Publish::Generation,
             Self::Start => Publish::Fresh(Fresh::Start),
         }
     }
@@ -93,7 +97,7 @@ impl PublishedAs<'_> {
                 OWNERS_BUILT.with(|count| count.set(count.get() + 1));
                 change.owners()
             }
-            Self::Start => Vec::new(),
+            Self::Generation | Self::Start => Vec::new(),
         }
     }
 }
@@ -179,6 +183,13 @@ impl ConfigManager {
             return None;
         }
         let before = self.live.as_ref()?.snapshot();
+        // Nothing serves before the first publish of a process, which is part of its start.
+        let how = match how {
+            PublishedAs::Generation if before.revision == crate::live::Live::NOTHING_PUBLISHED => {
+                PublishedAs::Start
+            }
+            how => how,
+        };
         let owners = how.owners();
         let named: Vec<Published<'_>> = after
             .iter()
