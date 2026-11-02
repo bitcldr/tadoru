@@ -511,8 +511,8 @@ The change function holds the body, so each resend sends the same body. `sendGua
 The resend rule:
 
 - Each try has a deadline of 25 seconds: the 20 seconds of the server and a margin.
-- Each try sends `AbortSignal.any([page, deadline])`. `request` turns any abort into the network
-  problem. So after a network problem, the sequence reads the signal of the page first. If the
+- Each try sends `AbortSignal.any([page, deadline])`. The client (`call` and `request`) turns any
+  abort into the network problem. So after a network problem, the sequence reads the signal of the page first. If the
   page aborted, the outcome is `aborted`, with no resend.
 - A 503 `still-writing`, a network problem or the deadline makes the outcome unknown. The
   sequence then waits 2 seconds and sends the same body with the same key.

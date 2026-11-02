@@ -12,7 +12,7 @@ import {
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
-import { type Call, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
+import { followsSignal, type Call, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const ADMIN = { id: "1", user: "dana", role: "admin" as const }
 
@@ -57,11 +57,10 @@ test("readAccounts sends GET /api/accounts and gives the rows", async () => {
 })
 
 test("readAccounts passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readAccounts(controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("readAccounts gives a network problem when fetch fails", async () => {
@@ -141,11 +140,10 @@ test("readAccountHistory gives the problem of a 400 for a bad page", async () =>
 })
 
 test("readAccountHistory passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readAccountHistory({}, controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("setPassword sends PUT to the password path of the account, with the id encoded, and a 204 is a success", async () => {

@@ -504,8 +504,8 @@ of pages.
   `["settings", "clients"]`, with `Settings<T>` as its data and a `select` that gives the policy.
   The devices page, the dialog of a pattern on the Rules page, and the question before the removal
   of a blocklist watch it. The question watches it only while it is open, and names no group while
-  its read runs or after it failed. The path panel of the query log still calls `readDevices` on its
-  own.
+  its read runs or after it failed. The path panel of the query log watches it while the panel is
+  open, so each open reads the devices.
 - The session (ADR-030). The read at start is `queryClient.query` of `["session"]`, with a
   deadline of 10 seconds. Version 5.105 marks `fetchQuery` as deprecated and names `query` in its
   place. Its answer fills the session store, as now. The query keeps only the kind of the state of
@@ -608,11 +608,19 @@ gives the new path of each file.
 - [x] Move the actions of a zone onto mutations: add, remove, turn, freeze, thaw, import, replace
       and export. The changes of the page read the records again, so they follow the records.
       (about 330)
-- [ ] Remove `request`, `nextPanel` and the reads that no page uses. Move the read of the devices in
-      `features/query-log/path-panel.tsx` onto `devicesQuery`. Update "How a request travels", "Polling" and "State" of
-      `01-architecture.md`, `02-api-client.md`, and "The API client" and "Tests" of
-      `06-typescript-style.md`. Zeus adds the line of `lib/api/gen/` to the hard rules of
-      `AGENTS.md`, and the line of `pnpm api:types` in "Commands". (about 300)
+- [x] Move the routes of the revisions, the accounts, the tokens and the changes of the settings
+      files onto the generated SDK, and remove the reads that no page uses: `mapOutcome`,
+      `stampRead` and `afterPage` of the zones. (about 300)
+- [x] Move the read of the devices in `features/query-log/path-panel.tsx` onto `devicesQuery`.
+      (about 40)
+- [ ] Move the routes of the zones onto the generated SDK, and remove `request` and its tests.
+      Update "How a request travels", "Polling" and "State" of `01-architecture.md`,
+      `02-api-client.md`, and "The API client" and "Tests" of `06-typescript-style.md`. Zeus adds
+      the line of `lib/api/gen/` to the hard rules of `AGENTS.md`, and the line of `pnpm api:types`
+      in "Commands". (about 300)
+- [ ] Move the lists of `hooks/use-lists-edit.ts` (the Blocklists and Rules pages) onto
+      `settingsQuery("blocking")`, then remove `useRead`, `nextPanel` and `EMPTY_PANEL`.
+      (about 300)
 
 ## Testing
 

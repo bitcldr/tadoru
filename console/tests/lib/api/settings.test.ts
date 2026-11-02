@@ -109,11 +109,10 @@ for (const [name, change, path, body] of CHANGES) {
   })
 
   test(`${name} passes the signal of its guard to fetch`, async () => {
-    const { calls, send } = heldFetch()
+    const { nextCall, send } = heldFetch()
     const controller = new AbortController()
     void change(body, { ...GUARD, signal: controller.signal }, send)
-    await Promise.resolve()
-    assert.equal(calls[0]?.init.signal, controller.signal)
+    assert.ok(followsSignal(await nextCall(), controller))
   })
 
   test(`${name} keeps current_revision of a 409`, async () => {
@@ -200,11 +199,10 @@ for (const [name, check, path, body] of CHECKS) {
   })
 
   test(`${name} passes the signal of its guard to fetch`, async () => {
-    const { calls, send } = heldFetch()
+    const { nextCall, send } = heldFetch()
     const controller = new AbortController()
     void check(body, { ...GUARD, signal: controller.signal }, send)
-    await Promise.resolve()
-    assert.equal(calls[0]?.init.signal, controller.signal)
+    assert.ok(followsSignal(await nextCall(), controller))
   })
 
   test(`${name} keeps setting, file and results_owed of a 422`, async () => {

@@ -2,8 +2,11 @@
 
 ## What
 
-The API client is the only code in the console that calls `fetch`. One `request` function adds
-the headers, reads the problem document of a failure, and calls one handler on a 401. The client
+The API client is the only code in the console that calls `fetch`. The generated SDK of
+`lib/api/gen/` makes each call, and `lib/api/client.ts` configures it: its interceptors add the
+headers and call one handler on a 401, and `call` turns each answer into a `Result`, with the
+problem document of a failure. The routes of the zones still use the older `request` function,
+which does the same, until they move (`07-server-state.md`). The client
 also holds the types that `pnpm api:types` generates from the OpenAPI document, the contract
 check, and the capability helper.
 
@@ -20,7 +23,8 @@ knows the cause before a page fails.
 | ----------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/openapi.json` | Open | Reads it at start and after each login or logout. Compares `info.version` with the supported contract, and gives the schema to the capability helper |
 
-Every other route goes through `request`, and its feature file names it.
+Every other route goes through a function of the SDK and `call`, or `request` for the zones, and
+its feature file names it.
 
 ## Design
 

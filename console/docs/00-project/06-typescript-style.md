@@ -119,12 +119,15 @@ do not.
 - Every change with the cookie sends `x-csrf-token`. A configuration change sends `If-Match` with
   the revision it read.
 - A failure becomes one `Problem` type. Branch on its `type`, never on its text.
-- Every route function calls `request(method, path, options, send)` in `lib/api/client.ts`. The
+- Every route function calls a function of the generated SDK (`lib/api/gen/sdk.gen.ts`) through
+  `call` of `lib/api/client.ts`. A change sends `If-Match` and `Idempotency-Key` in the `headers`
+  of that call. The routes of the zones still call `request(method, path, options, send)` until
+  they move. The
   answer is a `Result`: `{ ok: true, data, etag }` or `{ ok: false, problem }`. The function does
   not throw.
 - `send` is the `fetch` to use, and it defaults to `globalThis.fetch`. A test gives its own `send`
   and never patches the global.
-- A 202 with a problem body is a success for `request`. A route function that can get one gives
+- A 202 with a problem body is a success for `call` and `request`. A route function that can get one gives
   its own union with a tag, such as `PassAnswer` (`done` or `running`) in `lib/api/blocklists.ts`.
   It tells the two shapes apart by the `type` and the `status` of the body, so the page never
   does.

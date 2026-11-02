@@ -3,8 +3,8 @@
 // files, show what a rollback to one of them changes, and roll back. A
 // rollback writes a new revision with the content of every settings file of
 // the older one. Tests give their own fetch as the last parameter.
-import { type Result, request } from "./client.ts"
-import { withQuery } from "./query-string.ts"
+import { call, type Result } from "./client.ts"
+import { difference, revisions, rollback } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import type { Applied, Guard } from "./settings.ts"
 
@@ -39,8 +39,7 @@ export function readRevisions(
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<Revision[]>> {
-  const path = withQuery("/api/revisions", page)
-  return request<Revision[]>("GET", path, { signal }, send)
+  return call(revisions({ query: page, signal, fetch: send }))
 }
 
 // One page of what a rollback to the revision changes. The answer has no
@@ -51,13 +50,12 @@ export function readDifference(
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<Difference>> {
-  const path = withQuery(`/api/revisions/${encodeURIComponent(revision)}/difference`, page)
-  return request<Difference>("GET", path, { signal }, send)
+  return call(difference({ path: { revision }, query: page, signal, fetch: send }))
 }
 
-// A rollback has no body. request sends the forgery token.
+// A rollback has no body. The client sends the forgery token.
 export function rollBack(revision: number, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
   const { ifMatch, idempotencyKey, signal } = guard
-  const path = `/api/revisions/${encodeURIComponent(revision)}/rollback`
-  return request<Applied>("POST", path, { ifMatch, idempotencyKey, signal }, send)
+  const headers = { "if-match": ifMatch, "idempotency-key": idempotencyKey }
+  return call(rollback({ path: { revision }, headers, signal, fetch: send }))
 }

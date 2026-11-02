@@ -20,7 +20,7 @@ export async function makeAccount(
   account: NewAccount,
   password: string,
   create: (account: NewAccount) => Promise<Result<AccountRow>>,
-  set: (id: string, password: NewPassword) => Promise<Result<undefined>>,
+  set: (id: string, password: NewPassword) => Promise<Result<void>>,
 ): Promise<MakeOutcome> {
   const made = await create(account)
   if (!made.ok) return { kind: "refused", problem: made.problem }

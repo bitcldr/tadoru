@@ -9,9 +9,9 @@ import { clear, get, set, state } from "../../../lib/session/store.ts"
 
 const SESSION = { identity: { id: "u-1", user: "dana", role: "admin" as const }, csrf: "token-1" }
 const BODY: NewPassword = { password: "a long new password", current: "the old password" }
-const DONE: Result<undefined> = { ok: true, data: undefined, etag: undefined }
+const DONE: Result<void> = { ok: true, data: undefined, etag: undefined }
 
-function refused(status: number): Result<undefined> {
+function refused(status: number): Result<void> {
   const problem: Problem = { type: "/problems/x", title: "x", status }
   return { ok: false, problem }
 }

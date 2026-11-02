@@ -12,18 +12,6 @@ export type Panel<T> = { data: T | null; problem: Problem | null }
 // What one read gave. A Result of lib/api/client.ts fits this type.
 export type Outcome<T> = { ok: true; data: T } | { ok: false; problem: Problem }
 
-// The outcome with `f` applied to its data. A failure stays as it is.
-export function mapOutcome<T, U>(outcome: Outcome<T>, f: (data: T) => U): Outcome<U> {
-  return outcome.ok ? { ok: true, data: f(outcome.data) } : outcome
-}
-
-// The data of a read with the time of the read, in epoch milliseconds. A
-// render cannot call Date.now, so the read takes the time. A failure stays
-// as it is.
-export function stampRead<T>(outcome: Outcome<T>, now: () => number = Date.now): Outcome<{ data: T; at: number }> {
-  return mapOutcome(outcome, (data) => ({ data, at: now() }))
-}
-
 export const EMPTY_PANEL: Panel<never> = { data: null, problem: null }
 
 // The panel of a query. The query keeps its data after a failed read, as nextPanel does.
