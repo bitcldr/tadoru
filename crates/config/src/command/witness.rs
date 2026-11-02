@@ -32,7 +32,11 @@ mod serial_move;
 mod thaw;
 pub(super) mod writer;
 
-pub use command::{OpenedWitness, WitnessCommandError, WitnessListing, witness_list};
+#[cfg(all(test, debug_assertions))]
+pub(super) use command::{CommandStop, stop_next_command};
+pub use command::{
+    OpenedWitness, WitnessCommandDone, WitnessCommandError, WitnessListing, witness_list,
+};
 pub use freeze::STOP_FREEZE_UNCERTAIN;
 pub(super) use freeze::{FreezeDoubt, FreezeDoubts, read_of};
 pub(super) use gate::reason_word;
