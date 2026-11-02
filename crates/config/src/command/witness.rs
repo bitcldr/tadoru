@@ -408,6 +408,7 @@ impl ConfigManager {
             #[cfg(test)]
             crash_before_mark: false,
         };
+        self.hold_whole_zone_times(&start.rows.quarantine);
         *self.witness_lock() = Some(held);
         Ok(started)
     }
