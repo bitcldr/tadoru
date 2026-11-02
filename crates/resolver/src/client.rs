@@ -44,7 +44,7 @@ use crate::upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 /// A reply longer than this had its tail cut off by the kernel, which the
 /// parser will reject. The EDNS payload size we advertise is smaller, so a
 /// well-behaved upstream never reaches this.
-const MAX_DATAGRAM: usize = 4096;
+pub(crate) const MAX_DATAGRAM: usize = 4096;
 
 /// What one exchange with one address came back with.
 ///
@@ -628,7 +628,7 @@ impl UpstreamClient {
     }
 
     /// Where this client's sockets bind.
-    fn local(&self) -> Local<'_> {
+    pub(crate) fn local(&self) -> Local<'_> {
         Local {
             ports: self.ports.as_deref(),
             sources: &self.sources,
@@ -1683,6 +1683,47 @@ pub(crate) async fn bind_ephemeral(
                 tries += 1;
             }
             Err(error) if fallen_back(source, &error) => source = unspecified(target, 0).ip(),
+            Err(error) => return Err(socket_error(target, error)),
+        }
+    }
+    Err(socket_error(target, last))
+}
+
+/// A datagram socket for `target` by the source rule of a NOTIFY, a sibling of [`bind_ephemeral`]
+/// with no fall back (`12-zone-replication/04-notify.md`, ADR-313).
+///
+/// Where `local` names no source, the system picks the address, as for every query. Else the source
+/// is the first of `local` in the family of `target`. A list with none of that family is
+/// `NoSource`, and an address that this machine no longer holds is the error of its bind. A
+/// secondary checks the source of a NOTIFY against its primaries, so a datagram from another
+/// address is refused, and this server would not hear why. The ports are those of `local`, as
+/// [`bind_ephemeral`] takes them.
+pub(crate) async fn bind_exact(
+    target: SocketAddr,
+    local: Local<'_>,
+) -> Result<UdpSocket, UpstreamError> {
+    let source = match local.sources {
+        [] => unspecified(target, 0).ip(),
+        sources => sources
+            .iter()
+            .copied()
+            .find(|source| source.is_ipv4() == target.is_ipv4())
+            .ok_or(UpstreamError::NoSource { address: target })?,
+    };
+    let Some(ports) = local.ports else {
+        return UdpSocket::bind(SocketAddr::new(source, 0))
+            .await
+            .map_err(|error| socket_error(target, error));
+    };
+    // A port already in use is picked again, up to eight times, as in `bind_ephemeral`.
+    let mut last = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+    for _ in 0..TRIES {
+        let Some(port) = ports.pick(&mut rand::rng()) else {
+            break;
+        };
+        match UdpSocket::bind(SocketAddr::new(source, port)).await {
+            Ok(socket) => return Ok(socket),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => last = error,
             Err(error) => return Err(socket_error(target, error)),
         }
     }
