@@ -204,9 +204,10 @@ fn a_thaw_that_the_start_could_not_append_is_no_doubt() {
 }
 
 /// The stop of an uncertain freeze lasts until the process ends: a generation that changes
-/// another file keeps it, and so does one that deletes the zone and one that makes it again under
-/// its id, over the same journal (D13 of task 12). The control: `lab.test`, with no doubt, serves
-/// through the same generations.
+/// another file keeps it (D13 of task 12). A command that deletes the zone is refused, as for a
+/// frozen zone, and names the statement (decision 93), so the zone and its stop stay. The control:
+/// `lab.test`, with no doubt, serves through the same generations. Break: a delete of a zone in
+/// doubt that lands, which drops what the stop holds.
 #[test]
 fn a_generation_keeps_the_stop_of_an_uncertain_freeze() {
     let dir = seeded_pair();
@@ -223,37 +224,27 @@ fn a_generation_keeps_the_stop_of_an_uncertain_freeze() {
     assert!(uncertain(&live));
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     let file = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
-    let text =
-        |name: &str| std::fs::read_to_string(dir.path().join("config").join(file(name))).unwrap();
-    let (meta, records) = (text("zone.toml"), text("records.zone"));
-    generation(
-        &manager,
-        "delete",
-        Payload::Batch(vec![
-            Payload::DeleteFile {
-                path: file("records.zone"),
-            },
-            Payload::DeleteFile {
-                path: file("zone.toml"),
-            },
-        ]),
-        NOW + 120,
-    );
-    assert_eq!(stop_in(&live, "example-test"), None);
-    generation(
-        &manager,
-        "again",
-        Payload::Batch(vec![
-            Payload::CreateFile {
-                path: file("zone.toml"),
-                content: meta,
-            },
-            Payload::CreateFile {
-                path: file("records.zone"),
-                content: records,
-            },
-        ]),
-        NOW + 130,
+    let refused = manager
+        .submit(
+            crate::command::tests::command(
+                "delete",
+                Payload::Batch(vec![
+                    Payload::DeleteFile {
+                        path: file("records.zone"),
+                    },
+                    Payload::DeleteFile {
+                        path: file("zone.toml"),
+                    },
+                ]),
+            ),
+            NOW + 120,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("is not deleted while its freeze state is not certain")
+            && refused.contains("settle-freeze example-test"),
+        "{refused}"
     );
     assert!(uncertain(&live));
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
@@ -1071,9 +1062,11 @@ fn example_batch(make: bool, meta: String, records: Option<String>) -> Payload {
 /// is turned on (R-W12-001): `example-test`, whose journal a remake of a damaged one made, is
 /// deleted with the server stopped and its journal kept, and a generation of the running server
 /// makes it again with `enabled = false`. The gate judges no zone that is off, and the process
-/// keeps the reading with its doubt all the same. The generation that turns it on finds its id
-/// read and in doubt, so the zone stops with `freeze-uncertain`, and gets no row and no wait. The
-/// control: the same zone over its first journal serves once it is on.
+/// keeps the reading with its doubt all the same. A command of the running server that turns it on
+/// is refused, as for a frozen zone, and names the statement (decision 93). Turned on with the
+/// server stopped, the next start finds it in doubt, so the zone stops with `freeze-uncertain`,
+/// and gets no row and no wait. The control: the same zone over its first journal is turned on by
+/// the running server, and serves.
 #[test]
 fn a_zone_made_again_turned_off_keeps_its_doubt_once_it_is_on() {
     for remake in [true, false] {
@@ -1100,7 +1093,27 @@ fn a_zone_made_again_turned_off_keeps_its_doubt_once_it_is_on() {
             manager.freeze_doubt_of(&super::waits::example()).is_some(),
             remake
         );
-        generation(&manager, "on", example_batch(false, meta, None), NOW + 120);
+        let on = example_batch(false, meta, None);
+        if !remake {
+            generation(&manager, "on", on, NOW + 120);
+            assert_eq!(stop_in(&live, "example-test"), Some(None));
+            continue;
+        }
+        let refused = manager
+            .submit(crate::command::tests::command("on", on.clone()), NOW + 120)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("while its freeze state is not certain")
+                && refused.contains("settle-freeze example-test"),
+            "{refused}"
+        );
+        drop(manager);
+        offline(&dir, NOW + 130, |manager| {
+            generation(manager, "on-stopped", on, NOW + 130);
+        });
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
+        replayed.unwrap();
         let stop = stop_in(&live, "example-test").unwrap();
         match remake {
             true => {

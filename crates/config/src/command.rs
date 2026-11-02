@@ -604,10 +604,11 @@ pub struct ConfigManager {
     /// a generation. From then on the map is what a writer of the files of a zone reads, rather
     /// than the journal (`command/freeze.rs`).
     frozen_read: std::sync::atomic::AtomicBool,
-    /// Each freeze of a zone whose waiting files a pass of the watcher logged, by the zone and the
-    /// sequence of the freeze, or no sequence where its journal did not say. Shared by every
-    /// reconciler of the process, so one freeze is logged once (`watcher.rs`).
-    logged_waiting: Mutex<std::collections::BTreeSet<(zone::ZoneId, Option<u64>)>>,
+    /// Each wait of the files of a zone that a pass of the watcher logged, by the zone and what
+    /// they wait for: the sequence of a freeze, a journal that did not say, or a doubt of the
+    /// freeze state. Shared by every reconciler of the process, so one wait is logged once
+    /// (`watcher.rs`).
+    logged_waiting: Mutex<std::collections::BTreeSet<(zone::ZoneId, freeze::WaitKey)>>,
     /// Each new zone that a pass of the watcher logged as waiting for a vanished frozen directory,
     /// with that zone.
     logged_moves: Mutex<std::collections::BTreeSet<(zone::ZoneId, zone::ZoneId)>>,
