@@ -521,8 +521,8 @@ An API answer:
 
 A console file:
 
-- `Cache-Control: public, max-age=31536000, immutable` under `/_next/static/`, and `no-cache` for
-  every other file. The files under `/_next/static/` carry a digest in their names, so a new
+- `Cache-Control: public, max-age=31536000, immutable` under `/assets/`, and `no-cache` for
+  every other file. The files under `/assets/` carry a digest in their names, so a new
   console is a new name. The pages change with each server build, so a browser asks again.
 - `Content-Security-Policy` with the policy of the console, below.
 - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
@@ -774,7 +774,7 @@ path = "index.html"
 sha256 = "<the 64 hexadecimal digits of the file>"
 
 [[file]]
-path = "_next/static/chunks/app/(dashboard)/page-<hash>.js"
+path = "assets/index-<hash>.js"
 sha256 = "<the 64 hexadecimal digits of the file>"
 ```
 
@@ -974,8 +974,8 @@ one counts as unset:
   no `?` and no `#`. A control character is one of the Unicode category Cc: C0, DEL and C1. A format
   character is one of the category Cf, such as U+200B, U+202E and U+FEFF, which hide what a name
   says. It has no empty segment, no `.` or `..` segment, no leading `/`, and at most 512 bytes.
-  Parentheses are allowed: the route groups of the console, such as `(dashboard)`, appear in the
-  names of the chunks that Next.js writes. More than 4096 files, or more than 64 MiB in all, fails
+  Parentheses are allowed: the route groups of an older console, such as `(dashboard)`, appeared
+  in the names of the chunks that it wrote. More than 4096 files, or more than 64 MiB in all, fails
   the build.
 - **The type of each file.** A table maps each extension to its `Content-Type`: `html`, `js`,
   `mjs`, `css`, `json`, `txt`, `svg`, `ico`, `png`, `webp`, `woff2`, `woff` and `webmanifest`.
@@ -1153,11 +1153,14 @@ A path that ends in `/` never answers 404. When `<path>index.html` is not a file
 | A method that is not `GET` or `HEAD`                     | 405, with `Allow: GET, HEAD`     |
 | `If-None-Match` that names the tag of the file           | 304, with no body                |
 
-The export uses `trailingSlash`, so each page is a directory with its own `index.html`, and its
-links end in `/` (console `01-architecture.md`). The 308 sends a path written by hand, such as
-`/settings/dns`, to the page that the export made for it. The `Location` is a path, so it repeats
-no `Host` header that a client sent. The rule for a file extension and the rule for `index.html`
-are the rules of console ADR-002.
+The console is a single-page app that Vite builds (console ADR-045). It has one page, `index.html`,
+and no directory of pages, so every path of a page gets `index.html` through the fallback, and the
+router of the console reads the path. The rows for `<path>/index.html` and the 308 serve a console
+that writes a directory per page, as the first plan of the console did with `trailingSlash`. The
+pinned release writes none, so they meet no file of it. The 308 sends a path written by hand, such
+as `/settings/dns`, to the page that such an export made for it. The `Location` is a path, so it
+repeats no `Host` header that a client sent. The rule for a file extension and the rule for
+`index.html` are the rules of console ADR-002.
 
 A `HEAD` answer carries the headers and the `Content-Length` of the `GET` answer, and no body. A
 `Range` header is ignored, so the answer is always the whole file. The server serves each file as
@@ -1178,7 +1181,11 @@ What `api::console` decides beyond the table:
   for. It has no body, no `Content-Type` and no `Content-Length`. RFC 9110 section 8.6 lets a 304
   leave the length out. The plan sent the length of the 200, and review found that the HTTP/1
   encoder of hyper drops it while HTTP/2 keeps it.
-- **`Cache-Control`** is `immutable` only for a file of `/_next/static/` that the path names. The
+- **`Cache-Control`** is `immutable` only for a file of `/assets/` that the path names. Vite writes
+  each file that it names by its digest there, the scripts, the styles and the fonts. The folder
+  `/_next/static/` of a Next.js export was the immutable one until the first pin, and it went with
+  it: no release holds it, and a file there with no digest in its name would stay a year in a
+  cache. The
   404, the page fallback, the 308, the 400 and the 405 are `no-cache`, because none of them is
   a file with a digest in its name.
 - **The 308** builds its `Location` from the path of the request as it was sent, so each valid
@@ -1215,13 +1222,16 @@ does. The console's own `scripts/serve-csp.ts` must send the same value, so a te
 console sees what the server sends. That change goes into the console release that the pin names.
 
 The list of script hashes covers every inline script of every page, because `csp-hashes.json` is one
-list for the whole export. A Next.js page carries several inline scripts, so the header can grow to
-some kilobytes. A proxy with a small buffer for the headers of an answer refuses it. nginx keeps one
-memory page by default, through `proxy_buffer_size`, which is 4 KiB on most machines. So `build.rs`
-measures the policy. It prints its size in a `cargo:warning` on each build. Past 4 KiB the warning
-names the buffer of the proxy, and past 16 KiB the build fails. The manual names the nginx setting
-to raise. A map of hashes per page needs a change of `csp-hashes.json` in the console, and this file
-asks the console for it now. Until it arrives, the server sends the one list that the console tests.
+list for the whole export. The pinned release carries no inline script: its one page loads
+`/theme.js` and its module from files, so `script-src` holds no hash, and `style-src` holds the
+hashes of its inline styles. A console that puts inline scripts in its pages makes the header grow
+to some kilobytes. A proxy with a small buffer for the headers of an answer refuses it. nginx keeps
+one memory page by default, through `proxy_buffer_size`, which is 4 KiB on most machines. So
+`build.rs` measures the policy. It prints its size in a `cargo:warning` on each build. Past 4 KiB
+the warning names the buffer of the proxy, and past 16 KiB the build fails. The manual names the
+nginx setting to raise. A map of hashes per page needs a change of `csp-hashes.json` in the console,
+and this file asks the console for it now. Until it arrives, the server sends the one list that the
+console tests.
 
 ### Where the code lives
 
@@ -1381,7 +1391,7 @@ means a proxy that somebody set up wrong. No line carries a password, a token or
 - [RFC 9111](https://datatracker.ietf.org/doc/html/rfc9111): `no-store` on every API answer, and
   `no-cache` and `max-age` on the console files. The server holds no cache.
 - [RFC 8246](https://datatracker.ietf.org/doc/html/rfc8246): `immutable` on the files under
-  `/_next/static/`.
+  `/assets/`.
 - [RFC 3986](https://datatracker.ietf.org/doc/html/rfc3986): the bytes of a path and a query, which
   the `Location` of a 308 escapes to. The server parses no URI of its own.
 - [RFC 6265](https://datatracker.ietf.org/doc/html/rfc6265): `Secure`, `HttpOnly`, `Path` and
@@ -1586,7 +1596,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
 - [x] `scripts/pin-local-console.sh <console checkout>`, so a developer can build the server with a
       console built from source. See "A console built from source" under "The console files in the
       binary". `manual/building.md` says how to use it.
-- [ ] The first pin of a compatible console, the first `console.toml`, which
+- [x] The first pin of a compatible console, the first `console.toml`, which
       `scripts/fetch-console.sh --pin` writes (needs a release of `tadoru-console`). The console
       release reads `api_listen` as a string or as a list, and its `scripts/serve-csp.ts` sends the
       policy of this file. Its contract check takes the number that the server sends at that time.
