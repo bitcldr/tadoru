@@ -74,6 +74,13 @@ impl Flags {
         self.0
     }
 
+    /// Whether the reserved Z bit is set in the wire value `raw`. [`Flags::from_wire`] clears it,
+    /// so a reader that must refuse a message with it set, as the readers of NOTIFY do (RFC 1996
+    /// sections 3.2 and 4.7), asks here, with the word from the octets.
+    pub(crate) const fn reserved_on_wire(raw: u16) -> bool {
+        raw & wire::Z != 0
+    }
+
     /// Flags for a new query: the given operation, nothing else set.
     pub fn query(opcode: Opcode) -> Self {
         Self(0).with_opcode(opcode)
@@ -251,6 +258,15 @@ mod tests {
             Flags::query(Opcode::new(Opcode::MAX).expect("four-bit value")).to_wire(),
             0x7800
         );
+    }
+
+    /// The reserved bit is read from the wire value, at its place alone.
+    #[test]
+    fn the_reserved_bit_reads_from_the_wire_value() {
+        assert!(Flags::reserved_on_wire(0x0040));
+        assert!(Flags::reserved_on_wire(0xFFFF));
+        assert!(!Flags::reserved_on_wire(0xFFBF));
+        assert!(!Flags::reserved_on_wire(0));
     }
 
     #[test]

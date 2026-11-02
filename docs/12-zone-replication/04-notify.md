@@ -471,14 +471,21 @@ response of RFC 1996 section 4.7:
 1. The message reads, as a header and a question section at least. Else `Malformed`.
 2. QR is 1, and OPCODE is 4. Else `NotAReply` or `Opcode`.
 3. The ID is the ID of the request. Else `Id`.
-4. The header bits TC, RD, RA and Z are 0, and AA is 1 where RCODE is NOERROR. Else `Profile`.
-   Section 4.7 gives a NOERROR response the flags QR and AA alone. An error response, such as the
-   NOTIMP of section 3.12, comes from a server that does not serve the zone. So its AA is not
-   checked. The bits AD and CD are ignored, the one reading of this check.
+4. The header bits TC, RD, RA and Z are 0, the reply holds no OPT record, and AA is 1 where RCODE
+   is NOERROR. Else `Profile`. The request carries no OPT record, so its reply must carry none
+   (RFC 6891 section 7), and RCODE is the four bits of the header. To find an OPT record, the
+   check walks the records after the question, in any section, and reads only the owner, the fixed
+   fields and the data length of each. The first record that does not read ends the walk, and the
+   reply keeps the code of its header (decision 79). Section 4.7 gives a NOERROR
+   response the flags QR and AA alone. An error response, such as the NOTIMP of section 3.12,
+   comes from a server that does not serve the zone. So its AA is not checked. The bits AD and CD
+   are ignored, the one reading of this check.
 5. The question is the question of the request: one question, the apex in any case, type SOA,
    class IN. Every reply needs it, whatever its code. A reply with no question cannot show that it
    answers this request (RFC 1996 section 3.6). Else `Question`.
-6. The answer, authority and additional sections are ignored.
+6. The answer, authority and additional sections are not read past that walk. A damaged record
+   there does not fail a reply that matches, because RFC 1996 sections 3.3 and 3.9 give those
+   sections no use (R-NT6-001).
 
 The check gives the RCODE. A reply that fails a check is a `NotifyError` with the check that failed,
 and the round drops it and waits on.
@@ -892,7 +899,7 @@ no datagram of the binary changes.
       receiving side. `docs/README.md` notes the docs of feature 04. The RFC index keeps RFC 1996
       at `planned` until code lands. `docs/99-reference/glossary.md` gains "Notify list" and
       "NOTIFY round". `14-clustering/00-phase.md` carries the question of which node notifies.
-- [ ] `dns-proto`: `notify::Notify`, its writer and `check_reply`, and `NotifyError`.
+- [x] `dns-proto`: `notify::Notify`, its writer and `check_reply`, and `NotifyError`.
       - Tests on hand-written octets: the flags word `0x2400`, the question, the SOA in the answer
         section. Control: the same zone with an SOA whose names make the message 513 octets has an
         empty answer section, and one at 512 keeps it. `room` of 1 moves that edge by one. Break:
@@ -903,6 +910,17 @@ no datagram of the binary changes.
         class fails. A REFUSED with no question is dropped, and a REFUSED with the question gives
         REFUSED (NT1P-003). Breaks: skip the check of AA, and the test of NOERROR with AA clear
         fails. Let an error code pass with no question, and that test fails.
+      - What it built. `dns_proto::notify` (`src/notify.rs`) holds `Notify`, `NotifyError` and
+        `NOTIFY_LIMIT`. Two points go past the line. `Notify::new` puts `soa` in the answer section
+        only where it is an SOA of class IN at the apex, in any case, so the writer never sends a
+        hint that `Received::read` would not take. `check_reply` reads the header and the question,
+        and then walks the records after the question only to find an OPT record. A reply with one
+        is `Profile`, since the request carries none (RFC 6891 section 7, review R-NT5-002), so the
+        code is the four bits of the header. The first record that does not read ends the walk, and
+        a reply that matches keeps its code (R-NT6-001, decision 79). Steps 1, 4 and 6 above say
+        so. `Flags` clears Z,
+        so both readers take it from the octets, through `Flags::reserved_on_wire`. Variants carry
+        their context: `Opcode(Opcode)` and `Id { expected, got }`.
 - [ ] `dns-proto`: `notify::Received`, the reader of a request.
       - Each check of its order, each altered field beside the conforming request as its control
         (C-002, NT1P-007): AA clear, an RCODE of 1, 2 and 15, and TC, RD, RA and Z each set alone
