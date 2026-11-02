@@ -13,14 +13,17 @@
 //! the records only where they fit, so a large edit costs the walk up to the bound, and no more
 //! (IX2P-003 of the plan pass, R-IX5-001 of its review). Beside the bound, it holds two buffers
 //! that a comparison writes the data of two records into: a fixed 128 KiB at most, whatever the
-//! zone, because the data of a record is at most 65,535 octets.
+//! zone, because the data of a record is at most 65,535 octets. A walk of `Owners::Of` also holds
+//! the key of each owner that it is given, outside `limit`: at most 254 octets each, so about the
+//! octets of the owners given, some 25 MiB for 100,000 owners (R-IX10-001 of the review). The
+//! change of a journal command holds those owners already.
 
 use std::cmp::Ordering;
 
 use dns_proto::transfer::{Difference, SequenceError};
 use dns_proto::{Name, Record, RecordType};
 
-use crate::{KEY, Zone, is_ahead, key_in};
+use crate::{KEY, Zone, is_ahead, key_in, key_of};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -28,6 +31,61 @@ mod property;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+thread_local! {
+    /// How many compares of owner keys this thread made in walks of `Owners::Of`, the dedup of
+    /// the keys and the walk of each key in both passes, so a test counts the work of the owners
+    /// rather than timing it (R-IX9A-001 and R-IX10-001 of the review).
+    pub(crate) static OWNER_WORK: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Count one compare of owner keys, or one key walked, in a test.
+fn owner_work() {
+    #[cfg(test)]
+    OWNER_WORK.with(|count| count.set(count.get() + 1));
+}
+
+/// The owners that the two passes of a walk compare.
+enum Walked {
+    /// Every owner of both versions.
+    All,
+    /// The keys of the owners of `Owners::Of`, each once, sorted, and the key of the apex last.
+    Of(Vec<Vec<u8>>),
+}
+
+impl Walked {
+    /// The owners of `owners` in a zone at `apex`. The keys of `Owners::Of` are built once, for
+    /// both passes: one key for each owner, then a sort and a dedup, so a change of n owners costs
+    /// n keys and O(n log n) compares. The first build scanned the owners before each one, and a
+    /// change of 1,000 owners cost a million compares under the lock of the applier (R-IX9A-001).
+    /// The keys are at most 254 octets each, one for each owner of a change, which holds each of
+    /// those owners already, and `limit` does not charge them (see the module).
+    fn of(apex: &Name<'_>, owners: Owners<'_>) -> Self {
+        let Owners::Of(names) = owners else {
+            return Self::All;
+        };
+        let apex = key_of(apex);
+        let mut keys: Vec<Vec<u8>> = names
+            .iter()
+            .map(key_of)
+            .filter(|key| {
+                owner_work();
+                *key != apex
+            })
+            .collect();
+        keys.sort_unstable_by(|one, other| {
+            owner_work();
+            one.cmp(other)
+        });
+        keys.dedup_by(|one, other| {
+            owner_work();
+            one == other
+        });
+        keys.push(apex);
+        Self::Of(keys)
+    }
+}
 
 /// The owners that [`Zone::difference`] walks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,8 +169,9 @@ impl Zone {
         }
         // The first pass counts the records and their octets, and keeps none. Only a difference
         // that fits the limit is walked again, into lists of exactly its counts.
+        let owners = Walked::of(&self.apex, owners);
         let mut count = Walk::new(limit, spent, None);
-        count.owners(self, after, owners)?;
+        count.owners(self, after, &owners)?;
         let lists = (
             Vec::with_capacity(count.counts.0),
             Vec::with_capacity(count.counts.1),
@@ -120,7 +179,7 @@ impl Zone {
         let mut walk = Walk::new(limit, spent, Some(lists));
         walk.left = count.left;
         walk.right = count.right;
-        walk.owners(self, after, owners)?;
+        walk.owners(self, after, &owners)?;
         let (mut deleted, mut added) = walk.lists.unwrap_or_default();
         canonical_sort(&mut deleted, &mut walk.left, &mut walk.right);
         canonical_sort(&mut added, &mut walk.left, &mut walk.right);
@@ -250,10 +309,10 @@ impl Walk {
         &mut self,
         before: &Zone,
         after: &Zone,
-        owners: Owners<'_>,
+        owners: &Walked,
     ) -> Result<(), DifferenceError> {
         match owners {
-            Owners::All => {
+            Walked::All => {
                 // Each key once. The names hold no key of a cut or of glue, which the compile
                 // takes out of them, and a cut that names itself as its server is a key of the
                 // glue too.
@@ -281,22 +340,12 @@ impl Walk {
                     self.owner(Parts::EMPTY, after.parts_at(key, false))?;
                 }
             }
-            Owners::Of(names) => {
-                // Each owner once, the apex last, compared in any case as the keys of a zone
-                // are, with each key on the stack: the walk allocates nothing for the owners.
-                let apex = &before.apex;
-                for (at, name) in names.iter().enumerate() {
-                    let earlier = names.get(..at).unwrap_or_default();
-                    if name == apex || earlier.contains(name) {
-                        continue;
-                    }
-                    let mut buffer = [0; KEY];
-                    let key = key_in(name, &mut buffer);
+            Walked::Of(keys) => {
+                // Each owner once, compared in any case as the keys of a zone are, the apex last.
+                for key in keys {
+                    owner_work();
                     self.owner(before.parts_at(key, false), after.parts_at(key, false))?;
                 }
-                let mut buffer = [0; KEY];
-                let key = key_in(apex, &mut buffer);
-                self.owner(before.parts_at(key, false), after.parts_at(key, false))?;
             }
         }
         Ok(())
