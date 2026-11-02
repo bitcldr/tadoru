@@ -627,24 +627,43 @@ and its data apart. After each publish, while the sum of the live lists passes t
 oldest difference of the largest list goes first. A list that loses every difference this way is
 empty at its SOA. The gauge `dns_zone_differences_bytes` shows the sum.
 
-**How the largest list is found.** `Zones` keeps an ordered set beside the lists, a
-`BTreeSet<(usize, ZoneId)>`. Each pair holds the `heap` of a list and its `ZoneId`. Each change of a list in
-`with_published` takes its old pair out and puts its new pair in, in O(log z) for z lists. The
-eviction reads the last pair, the largest list, in O(log z). It drops the oldest differences of that
-list until the budget holds or the list is no longer the largest. It then rebuilds that list once,
-and puts its new pair back. So one publish costs:
+**How the largest list is found, as built** (R-IX8-001 of the review). `Zones` keeps an ordered set
+beside the lists, a `BTreeSet<(usize, ZoneId)>`. Each pair holds the `heap` of a list and its
+`ZoneId`. Each change of a list in `with_published` takes its old pair out and puts its new pair in,
+in O(log z) for z lists. The eviction runs once at the end of each `with_published`, over every list
+of the set, in two steps:
+
+1. It plans, on a copy of the ordered set. It takes the last pair, the largest list, drops the next
+   oldest difference of that list by the memory that it holds, and puts the pair back smaller. It
+   repeats until the budget holds, or until the largest list has no difference left to drop. So the
+   plan always takes from the list that is the largest now, one difference at a time.
+2. It builds each list that the plan touched again once, without the differences that it drops,
+   and puts its new pair in.
+
+So one publish costs:
 
 - O(log z) to keep the set in step
-- for each list that the eviction touches, O(log z) and one rebuild of at most 1,000 pointers
-- O(e) for the e differences that it drops
+- O(e log z) to plan the e differences that the eviction drops, over the whole set
+- for each list that the eviction touches, one rebuild of at most 1,000 pointers
 
 e is at most the count of differences of all lists, and in the common case it is 0 or 1. The set
-is part of the `Zones` value, so each publish copies it, as it copies the map of lists today. The
+is part of the `Zones` value, so each publish copies it, as it copies the map of lists. The
 benchmark of task 19 measures the worst case: many zones full of small differences, and one
-publish of one large difference that empties many of them.
+publish of one large difference that empties many of them. The plan first had the eviction drop
+from one list until it was no longer the largest and rebuild it each time it came back. Two lists
+of one size then took turns, one rebuild for each difference (A-002 of the review).
 
 The budget counts the live lists. A transfer that holds differences that the live lists dropped
 counts them against `RETAINED_BUDGET` of `02-axfr.md`.
+
+**What it counts, as built** (IX2P-004 of the plan pass). The sum is each list by `heap_size`, and
+the tables that index the lists: the buckets of the map of lists, two blocks of each id, one in the
+map and one in the ordered set, and the nodes of the ordered set, each at the size of an inner node.
+A test holds the count to the memory that a thousand copies of the tables of 200 zones allocate:
+at least that, and at most three times it. Of two lists of one size, the one of the larger id is the
+larger, because the ordered set orders the pairs so. The eviction names each list that it empties
+with the reason `budget`. Two lists of one size that take turns cost two rebuilds, not one for each
+difference. `Zones::differences_count` and `Zones::differences_heap_size` give the two gauges.
 
 ### The decision in the pipeline
 
@@ -1119,7 +1138,7 @@ A task that needs an ADR says so.
         difference past the room of the list leaves the list empty, with the reason `bound`.
       - A seeded run of publishes and setters keeps every list beside a zone that serves, at its
         SOA and digest.
-- [ ] 7b. `zone`: the total budget and its ordered set of list sizes (ADR-195).
+- [x] 7b. `zone`: the total budget and its ordered set of list sizes (ADR-195).
       - The set kept in step at each change of a list, and the eviction of the oldest differences of
         the largest list, with one rebuild per list that it touches.
       - The budget counts the indexes of the lists too: the table of the map, the nodes of the
