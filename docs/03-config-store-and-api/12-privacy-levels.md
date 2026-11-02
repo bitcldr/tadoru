@@ -83,17 +83,21 @@ The alternative, dropping the row, would make the log useless for the health
 questions as well as the privacy ones.
 
 One switch covers every column that holds the same fact. `store_clients` off leaves out the
-address, the name in `client_name`, the relay in `via`, and the group in `client_group` and in `block_group`. A row saying `kids-tablet`
+address, the name in `client_name`, the relay in `via`, the group in `client_group` and in `block_group`, and the transport in `transport`. A row saying `kids-tablet`
 still says which machine asked, and a group of one machine is that name again
 (`04-blocking-and-first-deploy/05-client-identity.md`,
-`04-blocking-and-first-deploy/06-client-groups.md`). `store_names` off leaves
+`04-blocking-and-first-deploy/06-client-groups.md`). On a network with one client of DNS over
+HTTPS, `https` names that machine as well. The maintainer chose on 2026-11-02 that the transport
+follows `store_clients`, and that the counts of an hour by transport stay after a redaction, as the
+counts of queries do (`10-web-console/07-hourly-stats.md`). `store_names` off leaves
 out the question's name, the rule that matched, the name that matched, the alias chain, the
 upstream that answered and the path of the answer, for the same reason. So `state::telemetry::Column` has two variants and not one per column, and the
 count of what is still stored asks about every column the redaction clears.
 
 `block_origin` is one column neither switch covers
 (`04-blocking-and-first-deploy/06-client-groups.md`). It holds `source`, `baseline`, `group` or
-`regex`, which name a kind of rule rather than a machine or a name. A blocked row with `store_names` off
+`regex`, which name a kind of rule rather than a machine or a name. `authoritative`, the AA bit of
+the answer, is another: it says where the answer came from. A blocked row with `store_names` off
 carries no rule and still says what kind of rule matched. That is the same reason `block_list`
 stays: the id of a published list is a fact about the list, and the fact that a query was
 blocked is already in the row.

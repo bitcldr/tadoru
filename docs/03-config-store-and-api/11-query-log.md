@@ -55,6 +55,8 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `kind`        | `query`, or `update` for a dynamic update, from phase 09 |
 | `client_group` | The group of the client, by its name, subject to the same as `client`, from phase 10 |
 | `path`        | The exchanges with servers that made the answer, as JSON, subject to the same as `name`, from phase 10 |
+| `transport`   | The transport the query came over: `udp`, `tcp`, `tls`, `https` or `quic`, subject to the same as `client`, from phase 10 |
+| `authoritative` | 1 where the response the client got has the AA bit, 0 where it has not, from phase 10 |
 
 `elapsed_us` runs from the moment the transport handed the query over to the
 moment the answer was written. That is what this server can see. The time on
@@ -86,6 +88,18 @@ A text past that, which only a bug writes, is left out whole, because a cut text
 The bound of a row grows from about 10 to about 18 kilobytes, so a full queue of 4096 such rows
 holds about 75 megabytes at worst. An ordinary row stays near 200 bytes, and one with a path of a
 few steps near one kilobyte.
+
+`transport` and `authoritative` feed the counts of an hour by transport and of the answers from a
+zone of this server (`10-web-console/07-hourly-stats.md`). Migration 14 added both, so a row from
+before has neither. `row_for` writes the label of `Transport` and the AA bit of the response that
+the client got, a failure that replaced the answer included. A query on `doh.sock` is `https`. An
+alias in a zone to a name outside it keeps the AA bit of the zone, with the source `forwarded` or
+`recursed`, so the hourly counts read the source to tell it from a zone answer. An update writes
+its transport and 0, because no answer to an update carries the bit. The transport follows
+`store_clients`, as `via` does, because on a network with one client of DNS over HTTPS it names
+that machine, and the redaction of `client` clears it. The maintainer chose this on 2026-11-02. The
+AA bit follows neither switch. A word in `transport` that this build does not know makes the row
+unreadable, as an unknown `source` does.
 
 The last five are empty until phase 04 and the columns exist now. Adding a
 column later is a migration; having the shape right from the start is free.

@@ -889,6 +889,10 @@ fn unanswered(
             .filter(|_| settings.store_names)
             .map(|update| update.zone().name.to_string()),
         kind: state::telemetry::Kind::Update,
+        // The transport of the update, under `store_clients` as for a question, and no AA bit:
+        // the answer to an update carries none.
+        transport: settings.store_clients.then_some(ctx.transport),
+        authoritative: Some(false),
         ..state::QueryRow::new(
             0,
             RecordType::SOA.value(),
@@ -2357,7 +2361,8 @@ mod tests {
 
     /// Each update is a row of the query log, of the kind `update`: the client, the zone, type
     /// SOA, the code and the Extended DNS Errors of the answer. An update that did not read has a
-    /// row too, with no name. With `store_names` off the zone goes, and the rest stays.
+    /// row too, with no name. With `store_names` off the zone goes, and the rest stays. Each keeps
+    /// the transport it came over, and AA 0.
     #[tokio::test]
     async fn each_update_is_a_row_of_the_query_log() {
         use state::telemetry::{Kind, Retention, Source};
@@ -2425,6 +2430,21 @@ mod tests {
                 rows.iter()
                     .all(|row| row.client == Some("192.0.2.1".parse().unwrap())),
                 "{rows:?}"
+            );
+            // The transport each came over, newest first, and no AA bit, which no answer to an
+            // update carries.
+            let facts: Vec<_> = rows
+                .iter()
+                .map(|row| (row.transport, row.authoritative))
+                .collect();
+            assert_eq!(
+                facts,
+                [
+                    (Some(Transport::Udp), Some(false)),
+                    (Some(Transport::Tcp), Some(false)),
+                    (Some(Transport::Udp), Some(false)),
+                ],
+                "names {names}"
             );
         }
     }
