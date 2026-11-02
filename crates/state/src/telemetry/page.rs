@@ -167,7 +167,7 @@ pub struct Page {
 /// The columns of [`read_query_row`], and `id` after them.
 const COLUMNS: &str = "at, client, name, qtype, rcode, answers, elapsed_us, source, upstream,
     dnssec, block_group, block_list, block_rule, block_name, chain, policy, client_name,
-    block_origin, extended_errors, via, kind, client_group, id";
+    block_origin, extended_errors, via, kind, client_group, path, id";
 
 impl Reader {
     /// One page of the rows of `from..=to`, for one client or every client, from `cursor`. The
@@ -837,7 +837,7 @@ struct Read {
     row: Result<QueryRow, StoreError>,
 }
 
-/// One row of [`COLUMNS`]: `at` is column 0, `elapsed_us` column 6, and `id` column 22.
+/// One row of [`COLUMNS`]: `at` is column 0, `elapsed_us` column 6, and `id` column 23.
 fn read_row(row: &rusqlite::Row<'_>, sort: Sort) -> rusqlite::Result<Read> {
     let at = row.get(0)?;
     let elapsed_us = row.get(6)?;
@@ -849,7 +849,7 @@ fn read_row(row: &rusqlite::Row<'_>, sort: Sort) -> rusqlite::Result<Read> {
         edge: Edge {
             value,
             at,
-            id: row.get(22)?,
+            id: row.get(23)?,
         },
         elapsed_us,
         row: read_query_row(row)?,
