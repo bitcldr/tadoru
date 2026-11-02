@@ -15,7 +15,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1912](https://datatracker.ietf.org/doc/html/rfc1912)                                              | Common DNS Operational and Configuration Errors        | 09         | partial |
 | [1928](https://datatracker.ietf.org/doc/html/rfc1928)                                              | SOCKS Protocol Version 5                               | 11         | planned |
 | [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                              | Serial Number Arithmetic                               | 07, 09, 12 | partial |
-| [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                              | Incremental Zone Transfer (IXFR)                       | 12         | planned |
+| [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                              | Incremental Zone Transfer (IXFR)                       | 12         | partial |
 | [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                              | DNS NOTIFY                                             | 12         | planned |
 | [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                              | Dynamic Updates (DNS UPDATE)                           | 09, 12     | partial |
 | [2142](https://datatracker.ietf.org/doc/html/rfc2142)                                              | Mailbox Names for Common Services, Roles and Functions | 09         | partial |
@@ -50,7 +50,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [5702](https://datatracker.ietf.org/doc/html/rfc5702)                                              | SHA-2 with RSA in DNSKEY and RRSIG                     | 07         | partial |
 | [5782](https://datatracker.ietf.org/doc/html/rfc5782)                                              | DNS Blacklists and Whitelists (DNSBL)                  | 18         | planned |
 | [5891](https://datatracker.ietf.org/doc/html/rfc5891)                                              | IDNA: Internationalized Domain Names Protocol          | 18         | planned |
-| [5936](https://datatracker.ietf.org/doc/html/rfc5936)                                              | AXFR Zone Transfer Protocol                            | 12         | planned |
+| [5936](https://datatracker.ietf.org/doc/html/rfc5936)                                              | AXFR Zone Transfer Protocol                            | 12         | partial |
 | [5966](https://datatracker.ietf.org/doc/html/rfc5966)                                              | DNS Transport over TCP (obsoleted by 7766)             | 01         | planned |
 | [6052](https://datatracker.ietf.org/doc/html/rfc6052)                                              | IPv6 Addressing of IPv4/IPv6 Translators               | 04         | partial |
 | [6147](https://datatracker.ietf.org/doc/html/rfc6147)                                              | DNS64                                                  | 17         | planned |

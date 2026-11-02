@@ -495,6 +495,60 @@ the transport itself: a proxy can name the address of its sender. Over UDP the a
 code out, because the source address of a datagram can be forged. An update with no OPT record
 gets no code either, because the code lives in that record.
 
+## A zone transfer that is refused
+
+A secondary logs the code that it got, and `dig axfr @server <apex>` prints it. A REFUSED or a
+NOTAUTH carries an Extended DNS Error where the query carried an OPT record, which `dig` sends.
+The connection stays open after each refusal, so the next query on it gets its answer.
+
+| Answer                                                                    | Why                                                                                                       | What to change                                                                                                                       |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| REFUSED, with no code                                                     | The query came over UDP                                                                                   | Ask over TCP. `dig axfr` does                                                                                                        |
+| REFUSED, with code 18                                                     | The query came over DNS over TLS, HTTPS or QUIC                                                           | Ask over plain TCP. This build sends a transfer over plain TCP alone                                                                 |
+| REFUSED, with code 18                                                     | No rule of the zone names the address of the client, or the address is outside the `query_from` of the zone | Add the address to a `[[transfer.allow]]` rule and to `query_from`. Behind a relay that sends a PROXY header, the address is the one that the header names |
+| REFUSED, with code 18                                                     | No zone of yours holds the name, or it names a stub zone, a zone turned off, or a zone that the server answers itself, such as `localhost` | Ask for the apex of a primary zone that is turned on                                                                                 |
+| NOTAUTH, with code 20                                                     | The name is below the apex of a zone that allows the client                                               | Ask for the apex of the zone                                                                                                         |
+| REFUSED, with code 18 and `the zone holds an ANAME, which no transfer carries` | The zone holds an ANAME, which a secondary cannot read                                               | Move the ANAME to a zone that no secondary copies                                                                                    |
+| REFUSED, with code 18 and `a zone below this zone does not answer this client` | The `query_from` of a zone of yours below this one leaves the client out                             | Add the address to the `query_from` of the zone below, or transfer from an address that it allows                                    |
+| FORMERR                                                                   | The query holds a record in its answer or authority section, an IXFR holds no SOA record at the name of its question, or the query holds an extra record other than one OPT record, such as a TSIG record | Send the query without those records. This build reads no TSIG record                                     |
+| SERVFAIL                                                                  | The zone is stopped, and its SOA query answers SERVFAIL too                                               | Read [A zone that answers SERVFAIL, or takes no update](#a-zone-that-answers-servfail-or-takes-no-update) and [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) below |
+| SERVFAIL                                                                  | The client passed a limit of transfers                                                                    | Wait for it to pass, as below                                                                                                        |
+
+A client that no rule allows gets the same REFUSED with code 18 for every name, whether a zone of
+yours holds the name or not, so it learns nothing about your zones. The counter
+`dns_refused_total` with `reason="transfer"` counts each REFUSED and NOTAUTH answer to a transfer.
+The log line `refused a zone transfer`, at the level `debug`, names the client and the reason.
+
+A transfer past a limit logs `refused a zone transfer at a limit` at the level `debug`, with the
+limit:
+
+| Limit      | What it means                                                                                                    |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- |
+| `starts`   | The address started 6 transfers in the last minute, or its `/24` of IPv4 or `/56` of IPv6 started 12. Each AXFR and IXFR query over TCP counts, a refusal included |
+| `places`   | The server runs 10 transfers, or the address or its range runs 2. A place frees when a transfer ends            |
+| `octets`   | The address took 1 GiB of transfers in the last hour                                                             |
+| `versions` | Running transfers hold 2 versions of the zone already. A version frees when the last transfer that holds it ends |
+| `budget`   | The versions that running transfers hold use 256 MiB of memory together. A zone whose own size passes that never transfers |
+| `keys`     | The server counts the transfers of 4,096 addresses and ranges, and has no room for one more. Room comes back as their minutes and hours pass |
+
+### A transfer that stops part way
+
+A transfer that ends before its last message logs `cut a zone transfer` at the level `info`, with
+the reason and the count of records sent so far. The counter `dns_transfers_total` counts it with
+`outcome="cut"`. The secondary keeps the copy that it had, and tries again later.
+
+| Reason                 | What happened                                                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `peer-closed`          | The connection closed: the secondary closed it, a write failed, or this server retired the listener or stopped   |
+| `peer-stopped-reading` | No message reached the secondary in 10 seconds, so this server closed the connection                             |
+| `time-limit`           | The transfer ran for 10 minutes. The secondary gets one SERVFAIL message at the end                              |
+| `drain`                | This server closed the connection, for example after a change of the configuration stopped trusting the relay in front of the client |
+| `oversized`            | A record fits no message. The warning `a record is too large for a zone transfer` names its owner and its type. The secondary gets one SERVFAIL message. Make the record smaller, such as a TXT record split in two |
+| `octets`               | The address reached its 1 GiB of the hour during the transfer. The secondary gets one SERVFAIL message           |
+
+A revision warns of a record too large for a transfer before any secondary asks, as
+[Configuration](configuration.md) says.
+
 ## A hand edit of a zone that takes updates
 
 A zone with an `[[update.allow]]` rule keeps its newest records in its journal, and `records.zone`
@@ -3588,9 +3642,9 @@ yet. The server sends these codes and no others:
 | 12   | A denial of a name has no proof                                                                                | Nothing. The zone owner must sign the zone again                                                                                                                                                          |
 | 14   | SERVFAIL, because the server does not trust its clock yet                                                      | Let a time client set the clock. The text says what the server knows of the clock                                                                                                                         |
 | 15   | A blocked name, answered with no record, such as NXDOMAIN                                                      | Read the query log row. [Blocking](blocking.md) has how to allow a name                                                                                                                                   |
-| 18   | REFUSED, for a client outside `allow_recursion` or `query_from`, an update its rules refuse, or a zone transfer | Read "A client this server does not resolve for", "REFUSED for a name of your own zone" and "An update that is refused" above. For a zone transfer: this build transfers no zone yet                      |
+| 18   | REFUSED, for a client outside `allow_recursion` or `query_from`, an update its rules refuse, or a zone transfer | Read "A client this server does not resolve for", "REFUSED for a name of your own zone", "An update that is refused" and "A zone transfer that is refused" above |
 | 19   | An old NXDOMAIN from the cache, because no upstream answered in time                                           | Read "A name keeps its old address while the upstreams are down" above                                                                                                                                    |
-| 20   | REFUSED for a query with RD clear, or NXDOMAIN from a server with no upstream                                  | Read "A client this server does not resolve for" and "Nothing resolves" above                                                                                                                             |
+| 20   | REFUSED for a query with RD clear, NXDOMAIN from a server with no upstream, or NOTAUTH for a zone transfer of a name below the apex of a zone | Read "A client this server does not resolve for", "Nothing resolves" and "A zone transfer that is refused" above |
 | 27   | The zone asks for too much work for each denial, so the server treats it as unsigned                           | Nothing. The zone owner must lower its NSEC3 iteration count to 150 or fewer. RFC 9276 asks for 0                                                                                                         |
 | 33   | A `[[negative_trust_anchor]]` entry covers the name, so the server did not check it                            | Read the text: the suffix, the end and the note. With `probe` on, the entry ends once the zone is fixed                                                                                                   |
 

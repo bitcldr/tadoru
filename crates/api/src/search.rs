@@ -136,8 +136,8 @@ impl SearchControl {
 ///
 /// The search tests the rules alone. It does not resolve the name, so a block that a CNAME target
 /// causes is not here: the query log row of such a query holds `block_name` and `chain`. It does
-/// not apply the recursion access list, the refusal of `AXFR` and `IXFR`, or the answers the
-/// server gives of its own before the rules, such as under `resolver.arpa`. An address does not
+/// not apply the recursion access list, the decision of a zone transfer (`AXFR` and `IXFR`), or the
+/// answers the server gives of its own before the rules, such as under `resolver.arpa`. An address does not
 /// read an `arrived_on` selector, which needs the listener that a query came to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Search {
