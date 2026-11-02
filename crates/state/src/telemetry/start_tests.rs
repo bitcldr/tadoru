@@ -405,3 +405,28 @@ fn open_answers_with_the_error_of_the_file() {
         Ok(_) => panic!("a file that is not a database opened"),
     }
 }
+
+/// A report reads the state while a step of a migration commits, and does not wait for the commit:
+/// the gate holds the first step inside its commit, which holds the lock of the stage. Break:
+/// `lifecycle_without_waiting` taking the lock, and the read hangs until the gate goes.
+#[test]
+fn the_state_for_a_report_does_not_wait_for_a_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Gate::hold(dir.path(), Point::Commit).unwrap();
+    let telemetry = started(dir.path());
+    assert!(gate.reached(OUTER));
+
+    let store = telemetry.store.clone();
+    let read = aside(move || store.lifecycle_without_waiting());
+    assert_eq!(read.recv_timeout(OUTER).unwrap(), Lifecycle::Opening);
+
+    gate.release();
+    assert_eq!(
+        telemetry.store.stage.wait_while_opening(OUTER),
+        Lifecycle::Ready
+    );
+    assert_eq!(
+        telemetry.store.lifecycle_without_waiting(),
+        Lifecycle::Ready
+    );
+}

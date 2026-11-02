@@ -1031,7 +1031,7 @@ tadoru health --data-dir ./data --json
 ```
 
 ```
-ok, revision 12, 3 of 3 blocklists serving
+ok, revision 12, 3 of 3 blocklists serving, query log ready
 ```
 
 Zero means the socket answered. That is the whole of it, and it is the only thing a server can
@@ -1054,11 +1054,18 @@ ever, because of one bad edit. A blocklist serving no rules does not either, bec
 keeps answering and the list keeps whatever it held. The line says each where it is there, so you
 read them without the exit code changing.
 
+The line names the state of the query log after the blocklists, and the `query_log` field of `--json`
+holds the same word. `opening` means the server is still opening the log database, which after an
+upgrade can take minutes, and the rows of those queries wait in memory. `ready` means the database is open and the routes of the log answer. A later write that fails shows as lost rows in the server log, not in this field.
+`off` means the database did not open, so nothing is written until the next start, and the log
+routes answer 503. The exit code stays zero in all three, because DNS answers without the log. [The
+query log](query-log.md#while-the-log-opens) says more.
+
 The line also names the clock, where no time client set it yet or where it reads earlier than this
 build:
 
 ```
-ok, revision 12, 3 of 3 blocklists serving, clock unconfirmed: time servers answer unvalidated
+ok, revision 12, 3 of 3 blocklists serving, query log ready, clock unconfirmed: time servers answer unvalidated
 ```
 
 The names of the time servers then answer without DNSSEC validation, so a time client can reach
@@ -1070,7 +1077,7 @@ The line also counts each zone turned off, and each zone that takes no dynamic u
 journal says:
 
 ```
-ok, revision 12, 3 of 3 blocklists serving, 1 zone stopped
+ok, revision 12, 3 of 3 blocklists serving, query log ready, 1 zone stopped
 ```
 
 A zone turned off answers no name, because its `zone.toml` sets `enabled = false`. A stopped zone
