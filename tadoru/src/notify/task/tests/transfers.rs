@@ -1,8 +1,8 @@
 //! The task against a fake secondary that asks for a zone transfer after each NOTIFY, as a
 //! secondary does over TCP, through `DnsService::handle_stream` (`04-notify.md`, "Pacing, best
-//! effort"). The listeners of the binary refuse every transfer until it opens zone transfers, so
-//! these transfers ask the pipeline below them. The task and the secondary share one service, so
-//! the places that the transfers hold are the places that the plan reads.
+//! effort"). The transfers ask the pipeline directly, below the listeners of the binary, so the
+//! task and the secondary share one service, and the places that the transfers hold are the places
+//! that the plan reads.
 
 use std::collections::HashSet;
 use std::net::IpAddr;
