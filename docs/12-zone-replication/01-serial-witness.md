@@ -2654,7 +2654,7 @@ sees. Its line says so with "(ADR-194)".
         word included. Each write lands whole or not at all. The highest sequence never goes down.
         The prune keeps a statement and deletes an update as old. A build of migration 20 refuses
         the ledger after it.
-- [ ] 15b. `config`: the statements in the doubt of task 12 (`witness/freeze.rs`). The walk ends at
+- [x] 15b. `config`: the statements in the doubt of task 12 (`witness/freeze.rs`). The walk ends at
       a journal that an activated statement binds, a gone journal is in no doubt where a statement
       made over a gone journal binds the journal that the ledger records last for the zone, and one
       function reads the doubt for the start, a generation of a fresh id and a command with the
