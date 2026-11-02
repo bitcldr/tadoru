@@ -563,9 +563,10 @@ The steps come from the places that hold each fact today:
 - **The walk.** `Walk` gains `path`. `ask` in `iterate.rs` records a step for each exchange that it
   books, both halves of a hedge included, where the code books its cost today. The walk looks up
   the addresses of servers and asks its chain questions through `ask` with the same `Walk`, so they
-  record their steps too. Their purposes, `lookup` and `chain`, are a
-  later task's: until it lands, `Walk` keeps the purpose `answer`, and such steps show as
-  `answer`. The priming of the root inside a walk records its steps with their purposes already:
+  record their steps too. `look_up` sets the purpose of the walk to `lookup` for its nested walk,
+  and `chain_reply` sets it to `chain`, and each puts the one before back when its walk ends
+  (`Walk::replace_purpose`), so a lookup inside a chain question is a lookup. The priming of the
+  root inside a walk records its steps with their purposes too:
   the question `. NS` and the addresses of the servers of the root as `lookup`, and the question of
   the root's keys as `chain`, each in the zone `.`. `resolve_traced` absorbs the path of its
   `Walk` into the path of the caller at its end, on an error too. A walk that waits for a chain
@@ -767,7 +768,7 @@ what it adds too.
 - [x] The steps of the walk: each exchange of `ask` and of the case escalation. `Iteration::resolve_traced` and
       `StubWalk::resolve_traced`, `resolve_unjudged` and `resolve_sharing` take a path, and `recurse` passes it.
 - [x] The steps of a hedge: both halves, and the half that the walk did not read as `lost`.
-- [ ] The steps of the lookups of server addresses and of the chain questions of the walk, with their purpose,
+- [x] The steps of the lookups of server addresses and of the chain questions of the walk, with their purpose,
       bounded by `MAX_STEPS`.
 - [ ] `ask_forwarders` resolves a stub server through `resolve_spending` with a child, absorbed as `Lookup`.
 - [ ] `upstream` of a recursed row, from the last step with the purpose `answer` that replied.
