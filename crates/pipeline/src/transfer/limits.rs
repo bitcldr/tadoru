@@ -283,6 +283,16 @@ impl Transfers {
         });
     }
 
+    /// The transfers that run now for the address of `client`, and for its prefix: the places that
+    /// [`Transfers::place`] took, whatever each holds now, a version, a run or nothing yet. They
+    /// are the counts that the limit of the places reads.
+    pub(crate) fn places_of(&self, client: IpAddr) -> super::TransferPlaces {
+        let state = self.lock();
+        let [address, prefix] =
+            Key::of(client).map(|key| state.counts.get(&key).map_or(0, |count| count.places));
+        super::TransferPlaces { address, prefix }
+    }
+
     /// Whether `client` stays inside its starts at `now`: the starts of the minute, this one
     /// included, of its address and of its prefix. A key with no count is refused (ADR-306).
     pub(crate) fn starts_within(&self, client: IpAddr, now: Instant) -> Result<(), Limit> {

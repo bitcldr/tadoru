@@ -531,7 +531,26 @@ impl Policy {
     }
 }
 
+/// The places of the zone transfers that one client holds now: the transfers of its address, and
+/// those of every address of its prefix, its own included (`12-zone-replication/04-notify.md`).
+///
+/// Each limit allows 2. The plan of the NOTIFY rounds reads them, so a round does not lead a
+/// secondary to a transfer that the places refuse. It is a reading of a moment: a transfer can
+/// start or end right after it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransferPlaces {
+    pub address: usize,
+    pub prefix: usize,
+}
+
 impl DnsService {
+    /// The places of a transfer that `client` and its prefix hold now, which every clone and every
+    /// revision share. The prefix is the one of [`crate::rate::prefix_of`], and an IPv4 address
+    /// in its IPv6 form reads as IPv4, as each client of a transfer does.
+    pub fn transfer_places(&self, client: std::net::IpAddr) -> TransferPlaces {
+        self.transfers.places_of(client.to_canonical())
+    }
+
     /// The decision on a transfer query, in the order of `02-axfr.md`: the transport, the shape of
     /// the query, then the zone and the client. A client learns that a zone exists only where the
     /// zone allows it, by the rule of the update path.
