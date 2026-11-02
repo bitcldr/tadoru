@@ -127,3 +127,10 @@ path = "fuzz_targets/transfer_read.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "notify_read"
+path = "fuzz_targets/notify_read.rs"
+test = false
+doc = false
+bench = false
