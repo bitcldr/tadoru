@@ -488,7 +488,7 @@ pub use record_prune::WINDOW_BATCH;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use remake::fail_journal_step_for_tests;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
-pub use statement::{Stated, Statement, StatementDecision};
+pub use statement::{NextStart, Stated, Statement, StatementDecision, StatementMade};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use thaw::fail_next_thaw_append_for_tests;
 pub use thaw::{Thaw, ThawSerial};

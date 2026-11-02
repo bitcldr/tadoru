@@ -543,6 +543,33 @@ fn decide(
     ))
 }
 
+/// Whether the configuration root holds an edit of a file of zone `zone` that the pass of the next
+/// start takes in against `revision`, by the comparison of [`decide`], with nothing written: the
+/// answer of a statement that a zone is not frozen says so (ADR-315). `None` where no record of
+/// the projection is kept, so the pass judges nothing.
+pub(crate) fn edit_waits(
+    manager: &ConfigManager,
+    zone: &ZoneId,
+    revision: u64,
+) -> Result<Option<bool>, CommandError> {
+    let root = manager.roots().config.path.clone();
+    let running = manager.recorded_digests(revision)?;
+    let Record::Kept(record) = Record::read(&manager.roots().state.path) else {
+        return Ok(None);
+    };
+    let mut waiting = Waiting::new(manager, &running, revision);
+    let bound = manager.bound_at(revision, &record)?;
+    let changes = changes(&root, &running, &record, &bound, &mut waiting)?;
+    let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+    Ok(Some(
+        waiting.zones.contains_key(zone)
+            || changes
+                .changes
+                .iter()
+                .any(|change| change.path().starts_with(&directory)),
+    ))
+}
+
 /// What a pass does when there is no record to judge with.
 ///
 /// Two cases, and only one of them can be settled here. A config root that is
