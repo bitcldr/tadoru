@@ -2871,9 +2871,17 @@ sees. Its line says so with "(ADR-194)".
         the zone again, with the control that serves. A cut and a remake before the start, each
         followed by `--not-frozen`, lead to one move, which task 12e turned. A stated gone journal
         refuses a freeze until an update makes it again, then takes it.
-- [ ] 16c. `tadoru`: a test of the built binary: a remade journal over a damaged one stops its zone
+- [x] 16c. `tadoru`: a test of the built binary: a remade journal over a damaged one stops its zone
       at a start, `settle-freeze --not-frozen` with the server stopped, and the next start serves
       it. It comes after the commit of the call.
+      - What it built (`tests/witness_freeze.rs`). An update over TCP makes the journal of
+        `lab.test` and serves serial 2. With the server stopped, its last octet is damaged, and
+        `zone journal remake` prints that the freeze state of the zone is not certain, with
+        `settle-freeze lab-test --not-frozen`. The next start answers SERVFAIL and logs
+        `freeze-uncertain`. After the statement, the start after it serves the zone ahead of 2,
+        the serial that the witness holds. The control: a remake of the zone with no journal
+        before it prints no such line, and the next start serves serial 1 at once. Break run: a
+        remake that records `read` over the damaged journal.
 - [ ] 16d. `config`: the tests of a statement that need fixtures the witness tests do not have yet.
       It waits for a fixture of a zone in doubt that a change of records also stops (ADR-170), which
       the tests of `record_recovery` build in their own module, and for a prune of a journal in
