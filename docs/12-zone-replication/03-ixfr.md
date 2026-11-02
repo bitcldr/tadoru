@@ -478,8 +478,8 @@ the helper names a `Publish` for every operator's zone of the set after. It read
 serves now from `Live`, under the lock of the applier, which every publish of zones holds, so that
 set is the one that the publish replaces.
 
-- **The journal path** decides after `set_with`, before the journal, the row of the witness and
-  the append. A panic there writes nothing, and a failure after it publishes nothing.
+- **The journal path**, `apply_update` and the admission of a change of records (task 9b),
+  decides after `set_with`, before the journal, the row of the witness and the append. A panic there writes nothing, and a failure after it publishes nothing.
   `serve_append` publishes the set that it was given.
 - **The zone of the command** is `Journal`, with `Change::owners`, only where the zone that serves
   is the zone that the change was applied to (pointer equality). The helper builds the owners only
@@ -1197,7 +1197,7 @@ A task that needs an ADR says so.
       - Tests: an update adds one difference, through `apply_strict`. A zone whose head did not
         settle keeps its list through an update of another zone. A base that is not the zone that
         serves gives the exact difference. With the switch off, no list exists.
-- [ ] 9b. `config`: the lists of an ACME record and of a change of records (ADR-195).
+- [x] 9b. `config`: the lists of an ACME record and of a change of records (ADR-195).
       - The admission of a change of records decides after `set_with`, as an update does.
       - Tests: an ACME record and its removal, and a change of records, each add one difference.
         A change of times alone keeps the list.

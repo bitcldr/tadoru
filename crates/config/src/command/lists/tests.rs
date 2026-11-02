@@ -13,13 +13,19 @@ use zone::testing::{Secondary, apply_strict};
 use zone::{Differences, Origin, SerialScheme, ZoneId};
 
 use super::{DifferenceLists, PublishedAs};
+use crate::command::acme::{AcmeOutcome, AcmeRecord, acme_id};
+use crate::command::record_submit::tests::{adds, submission_of};
+use crate::command::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
 use crate::command::tests::{id, manager};
-use crate::command::updates::tests::generation;
+use crate::command::updates::tests::{add, generation};
 use crate::command::{Command, ConfigManager, Payload};
 use crate::live::Live;
 
 /// The sender of every update, which the policy of each zone names.
 const SENDER: [u8; 4] = [192, 0, 2, 1];
+/// Two values of a challenge.
+const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
+const OTHER: &str = "AeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
 
 /// The `zone.toml` of a zone at `apex` whose policy lets [`SENDER`] change every type at every
 /// name, with `extra` after it.
@@ -272,6 +278,168 @@ fn an_update_adds_one_difference_at_the_owners_of_its_change() {
     let list = serials(&live, "example-test").unwrap();
     assert_eq!(list.len(), held + 1, "{list:?}");
     assert_eq!(list.last(), Some(&(from, to)));
+    applies(&live, "example-test", &before);
+}
+
+/// The record of an ACME challenge adds one difference, and its removal another, each through the
+/// journal path of an update. The control: a removal that no applied add proves is refused, and
+/// leaves the list as it was. Break: no list decided on the journal path leaves none.
+#[test]
+fn an_acme_record_adds_one_difference_and_its_removal_another() {
+    let (_dir, manager, live) = manager_with(DifferenceLists::Kept);
+    let meta = "name = \"example.test\"\nkind = \"primary\"\n";
+    let records = padded("example.test", 2);
+    generation(
+        &manager,
+        "add-example",
+        zone_files("example", meta, &records),
+        100,
+    );
+    generation(
+        &manager,
+        "acme-node",
+        Payload::ReplaceFile {
+            path: std::path::PathBuf::from(crate::node::FILE),
+            content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                      acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n"
+                .into(),
+        },
+        110,
+    );
+    let submit = |record: AcmeRecord, add, now| manager.submit_acme_record(record, add, now);
+    let first = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
+    assert_eq!(submit(first, acme_id(), 200), AcmeOutcome::Applied);
+    let before = zone_of(&live, "example-test");
+    let held = serials(&live, "example-test").expect("a list").len();
+    let add = acme_id();
+    let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+    assert_eq!(submit(record, add.clone(), 210), AcmeOutcome::Applied);
+    assert_eq!(serials(&live, "example-test").unwrap().len(), held + 1);
+    applies(&live, "example-test", &before);
+    let middle = zone_of(&live, "example-test");
+    let owner = Name::from_text("_acme-challenge.example.test").unwrap();
+    let never = AcmeRecord::remove(example(), owner.clone(), VALUE, acme_id()).unwrap();
+    assert!(matches!(
+        submit(never, acme_id(), 215),
+        AcmeOutcome::RefusedFinal(_)
+    ));
+    assert_eq!(serials(&live, "example-test").unwrap().len(), held + 1);
+    let removal = AcmeRecord::remove(example(), owner, VALUE, add).unwrap();
+    assert_eq!(submit(removal, acme_id(), 220), AcmeOutcome::Applied);
+    assert_eq!(serials(&live, "example-test").unwrap().len(), held + 2);
+    applies(&live, "example-test", &middle);
+    applies(&live, "example-test", &before);
+}
+
+/// A change of the times of aging alone keeps the serial and the content that the digest covers,
+/// so its journal publish keeps the list itself, the same value (W11-001, ADR-156). No writer of
+/// the applier makes one yet, so the test gives the helper the change of `Zone::update_aged`, as
+/// the writer of an aging sweep will (A6b of `10-dynamic-updates-later.md`): a timed add of `t`,
+/// then the same add eight days later. The control: a timed add of a new name adds one
+/// difference. Break: a digest that counts the times gives the list another content at its serial
+/// (rule 4), which empties it.
+#[test]
+fn a_change_of_times_alone_keeps_the_list() {
+    let (_dir, manager, live) = kept_with("[update.aging]\n");
+    let prime = update_of("example.test", &[("p", 50, true)]);
+    manager
+        .submit_update(sent("u0", "example-test", prime), 200)
+        .unwrap();
+    let reading = |seconds: u64| zone::AgingNow::Running(zone::Refreshed::new(seconds).unwrap());
+    let sender = IpAddr::from(SENDER);
+    let now = 1_791_374_400;
+    let publish = |update: &Update<'static>, seconds: u64| {
+        let snapshot = live.snapshot();
+        let base = snapshot
+            .zones
+            .iter()
+            .find(|held| held.origin() == Origin::Operator && held.id() == &example())
+            .unwrap();
+        let applied = base
+            .update_aged(
+                update,
+                SerialScheme::Increment,
+                at(seconds),
+                reading(seconds),
+                sender,
+                false,
+            )
+            .unwrap();
+        assert!(!applied.change.is_empty());
+        let after = snapshot.zones.with_zone(applied.zone.clone()).unwrap();
+        let how = PublishedAs::Journal {
+            id: &example(),
+            base,
+            change: &applied.change,
+        };
+        let listed = manager.with_lists(&after, how).unwrap();
+        live.publish_zones(Arc::new(listed.zones), |_| {});
+    };
+    publish(&add("t", 9), now);
+    let timed = zone_of(&live, "example-test");
+    let list = list_at(&live.load().zones, "example-test").unwrap();
+    let held = serials(&live, "example-test").unwrap();
+    publish(&add("t", 9), now + 8 * 86_400);
+    assert_eq!(
+        zone_of(&live, "example-test").soa().serial,
+        timed.soa().serial
+    );
+    assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
+    publish(&add("u", 77), now + 8 * 86_400 + 1);
+    assert_eq!(
+        serials(&live, "example-test").unwrap().len(),
+        held.len() + 1,
+        "the control"
+    );
+}
+
+/// A change of records adds one difference at the owners of its lists: an add of `h0`, a removal
+/// of `h05`, and `h06` turned off, which a transfer no longer sends. The strict apply of the copy
+/// at the serial before gives the zone after. The control: a change with a stale `If-Match` is
+/// refused, and leaves the list as it was. Break: no list decided at the admission leaves none.
+#[test]
+fn a_change_of_records_adds_one_difference() {
+    let (_dir, manager, live) = kept();
+    let prime = update_of("example.test", &[("p", 50, true)]);
+    manager
+        .submit_update(sent("u0", "example-test", prime), 200)
+        .unwrap();
+    let before = zone_of(&live, "example-test");
+    let held = serials(&live, "example-test").expect("a list").len();
+    let item = |owner: &str, last: u8| zone::Sent {
+        item: zone::Item::new(
+            Name::from_text(&format!("{owner}.example.test.")).unwrap(),
+            dns_proto::RData::A(std::net::Ipv4Addr::new(192, 0, 2, last)),
+        ),
+        text: format!("{owner}.example.test. IN A 192.0.2.{last}"),
+    };
+    let lists = zone::Lists {
+        remove: vec![item("h05", 105)],
+        turn_off: vec![item("h06", 106)],
+        ..adds(1)
+    };
+    let answer = |key: &str, precondition: Option<&str>, now: i64| {
+        let sent = submission_of("example-test", key, precondition, "op", lists.clone());
+        match manager.submit_record_change(&sent, &|| now, &|| true, &|| now) {
+            RecordChangeOutcome::Answered(answer) => answer,
+            RecordChangeOutcome::Abandoned => panic!("abandoned"),
+        }
+    };
+    let stale = format!("\"{}\"", "00".repeat(16));
+    let refused = answer("k0", Some(&stale), 205);
+    assert!(
+        !matches!(&refused, RecordChangeAnswer::Stored(stored) if stored.status == 200),
+        "{refused:?}"
+    );
+    assert_eq!(serials(&live, "example-test").unwrap().len(), held);
+    let done = answer("k1", None, 210);
+    assert!(
+        matches!(&done, RecordChangeAnswer::Stored(stored) if stored.status == 200),
+        "{done:?}"
+    );
+    let after = zone_of(&live, "example-test");
+    assert_eq!(after.soa().serial, before.soa().serial + 1);
+    assert_eq!(serials(&live, "example-test").unwrap().len(), held + 1);
     applies(&live, "example-test", &before);
 }
 

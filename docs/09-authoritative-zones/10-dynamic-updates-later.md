@@ -600,7 +600,10 @@ the design of each stays in `05-dynamic-updates.md`.
       id of 128 random bits. Tests: each crash point and each injected failure. The sweep counts
       from the serial witness, and writes its row before its append, through `judge_writer` and
       `write_writer_row` of task 11 of
-      [The Serial Witness](../12-zone-replication/01-serial-witness.md).
+      [The Serial Witness](../12-zone-replication/01-serial-witness.md). Its publish decides the
+      list of differences of its zone on the journal path, with `ConfigManager::with_lists`
+      (task 9a of [Incremental Zone Transfer](../12-zone-replication/03-ixfr.md)), and a test holds
+      that a sweep adds one difference.
       (Parked with A6a. Open for the maintainer when it comes back: a timed wildcard A that answers
       for the NS target of the apex, where the target has no records of its own, is not protected
       from the sweep, because ADR-156 point 8 protects only the records at the owner of a target.)
