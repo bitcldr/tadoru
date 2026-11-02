@@ -133,7 +133,7 @@ export function Blocklists() {
   if (!state.loaded) {
     body =
       edit.panel.problem && !edit.reading ? (
-        <Failure problem={edit.panel.problem} onRetry={edit.readAgain} />
+        <Failure problem={edit.panel.problem} onRetry={edit.readAgain} busy={edit.saving} />
       ) : (
         <Loading rows={4} className="h-12" />
       )
@@ -159,7 +159,12 @@ export function Blocklists() {
           {sources && sources.length > 0 ? <Totals sources={sources} /> : null}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled={reading || edit.reading || passing} onClick={readBoth}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={reading || edit.reading || edit.saving || passing}
+            onClick={readBoth}
+          >
             {t("blocklists.readAgain")}
           </Button>
           {writer && sources && sources.length > 0 ? (

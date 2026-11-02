@@ -12,15 +12,10 @@ export type Panel<T> = { data: T | null; problem: Problem | null }
 // What one read gave. A Result of lib/api/client.ts fits this type.
 export type Outcome<T> = { ok: true; data: T } | { ok: false; problem: Problem }
 
-export const EMPTY_PANEL: Panel<never> = { data: null, problem: null }
-
-// The panel of a query. The query keeps its data after a failed read, as nextPanel does.
+// The panel of a query. The query keeps its data after a failed read, so a failed read keeps the
+// last data with its problem.
 export function panelOf<T>(query: { data: T | undefined; error: Problem | null }): Panel<T> {
   return { data: query.data ?? null, problem: query.error }
-}
-
-export function nextPanel<T>(panel: Panel<T>, outcome: Outcome<T>): Panel<T> {
-  return outcome.ok ? { data: outcome.data, problem: null } : { data: panel.data, problem: outcome.problem }
 }
 
 // The problem for the poll bar: the first problem of a panel that still

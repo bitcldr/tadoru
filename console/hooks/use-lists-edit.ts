@@ -1,10 +1,10 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnsaved } from "@/contexts/unsaved"
-import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { changeBlocking, checkBlocking, readBlocking } from "@/lib/api/settings"
+import { changeBlocking, checkBlocking, settingsQuery } from "@/lib/api/settings"
 import { notify, type ToastAction } from "@/lib/feedback/toast"
 import { type Check, checkSignal } from "@/lib/drafts/check"
 import type { Entry } from "@/lib/drafts/list-changes"
@@ -23,24 +23,25 @@ import {
   listsCheckOf,
   moveEntry,
   pickList,
-  readCounts,
   removeEntry,
   startListsCheck,
   startListsSave,
   undoRemove,
   withListsRead,
 } from "@/lib/drafts/lists-draft"
+import { dropListsRead, type Landing, landsRead, listsOfRead } from "@/lib/drafts/lists-read"
+import { panelOf } from "@/lib/polling/panel"
 import { sendGuarded } from "@/lib/drafts/save"
 
 // The draft of lists of tables of blocking.toml and its save (ADR-040), such
 // as the sources or the names of the Rules page. `specs` is the same for the
 // whole life of the page. The rules are the pure functions of
-// lib/drafts/lists-draft.ts. This hook keeps their state, reads the file,
-// and runs their effects: the toasts and the read again. `afterSave` runs
-// where a save reads the file again, such as a read of the state of the
-// sources. A read that started before a save or a pick drops its answer, so
-// an old read never swaps the tag and the base under a shown answer
-// (ADR-036.9).
+// lib/drafts/lists-draft.ts. This hook keeps their state, watches the query
+// of blocking.toml, and runs their effects: the toasts and the read again.
+// `afterSave` runs where a save reads the file again, such as a read of the
+// state of the sources. A read that started before a save or a pick drops
+// its answer, so an old read never swaps the tag and the base under a shown
+// answer (ADR-036.9).
 export function useListsEdit(specs: readonly ListSpec[], keys: string, afterSave: () => void = () => undefined) {
   const { t } = useTranslation()
   const alive = useUnmountSignal()
@@ -57,9 +58,7 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, afterSave
   }
   // The review is open, so a read that lands runs the check again.
   const reviewing = useRef(false)
-  // Each save and each pick moves it, and a read that started before drops
-  // its answer.
-  const epoch = useRef(0)
+  const client = useQueryClient()
 
   // The keys of the draft, for the whole life of the page.
   const next = useRef(keyMaker(keys)).current
@@ -72,26 +71,34 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, afterSave
 
   const again = useRef<() => void>(() => undefined)
   const end = useRef<() => void>(() => undefined)
-  const read = useCallback(
-    async (signal: AbortSignal) => {
-      const started = epoch.current
-      const result = await readBlocking(signal)
-      if (result.ok && !signal.aborted && readCounts(started, epoch.current)) {
-        const settings = result.data.settings as Record<string, unknown>
-        const read = Object.fromEntries(
-          latest.current.specs.map((spec) => [spec.name, (settings[spec.name] ?? []) as Entry[]]),
-        )
-        const after = withListsRead(latest.current, read, result.data.etag, next)
-        put(after.state)
-        notify(after.notices, t)
-        if (checkAfterRead(reviewing.current, after.state)) again.current()
-        else if (reviewing.current) end.current()
-      }
-      return result
-    },
-    [next, put, t],
-  )
-  const { panel, reading, readAgain } = useRead(read)
+  const query = useQuery(settingsQuery("blocking"))
+  const reading = query.isFetching
+  const { refetch } = query
+  const readAgain = useCallback(() => void refetch(), [refetch])
+  const read = query.data
+  const updatedAt = query.dataUpdatedAt
+  // An answer in the cache from another page, such as the Rules page before
+  // the Blocklists page, is no read of this page. It shows nothing, and the
+  // page shows its loading state until its own read comes.
+  const fresh = query.isFetchedAfterMount
+  const panel = panelOf(fresh ? { data: read, error: query.error } : { data: undefined, error: null })
+
+  // Each new answer of this page lands on the draft once, by landsRead: the
+  // first read, "Read again", the read after a save, and a change that marks
+  // the key stale. An answer that the cache held at a save or a pick never
+  // lands, and an answer waits while a save runs.
+  const landing = useRef<Omit<Landing, "saving">>({ landed: 0, droppedAt: 0 })
+  useEffect(() => {
+    const result = { data: read, dataUpdatedAt: updatedAt, isFetchedAfterMount: fresh }
+    if (read === undefined || !landsRead({ ...landing.current, saving }, result)) return
+    landing.current = { ...landing.current, landed: updatedAt }
+    const now = latest.current
+    const after = withListsRead(now, listsOfRead(now.specs, read.settings), read.etag, next)
+    put(after.state)
+    notify(after.notices, t)
+    if (checkAfterRead(reviewing.current, after.state)) again.current()
+    else if (reviewing.current) end.current()
+  }, [read, updatedAt, fresh, saving, next, put, t])
   const count = changeCount(state)
   useUnsaved(count)
 
@@ -151,7 +158,7 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, afterSave
       endCheck()
       return false
     }
-    epoch.current += 1
+    landing.current = { ...landing.current, droppedAt: dropListsRead(client) }
     put(start.state)
     endCheck()
     setSaving(true)
@@ -190,7 +197,7 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, afterSave
     undo: (list: string, key: string) => change((current) => undoRemove(current, list, key)),
     move: (list: string, key: string, step: -1 | 1) => change((current) => moveEntry(current, list, key, step)),
     pick: (list: string, choice: "mine" | "theirs") => {
-      epoch.current += 1
+      landing.current = { ...landing.current, droppedAt: dropListsRead(client) }
       change((current) => pickList(current, list, choice, next))
     },
     discard: () => change(discardLists),

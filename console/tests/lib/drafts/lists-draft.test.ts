@@ -19,7 +19,6 @@ import {
   listsCheckOf,
   moveEntry,
   pickList,
-  readCounts,
   removeEntry,
   rowsOf,
   startListsCheck,
@@ -484,11 +483,6 @@ test("Keep your list after a removal and a new source of the same id gives one C
       ["remove", "d"],
     ],
   )
-})
-
-test("a read counts only where no save or pick came after its start", () => {
-  assert.equal(readCounts(3, 3), true)
-  assert.equal(readCounts(3, 4), false)
 })
 
 test("a read checks again only while the review is open and the draft can save", () => {

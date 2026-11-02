@@ -382,13 +382,6 @@ export function afterListsSave(
   }
 }
 
-// A read counts only where no save and no pick came after its start, so an
-// old read never swaps the tag and the base under a shown answer. `started`
-// and `now` count the saves and the picks (ADR-036.9).
-export function readCounts(started: number, now: number): boolean {
-  return started === now
-}
-
 // A read that lands while the review is open runs the check again, where the
 // draft can save. Else the run of the check ends (ADR-036.9).
 export function checkAfterRead(reviewing: boolean, state: ListsState): boolean {
