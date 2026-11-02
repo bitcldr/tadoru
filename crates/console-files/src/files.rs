@@ -171,8 +171,9 @@ const fn before(a: &str, b: &str) -> bool {
     a.len() < b.len()
 }
 
+/// Whether `a` and `b` hold the same bytes. Neither sorts before the other.
 const fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && !before(a, b)
+    !before(a, b) && !before(b, a)
 }
 
 /// Decodes each `%` escape of `path` once: two hexadecimal digits, and a result that is UTF-8.
@@ -264,6 +265,35 @@ mod tests {
         // Never `AddSlash` for a path that already ends in `/`: `settings/` holds no index.html.
         assert_eq!(files.lookup("/settings/"), Lookup::Page(&TABLE[5]));
         assert_eq!(files.policy(), "default-src 'self'");
+    }
+
+    /// A name of the length of `404.html` or `index.html` that sorts after it is neither fallback.
+    /// The pinned console holds `theme.js`, which once took the place of `404.html`.
+    #[test]
+    fn only_the_two_names_are_the_fallbacks() {
+        static LATER: [File; 4] = [
+            file("404.html"),
+            file("index.html"),
+            file("theme.js"),
+            file("zzzzz.html"),
+        ];
+        let files = Files::new(&LATER, "default-src 'self'").expect("a sorted table");
+        assert_eq!(files.lookup("/x.js"), Lookup::Missing(&LATER[0]));
+        assert_eq!(files.lookup("/route"), Lookup::Page(&LATER[1]));
+        assert!(same("404.html", "404.html"));
+        assert!(!same("theme.js", "404.html"));
+        assert!(!same("404.html", "theme.js"));
+        assert!(!same("404.htm", "404.html"));
+    }
+
+    /// A table that lacks `404.html` or `index.html` has no fallback, whatever name of the same
+    /// length sorts after it.
+    #[test]
+    fn a_table_without_a_fallback_is_refused() {
+        static NO_MISSING_LATER: [File; 2] = [file("index.html"), file("theme.js")];
+        static NO_INDEX_LATER: [File; 2] = [file("404.html"), file("robots.txt")];
+        assert!(Files::new(&NO_MISSING_LATER, "default-src 'self'").is_none());
+        assert!(Files::new(&NO_INDEX_LATER, "default-src 'self'").is_none());
     }
 
     #[test]
