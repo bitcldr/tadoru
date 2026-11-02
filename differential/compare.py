@@ -29,6 +29,13 @@ two must then agree when the question is asked again over TCP. The report says s
 question.
 Any other difference fails.
 
+`--leave-out ZONE` names a zone that BIND cannot serve: a zone with an ANAME, which BIND reads in no
+file and which no transfer carries. A question at or below that zone is asked of neither server,
+and the report names it. Two guards keep the option to such a zone. A zone at or above the origin
+is refused, so the origin and its names stay in. Any other zone can be named, such as a zone below
+the origin, so before any question BIND is asked the SOA of each zone left out, and an answer with
+NOERROR and AA, which says that BIND serves the zone, stops the run.
+
 A record is compared as `dig` prints it, with the owner in lower case, and the data in lower case
 with its spaces collapsed, except for TXT, whose data is compared as printed. The OPT record is
 not compared. It carries the EDNS settings of each server, which are not what this test is about.
@@ -65,6 +72,17 @@ def questions(path, origin):
                 name = f"{name}.{origin}."
             out.append((name, rtype, options))
     return out
+
+
+def zone_name(text):
+    """A zone of `--leave-out`, in lower case, with its final dot."""
+    text = text.lower()
+    return text if text.endswith(".") else f"{text}."
+
+
+def at_or_below(name, zone):
+    """Whether a name is the zone or below it, both in lower case with their final dots."""
+    return name == zone or name.endswith("." + zone)
 
 
 def no_cookie():
@@ -228,15 +246,34 @@ def main():
     parser.add_argument("--theirs", required=True, help="BIND, as host:port")
     parser.add_argument("--questions", required=True)
     parser.add_argument("--origin", default="example.test")
+    parser.add_argument(
+        "--leave-out", action="append", default=[], metavar="ZONE",
+        help="a zone that BIND cannot serve, whose names neither server is asked",
+    )
     arguments = parser.parse_args()
 
-    asked = questions(arguments.questions, arguments.origin)
+    origin = zone_name(arguments.origin)
+    left_out = [zone_name(zone) for zone in arguments.leave_out]
+    for zone in left_out:
+        if at_or_below(origin, zone):
+            sys.exit(f"--leave-out {zone} holds the origin {origin}, so it leaves out its zones")
     cookie = no_cookie()
+    for zone in left_out:
+        served = ask(arguments.theirs, zone, "SOA", (), cookie)
+        if served.get("status") == "NOERROR" and "aa" in served.get("flags", []):
+            sys.exit(f"--leave-out {zone}: BIND serves it, so its answers can be compared")
+    asked = questions(arguments.questions, arguments.origin)
     differ = 0
+    skipped = 0
     for name, rtype, options in asked:
+        label = " ".join([name, rtype, *options])
+        zone = next((zone for zone in left_out if at_or_below(name.lower(), zone)), None)
+        if zone:
+            skipped += 1
+            print(f"left    {label}, a name of {zone}, which BIND cannot serve")
+            continue
         ours = ask(arguments.ours, name, rtype, options, cookie)
         theirs = ask(arguments.theirs, name, rtype, options, cookie)
-        label = " ".join([name, rtype, *options])
         note = ""
         if "tc" in ours.get("flags", []) and "tc" not in theirs.get("flags", []):
             whole = ask(arguments.ours, name, rtype, (*options, "tcp"), cookie)
@@ -258,7 +295,9 @@ def main():
         print(show(ours))
         print("  BIND:")
         print(show(theirs))
-    print(f"\n{len(asked) - differ} of {len(asked)} questions agree")
+    compared = len(asked) - skipped
+    left = f", and {skipped} left out" if skipped else ""
+    print(f"\n{compared - differ} of {compared} questions agree{left}")
     return 1 if differ else 0
 
 
