@@ -57,8 +57,9 @@ pub use command::{
     RecordTag, Remake, RemakeDecision, Replayed, SkippedFiles, Stated, Statement,
     StatementDecision, StatementMade, StoppedCheckpoint, Thaw, ThawSerial, UpdateDone,
     UpdateFailed, UpdatesWaiting, WitnessAccepted, WitnessCommandDone, WitnessCommandError,
-    WitnessListing, ZoneState, command_id, command_id_against, command_id_for_key, edit_text,
-    holds_record, record_tag_of, skipped_record_refusal, witness_list,
+    WitnessListing, ZoneState, command_id, command_id_against, command_id_for_key,
+    command_settle_line, edit_text, holds_record, record_tag_of, skipped_record_refusal,
+    witness_list,
 };
 pub use command::{
     FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind,

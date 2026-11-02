@@ -9,7 +9,7 @@ use crate::command::witness::{
 };
 
 /// A manager over `dir` with no witness, as the command line has it with the server stopped.
-fn stopped(dir: &tempfile::TempDir) -> ConfigManager {
+pub(super) fn stopped(dir: &tempfile::TempDir) -> ConfigManager {
     ConfigManager::open(&roots_of(dir)).unwrap()
 }
 
@@ -37,7 +37,7 @@ fn store_files(dir: &tempfile::TempDir) -> Vec<(String, Vec<u8>)> {
 
 /// `list` over `dir`, as after a server that ran and stopped: the lock file of the state root
 /// stands, and nobody holds it.
-fn listed(dir: &tempfile::TempDir) -> Result<WitnessListing, WitnessCommandError> {
+pub(super) fn listed(dir: &tempfile::TempDir) -> Result<WitnessListing, WitnessCommandError> {
     drop(state::Owner::take(&state_root(dir)).unwrap());
     witness_list(&roots_of(dir))
 }
@@ -870,7 +870,7 @@ fn a_raise_of_a_zone_whose_head_does_not_read_is_refused() {
 /// `example.test` with one update in its journal and the static zone `lab.test` at 3, after a
 /// first start, with the witness then deleted and a start that made it again with the mark of a
 /// lost history: both zones stop.
-fn lost_pair() -> tempfile::TempDir {
+pub(super) fn lost_pair() -> tempfile::TempDir {
     let (dir, manager, _live) = serving();
     manager
         .submit_update(command("u1", add("a", 1)), 100)
