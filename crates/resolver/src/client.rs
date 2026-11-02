@@ -184,6 +184,9 @@ pub struct Sends {
     charged: AtomicU32,
     /// The queries taken, by transport. A query whose permit is still out counts here.
     used: [AtomicU8; 5],
+    /// The queries whose bytes began to leave, by transport. A query whose permit is still out and
+    /// not yet sent, such as a stream whose connection is still opening, is not here.
+    left: [AtomicU8; 5],
     allowance: Allowance,
     budget: Option<Budget>,
     /// The step the first query of the exchange is counted under where the bound withholds it.
@@ -204,6 +207,7 @@ impl Sends {
         Self {
             charged: AtomicU32::new(0),
             used: Default::default(),
+            left: Default::default(),
             allowance,
             budget: None,
             opening: BoundStep::Initial,
@@ -317,6 +321,17 @@ impl Sends {
         self.charged.load(Ordering::Relaxed)
     }
 
+    /// The queries whose bytes began to leave so far, by transport. Unlike [`Sends::used`], a
+    /// query taken and still waiting to leave is not here, so what an exchange dropped in the middle
+    /// sent is what this says.
+    pub(crate) fn left(&self) -> Used {
+        Used::from_counts(
+            self.left
+                .each_ref()
+                .map(|left| left.load(Ordering::Relaxed)),
+        )
+    }
+
     /// The queries taken so far, by transport.
     pub fn used(&self) -> Used {
         Used::from_counts(
@@ -363,6 +378,10 @@ pub(crate) struct SendPermit<'a> {
 impl SendPermit<'_> {
     /// The bytes of the query begin to leave, so it stays counted.
     pub(crate) fn mark_sent(&mut self) {
+        if !self.sent {
+            let _ = self.sends.left[crate::allowance::slot_of(self.protocol)]
+                .fetch_add(1, Ordering::Relaxed);
+        }
         self.sent = true;
     }
 
