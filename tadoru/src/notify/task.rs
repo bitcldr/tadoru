@@ -1,0 +1,389 @@
+//! The task of NOTIFY: it reads the zones that send, runs the plan of [`Rounds`], sends each round
+//! through [`UpstreamClient::exchange_notify`], and logs and counts how each one ends
+//! (`docs/12-zone-replication/04-notify.md`, ADR-313).
+//!
+//! It wakes on [`config::Live::zones_changed`], at the wake of the plan, and at the end of each
+//! round. Each wake reads the zones that run, so a change that the signal skips is not lost. The
+//! client is the one of the revision in force, so a NOTIFY goes out by the source rule and under
+//! the socket budget of every other query of this server. The level of a log line follows the
+//! state of its target, so a secondary that is down for a day writes one warning.
+
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use dns_proto::{Rcode, Record, RecordType};
+use metrics::{counter, gauge};
+use resolver::{NotifyExchange, NotifyOutcome, UpstreamClient};
+use tokio::task::{AbortHandle, JoinError, JoinSet};
+use tokio::time::Instant;
+use zone::{Found, Origin};
+
+use super::{Aim, End, Left, NOTIFY_JITTER, NOTIFY_WAITS, RoundId, Rounds, Sender};
+
+/// Each round that ended, by `outcome`.
+pub(crate) const ROUNDS: &str = "dns_notify_rounds_total";
+/// Each datagram of NOTIFY that went out, the retransmissions included.
+pub(crate) const MESSAGES: &str = "dns_notify_messages_total";
+/// The rounds that wait or run now.
+pub(crate) const WAITING: &str = "dns_notify_waiting";
+
+/// The zones of `snapshot` that send ("Which zones send"): an operator's zone that is on, not
+/// stopped, holds no ANAME, and has a target. A stub zone is not in the zones of a snapshot, and a
+/// zone that this build serves itself is not an operator's.
+fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
+    let defaults = snapshot.server.zone_defaults();
+    snapshot
+        .zones
+        .iter()
+        .filter(|zone| {
+            zone.origin() == Origin::Operator
+                && zone.enabled()
+                && zone.stopped().is_none()
+                && zone.anames().is_empty()
+        })
+        .filter_map(|zone| {
+            let targets = config::notify::targets_of(zone, defaults).targets();
+            (!targets.is_empty()).then(|| Sender {
+                zone: zone.id().clone(),
+                apex: zone.apex().clone(),
+                serial: zone.soa().serial,
+                refresh: Duration::from_secs(u64::from(zone.soa().refresh)),
+                targets: targets.to_vec(),
+            })
+        })
+        .collect()
+}
+
+/// The SOA that the NOTIFY of `aim` carries: the one of its zone in `snapshot`, where the
+/// `query_from` of the zone takes the target in ("The SOA follows `query_from`"). `Notify::new`
+/// leaves it out where it does not fit in 512 octets.
+fn soa_for(snapshot: &config::Snapshot, aim: &Aim) -> Option<Record<'static>> {
+    let zone = snapshot.zones.iter().find(|zone| *zone.id() == aim.zone)?;
+    let query_from = zone
+        .overrides()
+        .query_from()
+        .unwrap_or(snapshot.server.zone_defaults().query_from());
+    if !query_from.iter().any(|net| net.contains(aim.target.ip())) {
+        return None;
+    }
+    match zone.look_up(zone.apex(), RecordType::SOA) {
+        Found::Data(records) => records.first().cloned(),
+        _ => None,
+    }
+}
+
+/// A random wait from 0 to [`NOTIFY_JITTER`]. Where the system gives no random octets, the round
+/// waits nothing.
+fn jitter() -> Duration {
+    use ring::rand::SecureRandom as _;
+    let mut octets = [0u8; 4];
+    if ring::rand::SystemRandom::new().fill(&mut octets).is_err() {
+        return Duration::ZERO;
+    }
+    NOTIFY_JITTER.mul_f64(f64::from(u32::from_be_bytes(octets)) / f64::from(u32::MAX))
+}
+
+/// How the work of one round ended.
+#[derive(Debug)]
+enum Ran {
+    /// The sleep before the first send woke past the deadline, so nothing went out.
+    Late,
+    Sent(NotifyExchange),
+    /// The work stopped with no outcome, which a panic would be.
+    Lost,
+}
+
+/// One round of the NOTIFY of `apex` to `target`: sleep until `send_at`, read the clock again,
+/// and send nothing where the sleep woke past `deadline` (decision 90). The sleep can wake late,
+/// so `send_at` alone does not keep the first send inside the REFRESH of the wait. A round whose
+/// `send_at` is its deadline, such as one of a REFRESH of 0, started at that deadline, and sends
+/// at once with no read of the clock: the time that passed since the plan started it is no wait
+/// of the round. Each datagram counts in [`MESSAGES`] as it goes out, so a round that a revision
+/// cancels keeps the count of what it sent.
+async fn round(
+    client: UpstreamClient,
+    apex: dns_proto::Name<'static>,
+    soa: Option<Record<'static>>,
+    target: SocketAddr,
+    send_at: Instant,
+    deadline: Instant,
+) -> Ran {
+    if send_at < deadline {
+        tokio::time::sleep_until(send_at).await;
+        if Instant::now() > deadline {
+            return Ran::Late;
+        }
+    }
+    let sent = || counter!(MESSAGES).increment(1);
+    Ran::Sent(
+        client
+            .exchange_notify(&apex, soa.as_ref(), target, &NOTIFY_WAITS, sent)
+            .await,
+    )
+}
+
+/// What a target said last, which decides the level of the next line about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Answered,
+    Refused,
+    NoNotify,
+    Failed,
+}
+
+/// A round in flight.
+#[derive(Debug)]
+struct Flying {
+    handle: AbortHandle,
+    aim: Aim,
+    serial: u32,
+    /// Why the plan let the round go, because its zone or its target left. The task aborts the
+    /// work and keeps the round until its join, which decides what it was: work that ended first
+    /// reports its own outcome, and work that the abort stopped is a cancel.
+    gone: Option<Left>,
+}
+
+#[derive(Debug, Default)]
+struct Task {
+    rounds: Rounds,
+    running: JoinSet<(RoundId, Ran)>,
+    flying: HashMap<RoundId, Flying>,
+    /// What each target said last. None after a start, so the first answer is an info line.
+    heard: HashMap<SocketAddr, Heard>,
+    /// The targets that the info line of NOTIMP named, which it names once.
+    no_notify: HashSet<SocketAddr>,
+}
+
+impl Task {
+    /// Read the zones of `snapshot` into the plan, cancel the rounds whose zone or target left,
+    /// drop what waited past REFRESH, and start what is due with `client`. Gives the wake of the
+    /// plan.
+    fn turn(
+        &mut self,
+        snapshot: &config::Snapshot,
+        service: &pipeline::DnsService,
+        client: &UpstreamClient,
+    ) -> Option<Instant> {
+        let now = Instant::now();
+        let senders = senders(snapshot);
+        let named: HashSet<&SocketAddr> = senders.iter().flat_map(|one| &one.targets).collect();
+        self.heard.retain(|target, _| named.contains(target));
+        self.no_notify.retain(|target| named.contains(target));
+        for cancelled in self.rounds.observe(&senders, now) {
+            if let Some(flying) = self.flying.get_mut(&cancelled.round) {
+                // An abort of work that has ended already does nothing, so the join decides.
+                flying.handle.abort();
+                flying.gone = Some(cancelled.left);
+            }
+        }
+        let due = self
+            .rounds
+            .due(now, |address| service.transfer_places(address));
+        for dropped in &due.dropped {
+            dropped_line(&dropped.aim, dropped.serial);
+        }
+        for start in due.starts {
+            let soa = soa_for(snapshot, &start.aim);
+            let work = round(
+                client.clone(),
+                start.aim.apex.clone(),
+                soa,
+                start.aim.target,
+                start.send_at(now, jitter()),
+                start.deadline,
+            );
+            let round = start.round;
+            let handle = self.running.spawn(async move { (round, work.await) });
+            let (aim, serial) = (start.aim, start.serial);
+            self.flying.insert(
+                round,
+                Flying {
+                    handle,
+                    aim,
+                    serial,
+                    gone: None,
+                },
+            );
+        }
+        #[allow(clippy::cast_precision_loss)]
+        gauge!(WAITING).set(self.rounds.pending() as f64);
+        due.wake
+    }
+
+    /// The end of the work of a round. Work that ended reports its outcome, also where the plan
+    /// let the round go after that end. Work that an abort stopped is a cancel, with its line and
+    /// its count.
+    fn ended(&mut self, joined: Result<(tokio::task::Id, (RoundId, Ran)), JoinError>) {
+        let (round, ran) = match joined {
+            Ok((_, ended)) => ended,
+            Err(error) => {
+                let Some(round) = self
+                    .flying
+                    .iter()
+                    .find(|(_, flying)| flying.handle.id() == error.id())
+                    .map(|(round, _)| *round)
+                else {
+                    return;
+                };
+                if error.is_cancelled()
+                    && let Some(flying) = self.flying.remove(&round)
+                {
+                    cancelled_line(&flying);
+                    return;
+                }
+                (round, Ran::Lost)
+            }
+        };
+        let Some(flying) = self.flying.remove(&round) else {
+            return;
+        };
+        let end = match ran {
+            Ran::Sent(NotifyExchange {
+                outcome: NotifyOutcome::Replied(_),
+                ..
+            }) => End::Replied,
+            _ => End::Other,
+        };
+        if self.rounds.end(round, end, Instant::now()) || flying.gone.is_some() {
+            self.report(&flying.aim, flying.serial, ran);
+        }
+    }
+
+    /// The log line and the counts of a round that ended.
+    fn report(&mut self, aim: &Aim, serial: u32, ran: Ran) {
+        let (sends, outcome) = match ran {
+            Ran::Late => {
+                dropped_line(aim, serial);
+                return;
+            }
+            Ran::Sent(exchange) => (exchange.sends, Some(exchange.outcome)),
+            Ran::Lost => (0, None),
+        };
+        let (heard, label) = match &outcome {
+            Some(NotifyOutcome::Replied(Rcode::NOERROR)) => (Heard::Answered, "answered"),
+            Some(NotifyOutcome::Replied(Rcode::NOTIMP)) => (Heard::NoNotify, "notimp"),
+            Some(NotifyOutcome::Replied(_)) => (Heard::Refused, "refused"),
+            Some(NotifyOutcome::Unanswered) => (Heard::Failed, "unanswered"),
+            Some(NotifyOutcome::Unreachable) => (Heard::Failed, "unreachable"),
+            Some(NotifyOutcome::Failed(_)) | None => (Heard::Failed, "failed"),
+        };
+        let rcode = match &outcome {
+            Some(NotifyOutcome::Replied(code)) => code.to_string(),
+            _ => String::new(),
+        };
+        counter!(ROUNDS, "outcome" => label).increment(1);
+        let first = match heard {
+            Heard::NoNotify => self.no_notify.insert(aim.target),
+            _ => self.heard.get(&aim.target) != Some(&heard),
+        };
+        self.heard.insert(aim.target, heard);
+        let (zone, apex, target) = (&aim.zone, &aim.apex, aim.target);
+        match (heard, first) {
+            (Heard::Answered, true) => tracing::info!(%zone, %apex, serial, %target, sends,
+                "notified a secondary"),
+            (Heard::Answered, false) => tracing::debug!(%zone, %apex, serial, %target, sends,
+                "notified a secondary"),
+            (Heard::NoNotify, true) => tracing::info!(%zone, %target,
+                "a secondary does not take NOTIFY"),
+            (Heard::NoNotify, false) => tracing::debug!(%zone, %target,
+                "a secondary does not take NOTIFY"),
+            (Heard::Refused, true) => tracing::warn!(%zone, %apex, serial, %target,
+                %rcode, "a secondary refused a NOTIFY"),
+            (Heard::Refused, false) => tracing::debug!(%zone, %apex, serial, %target,
+                %rcode, "a secondary refused a NOTIFY"),
+            (Heard::Failed, true) => tracing::warn!(%zone, %apex, serial, %target, sends,
+                outcome = label, error = failure(outcome.as_ref()).as_deref(),
+                "a secondary did not answer a NOTIFY"),
+            (Heard::Failed, false) => tracing::debug!(%zone, %apex, serial, %target, sends,
+                outcome = label, error = failure(outcome.as_ref()).as_deref(),
+                "a secondary did not answer a NOTIFY"),
+        }
+    }
+}
+
+/// The error of a round that failed, for its log line.
+fn failure(outcome: Option<&NotifyOutcome>) -> Option<String> {
+    match outcome {
+        Some(NotifyOutcome::Failed(error)) => Some(error.to_string()),
+        None => Some(String::from("the round stopped with no outcome")),
+        Some(_) => None,
+    }
+}
+
+/// The line and the count of a round whose work an abort stopped, because its zone or its target
+/// left the plan. A round that the task aborted for no such reason cannot be, and counts as one
+/// whose zone left.
+fn cancelled_line(flying: &Flying) {
+    let reason = match flying.gone {
+        Some(Left::Target) => "the target left the list of the zone",
+        Some(Left::Zone) | None => "the zone no longer sends",
+    };
+    let aim = &flying.aim;
+    tracing::debug!(zone = %aim.zone, serial = flying.serial, target = %aim.target, reason,
+        "cancelled a NOTIFY");
+    counter!(ROUNDS, "outcome" => "cancelled").increment(1);
+}
+
+/// The line and the count of a serial that no round sends, because it waited past REFRESH.
+fn dropped_line(aim: &Aim, serial: u32) {
+    tracing::debug!(zone = %aim.zone, serial, target = %aim.target,
+        "dropped a NOTIFY past the refresh time");
+    counter!(ROUNDS, "outcome" => "dropped").increment(1);
+}
+
+/// Start the task of NOTIFY over the zones of `live`. `service` gives the places that transfers
+/// hold, and `client_of` the client of each revision. The binary does not start it until zone
+/// transfers open (ADR-313 point 8).
+///
+/// The task holds `live` weakly, so the signal of the zones closes when the last owner drops it.
+/// The task then ends, and the rounds in flight go with it, because the end drops their set.
+pub(crate) fn watch(
+    service: pipeline::DnsService,
+    live: &Arc<config::Live>,
+    client_of: impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    let mut changes = live.zones_changed();
+    let live = Arc::downgrade(live);
+    tokio::spawn(async move {
+        let mut task = Task::default();
+        let mut client: Option<(u64, UpstreamClient)> = None;
+        loop {
+            // Marked seen before the read, so a publish after the read wakes the select below.
+            changes.borrow_and_update();
+            let Some(snapshot) = live.upgrade().map(|live| live.snapshot()) else {
+                tracing::info!("the task of NOTIFY stopped: the zones are gone");
+                return;
+            };
+            let current = match client.take() {
+                Some((revision, built)) if revision == snapshot.revision => built,
+                _ => client_of(&snapshot),
+            };
+            let wake = task.turn(&snapshot, &service, &current);
+            client = Some((snapshot.revision, current));
+            let sleep = async move {
+                match wake {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = sleep => {}
+                Some(joined) = task.running.join_next_with_id(), if !task.running.is_empty() => {
+                    task.ended(joined);
+                }
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        tracing::info!("the task of NOTIFY stopped: no change of the zones can follow");
+                        return;
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

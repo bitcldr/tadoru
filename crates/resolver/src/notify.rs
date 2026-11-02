@@ -54,12 +54,17 @@ impl UpstreamClient {
     /// `Unanswered`.
     /// A round that fails before its first send has sent nothing. The socket closes when the round
     /// ends or is dropped, so a late reply meets a closed port.
+    ///
+    /// `sent` runs once after each datagram that went out, at that moment. A caller that drops the
+    /// round, such as one that cancels it, gets no [`NotifyExchange`], so this is how it counts
+    /// the datagrams of a round that never ended.
     pub async fn exchange_notify(
         &self,
         apex: &Name<'_>,
         soa: Option<&Record<'_>>,
         target: SocketAddr,
         waits: &[Duration],
+        mut sent: impl FnMut(),
     ) -> NotifyExchange {
         let ended = |outcome, sends| NotifyExchange { outcome, sends };
         let request = Notify::new(transaction_id(), apex, soa, 0);
@@ -78,7 +83,10 @@ impl UpstreamClient {
         let mut sends = 0;
         for wait in waits {
             match socket.send(request.wire()).await {
-                Ok(_) => sends += 1,
+                Ok(_) => {
+                    sends += 1;
+                    sent();
+                }
                 Err(error) if unreachable(&error) => {
                     return ended(NotifyOutcome::Unreachable, sends);
                 }
