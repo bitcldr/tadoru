@@ -35,7 +35,8 @@ pub(super) mod writer;
 #[cfg(all(test, debug_assertions))]
 pub(super) use command::{CommandStop, stop_next_command};
 pub use command::{
-    OpenedWitness, WitnessCommandDone, WitnessCommandError, WitnessListing, witness_list,
+    OpenedWitness, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
+    witness_list,
 };
 pub use freeze::STOP_FREEZE_UNCERTAIN;
 pub(super) use freeze::{FreezeDoubt, FreezeDoubts, read_of};

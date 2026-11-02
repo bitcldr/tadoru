@@ -189,6 +189,23 @@ pub(in crate::command) struct ZoneAtHead {
     pub zone: zone::Zone,
     /// The freeze of the zone as `accept` and `raise` hold it to the bound from H.
     pub head: state::FreezeHead,
+    /// Why the reading stops the zone for its journal, where it does.
+    pub stopped: Option<String>,
+}
+
+/// What `accept` did: the rows that it wrote, and each zone that it left out with its reason and
+/// its way out (ADR-312 Decisions 3 and 4).
+#[derive(Debug)]
+pub struct WitnessAccepted {
+    /// What the open found: `Marked`, or `Lost` or `Damaged` where it made the store again.
+    pub found: WitnessFound,
+    /// Each audit row that the last run left, settled before the command.
+    pub settled: Vec<SettledCommand>,
+    /// The audited command of the zones that it wrote, or `None` where none was left to write.
+    pub written: Option<WitnessCommandDone>,
+    /// Each zone that a fenced row or a lost history stops and that `accept` did not write, with
+    /// why.
+    pub left_out: Vec<(zone::ZoneId, String)>,
 }
 
 /// The freeze of a zone for the bound from H: frozen at H by its journal, in doubt with H the
@@ -286,6 +303,91 @@ pub struct OpenedWitness {
     pub found: WitnessFound,
     /// Each audit row that the last run left, settled before the command.
     pub settled: Vec<SettledCommand>,
+}
+
+/// The write of `accept` for the zone `held` over its row `row`, with the writes of the zones before
+/// it in `taken`, or why the zone is left out, with its way out.
+fn accepted_write(
+    held: &ZoneAtHead,
+    row: Option<&state::WitnessRow>,
+    taken: &[WitnessWrite],
+    max_expire: Option<u32>,
+    now: i64,
+) -> Result<WitnessWrite, String> {
+    let zone = &held.zone;
+    let (id, apex) = (zone.id(), zone.apex());
+    let wire = super::apex_of(zone);
+    if let Some(reason) = &held.stopped {
+        return Err(format!(
+            "zone {id} is stopped for its journal: {reason}. Mend its journal, then accept again"
+        ));
+    }
+    if taken
+        .iter()
+        .any(|write| matches!(write, WitnessWrite::Accept { row, .. } if row.apex == wire))
+    {
+        return Err(format!(
+            "another zone of this accept serves {apex}, which the serial witness keys one row by"
+        ));
+    }
+    let frozen = match held.head {
+        state::FreezeHead::Unknown => return Err(unknown_head(id.as_str()).to_string()),
+        state::FreezeHead::FrozenAt(head) => Some(head),
+        state::FreezeHead::NotFrozen => None,
+    };
+    let serial = zone.soa().serial;
+    let digest = zone.digest();
+    if let Some(row) = row {
+        let other_records = row.digest != Some(digest.octets())
+            || row.digest_version != zone::ContentDigest::VERSION;
+        if serial == row.serial && other_records {
+            return Err(format!(
+                "zone {id} serves serial {serial} with other records than {apex} served at \
+                 {serial}, so one serial would name two contents. Run `tadoru zone witness raise \
+                 {apex} <serial>` to a serial ahead of {serial}, or `tadoru zone witness reset \
+                 {apex}`"
+            ));
+        }
+        if serial != row.serial && !zone::is_ahead(serial, row.serial) {
+            return Err(match frozen {
+                Some(head) => format!(
+                    "zone {id} is frozen at serial {head}, and {apex} served serial {}, ahead of \
+                     it. Thaw the zone first: with the server stopped, `tadoru zone thaw {id} \
+                     --serial-bump`, then start the server, stop it, and accept again",
+                    row.serial
+                ),
+                None => format!(
+                    "zone {id} serves serial {serial}, and {apex} served serial {}. Run `tadoru \
+                     zone witness raise {apex} <serial>` with the serial that its secondaries \
+                     hold",
+                    row.serial
+                ),
+            });
+        }
+        if !zone::is_inside_bound(serial, row.first) {
+            return Err(format!(
+                "zone {id} serves serial {serial}, at or past 2^31 from the first serial {} of \
+                 {apex}. Run `tadoru zone witness reset {apex}`",
+                row.first
+            ));
+        }
+    }
+    Ok(WitnessWrite::Accept {
+        row: state::WitnessRow {
+            apex: wire,
+            first: row.map_or(serial, |row| row.first),
+            serial,
+            digest: Some(digest.octets()),
+            digest_version: zone::ContentDigest::VERSION,
+            state: state::WitnessState::Served,
+            zone_id: Some(id.to_string()),
+            served_at: now,
+            max_expire: None,
+            spent_at: None,
+        },
+        head: held.head,
+        stated_expire: Some(max_expire.unwrap_or(zone.soa().expire)),
+    })
 }
 
 /// The refusal of a write on zone `id` whose freeze state is not certain and whose head does not
@@ -501,7 +603,11 @@ impl ConfigManager {
             .filter(|zone| zone.origin() == zone::Origin::Operator)
             .map(|zone| {
                 let id = zone.id();
-                let stopped = replayed.stopped.iter().any(|(stopped, _)| stopped == id);
+                let stopped = replayed
+                    .stopped
+                    .iter()
+                    .find(|(stopped, _)| stopped == id)
+                    .map(|(_, reason)| reason.clone());
                 let frozen = replayed
                     .frozen
                     .iter()
@@ -509,11 +615,80 @@ impl ConfigManager {
                     .map(|(_, frozen)| frozen.serial);
                 let doubted = replayed.doubts.iter().any(|(doubted, _)| doubted == id);
                 ZoneAtHead {
-                    head: freeze_head(zone, frozen, doubted, stopped),
+                    head: freeze_head(zone, frozen, doubted, stopped.is_some()),
                     zone: zone.clone(),
+                    stopped,
                 }
             })
             .collect())
+    }
+
+    /// `accept` at `now` by `actor`: the row of each zone of the running revision that the witness
+    /// stops with `witness-fenced` or `witness-history-lost`, from its serial and its digest now,
+    /// with `max_expire` as the largest EXPIRE that a secondary can hold, or the EXPIRE of its SOA
+    /// (ADR-312 Decision 3). A zone with a served row is left to the start. On a zone that is
+    /// frozen or `freeze-uncertain`, the serial is H. A zone that cannot be written is left out
+    /// with its reason, and the rest land in one audited command.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ConfigManager::open_for_command`], of the reading of the zones at their head
+    /// and of the audit. A refusal of one zone is no error: it is in
+    /// [`WitnessAccepted::left_out`].
+    pub fn accept_witness(
+        &self,
+        max_expire: Option<u32>,
+        actor: &str,
+        now: i64,
+    ) -> Result<WitnessAccepted, WitnessCommandError> {
+        self.next_start_decides()?;
+        let opened = self.open_for_command("accept", now)?;
+        let heads = self.zones_at_head()?;
+        let rows = opened.store.read_all()?;
+        let lost = opened.store.file()?.history_lost.is_some();
+        let mut writes: Vec<WitnessWrite> = Vec::new();
+        let mut left_out = Vec::new();
+        for held in heads.iter().filter(|held| super::witnessed(&held.zone)) {
+            let zone = &held.zone;
+            let apex = super::apex_of(zone);
+            let row = rows.rows.iter().find(|row| row.apex == apex);
+            let stopped_by_witness = match row {
+                Some(row) => row.state == state::WitnessState::Fenced,
+                None => lost && !rows.past_bound.iter().any(|past| past.apex == apex),
+            };
+            if !stopped_by_witness {
+                continue;
+            }
+            let write = match accepted_write(held, row, writes.as_slice(), max_expire, now) {
+                Ok(write) => write,
+                Err(why) => {
+                    left_out.push((zone.id().clone(), why));
+                    continue;
+                }
+            };
+            // The table of transitions holds each write once more, so a case that the words above
+            // miss is still left out, with the reason of the store.
+            if let Err(error) = opened.store.intent_of(
+                WitnessCommandKind::Accept,
+                std::slice::from_ref(&write),
+                now,
+            ) {
+                left_out.push((zone.id().clone(), error.to_string()));
+                continue;
+            }
+            writes.push(write);
+        }
+        let (found, settled) = (opened.found.clone(), opened.settled.clone());
+        let written = match writes.is_empty() {
+            true => None,
+            false => Some(self.audited(opened, WitnessCommandKind::Accept, &writes, actor, now)?),
+        };
+        Ok(WitnessAccepted {
+            found,
+            settled,
+            written,
+            left_out,
+        })
     }
 
     /// Whether a zone of the operator in the running revision serves the apex `wire`, turned on or
