@@ -679,3 +679,213 @@ fn a_start_publishes_an_empty_list_and_the_next_update_adds_one() {
         .unwrap();
     assert_eq!(serials(&live, "example-test"), Some(vec![(head, head + 1)]));
 }
+
+/// The `zone.toml` of a zone at `apex` with no update policy.
+fn static_meta(apex: &str) -> String {
+    format!("name = \"{apex}\"\nkind = \"primary\"\n")
+}
+
+/// The records of [`padded`] at `serial`, with the host `h<host>` at `192.0.2.<last>` for each
+/// of `moved`.
+fn padded_with(apex: &str, serial: u32, moved: &[(u8, u8)]) -> String {
+    let mut text = padded(apex, serial);
+    for (host, last) in moved {
+        let line = format!("h{host:02} IN A 192.0.2.{}\n", 100 + host);
+        text = text.replace(&line, &format!("h{host:02} IN A 192.0.2.{last}\n"));
+    }
+    text
+}
+
+/// A manager that keeps the lists and serves the static `example.test`, padded, at serial 2.
+fn kept_static() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, live) = manager_with(DifferenceLists::Kept);
+    let (meta, records) = (static_meta("example.test"), padded("example.test", 2));
+    generation(
+        &manager,
+        "add-example",
+        zone_files("example", &meta, &records),
+        100,
+    );
+    (dir, manager, live)
+}
+
+/// The generation that replaces the records of `example.test` with `text`.
+fn edit(manager: &ConfigManager, name: &str, text: String, now: i64) {
+    let path = std::path::PathBuf::from("zones/example-test/records.zone");
+    generation(
+        manager,
+        name,
+        Payload::ReplaceFile {
+            path,
+            content: text,
+        },
+        now,
+    );
+}
+
+/// The counts of the records that the last difference of the list of `zone` deletes and adds.
+fn last_counts(live: &Live, zone: &str) -> (usize, usize) {
+    let snapshot = live.load();
+    let held = snapshot
+        .zones
+        .iter()
+        .find(|held| held.origin() == Origin::Operator && held.id().as_str() == zone)
+        .unwrap();
+    let list = snapshot.zones.differences(held).unwrap();
+    let last = list.iter().last().unwrap();
+    (last.deleted().len(), last.added().len())
+}
+
+/// A hand edit of a static zone adds one difference over every owner: two new addresses, a
+/// deletion and a new name, from serial 2 to 3. The control: a generation that adds another zone
+/// leaves the list of this one itself. Breaks: no list decided for a generation leaves none, and
+/// a generation that walks the apex alone misses the records, which the strict apply finds.
+#[test]
+fn a_hand_edit_of_a_static_zone_adds_one_difference_over_every_owner() {
+    let (_dir, manager, live) = kept_static();
+    let before = zone_of(&live, "example-test");
+    let (meta, records) = (static_meta("other.test"), padded("other.test", 2));
+    let list = list_at(&live.load().zones, "example-test").expect("a list");
+    generation(
+        &manager,
+        "add-other",
+        zone_files("other", &meta, &records),
+        110,
+    );
+    assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
+    let text = padded_with("example.test", 3, &[(3, 203), (11, 211)])
+        .replace("h07 IN A 192.0.2.107\n", "")
+        + "h30 IN A 192.0.2.130\n";
+    edit(&manager, "edit", text, 120);
+    assert_eq!(serials(&live, "example-test"), Some(vec![(2, 3)]));
+    assert_eq!(last_counts(&live, "example-test"), (3, 3));
+    applies(&live, "example-test", &before);
+}
+
+/// How the thaw of [`a_thaw_adds_the_difference_of_what_it_changed`] goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Thawed {
+    /// An edit of a record, at a serial written ahead of the freeze.
+    Edited,
+    /// The serial alone written ahead, the records as they were.
+    SerialAlone,
+    /// No edit.
+    Plain,
+    /// No edit, with `--serial-bump`, which moves no serial where the records did not change.
+    BumpedAlone,
+}
+
+/// A thaw is a generation: the difference from the frozen zone to the thawed one goes over every
+/// owner. An edit adds one difference with the record, a serial written ahead with the records as
+/// they were adds one with the SOA alone, and a thaw with no edit, with `--serial-bump` or not,
+/// keeps its serial and the list itself (IX3P-003). The control is the case with the serial alone,
+/// which differs from a plain thaw only by the serial. Break: no list decided for a generation
+/// leaves none.
+#[test]
+fn a_thaw_adds_the_difference_of_what_it_changed() {
+    for thawed in [
+        Thawed::Edited,
+        Thawed::SerialAlone,
+        Thawed::Plain,
+        Thawed::BumpedAlone,
+    ] {
+        let (_dir, manager, live) = kept_static();
+        edit(
+            &manager,
+            "edit",
+            padded_with("example.test", 3, &[(1, 201)]),
+            110,
+        );
+        manager
+            .freeze(
+                &example(),
+                id("freeze-1"),
+                crate::command::tests::by_hand(),
+                120,
+            )
+            .unwrap();
+        let frozen = zone_of(&live, "example-test");
+        let list = list_at(&live.load().zones, "example-test").expect("a list");
+        let held = serials(&live, "example-test").unwrap();
+        let file = manager
+            .roots
+            .config
+            .path
+            .join("zones/example-test/records.zone");
+        let serial = match thawed {
+            Thawed::Edited => {
+                std::fs::write(&file, padded_with("example.test", 4, &[(1, 201), (2, 202)]))
+                    .unwrap();
+                crate::ThawSerial::AsWritten
+            }
+            Thawed::SerialAlone => {
+                std::fs::write(&file, padded_with("example.test", 4, &[(1, 201)])).unwrap();
+                crate::ThawSerial::AsWritten
+            }
+            Thawed::Plain => crate::ThawSerial::AsWritten,
+            Thawed::BumpedAlone => crate::ThawSerial::Bump,
+        };
+        let thaw = manager.thaw(
+            &example(),
+            id("thaw-1"),
+            crate::command::tests::by_hand(),
+            130,
+            serial,
+        );
+        assert!(
+            matches!(thaw, Ok(crate::Thaw::Made(_))),
+            "{thawed:?}: {thaw:?}"
+        );
+        let list_after = serials(&live, "example-test").unwrap();
+        match thawed {
+            Thawed::Edited | Thawed::SerialAlone => {
+                assert_eq!(list_after.len(), held.len() + 1, "{thawed:?}");
+                assert_eq!(list_after.last(), Some(&(3, 4)), "{thawed:?}");
+                let counts = (thawed == Thawed::Edited).then_some((1, 1));
+                assert_eq!(last_counts(&live, "example-test"), counts.unwrap_or((0, 0)));
+                applies(&live, "example-test", &frozen);
+            }
+            Thawed::Plain | Thawed::BumpedAlone => {
+                assert_eq!(zone_of(&live, "example-test").soa().serial, 3, "{thawed:?}");
+                assert_eq!(
+                    list_at(&live.load().zones, "example-test"),
+                    Some(list),
+                    "{thawed:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A rollback is a generation: the records of the revision that it puts back serve at a serial
+/// past the one that served (ADR-304), and the difference from that one goes over every owner.
+/// The control: the list held the hand edit before. Break: no list decided for a generation
+/// leaves none.
+#[test]
+fn a_rollback_adds_one_difference_over_every_owner() {
+    let (_dir, manager, live) = kept_static();
+    let first = manager.generations.current().unwrap().unwrap();
+    edit(
+        &manager,
+        "edit",
+        padded_with("example.test", 3, &[(1, 201), (4, 204)]),
+        110,
+    );
+    assert_eq!(
+        serials(&live, "example-test"),
+        Some(vec![(2, 3)]),
+        "the control"
+    );
+    let edited = zone_of(&live, "example-test");
+    generation(&manager, "back", Payload::Rollback { to: first }, 120);
+    let back = zone_of(&live, "example-test");
+    assert!(
+        zone::is_ahead(back.soa().serial, 3),
+        "{}",
+        back.soa().serial
+    );
+    let list = serials(&live, "example-test").unwrap();
+    assert_eq!(list, vec![(2, 3), (3, back.soa().serial)]);
+    assert_eq!(last_counts(&live, "example-test"), (2, 2));
+    applies(&live, "example-test", &edited);
+}
