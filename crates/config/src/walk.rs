@@ -118,6 +118,9 @@ pub(crate) enum Point {
     Listed,
     /// After the temporary file of a write is flushed, before it is renamed over its name.
     Renaming,
+    /// After a new file is linked under its name, before anything looks at it or flushes the
+    /// directory.
+    Linked,
 }
 
 #[cfg(test)]
@@ -146,6 +149,45 @@ impl Drop for Hooked {
 pub(crate) fn hook(change: impl FnMut(&Path, Point) + 'static) -> Hooked {
     HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(change)));
     Hooked
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the next sync of a directory through [`Directory::sync`] fails, for a test
+    /// ([`fail_next_sync`]).
+    static FAIL_SYNC: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Make the next sync of a directory through [`Directory::sync`] on this thread fail, for a test
+/// of a copy that is published but not yet durable.
+#[cfg(test)]
+pub(crate) fn fail_next_sync() {
+    fail_sync_after(0);
+}
+
+/// Make the sync after the next `passed` ones through [`Directory::sync`] on this thread fail.
+#[cfg(test)]
+pub(crate) fn fail_sync_after(passed: u32) {
+    FAIL_SYNC.with(|fail| fail.set(Some(passed)));
+}
+
+/// Whether a test asked the next sync of a directory to fail.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn sync_fails() -> bool {
+    #[cfg(test)]
+    return FAIL_SYNC.with(|fail| match fail.get() {
+        Some(0) => {
+            fail.set(None);
+            true
+        }
+        Some(passed) => {
+            fail.set(Some(passed - 1));
+            false
+        }
+        None => false,
+    });
+    #[cfg(not(test))]
+    false
 }
 
 /// A step of a walk reached `point`, at `path`.
@@ -327,7 +369,7 @@ mod os {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     use rustix::io::Errno;
 
-    use super::{Kind, Point, Refused, reached};
+    use super::{Kind, Point, Refused, reached, sync_fails};
 
     const DIRECTORY: OFlags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
@@ -639,6 +681,88 @@ mod os {
             Ok(())
         }
 
+        /// Write `contents` under the first name of `names` that nothing holds, and never over
+        /// anything already there. A name that holds anything, a link or a dangling link too, is
+        /// taken and is not followed. `None` where every name is taken.
+        ///
+        /// The bytes go once into a temporary under a name nobody can guess, made fresh, given
+        /// `mode` through its descriptor whatever the umask is, and flushed. Each name is then
+        /// tried with a hard link to the temporary, which the kernel refuses where the name holds
+        /// anything, so two writers never take one name and a copy appears whole or not at all.
+        /// The name is looked at after the link and must hold the temporary that was written. The
+        /// temporary goes in every case. The directory is flushed after the link, and a flush that
+        /// fails is a refusal: the caller is about to destroy what this copies, and a copy whose
+        /// name a power failure can lose is not yet a copy. The name stays where it was published.
+        pub(crate) fn create_file(
+            &self,
+            names: impl IntoIterator<Item = OsString>,
+            contents: &[u8],
+            mode: u32,
+        ) -> Result<Option<OsString>, Refused> {
+            let temporary = format!(".{}.{:016x}.tmp", std::process::id(), rand::random::<u64>());
+            let shown = self.shown.join(&temporary);
+            let fresh = rustix::fs::openat(
+                &self.held,
+                temporary.as_str(),
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                raw_mode(mode),
+            )
+            .map_err(|errno| io(&shown, errno))?;
+            let mut fresh = std::fs::File::from(fresh);
+            let published = rustix::fs::fchmod(&fresh, raw_mode(mode))
+                .map_err(|errno| io(&shown, errno))
+                .and_then(|()| {
+                    fresh
+                        .write_all(contents)
+                        .and_then(|()| fresh.sync_all())
+                        .map_err(|error| Refused::Io(shown.clone(), error))
+                })
+                .and_then(|()| self.publish(temporary.as_str(), &fresh, names));
+            let _ = rustix::fs::unlinkat(&self.held, temporary.as_str(), AtFlags::empty());
+            let Some(name) = published? else {
+                return Ok(None);
+            };
+            self.sync()?;
+            Ok(Some(name))
+        }
+
+        /// Flush the entries of this directory, and refuse where that fails: for a caller that
+        /// destroys something once the entry is durable, where [`flush`] only warns.
+        pub(crate) fn sync(&self) -> Result<(), Refused> {
+            let synced = match sync_fails() {
+                true => Err(Errno::IO),
+                false => rustix::fs::fsync(&self.held),
+            };
+            synced.map_err(|errno| io(&self.shown, errno))
+        }
+
+        /// Link `temporary`, which `file` holds, under the first name of `names` that is free.
+        fn publish(
+            &self,
+            temporary: &str,
+            file: &std::fs::File,
+            names: impl IntoIterator<Item = OsString>,
+        ) -> Result<Option<OsString>, Refused> {
+            for name in names {
+                let shown = self.shown.join(&name);
+                reached(&shown, Point::File);
+                match rustix::fs::linkat(&self.held, temporary, &self.held, &name, AtFlags::empty())
+                {
+                    Ok(()) => {}
+                    Err(Errno::EXIST) => continue,
+                    Err(errno) => return Err(io(&shown, errno)),
+                }
+                reached(&shown, Point::Linked);
+                let linked = rustix::fs::statat(&self.held, &name, AtFlags::SYMLINK_NOFOLLOW);
+                let wrote = rustix::fs::fstat(file);
+                return match (linked, wrote) {
+                    (Ok(linked), Ok(wrote)) if id(&linked) == id(&wrote) => Ok(Some(name)),
+                    _ => Err(Refused::Changed(shown)),
+                };
+            }
+            Ok(None)
+        }
+
         /// Remove `name` from this directory. A link there is removed, not what it points at.
         pub(crate) fn remove(&self, name: &OsStr) -> Result<(), Refused> {
             let shown = self.shown.join(name);
@@ -828,6 +952,47 @@ mod fallback {
             let path = self.shown.join(name);
             reached(&path, Point::File);
             std::fs::remove_file(&path).map_err(|error| io(&path, error))
+        }
+
+        /// Without a descriptor to flush, nothing is flushed.
+        pub(crate) fn sync(&self) -> Result<(), Refused> {
+            Ok(())
+        }
+
+        /// Without a descriptor, the temporary is made and linked by the path. A hard link still
+        /// never replaces a name, so two writers never take one.
+        pub(crate) fn create_file(
+            &self,
+            names: impl IntoIterator<Item = OsString>,
+            contents: &[u8],
+            mode: u32,
+        ) -> Result<Option<OsString>, Refused> {
+            let temporary = self.shown.join(format!(
+                ".{}.{:016x}.tmp",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            crate::atomic::write_bytes(&temporary, contents, mode).map_err(|error| {
+                Refused::Io(temporary.clone(), std::io::Error::other(error.problem))
+            })?;
+            let mut found = Ok(None);
+            for name in names {
+                let path = self.shown.join(&name);
+                reached(&path, Point::File);
+                match std::fs::hard_link(&temporary, &path) {
+                    Ok(()) => {
+                        found = Ok(Some(name));
+                        break;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => {
+                        found = Err(io(&path, error));
+                        break;
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(&temporary);
+            found
         }
 
         /// Without a descriptor to compare, the link is made by the path.
@@ -1211,5 +1376,124 @@ mod tests {
             "the link is still there"
         );
         assert_eq!(std::fs::metadata(&source).unwrap().nlink(), 1);
+    }
+
+    /// The names `a`, `a.1` and `a.2`, as a caller of [`Directory::create_file`] gives them.
+    fn names() -> Vec<std::ffi::OsString> {
+        ["a", "a.1", "a.2"].into_iter().map(Into::into).collect()
+    }
+
+    /// The names in `directory`, sorted.
+    fn listed(directory: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A new file takes the first name that holds nothing, and replaces nothing on the way: a file
+    /// at `a` keeps its bytes, and a dangling link at `a.1` stays a link whose target was never
+    /// made. No temporary is left. An open with `O_CREAT` and no `O_EXCL` followed the link and
+    /// made its target, and a rename replaced `a`.
+    #[test]
+    fn a_new_file_takes_the_first_free_name_and_replaces_nothing() {
+        let (dir, root, _) = tree();
+        std::fs::write(root.join("a"), "theirs\n").unwrap();
+        let target = dir.path().join("made-through-the-link");
+        symlink(&target, root.join("a.1")).unwrap();
+        let held = Directory::root(&root).unwrap();
+        let name = held.create_file(names(), b"mine\n", 0o640).unwrap();
+        assert_eq!(name.as_deref(), Some(OsStr::new("a.2")));
+        assert_eq!(std::fs::read(root.join("a")).unwrap(), b"theirs\n");
+        assert!(
+            std::fs::symlink_metadata(root.join("a.1"))
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(!target.exists(), "the link was followed");
+        assert_eq!(std::fs::read(root.join("a.2")).unwrap(), b"mine\n");
+        assert_eq!(listed(&root), ["a", "a.1", "a.2", "zones"]);
+    }
+
+    /// Where every name is taken, nothing is written and no temporary is left. Without the
+    /// removal of the temporary, a hidden file stays.
+    #[test]
+    fn every_name_taken_is_none_and_leaves_no_temporary() {
+        let (_dir, root, _) = tree();
+        for name in names() {
+            std::fs::write(root.join(name), "theirs\n").unwrap();
+        }
+        let held = Directory::root(&root).unwrap();
+        assert_eq!(held.create_file(names(), b"mine\n", 0o640).unwrap(), None);
+        assert_eq!(listed(&root), ["a", "a.1", "a.2", "zones"]);
+        for name in names() {
+            assert_eq!(std::fs::read(root.join(name)).unwrap(), b"theirs\n");
+        }
+    }
+
+    /// A name that another writer takes between the look and the write is skipped, and keeps the
+    /// bytes of that writer. The other writer is a hook at the step of `a`, right before the link.
+    /// A look and then a rename wrote over it.
+    #[test]
+    fn a_name_taken_between_two_tries_is_skipped() {
+        let (_dir, root, _) = tree();
+        let first = root.join("a");
+        let taken = first.clone();
+        let _hooked = hook(move |path, point| {
+            if point == Point::File && path == taken && !taken.exists() {
+                std::fs::write(&taken, "theirs\n").unwrap();
+            }
+        });
+        let held = Directory::root(&root).unwrap();
+        let name = held.create_file(names(), b"mine\n", 0o640).unwrap();
+        assert_eq!(name.as_deref(), Some(OsStr::new("a.1")));
+        assert_eq!(std::fs::read(&first).unwrap(), b"theirs\n");
+        assert_eq!(std::fs::read(root.join("a.1")).unwrap(), b"mine\n");
+    }
+
+    /// A sync of the directory that fails after the link is a refusal, beside a control whose sync
+    /// works. The name stays where it was published. A flush that only warned answered `Some`.
+    #[test]
+    fn a_sync_that_fails_after_the_link_is_a_refusal() {
+        let (_dir, root, _) = tree();
+        let held = Directory::root(&root).unwrap();
+        super::fail_next_sync();
+        match held.create_file(names(), b"mine\n", 0o640) {
+            Err(Refused::Io(path, _)) => assert_eq!(path, root),
+            other => panic!("not a refused sync: {other:?}"),
+        }
+        assert_eq!(std::fs::read(root.join("a")).unwrap(), b"mine\n");
+        let control = held.create_file(names(), b"again\n", 0o640).unwrap();
+        assert_eq!(control.as_deref(), Some(OsStr::new("a.1")));
+    }
+
+    /// A new file is `0640` whatever the umask is. The check runs in a child process under umask
+    /// `077`, where the open alone gives `0600`, so it holds the `fchmod`. The child writes a mark,
+    /// so a child that ran no test fails the parent.
+    #[test]
+    fn a_new_file_has_its_mode_under_any_umask() {
+        if let Some(mark) = std::env::var_os("TADORU_WALK_CREATE_MARK") {
+            let (_dir, root, _) = tree();
+            let held = Directory::root(&root).unwrap();
+            held.create_file(names(), b"mine\n", 0o640).unwrap();
+            let made = std::fs::metadata(root.join("a")).unwrap();
+            assert_eq!(made.permissions().mode() & 0o777, 0o640);
+            std::fs::write(mark, "ran\n").unwrap();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("mark");
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("umask 077 && exec \"$0\" --exact \"$1\" --test-threads 1 --quiet")
+            .arg(std::env::current_exe().unwrap())
+            .arg("walk::tests::a_new_file_has_its_mode_under_any_umask")
+            .env("TADORU_WALK_CREATE_MARK", &mark)
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child said {status}");
+        assert!(mark.exists(), "the child ran no test");
     }
 }
