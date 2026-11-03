@@ -742,8 +742,9 @@ answers. The receiving side writes one row for each NOTIFY, as for an update: th
 **API.** `GET /api/server` answers `zones.notify`, and the schema of the read holds it from the
 types of `config::raw`. `PATCH /api/server` takes `zones.notify` and `PATCH /api/zones/{id}` takes
 `notify`, as they take `query_from`. `manual/api.md` is generated again. `GET /api/zones/{id}`
-answers no key of `zone.toml` yet. A task of `02-axfr.md` adds the rules of a transfer to it. The
-notify list goes in with them, so the API part of the exit criterion holds for NOTIFY.
+answers the rules of a transfer of `zone.toml` in `replication.transfer`, from a task of
+`02-axfr.md`. The notify list goes in beside them, so the API part of the exit criterion holds for
+NOTIFY.
 
 **Manual pages.**
 

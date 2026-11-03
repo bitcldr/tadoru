@@ -992,9 +992,16 @@ In `server.toml` an empty list and `null` both take the blocks out, as ADR-092 p
 rule is the default there. An equal list keeps the text, compared on the checked rules, so no table
 and a table with no rule are not equal.
 
-`GET /api/zones/{id}` answers `ZoneRow`, which holds no key of `zone.toml`, so it does not answer
-the rules of a zone. A later task adds them (decided on 2026-11-01). The task that opens the routes
-covers the write half of the transfer part of the API criterion of the phase.
+`GET /api/zones/{id}` answers the rules of a primary zone in `replication.transfer`, as
+`zone.toml` names them (decided on 2026-11-01), in the shape of `zones.transfer` of
+`GET /api/server`. `{"allow": [...]}` holds the rules of the file in its order, each
+`{"from": [...]}`. `null` means that the file holds no `[transfer]` table, so the zone takes the
+rules of `[zones]`, which `GET /api/server` answers. `{"allow": []}` means a `[transfer]` table with
+no rule, so the zone is closed. The field is required and nullable in the schema, so a client tells
+`null` from a table. `replication` is absent from the list of zones and from a stub zone. The
+read answers the value of `zone.toml` alone, never the rules that the zone takes from `[zones]`.
+The task that opens the routes covers the write half of the transfer part of the API criterion of
+the phase.
 
 **Manual pages.**
 
@@ -1168,7 +1175,9 @@ that opens transfers. The maintainer decided four more questions with them:
   landed with that reader, and the switch chooses only the entry point of a query (review
   R-B13A-2).
 - **DNS over TLS.** It keeps today's path until `06-xfr-over-tls-quic.md`.
-- **The rules of a zone in `GET /api/zones/{id}`.** A later task.
+- **The rules of a zone in `GET /api/zones/{id}`.** `replication.transfer`, with the three
+  states of ADR-310: a table with rules, `null` and a table with an empty `allow`. `replication` holds what `zone.toml` names
+  for replication, so the notify list of `04-notify.md` goes beside the rules.
 
 ## Tasks
 
@@ -1424,9 +1433,28 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       none. So it refuses every change of a stub's `zone.toml` with the words of a damaged revision.
       That check must pass over a stub first. Tests: the three bodies on a stub, `enabled` on a
       stub, and the race tests of a zone turned into a stub.
-- [ ] `api`: `GET /api/zones/{id}` answers the rules of `[[transfer.allow]]` of the zone, `null`
+- [x] `api`: `GET /api/zones/{id}` answers the rules of `[[transfer.allow]]` of the zone, `null`
       where it takes those of `[zones]`, and an empty list where it is closed (decided on
       2026-11-01).
+      - What it built. `ZoneRow` gains `replication`, a `ReplicationRow`, present for a primary
+        zone on `GET /api/zones/{id}` alone, as `stub` and `anames` are. Its `transfer` is a
+        `TransferRow` or `null`, and its `allow` a list of `TransferRuleRow`, each
+        `{"from": [...]}`, in the order of the file, read from `Overrides::transfer` of the zone
+        that runs. The names and the shape are those of `zones.transfer.allow` of
+        `GET /api/server` (review A-ZR). The field is required and nullable, so the schema tells
+        `null` from a table. The networks are written as `GET /api/server` writes them.
+        `manual/api.md` is generated again, and `manual/configuration.md` says how to read the
+        rules. The reference page writes "or `null`" for the field, from the fix of review
+        A-ZR-002 that lands before the `PATCH`.
+      - Tests: with a rule in `[zones]`, a zone with two rules of its own, one with no
+        `[transfer]` and one with `[transfer]` alone answer the two rules in order, `null` and
+        `{"allow": []}`. The list, a stub zone and a primary beside it, and the structure of the
+        schema of the three rows (review A-ZR-001). A
+        read leaves the revision and `zone.toml` as they were. Breaks: `transfer: None`,
+        a filter that drops a table with no rule, an empty table for no table, the rules in
+        reverse, `replication` on the list, and the field not required or `nullable = false`.
+        The rules of the read, sent back as `transfer.allow` of a `PATCH`, change nothing in each
+        of the three states. So the read and the `PATCH` take one shape (review ZRP-P-002).
 - [x] `pipeline`: the decision for AXFR, first part: who may transfer. Split in five on
       2026-10-31, after the plan pass of Codex (AP-001 to AP-004).
       - `DnsService::handle_stream`, `Streamed`, and `Transfer` with the kind `Axfr`, with

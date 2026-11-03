@@ -71,6 +71,45 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub anames: Option<Vec<AnameRow>>,
+    /// What `zone.toml` of the zone names for zone transfers, in place of `[zones]` of
+    /// `server.toml`. Present for a primary zone on `GET /api/zones/{id}` alone, so the list stays
+    /// small. A stub zone takes none of these keys, so it has none. Where it is absent, it says
+    /// nothing of the rules of the zone: it does not mean that the zone takes those of `[zones]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub replication: Option<ReplicationRow>,
+}
+
+/// What `zone.toml` of a primary zone names for zone transfers. Each field replaces the same key of
+/// `[zones]` of `server.toml` whole. A field is `null` where `zone.toml` names nothing for it, so
+/// the zone takes what `[zones]` names, which `GET /api/server` answers. `null` is not an empty
+/// value: a table with no rule, or an empty list, names nobody, whatever `[zones]` names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ReplicationRow {
+    /// Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file
+    /// holds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`.
+    #[schema(required = true)]
+    pub transfer: Option<TransferRow>,
+}
+
+/// The `[transfer]` table of the `zone.toml` of a zone: who can transfer it, in place of the rules
+/// of `[zones]` whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct TransferRow {
+    /// The `[[transfer.allow]]` rules, in the order of the file. An empty list where the table
+    /// holds no rule, which closes the zone to every client. One rule that allows a client is
+    /// enough. The client also needs to be inside the `query_from` of the zone, and inside the
+    /// `query_from` of each zone of this server below it.
+    pub allow: Vec<TransferRuleRow>,
+}
+
+/// One `[[transfer.allow]]` rule of a zone. A client that matches each condition of the rule can
+/// transfer the zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct TransferRuleRow {
+    /// The networks that a client comes from, in the order of the file: 1 to 64, each an address
+    /// alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`.
+    pub from: Vec<String>,
 }
 
 /// One ANAME owner of a zone, and where its set stands (`09-authoritative-zones/03-aname.md`).
@@ -270,7 +309,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers, with `null` for a key that it leaves to `[zones]`",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -318,14 +357,15 @@ pub async fn one(
                             .flatten();
                         stub_row(stub, route, std::time::SystemTime::now())
                     });
-                let anames = view
+                let zone = view
                     .snapshot
                     .zones
                     .iter()
-                    .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == &id)
+                    .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == &id);
+                row.anames = zone
                     .map(|zone| aname_rows(zone, &state.anames.load(), revision))
                     .filter(|rows| !rows.is_empty());
-                row.anames = anames;
+                row.replication = zone.map(|zone| replication_row(zone.overrides()));
                 // The stub state moves with the clock and the ANAME states with each sample, with
                 // no new revision, so no cache keeps the answer. The entity tag is the revision
                 // and its record, which `If-Match` of a change takes.
@@ -399,6 +439,24 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         records_off: None,
         stub: None,
         anames: None,
+        replication: None,
+    }
+}
+
+/// What `overrides`, the values of the `zone.toml` of a primary zone, name for zone transfers.
+/// Each is `None` where the file names none, and the value of the file where it names one, a table
+/// with no rule included: the value of `zone.toml` alone, never what `[zones]` gives the zone.
+fn replication_row(overrides: &zone::Overrides) -> ReplicationRow {
+    ReplicationRow {
+        transfer: overrides.transfer().map(|rules| TransferRow {
+            allow: rules
+                .rules()
+                .iter()
+                .map(|rule| TransferRuleRow {
+                    from: rule.networks().iter().map(ToString::to_string).collect(),
+                })
+                .collect(),
+        }),
     }
 }
 
@@ -585,6 +643,7 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
         records_off: zone.stopped().is_none().then(|| zone.turned_off().len()),
         stub: None,
         anames: None,
+        replication: None,
     }
 }
 
@@ -1614,6 +1673,153 @@ pub(crate) mod tests {
         }
     }
 
+    /// A server whose caller is a viewer, with a rule of transfers in `[zones]` of `server.toml`,
+    /// and three primary zones: `own-zone` names two rules of transfers of its own, `default-zone`
+    /// names none and takes those of `[zones]`, and `closed-zone` holds a `[transfer]` table with
+    /// no rule, which closes it.
+    fn replication_zones() -> (tempfile::TempDir, Router, Arc<config::ConfigManager>) {
+        let (dir, state, manager, _token) = crate::testing::served_as(Role::Viewer);
+        let file = |path: &str, content: &str| (path.to_owned(), content.to_owned());
+        let records = "$TTL 300\n@ IN SOA ns admin ( 7 3600 600 604800 300 )\n@ IN NS ns\n\
+                       ns IN A 192.0.2.1\n";
+        let server = file(
+            "server.toml",
+            "[zones]\n\n[[zones.transfer.allow]]\nfrom = [\"203.0.113.0/24\"]\n",
+        );
+        let zones = [
+            file(
+                "zones/own-zone/zone.toml",
+                "name = \"own.test\"\n\n[[transfer.allow]]\nfrom = [\"198.51.100.0/28\"]\n\n\
+                 [[transfer.allow]]\nfrom = [\"192.0.2.53\", \"2001:db8::53\"]\n",
+            ),
+            file("zones/own-zone/records.zone", records),
+            file("zones/default-zone/zone.toml", "name = \"default.test\"\n"),
+            file("zones/default-zone/records.zone", records),
+            file(
+                "zones/closed-zone/zone.toml",
+                "name = \"closed.test\"\n\n[transfer]\n",
+            ),
+            file("zones/closed-zone/records.zone", records),
+        ];
+        let mut payloads = vec![config::Payload::ReplaceFile {
+            path: std::path::PathBuf::from(server.0),
+            content: server.1,
+        }];
+        payloads.extend(
+            zones
+                .into_iter()
+                .map(|(path, content)| config::Payload::CreateFile {
+                    path: std::path::PathBuf::from(path),
+                    content,
+                }),
+        );
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("replication-zones").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::Batch(payloads),
+                },
+                200,
+            )
+            .unwrap();
+        (
+            dir,
+            crate::testing::router(state, crate::Door::Socket),
+            manager,
+        )
+    }
+
+    /// The `replication` of `GET /api/zones/{id}` of the zone `id`, read back as JSON.
+    async fn replication_of(router: &Router, id: &str) -> serde_json::Value {
+        let (status, _, body) = call(router, get(&format!("/api/zones/{id}"))).await;
+        assert_eq!(status, StatusCode::OK, "{id}: {body}");
+        let row: serde_json::Value = serde_json::from_str(&body).unwrap();
+        row.get("replication")
+            .unwrap_or_else(|| panic!("{id} has no replication: {row}"))
+            .clone()
+    }
+
+    /// One zone answers the rules of transfers that its `zone.toml` names, and never those that
+    /// `[zones]` gives it: its own rules in the order of the file, `null` with no `[transfer]`
+    /// table, and an empty `allow` for a `[transfer]` table with no rule. `[zones]` names a rule,
+    /// so an answer of the rules that the zone takes fails the second case, and one that reads no
+    /// rule as no table fails the third. Breaks: `transfer: None`, a filter that drops a
+    /// `[transfer]` table with no rule, and an empty table for no table.
+    #[tokio::test]
+    async fn one_zone_gives_the_rules_of_transfers_of_its_own_file() {
+        let (_dir, router, _manager) = replication_zones();
+        let own = replication_of(&router, "own-zone").await;
+        assert_eq!(
+            own["transfer"],
+            serde_json::json!({"allow": [
+                {"from": ["198.51.100.0/28"]},
+                {"from": ["192.0.2.53", "2001:db8::53"]},
+            ]}),
+            "{own}"
+        );
+        let default = replication_of(&router, "default-zone").await;
+        assert!(
+            default
+                .get("transfer")
+                .is_some_and(serde_json::Value::is_null),
+            "{default}"
+        );
+        let closed = replication_of(&router, "closed-zone").await;
+        assert_eq!(
+            closed["transfer"],
+            serde_json::json!({"allow": []}),
+            "{closed}"
+        );
+    }
+
+    /// The list carries no `replication`, so it stays small, and neither does one stub zone,
+    /// which takes no key of a transfer. A primary zone of the same server is the control.
+    #[tokio::test]
+    async fn the_list_and_a_stub_zone_carry_no_replication() {
+        let (_dir, router, _manager) = replication_zones();
+        let (status, _, body) = call(&router, get("/api/zones")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 3, "{body}");
+        for row in rows {
+            assert!(row.get("replication").is_none(), "{row}");
+        }
+        let (_dir, router, _, _) = with_stubs();
+        let (status, _, body) = call(&router, get("/api/zones/corp-stub")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let stub: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(stub.get("replication").is_none(), "{stub}");
+        let primary = replication_of(&router, "home-zone").await;
+        assert!(primary["transfer"].is_null(), "{primary}");
+    }
+
+    /// A read of one zone writes nothing: the revision that runs and `zone.toml` stay as they
+    /// were, byte for byte.
+    #[tokio::test]
+    async fn a_read_of_one_zone_writes_nothing() {
+        let (_dir, router, manager) = replication_zones();
+        let file = manager
+            .roots()
+            .config
+            .path
+            .join("zones/closed-zone/zone.toml");
+        let before = (
+            manager.generations().current().unwrap(),
+            std::fs::read(&file).unwrap(),
+        );
+        for id in ["own-zone", "default-zone", "closed-zone"] {
+            replication_of(&router, id).await;
+        }
+        let after = (
+            manager.generations().current().unwrap(),
+            std::fs::read(&file).unwrap(),
+        );
+        assert_eq!(before, after);
+    }
+
     /// Both routes need a credential: a request with none, and not from the socket, is a 401.
     #[tokio::test]
     async fn the_zone_routes_need_a_credential() {
@@ -2089,8 +2295,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The schema declares the counts, the serving state, the serial, the stub and the ANAME
-    /// owners of a row as optional and never null.
+    /// The schema declares the counts, the serving state, the serial, the stub, the ANAME owners
+    /// and the replication of a row as optional and never null.
     #[test]
     fn the_optional_fields_of_a_row_are_never_null() {
         use utoipa::OpenApi as _;
@@ -2109,6 +2315,7 @@ pub(crate) mod tests {
             "serial",
             "stub",
             "anames",
+            "replication",
         ] {
             assert!(!required.contains(&field), "{field} is required");
             let schema = &row["properties"][field];
@@ -2117,5 +2324,32 @@ pub(crate) mod tests {
                 "{field} is nullable: {schema}"
             );
         }
+    }
+
+    /// Each field of `replication` is required and nullable in the structure of the schema, so a
+    /// client generated from it tells `null`, which takes what `[zones]` names, from a value. The
+    /// table holds `allow`, never null, and a rule holds `from`. Control: `#[schema(nullable =
+    /// false)]` on a field fails it.
+    #[test]
+    fn the_fields_of_replication_are_required_and_nullable() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let schemas = &document["components"]["schemas"];
+        let row = &schemas["ReplicationRow"];
+        let required = |schema: &serde_json::Value| -> Vec<String> {
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field.as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert!(required(row).iter().any(|name| name == "transfer"), "{row}");
+        let schema = &row["properties"]["transfer"];
+        assert!(crate::reference::nullable(schema), "{schema}");
+        let table = &schemas["TransferRow"];
+        assert_eq!(required(table), ["allow"]);
+        assert!(!crate::reference::nullable(&table["properties"]["allow"]));
+        assert_eq!(required(&schemas["TransferRuleRow"]), ["from"]);
     }
 }

@@ -1629,7 +1629,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers, with `null` for a key that it leaves to `[zones]`. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
@@ -4849,6 +4849,19 @@ What a refresh of every source did, source by source, in the order of `blocking.
 | --- | --- | --- | --- |
 | `sources` | array of [`SourceRun`](#schema-sourcerun) | yes | One entry for each source that the running configuration named when the run started. A source that the configuration gained during the run is not here: the pass on the timer reads it after the run. |
 
+<a id="schema-replicationrow"></a>
+
+### ReplicationRow
+
+What `zone.toml` of a primary zone names for zone transfers. Each field replaces the same key of
+`[zones]` of `server.toml` whole. A field is `null` where `zone.toml` names nothing for it, so
+the zone takes what `[zones]` names, which `GET /api/server` answers. `null` is not an empty
+value: a table with no rule, or an empty list, names nobody, whatever `[zones]` names.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `transfer` | [`TransferRow`](#schema-transferrow) or `null` | yes | Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file holds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`. |
+
 <a id="schema-revision"></a>
 
 ### Revision
@@ -5389,6 +5402,28 @@ One rule of `allow`, a `[[zones.transfer.allow]]` block of `server.toml` or a
 | --- | --- | --- | --- |
 | `from` | array of string | yes | The networks a client comes from: 1 to 64 addresses or ranges, in the forms of `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. Required. |
 
+<a id="schema-transferrow"></a>
+
+### TransferRow
+
+The `[transfer]` table of the `zone.toml` of a zone: who can transfer it, in place of the rules
+of `[zones]` whole.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allow` | array of [`TransferRuleRow`](#schema-transferrulerow) | yes | The `[[transfer.allow]]` rules, in the order of the file. An empty list where the table holds no rule, which closes the zone to every client. One rule that allows a client is enough. The client also needs to be inside the `query_from` of the zone, and inside the `query_from` of each zone of this server below it. |
+
+<a id="schema-transferrulerow"></a>
+
+### TransferRuleRow
+
+One `[[transfer.allow]]` rule of a zone. A client that matches each condition of the rule can
+transfer the zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | array of string | yes | The networks that a client comes from, in the order of the file: 1 to 64, each an address alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`. |
+
 <a id="schema-unreadcounts"></a>
 
 ### UnreadCounts
@@ -5496,6 +5531,7 @@ One zone of an operator, as the server runs it.
 | `reason` | string | no | Why the zone is not served as usual, in plain words. Present with `serving` alone. |
 | `records` | integer | no | How many records the zone holds: the records that it serves, or for a zone turned off the records that it serves once it is turned on. Absent for a zone stopped for its journal, because the server keeps the name of such a zone alone until a start replays it. |
 | `records_off` | integer | no | How many records `;off` lines turn off, counted as `records` is, and absent where it is. |
+| `replication` | [`ReplicationRow`](#schema-replicationrow) | no | What `zone.toml` of the zone names for zone transfers, in place of `[zones]` of `server.toml`. Present for a primary zone on `GET /api/zones/{id}` alone, so the list stays small. A stub zone takes none of these keys, so it has none. Where it is absent, it says nothing of the rules of the zone: it does not mean that the zone takes those of `[zones]`. |
 | `serial` | integer | no | The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of its own. |
 | `serving` | [`ZoneState`](#schema-zonestate) | no | What the zone answers where it is not served as usual: turned off, stopped for its journal, at its files, or unsettled. Absent where the zone answers from its records and takes the changes that its state says. |
 | `state` | [`ZoneEdits`](#schema-zoneedits) | yes | How the records of the zone change. |

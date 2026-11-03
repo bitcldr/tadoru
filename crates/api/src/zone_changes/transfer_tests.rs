@@ -653,3 +653,49 @@ async fn an_aname_zone_takes_rules_with_its_warning_and_a_viewer_does_not() {
     );
     assert!(warned(&manager), "the rule warns of the ANAME");
 }
+
+/// The rules that `GET /api/zones/{id}` answers, sent back as `transfer.allow`, change nothing in
+/// each of the three states of `[transfer]`: no revision, and `zone.toml` stays byte for byte
+/// (review ZRP-P-002). `allow` goes back as the list, and a `transfer` of `null` as `null`.
+/// Breaks: a read of `null` for a table with no rule, whose `null` then takes the table out, and
+/// a read that drops the last rule. Control: a list that differs spends one revision.
+#[tokio::test]
+async fn the_rules_of_a_read_sent_back_change_nothing() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    let head = "name = \"static.test\"\nkind = \"primary\"\n";
+    let states = [
+        "",
+        "\n[transfer]\n",
+        "\n# the rack\n[[transfer.allow]]\nfrom = [\"192.0.2.53\", \"198.51.100.0/28\"]\n\n\
+         [[transfer.allow]]\nfrom = [\"2001:db8::53\"]\n",
+    ];
+    for (at, tail) in states.iter().enumerate() {
+        let text = format!("{head}{tail}");
+        written(
+            &manager,
+            &format!("read-{at}"),
+            "zones/static-zone/zone.toml",
+            &text,
+        );
+        let (status, _, read) =
+            call(&router, crate::zones::tests::get("/api/zones/static-zone")).await;
+        assert_eq!(status, StatusCode::OK, "{read}");
+        let row: serde_json::Value = serde_json::from_str(&read).unwrap();
+        let transfer = &row["replication"]["transfer"];
+        let sent = match transfer {
+            serde_json::Value::Null => serde_json::Value::Null,
+            table => table["allow"].clone(),
+        };
+        let body = serde_json::json!({ "transfer.allow": sent }).to_string();
+        let before = revision(&manager);
+        let (status, _, answer) = call(&router, patch("static-zone", &body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+        assert_eq!(revision(&manager), before, "{tail}: {body}");
+        assert_eq!(files_of(&manager, "static-zone").0, Some(text), "{body}");
+    }
+    let before = revision(&manager);
+    let changed = format!(r#"{{"transfer.allow": {ONE}}}"#);
+    let (status, _, answer) = call(&router, patch("static-zone", &changed, &[])).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(revision(&manager), before + 1, "the control spends one");
+}
