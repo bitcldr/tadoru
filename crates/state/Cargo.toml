@@ -7,9 +7,10 @@ description = "The SQLite stores, one concrete type per concern and no shared tr
 
 # Rule: the SQLite stores, one concrete type per concern. It persists domain
 # types from `tadoru-core` and knows nothing about the shape of a configuration
-# file (`docs/00-project/01-architecture.md`). Of DNS it knows one thing: the
+# file (`docs/00-project/01-architecture.md`). Of DNS it knows two things: the
 # filter of the query log reads a name with `dns-proto`, to keep a subtree to
-# the boundaries of labels.
+# the boundaries of labels, and the serial witness orders serials by
+# `dns_proto::is_ahead`, the one rule of RFC 1982.
 [dependencies]
 dns-proto.workspace = true
 metrics.workspace = true

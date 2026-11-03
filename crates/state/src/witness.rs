@@ -8,8 +8,9 @@
 //! The judgment lives in `zone::Witnessed`. This store holds the rules a second time, below every
 //! writer (SWA-07, SWR-001): each write names its kind, and only the changes of the table of
 //! transitions pass. So a writer that passes a wrong row fails here, before its source, rather than
-//! writing a row that goes back. This crate knows nothing about DNS: an apex is the octets of a
-//! lowercased name, and a serial is a `u32` compared by RFC 1982 arithmetic. A read holds each row
+//! writing a row that goes back. This store knows little of DNS: an apex is the octets of a
+//! lowercased name, and a serial is a `u32` compared by `dns_proto::is_ahead`, the one rule of
+//! RFC 1982 in the server. A read holds each row
 //! to the bound, so a row past it reads as damaged and never as absent. A row whose apex is no
 //! lowercased name fails the read of the whole file, because it can hide the row of a name.
 //!
@@ -22,6 +23,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+// Whether a serial is ahead of another, by RFC 1982 section 3.2. The one rule of the server, which
+// `zone::is_ahead` re-exports too.
+use dns_proto::is_ahead;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::error::StoreError;
@@ -779,11 +783,6 @@ impl SerialWitness {
 
 const COLUMNS: &str = "apex, name, first, serial, digest, digest_version, state, zone_id, \
                        served_at, max_expire, spent_at";
-
-/// Whether `new` is ahead of `old` by RFC 1982 section 3.2, as `zone::is_ahead` reads it.
-fn is_ahead(new: u32, old: u32) -> bool {
-    new != old && new.wrapping_sub(old) < 1 << 31
-}
 
 /// Whether `serial` lies less than 2^31 ahead of `first`, as `zone::is_inside_bound` reads it.
 fn is_inside_bound(serial: u32, first: u32) -> bool {
