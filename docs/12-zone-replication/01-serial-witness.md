@@ -3443,12 +3443,44 @@ sees. Its line says so with "(ADR-194)".
         `/dev/full`, a database of one page that cannot grow, and as the control an error of the
         disk (os error 5), which stays `Store` or `Settle`. No room at the settle of the preflight
         of the run stays `Settle`. Break run: map no write after the copies.
-- [ ] 19d. `tadoru`: the warnings of a restore over a whole frozen journal that no thaw takes, the
+- [x] 19d. `tadoru`: the warnings of a restore over a whole frozen journal that no thaw takes, the
       orphan and the waiting thaw (`frozen_lines` in `cli.rs`), follow the running revision alone.
       Where the restored revision holds the zone of an orphan journal, the zone is served frozen at
       once after the restore, but the warning says only that a zone made again at that id is
       frozen. Task 19a fixed this for the damaged journal alone. Make the orphan and the waiting
       warnings follow the restored revision as well. Found by the review of task 19a, older than it.
+      - What it built. `frozen_lines` takes the running revision with the classification
+        (`classify`) and the restored revision with its zones (`Restored`, from the manifest). Where
+        the restored revision holds the zone of an orphan, the warning says what the start after
+        the restore does (`frozen_after`): it serves the zone frozen where the restored ledger
+        holds the history of the journal, and else stops it as freeze-uncertain until `tadoru zone
+        journal settle-freeze` states the freeze. Which of the two is not known before the restore,
+        so the words name both (A-19CD-003: a first form said "frozen at once", and a start showed
+        the stop where the archive was taken before the freeze). Else the journal stays for a zone
+        made again at that id. A waiting thaw is in the record of the running revision, so it waits
+        for the start only where the restore puts back that revision, with the words of before.
+        Else the warning names the revision that the restore replaces, and goes on as for the
+        orphan.
+      - Test (`cli/tests/restore_frozen.rs`): the orphan and the waiting thaw, each with an archive
+        taken after the freeze, one taken with the zone before the freeze, and one taken before the
+        zone, in the dry run and with `--yes`, with the journal still frozen after. A start after
+        the restore then serves the zone frozen at serial 1 and refuses an update as frozen where
+        the archive came after the freeze, and stops the zone with the way out of `settle-freeze`
+        and refuses an update as stopped where it came before. And the waiting thaw with an
+        archive of the running revision itself, in the dry run. Break run: the words of the running
+        revision alone.
+- [ ] 19e. `config` or `tadoru`: a restore with `--yes` of an archive of the running revision, while
+      a thaw of that revision waits for the start, fails after its files: "the files are restored
+      and the revision could not be recorded: ... a thaw of zone Z waits for the start to append
+      it ... Restart the server". The mark of the restore stands, a run of the same archive fails
+      the same way, and the mark refuses another archive, so no run of a restore finishes it. The
+      dry run says that the thaw waits for the start and the restore goes on.
+      Refuse such a restore before its mark, or let the revision of the restore pass a thaw of
+      the revision that it puts back. Found by the test of task 19d, older than it. With it: the
+      words of 19d decide that the restore puts back the running revision by its number alone,
+      and numbers repeat, on one node after a restore of an older archive and across nodes, so
+      they decide it from the record of that revision in the ledger that the restore puts in place
+      (A-19CD-002).
 - [ ] 20. Benchmarks of the cost.
       - The update path at the 50th and the 99th percentile and its rate, with and without the sync
         of the witness, on an SSD and on an SD card where one is at hand.
