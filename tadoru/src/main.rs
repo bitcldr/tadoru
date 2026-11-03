@@ -1192,78 +1192,85 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // rather than only when it starts.
     let watcher = config::watcher::Watcher::start(Arc::clone(&manager), unix_time);
 
-    // The one-time token that creates the first administrator, when there is
-    // nobody who can log in (ADR-008). Written to a file at mode 0600 and printed
-    // only when this is a terminal: a secret on standard output lives in
-    // `journalctl` and in `docker logs` for as long as those are kept.
-    match api::setup::ensure(&roots.state.path, &auth, unix_time())? {
-        api::setup::Setup::Written(token) => {
-            let file = api::setup::path(&roots.state.path);
-            tracing::warn!(
-                path = %file.display(),
-                "nobody can log in yet, so a one-time setup token was written. It \
-                 lasts a day and it creates the first administrator"
-            );
-            if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-                println!("setup token: {}", token.expose());
-                println!(
-                    "It works once, it lasts a day, and it is also in {}.",
-                    file.display()
-                );
-            }
-        }
-        // Kept, and printed all the same. The first commit of a first boot writes the
-        // token as part of the rule that credentials follow identities, so by the
-        // time this runs the token already exists and this call keeps it. Printing
-        // only on `Written` meant a first boot from a terminal never showed the
-        // token it had just made. Found by review.
-        api::setup::Setup::Kept => {
-            let file = api::setup::path(&roots.state.path);
-            tracing::warn!(
-                path = %file.display(),
-                "nobody can log in yet, so the one-time setup token in the state root \
-                 is what creates the first administrator"
-            );
-            if std::io::IsTerminal::is_terminal(&std::io::stdout())
-                && let Some(token) = api::setup::read(&file)
-            {
-                println!("setup token: {}", token.expose());
-                println!(
-                    "It works once, it lasts a day, and it is also in {}.",
-                    file.display()
-                );
-            }
-        }
-        api::setup::Setup::NotNeeded => {}
-    }
-
-    // The signals that mean "stop", listened for before the socket of the API is bound. A
-    // supervisor reads that socket as the sign that the server is up, and a SIGTERM before a
-    // listener exists would end the process where it stands, with no snapshot of the cache and no
-    // drain of the query log. Found by the test of the cache snapshot once the socket moved here.
+    // The signals that mean "stop", listened for from the first step that the stop below has to
+    // end: the snapshots and the watcher run from here, so a failure from here on goes to that
+    // stop rather than returning past it (review R-NTB2-002). The socket of the API comes after
+    // this, too. A supervisor reads that socket as the sign that the server is up, and a SIGTERM
+    // before a listener exists would end the process where it stands, with no snapshot of the
+    // cache and no drain of the query log. Found by the test of the cache snapshot.
     let mut stops = {
         let _runtime = runtime.enter();
         Stops::listen()
     };
+
+    // The one-time token that creates the first administrator, when there is
+    // nobody who can log in (ADR-008). Written to a file at mode 0600 and printed
+    // only when this is a terminal: a secret on standard output lives in
+    // `journalctl` and in `docker logs` for as long as those are kept. A token that cannot be
+    // written fails the start through the stop below.
+    let set_up: Result<(), Box<dyn std::error::Error>> =
+        match api::setup::ensure(&roots.state.path, &auth, unix_time()) {
+            Err(error) => Err(error.into()),
+            Ok(api::setup::Setup::Written(token)) => {
+                let file = api::setup::path(&roots.state.path);
+                tracing::warn!(
+                    path = %file.display(),
+                    "nobody can log in yet, so a one-time setup token was written. It \
+                     lasts a day and it creates the first administrator"
+                );
+                if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                    println!("setup token: {}", token.expose());
+                    println!(
+                        "It works once, it lasts a day, and it is also in {}.",
+                        file.display()
+                    );
+                }
+                Ok(())
+            }
+            // Kept, and printed all the same. The first commit of a first boot writes the
+            // token as part of the rule that credentials follow identities, so by the
+            // time this runs the token already exists and this call keeps it. Printing
+            // only on `Written` meant a first boot from a terminal never showed the
+            // token it had just made. Found by review.
+            Ok(api::setup::Setup::Kept) => {
+                let file = api::setup::path(&roots.state.path);
+                tracing::warn!(
+                    path = %file.display(),
+                    "nobody can log in yet, so the one-time setup token in the state root \
+                     is what creates the first administrator"
+                );
+                if std::io::IsTerminal::is_terminal(&std::io::stdout())
+                    && let Some(token) = api::setup::read(&file)
+                {
+                    println!("setup token: {}", token.expose());
+                    println!(
+                        "It works once, it lasts a day, and it is also in {}.",
+                        file.display()
+                    );
+                }
+                Ok(())
+            }
+            Ok(api::setup::Setup::NotNeeded) => Ok(()),
+        };
     // The socket of the API, bound here and served by `run`, so that a socket that another server
     // holds fails the start before the task of NOTIFY below sends anything (review R-NTB-001).
-    let api_socket = runtime
-        .block_on(api::listening_on(&roots.runtime.path))
-        .map_err(|error| format!("the management API failed: {error}"));
-    held_for_tests("TADORU_TEST_HOLD_AFTER_BIND");
-    // Whether the start goes on. A socket that cannot be bound, and a signal that came during the
-    // start, both go to the stop below, as a stop of a running server does: no NOTIFY goes out,
+    let api_socket = set_up.and_then(|()| {
+        let api_socket = runtime
+            .block_on(api::listening_on(&roots.runtime.path))
+            .map_err(|error| format!("the management API failed: {error}"))?;
+        held_for_tests("TADORU_TEST_HOLD_AFTER_BIND");
+        Ok(api_socket)
+    });
+    // Whether the start goes on. A token or a socket that fails, and a signal that came during the
+    // start, all go to the stop below, as a stop of a running server does: no NOTIFY goes out,
     // and the API serves no client that waits on its socket (review R-NTB2-001 and R-NTB2-002).
-    let going_on = match api_socket {
-        Err(error) => Err(error),
-        Ok(api_socket) => match runtime.block_on(stops.pending()) {
-            Some(signal) => {
-                tracing::info!(%signal, "stopping before the start ends");
-                Ok(None)
-            }
-            None => Ok(Some(api_socket)),
-        },
-    };
+    let going_on = api_socket.map(|api_socket| match runtime.block_on(stops.pending()) {
+        Some(signal) => {
+            tracing::info!(%signal, "stopping before the start ends");
+            None
+        }
+        None => Some(api_socket),
+    });
 
     // The task of NOTIFY, after the last step of the start that can fail, so a start that fails
     // sends no datagram (`12-zone-replication/04-notify.md`, ADR-313 point 8). The witness moved
@@ -1290,19 +1297,22 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The command applier's end of the channel of updates. After `replay_and_publish` above, so no
     // update applies before the zones it reads hold their journals. Updates that arrived since the
     // listeners started wait in the channel with their deadlines, and one whose deadline passed is
-    // dropped unanswered.
-    start_step("updates");
-    runtime.spawn(updates::answer(Arc::clone(&manager), update_requests));
-    // The timer of the checkpoints beside it. It gives way while the queue of the query path holds
-    // an update, and it stops before the runtime does.
+    // dropped unanswered. A start that does not go on answers none, and starts no timer: the
+    // stop below drops what waits.
     let (stop_checkpoints, checkpoints_stop) = tokio::sync::watch::channel(false);
-    start_step("timer");
-    let checkpoints = runtime.spawn(updates::checkpoints(
-        Arc::clone(&manager),
-        service.update_queue().unwrap_or_default(),
-        checkpoints_stop,
-        prune_warnings,
-    ));
+    let checkpoints = matches!(going_on, Ok(Some(_))).then(|| {
+        start_step("updates");
+        runtime.spawn(updates::answer(Arc::clone(&manager), update_requests));
+        // The timer of the checkpoints beside it. It gives way while the queue of the query path
+        // holds an update, and it stops before the runtime does.
+        start_step("timer");
+        runtime.spawn(updates::checkpoints(
+            Arc::clone(&manager),
+            service.update_queue().unwrap_or_default(),
+            checkpoints_stop,
+            prune_warnings,
+        ))
+    });
 
     // The two cache routes, answered on the query path. The flush has the snapshot task delete the
     // file, so it goes through that task's handle (`06-advanced-cache/04-cache-api.md`).
@@ -1318,7 +1328,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     runtime.spawn(search_route::answer(service.clone(), search_asks));
 
     let outcome = match going_on {
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
         Ok(None) => Ok(()),
         Ok(Some(api_socket)) => runtime.block_on(run(
             Parts {
@@ -1390,26 +1400,29 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
 
 /// End every writer of the configuration, before the runtime, and in this order.
 ///
-/// The timer of the checkpoints first: it looks at the stop before it starts a checkpoint, so at
-/// most one runs, and the stop waits for it. Then the watcher, which finishes the pass it runs and
-/// starts no other. Then the applier is closed (`ConfigManager::close`): the close waits for the
-/// writer that holds its lock, an API change or an update, and every writer after it refuses and
-/// writes nothing. All of it comes before the runtime stops, because the API writes run on its
-/// blocking pool, and the hooks of a writer can use the runtime. Each wait is said once after
-/// `WRITERS_STOPPING`, and waits on. Review found writers that `shutdown_timeout` left running.
+/// The timer of the checkpoints first, where the start began it: it looks at the stop before it
+/// starts a checkpoint, so at most one runs, and the stop waits for it. Then the watcher, which
+/// finishes the pass it runs and starts no other. Then the applier is closed
+/// (`ConfigManager::close`): the close waits for the writer that holds its lock, an API change or
+/// an update, and every writer after it refuses and writes nothing. All of it comes before the
+/// runtime stops, because the API writes run on its blocking pool, and the hooks of a writer can
+/// use the runtime. Each wait is said once after `WRITERS_STOPPING`, and waits on. Review found
+/// writers that `shutdown_timeout` left running.
 fn stop_writers<T>(
     runtime: &tokio::runtime::Runtime,
     stop_checkpoints: &tokio::sync::watch::Sender<bool>,
-    checkpoints: tokio::task::JoinHandle<T>,
+    checkpoints: Option<tokio::task::JoinHandle<T>>,
     watcher: config::watcher::Watcher,
     manager: &Arc<config::ConfigManager>,
 ) {
     let _ = stop_checkpoints.send(true);
-    let _ = runtime.block_on(wait_for(
-        checkpoints,
-        "the stop waits for a checkpoint to finish",
-        WRITERS_STOPPING,
-    ));
+    if let Some(checkpoints) = checkpoints {
+        let _ = runtime.block_on(wait_for(
+            checkpoints,
+            "the stop waits for a checkpoint to finish",
+            WRITERS_STOPPING,
+        ));
+    }
     // In the runtime, which `spawn_blocking` needs, so the future is made inside the block.
     let (watched, _) = runtime.block_on(async {
         wait_for(
@@ -3445,7 +3458,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             let _ = release.send(());
         });
-        stop_writers(&runtime, &stop, checkpoints, watcher, &manager);
+        stop_writers(&runtime, &stop, Some(checkpoints), watcher, &manager);
         releaser.join().unwrap();
 
         let landed = writer.join().unwrap().expect("the held change landed");
