@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.ts';
-import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckServerData, CheckServerErrors, CheckServerResponses, ClientsData, ClientsErrors, ClientsResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportErrors, ExportResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportErrors, ImportResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadData, ReadErrors, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopData, TopErrors, TopResponses } from './types.gen.ts';
+import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckServerData, CheckServerErrors, CheckServerResponses, ClientsData, ClientsErrors, ClientsResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportErrors, ExportResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportErrors, ImportResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadData, ReadErrors, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -826,6 +826,10 @@ export const setup = <ThrowOnError extends boolean = false>(options: Options<Set
  * From the buckets and never from the rows. A bucket is kept for 400 days after the
  * hour it counts, so it outlives the rows it was folded from (`13-stats.md`).
  *
+ * One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
+ * range in parts, and start each part at the start of the hour after the hour of the `to` of
+ * the part before.
+ *
  * Role: any role.
  */
 export const hourly = <ThrowOnError extends boolean = false>(options?: Options<HourlyData, ThrowOnError>): RequestResult<HourlyResponses, HourlyErrors, ThrowOnError> => (options?.client ?? client).get<HourlyResponses, HourlyErrors, ThrowOnError>({
@@ -850,6 +854,25 @@ export const top = <ThrowOnError extends boolean = false>(options?: Options<TopD
             type: 'apiKey'
         }],
     url: '/api/stats/top',
+    ...options
+});
+
+/**
+ * The names with the most blocked questions across a range.
+ *
+ * Ranked by the blocked questions, so a name that is blocked often and asked less than the
+ * busiest names is here, and in the `other` row of `GET /api/stats/top`. From the hours that
+ * the folding has counted. `exact` says whether the list is the whole truth.
+ *
+ * Role: any role.
+ */
+export const topBlocked = <ThrowOnError extends boolean = false>(options: Options<TopBlockedData, ThrowOnError>): RequestResult<TopBlockedResponses, TopBlockedErrors, ThrowOnError> => (options.client ?? client).get<TopBlockedResponses, TopBlockedErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: 'tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/stats/top-blocked',
     ...options
 });
 

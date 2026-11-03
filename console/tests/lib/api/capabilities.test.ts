@@ -22,7 +22,7 @@ test("hasRoute answers true for a route of the fixture, in any case of the metho
 })
 
 test("hasRoute answers false for a route that is not there", () => {
-  assert.equal(hasRoute(fixture, "GET", "/api/stats/top-blocked"), false)
+  assert.equal(hasRoute(fixture, "GET", "/api/stats/nosuch"), false)
 })
 
 test("hasRoute answers false for a method that the path does not have", () => {
@@ -95,9 +95,9 @@ test("hasParameter skips a parameter list that is not an array, and a broken ent
 
 test("probeState answers waiting or ready for each kind of probe", () => {
   assert.equal(probeState(fixture, { kind: "route", method: "POST", path: "/api/session" }), "ready")
-  assert.equal(probeState(fixture, { kind: "route", method: "GET", path: "/api/stats/top-blocked" }), "waiting")
+  assert.equal(probeState(fixture, { kind: "route", method: "GET", path: "/api/stats/nosuch" }), "waiting")
   assert.equal(probeState(fixture, { kind: "field", schema: "Problem", field: "setting" }), "ready")
-  assert.equal(probeState(fixture, { kind: "field", schema: "Hour", field: "qtypes" }), "waiting")
+  assert.equal(probeState(fixture, { kind: "field", schema: "Hour", field: "nosuch" }), "waiting")
   assert.equal(probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "client" }), "ready")
   assert.equal(
     probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "nosuch" }),
@@ -105,7 +105,7 @@ test("probeState answers waiting or ready for each kind of probe", () => {
   )
 })
 
-const WAITING = { kind: "field", schema: "Hour", field: "qtypes" } as const
+const WAITING = { kind: "field", schema: "Hour", field: "nosuch" } as const
 const READY = { kind: "route", method: "POST", path: "/api/session" } as const
 
 test("probeView loads while the OpenAPI document loads", () => {

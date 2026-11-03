@@ -63,7 +63,7 @@ section of its own.
 | Rate limits               | `rate_queries_per_minute`, `rate_resolutions_per_minute`, `rate_resolutions_in_flight`, `rate_connections`                                                                                                  |
 | Query log and privacy     | `store_names`, `store_clients`, `retention_days`                                                                                                                                                            |
 | Zone defaults (`[zones]`) | Each `zones.*` setting but `zones.notify` and `zones.transfer.allow`                                                                                                                                        |
-| Transfers and NOTIFY      | `zones.transfer.allow`, read-only, and `zones.notify` (`06-serve/04-zone-replication.md`)                                                                                                                   |
+| Transfers and NOTIFY      | `zones.transfer.allow` and `zones.notify` (`06-serve/04-zone-replication.md`)                                                                                                                               |
 
 - `root_hints` is `null` while the file leaves it out. The field then says "Not set".
 - `forward`, `negative_trust_anchor` and `zones.transfer.allow` are lists of tables. Each entry
@@ -75,8 +75,8 @@ section of its own.
 `forward` (`[[forward]]`), `negative_trust_anchor` (`[[negative_trust_anchor]]`) and
 `zones.transfer.allow` (`[[zones.transfer.allow]]`) hold one table for each entry. A `PATCH`
 takes the whole list, and the server writes the `[[name]]` blocks of the file again (C3,
-ADR-033). `PATCH /api/server` does not take `zones.transfer.allow` yet, so that field is
-read-only (`06-serve/04-zone-replication.md`).
+ADR-033). An empty list of `zones.transfer.allow` takes every rule out, and no rule means that
+nobody can transfer a zone (`06-serve/04-zone-replication.md`).
 
 - `lib/drafts/tables.ts` names the members of each entry: their kind, the required ones, the
   closed words and the value of the server where an entry leaves a member out. A test holds them
@@ -87,9 +87,9 @@ read-only (`06-serve/04-zone-replication.md`).
 - Each entry is a row: the name that `entryName` gives in the mono face, and one line that says
   where its names go, "To 192.168.1.1, 10.0.0.1", or when it ends, "No checks until 2026-10-25
   18:00". A rule of `zones.transfer.allow` is one line, "From 192.0.2.53, 2001:db8::53". A writer
-  has "Edit" and "Remove" on each row, and "Add a forward" or "Add a suffix" under the list. A
-  viewer sees the rows alone. With no entry, the field says "No entries.", or the text of
-  `settings.table.emptyOf.<table>` where the table has one.
+  has "Edit" and "Remove" on each row, and "Add a forward", "Add a suffix" or "Add a rule" under
+  the list. A viewer sees the rows alone. With no entry, the field says "No entries.", or the text
+  of `settings.table.emptyOf.<table>` where the table has one.
 - "Edit" and "Add" open a dialog with one input for each member. "Done" puts the entry in the
   list of the form. Nothing goes to the server until "Review and save".
 - `entryOf` starts from the entry that the dialog opened, so a member that the console does not

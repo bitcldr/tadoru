@@ -49,8 +49,7 @@ type TableFieldProps = {
 // row with its name in the mono face and one line that says what it does. A
 // rule of who can transfer a zone is one line, "From" and its networks. A
 // writer edits an entry in a dialog, removes it, or adds one. The change
-// goes into the draft as the whole list, and "Review and save" sends it. A
-// read-only table says where to change it.
+// goes into the draft as the whole list, and "Review and save" sends it.
 export function TableField({ id, field, value, input, writer, onInput }: TableFieldProps) {
   const { t } = useTranslation()
   // The dialog: the index of the entry that it edits, or "new".
@@ -119,7 +118,6 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
           })}
         </ul>
       )}
-      {field.readOnly ? <p className="text-muted-foreground text-sm">{t("settings.table.readOnly")}</p> : null}
       {writer ? (
         <Button variant="outline" size="sm" onClick={() => setOpen("new")}>
           {t(`settings.table.add.${table}`)}

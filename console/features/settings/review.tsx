@@ -23,7 +23,7 @@ import {
 import { problemMessage, problemText } from "@/lib/feedback/problem-message"
 import { type Check, checkLines, type CheckTone, restartLine, shownProblem, waitsForRestart } from "@/lib/drafts/check"
 import type { Change } from "@/lib/drafts/draft"
-import type { SettingsFile } from "@/lib/drafts/fields"
+import { fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
 
 type ReviewProps = {
   file: SettingsFile
@@ -157,10 +157,10 @@ export function Review(props: ReviewProps) {
                       ) : null}
                     </th>
                     <td className="px-3 py-2">
-                      <ValueView value={change.old} />
+                      <ValueView value={change.old} field={tableOf(file, change.key)} />
                     </td>
                     <td className="px-3 py-2">
-                      <ValueView value={change.new} sent />
+                      <ValueView value={change.new} field={tableOf(file, change.key)} sent />
                       {refused?.field === change.key ? (
                         <p className="text-crimson mt-1 text-xs font-medium break-words">
                           {problemText(refused.problem, t)}
@@ -187,4 +187,11 @@ export function Review(props: ReviewProps) {
       </Dialog>
     </>
   )
+}
+
+// The field of a change that is a list of tables, so its entries show in the
+// words of the field, such as "The rule from 192.0.2.53". The review shows
+// every other value as the server holds it, with no unit.
+function tableOf(file: SettingsFile, key: string) {
+  return fieldsOf(file).find((field) => field.key === key && field.kind === "table")
 }

@@ -6112,13 +6112,13 @@
       "get": {
         "tags": ["statistics"],
         "summary": "What happened, hour by hour.",
-        "description": "From the buckets and never from the rows. A bucket is kept for 400 days after the\nhour it counts, so it outlives the rows it was folded from (`13-stats.md`).\n\nRole: any role.",
+        "description": "From the buckets and never from the rows. A bucket is kept for 400 days after the\nhour it counts, so it outlives the rows it was folded from (`13-stats.md`).\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
         "operationId": "hourly",
         "parameters": [
           {
             "name": "from",
             "in": "query",
-            "description": "From this moment, in milliseconds since the Unix epoch. Left out, it means every\nhour the buckets still hold.",
+            "description": "From this moment, in milliseconds since the Unix epoch. Left out, it means the 744 hours\n(31 days) that end with the hour of `to`. A range that holds more than 744 hours is\nrefused.",
             "required": false,
             "schema": {
               "type": ["integer", "null"],
@@ -6129,7 +6129,7 @@
           {
             "name": "to",
             "in": "query",
-            "description": "To this moment, in milliseconds since the Unix epoch. The default is now.",
+            "description": "To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are\ninside, so the hour that starts at `to`, or holds it, is in the answer. The next part of a\nlong range starts at the start of the hour after the hour of the last `to`.",
             "required": false,
             "schema": {
               "type": ["integer", "null"],
@@ -6163,7 +6163,20 @@
                     "p50_us": 180,
                     "p95_us": 14200,
                     "p99_us": 31000,
+                    "qtypes": {
+                      "A": 1020,
+                      "AAAA": 690,
+                      "HTTPS": 110,
+                      "PTR": 21,
+                      "other": 1
+                    },
                     "queries": 1842,
+                    "rcodes": {
+                      "NOERROR": 1700,
+                      "NXDOMAIN": 136,
+                      "REFUSED": 3,
+                      "SERVFAIL": 3
+                    },
                     "recursed": 0,
                     "stale": 2,
                     "synthesized": 5,
@@ -6180,7 +6193,7 @@
             }
           },
           "400": {
-            "description": "A range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "A range this cannot read, or one that holds more than 744 hours (`range-too-long`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6318,6 +6331,124 @@
           },
           "400": {
             "description": "A kind or a range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the query log failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/stats/top-blocked": {
+      "get": {
+        "tags": ["statistics"],
+        "summary": "The names with the most blocked questions across a range.",
+        "description": "Ranked by the blocked questions, so a name that is blocked often and asked less than the\nbusiest names is here, and in the `other` row of `GET /api/stats/top`. From the hours that\nthe folding has counted. `exact` says whether the list is the whole truth.\n\nRole: any role.",
+        "operationId": "top_blocked",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "path",
+            "description": "From this moment, in milliseconds since the Unix epoch. Left out, it means every\nhour the buckets still hold.",
+            "required": true,
+            "schema": {
+              "type": ["integer", "null"],
+              "format": "int64"
+            },
+            "example": 1789134000000
+          },
+          {
+            "name": "to",
+            "in": "path",
+            "description": "To this moment, in milliseconds since the Unix epoch. The default is now.",
+            "required": true,
+            "schema": {
+              "type": ["integer", "null"],
+              "format": "int64"
+            },
+            "example": 1789137600000
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "How many names at most, and a thousand at the very most. A hundred by default, and the\nblocked questions the list leaves out are summed into one `other` row.",
+            "required": true,
+            "schema": {
+              "type": ["integer", "null"],
+              "minimum": 0
+            },
+            "example": 20
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The most blocked first, and whether the list is exact",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopBlocked"
+                },
+                "example": {
+                  "exact": true,
+                  "names": [
+                    {
+                      "blocked": 412,
+                      "key": "ads.example."
+                    },
+                    {
+                      "blocked": 18,
+                      "key": "other"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A range or a limit this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6990,7 +7121,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands",
+            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`",
             "headers": {
               "cache-control": {
                 "schema": {
@@ -7303,7 +7434,7 @@
           }
         ],
         "requestBody": {
-          "description": "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again",
+          "description": "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name",
           "content": {
             "application/json": {
               "schema": {
@@ -8898,6 +9029,23 @@
         "description": "The shape of a blocked answer, as `mode` writes it.",
         "enum": ["zero", "nodata", "nxdomain", "address"]
       },
+      "BlockedRank": {
+        "type": "object",
+        "description": "One blocked name in the list of the most blocked.",
+        "required": ["key", "blocked"],
+        "properties": {
+          "blocked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many questions for that name were blocked in the range.",
+            "minimum": 0
+          },
+          "key": {
+            "type": "string",
+            "description": "The name, or `other` for the blocked questions the list left out."
+          }
+        }
+      },
       "Blocking": {
         "type": "object",
         "description": "`blocking.toml`: the lists this server blocks from, and the names an operator decided\nabout.\n\nMostly entries rather than settings. Each list is a TOML array of tables: `[[source]]`,\n`[[block]]` and `[[allow]]`. The two scalars decide how often a source is read.",
@@ -9056,7 +9204,7 @@
         "required": ["name"],
         "properties": {
           "name": {
-            "type": ["string", "null"],
+            "type": "string",
             "description": "The name. It covers the names under it, the same as a plain name in a source with\n`subtree` on.",
             "maxLength": 253,
             "minLength": 1
@@ -9277,7 +9425,7 @@
             "description": "Why, for the person reading the file in a year. Nothing reads it."
           },
           "pattern": {
-            "type": ["string", "null"],
+            "type": "string",
             "description": "The expression, matched against the name in lower case with no trailing dot. It is\nrequired, and it is matched unanchored, so `ads\\.` matches `img.ads.example.com`.",
             "maxLength": 1024,
             "minLength": 1,
@@ -9312,7 +9460,7 @@
             "enum": ["auto", "abp", null]
           },
           "id": {
-            "type": ["string", "null"],
+            "type": "string",
             "description": "What to call this source. Lower case letters, digits and hyphens, 40 bytes at most,\nand unique in the file. It names the files the content is written to and the\n`block_list` column of a blocked query's row, so it is checked like a name.",
             "maxLength": 40,
             "minLength": 1,
@@ -9883,7 +10031,7 @@
             "description": "The `[[group]]` this client is in, by name. A client with no group is in `default`, and\na name no `[[group]]` in this file declares is refused."
           },
           "name": {
-            "type": ["string", "null"],
+            "type": "string",
             "description": "What to call this client. Lower case letters, digits and hyphens, 40 bytes at most,\nand unique in the file. It names the client in a query log row, so it is checked like\na name. `default` is refused: that is the name every query matching no selector has.",
             "maxLength": 40,
             "minLength": 1,
@@ -9948,7 +10096,7 @@
             "enum": ["zero", "nodata", "nxdomain", "address", null]
           },
           "name": {
-            "type": ["string", "null"],
+            "type": "string",
             "description": "What to call this group. The alphabet and the length of a client name. `default` is\nallowed here and means the group every client with no `group` key is in.",
             "maxLength": 40,
             "minLength": 1,
@@ -9961,9 +10109,6 @@
           },
           "sources": {
             "oneOf": [
-              {
-                "type": "null"
-              },
               {
                 "$ref": "#/components/schemas/ClientsSourceChoice",
                 "description": "Which sources of `blocking.toml` apply: the word `all`, or a list of 64 of their ids at\nmost. It is required, because an absent key that meant `all` and an empty list that meant none\nwere two lines differing by two characters."
@@ -10718,11 +10863,35 @@
             "description": "The same for 99 out of 100, which is where a person notices.",
             "minimum": 0
           },
+          "qtypes": {
+            "type": ["object", "null"],
+            "description": "How many asked for each record type, by its name, such as `A`, `AAAA` or `TYPE65280` for a\nnumber with no name. The 32 most frequent types of the hour, and `other` for the rest, so\nthe counts sum to `queries`. A name of a type is upper case, so `other` is never one.\nAbsent for an hour that an older build counted.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "queries": {
             "type": "integer",
             "format": "int64",
             "description": "How many queries arrived in that hour.",
             "minimum": 0
+          },
+          "rcodes": {
+            "type": ["object", "null"],
+            "description": "How many were answered with each response code, by its name, such as `NOERROR`, `SERVFAIL`\nor `RCODE23` for a number with no name. The 16 most frequent codes of the hour, and `other`\nfor the rest, so the counts sum to `queries`. Absent for an hour that an older build\ncounted.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "recursed": {
             "type": ["integer", "null"],
@@ -12530,6 +12699,31 @@
           }
         }
       },
+      "ReplicationRow": {
+        "type": "object",
+        "description": "What `zone.toml` of a primary zone names for zone transfers and NOTIFY. Each field replaces the\nsame key of `[zones]` of `server.toml` whole. A field is `null` where `zone.toml` names nothing\nfor it, so the zone takes what `[zones]` names, which `GET /api/server` answers. `null` is not\nan empty value: a table with no rule, or an empty list, names nobody, whatever `[zones]` names.",
+        "required": ["transfer", "notify"],
+        "properties": {
+          "notify": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The secondaries that the zone notifies when its serial changes: the `notify` list of\n`zone.toml`, in the order of the file, each an address with its port, such as\n`192.0.2.53:53` or `[2001:db8::53]:5300`. `null` where the file names no `notify`, so the\nzone notifies the list of `[zones]`. An empty list where the file names `notify = []`, so\nthe zone notifies nobody. Sent back as `notify` of `PATCH /api/zones/{id}`, the list\nchanges nothing."
+          },
+          "transfer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TransferRow",
+                "description": "Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file\nholds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`."
+              }
+            ]
+          }
+        }
+      },
       "Revision": {
         "type": "object",
         "description": "One revision, as the history shows it.",
@@ -13057,7 +13251,7 @@
       },
       "ServerPatch": {
         "type": "object",
-        "description": "The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. The rules of `[[zones.transfer.allow]]` are not sent here yet: change them in the file.",
+        "description": "The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `zones.transfer.allow` takes the rules of zone transfers the same way, as `[[zones.transfer.allow]]` blocks after every other key of `[zones]`. The table `zones.transfer` is not sent by its own name.",
         "properties": {
           "aggressive_nsec": {
             "type": ["boolean", "null"],
@@ -13407,6 +13601,14 @@
             "description": "The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by\ndefault.",
             "maximum": 2147483647,
             "minimum": 0
+          },
+          "zones.transfer.allow": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/TransferAllow"
+            },
+            "description": "The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one\n`[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer\nthe zone, where the `query_from` of the zone, and that of each zone of this server below\nit, hold the client too. No rule allows nobody.",
+            "maxItems": 16
           }
         },
         "additionalProperties": false
@@ -13930,6 +14132,24 @@
           }
         }
       },
+      "TopBlocked": {
+        "type": "object",
+        "description": "The names with the most blocked questions across a range.",
+        "required": ["names", "exact"],
+        "properties": {
+          "exact": {
+            "type": "boolean",
+            "description": "Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a\nname that was 1001st in each of many hours can have the most blocks in the range and still\nbe missing. It is `false` where any hour of the range holds a partial list or none: more\nthan 1000 blocked names in an hour, an hour that an older build counted, an hour counted\nwith `store_names` off, or an hour whose names a purge of `name` dropped."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockedRank"
+            },
+            "description": "The most blocked first, then one `other` row for what the answer left out."
+          }
+        }
+      },
       "TopKind": {
         "type": "string",
         "description": "Which list `GET /api/stats/top` answers with.\n\nThe schema's vocabulary for the `kind` parameter. The store has its own type for the\nsame choice, and this one is the wire's: the API says what it accepts without the\nstore having to know about schema documents.",
@@ -13937,11 +14157,11 @@
       },
       "TransferAllow": {
         "type": "object",
-        "description": "One `[[transfer.allow]]`: the conditions that a client must all match.",
+        "description": "One rule of `allow`, a `[[zones.transfer.allow]]` block of `server.toml` or a\n`[[transfer.allow]]` block of `zone.toml`: the conditions that a client must all match.",
         "required": ["from"],
         "properties": {
           "from": {
-            "type": ["array", "null"],
+            "type": "array",
             "items": {
               "type": "string"
             },
@@ -13951,6 +14171,34 @@
           }
         },
         "additionalProperties": false
+      },
+      "TransferRow": {
+        "type": "object",
+        "description": "The `[transfer]` table of the `zone.toml` of a zone: who can transfer it, in place of the rules\nof `[zones]` whole.",
+        "required": ["allow"],
+        "properties": {
+          "allow": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TransferRuleRow"
+            },
+            "description": "The `[[transfer.allow]]` rules, in the order of the file. An empty list where the table\nholds no rule, which closes the zone to every client. One rule that allows a client is\nenough. The client also needs to be inside the `query_from` of the zone, and inside the\n`query_from` of each zone of this server below it."
+          }
+        }
+      },
+      "TransferRuleRow": {
+        "type": "object",
+        "description": "One `[[transfer.allow]]` rule of a zone. A client that matches each condition of the rule can\ntransfer the zone.",
+        "required": ["from"],
+        "properties": {
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The networks that a client comes from, in the order of the file: 1 to 64, each an address\nalone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`."
+          }
+        }
       },
       "UnreadCounts": {
         "type": "object",
@@ -14191,6 +14439,10 @@
             "description": "How many records `;off` lines turn off, counted as `records` is, and absent where it is.",
             "minimum": 0
           },
+          "replication": {
+            "$ref": "#/components/schemas/ReplicationRow",
+            "description": "What `zone.toml` of the zone names for zone transfers and NOTIFY, in place of `[zones]` of\n`server.toml`. Present for a primary zone on `GET /api/zones/{id}` alone, so the list stays\nsmall. A stub zone takes none of these keys, so it has none. Where it is absent, it says\nnothing of the rules of the zone: it does not mean that the zone takes those of `[zones]`."
+          },
           "serial": {
             "type": "integer",
             "format": "int32",
@@ -14225,7 +14477,7 @@
             "items": {
               "$ref": "#/components/schemas/TransferAllow"
             },
-            "description": "The rules, one `[[transfer.allow]]` each, 16 at most. A client that one rule allows can\ntransfer the zone, where the `query_from` of the zone, and that of each zone of this\nserver below it, hold the client too. No rule allows nobody.",
+            "description": "The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one\n`[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer\nthe zone, where the `query_from` of the zone, and that of each zone of this server below\nit, hold the client too. No rule allows nobody.",
             "maxItems": 16
           }
         },

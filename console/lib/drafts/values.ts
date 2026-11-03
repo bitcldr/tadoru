@@ -7,7 +7,7 @@
 import type { SettingValue } from "../api/settings.ts"
 import type { Phrase } from "../phrase.ts"
 import type { Field } from "./fields.ts"
-import { entriesOf } from "./tables.ts"
+import { entriesOf, entryName } from "./tables.ts"
 
 // The answer of GET /api/server or /api/node, by setting name. A value can be
 // null, and a table is an array of objects.
@@ -156,14 +156,21 @@ function isObject(value: unknown): value is Record<string, unknown> {
 // and a field in conflict. A switch says "On" or "Off". No value, an empty
 // list and an empty text say "Not set": an empty address, such as
 // metrics_listen = "", turns the setting off. A list shows its entries, one
-// on each line.
+// on each line. With its field, the rules of who can transfer a zone give
+// the networks of each rule, and no rule says "Nobody can transfer a zone."
 export type ValueShape =
   | { kind: "switch"; on: boolean }
   | { kind: "notSet" }
   | { kind: "list"; entries: string[] }
   | { kind: "text"; text: string }
+  | { kind: "rules"; networks: string[] }
+  | { kind: "nobody" }
 
-export function valueShape(value: unknown): ValueShape {
+export function valueShape(value: unknown, field?: Pick<Field, "key">): ValueShape {
+  if (field?.key === "zones.transfer.allow" && Array.isArray(value)) {
+    if (value.length === 0) return { kind: "nobody" }
+    return { kind: "rules", networks: entriesOf(value).map((rule) => entryName("zones.transfer.allow", rule)) }
+  }
   if (typeof value === "boolean") return { kind: "switch", on: value }
   if (value === null || value === undefined || value === "") return { kind: "notSet" }
   if (Array.isArray(value)) {

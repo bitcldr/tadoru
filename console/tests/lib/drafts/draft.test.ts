@@ -70,6 +70,16 @@ test("an edit of a table sends the whole list, and the same list is no change", 
   })
 })
 
+test("a writer changes the rules of who can transfer a zone, and the last Remove sends an empty list", () => {
+  const rules = [{ from: ["192.0.2.53", "2001:db8::53"] }, { from: ["198.51.100.0/28"] }]
+  const draft = newDraft({ "zones.transfer.allow": rules }, serverTag(7))
+  assert.deepEqual(editDraft(draft, "zones.transfer.allow", JSON.stringify(rules)).edits, {})
+  const changed = editDraft(draft, "zones.transfer.allow", JSON.stringify([{ from: ["192.0.2.54"] }]))
+  assert.deepEqual(bodyOf(changesOf(changed).changes), { "zones.transfer.allow": [{ from: ["192.0.2.54"] }] })
+  const removed = editDraft(draft, "zones.transfer.allow", "[]")
+  assert.deepEqual(bodyOf(changesOf(removed).changes), { "zones.transfer.allow": [] })
+})
+
 test("an empty edits drops the pending save", () => {
   const draft: Draft = { ...draftWith({ max_retries: "4" }), pending: { key: "abc", body: { max_retries: 4 } } }
   const other = editDraft(draft, "dnssec_validation", false)
@@ -141,6 +151,8 @@ test("fieldOfProblem finds the field of a setting name of the server", () => {
   assert.equal(fieldOfProblem("server", { setting: "zones.retry" })?.key, "zones.retry")
   assert.equal(fieldOfProblem("server", { setting: "forward[0].to" })?.key, "forward")
   assert.equal(fieldOfProblem("server", { setting: "forward" })?.key, "forward")
+  assert.equal(fieldOfProblem("server", { setting: "zones.transfer.allow[1].from" })?.key, "zones.transfer.allow")
+  assert.equal(fieldOfProblem("server", { setting: "zones.transfer.allow" })?.key, "zones.transfer.allow")
   assert.equal(fieldOfProblem("server", { setting: "no_such_setting" }), null)
   assert.equal(fieldOfProblem("server", {}), null)
 })

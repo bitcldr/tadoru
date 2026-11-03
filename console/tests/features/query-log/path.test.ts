@@ -47,7 +47,7 @@ const devices: DevicePolicy = {
   ],
   file: {
     client: [{ name: "laptop", group: "family", addresses: ["192.168.1.40"], subnets: null, arrived_on: null }],
-    group: [{ name: "family", sources: null, blocking: null }],
+    group: [{ name: "family", sources: "all", blocking: null }],
   },
   groups: [group("default"), group("family")],
 }

@@ -34,8 +34,8 @@ says that the server does not do what the secondary asked.
 | Route                    | Role                  | What the console does with the answer                            | State on the server                                                    |
 | ------------------------ | --------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------- |
 | `GET /api/server`        | Any role              | Shows `zones.transfer` and `zones.notify` of `[zones]`           | On `main`                                                              |
-| `PATCH /api/server`      | `operator` or `admin` | Saves `zones.notify`, and later `zones.transfer.allow`           | `zones.notify` on `main`. The rules need a task of `02-axfr.md`        |
-| `POST /api/server/check` | `operator` or `admin` | Checks the change in the review of the DNS page                  | On `main`. It takes the rules with the task of the `PATCH`             |
+| `PATCH /api/server`      | `operator` or `admin` | Saves `zones.notify` and `zones.transfer.allow`                  | On `main`                                                              |
+| `POST /api/server/check` | `operator` or `admin` | Checks the change in the review of the DNS page                  | On `main`, with the rules                                              |
 | `GET /api/zones/{id}`    | Any role              | Shows the rules, the notify list and the two serials of the zone | Needs tasks of `02-axfr.md`, `04-notify.md` and `01-serial-witness.md` |
 | `PATCH /api/zones/{id}`  | `operator` or `admin` | Saves `notify` and `transfer.allow` of `zone.toml`               | `notify` on `main`. `transfer.allow` needs a task of `02-axfr.md`      |
 | `GET /api/revisions`     | Any role              | Gives the word of a revision that the serial witness made        | On `main`                                                              |
@@ -52,10 +52,9 @@ routes shape the design:
   zone and of each zone below it hold the address too. The server decides that. The console shows
   the rules, and does not judge an address.
 - `PATCH /api/server` takes `zones.notify` as one key. A list replaces the list, and `null` puts
-  the default back. The task "`config` and `api`: `PATCH /api/server` takes
-  `zones.transfer.allow`" of `02-axfr.md` takes the rules as one whole list. In `server.toml`, an
-  empty list and `null` both take every rule out, because no rule is the default there. Until that
-  task lands, the route refuses `zones.transfer.allow` and `zones.transfer` with 400.
+  the default back. It takes `zones.transfer.allow` as one whole list of rules. In `server.toml`,
+  an empty list and `null` both take every rule out, because no rule is the default there. The
+  route refuses the table `zones.transfer` by its own name with 400, and 17 rules with 422.
 - `PATCH /api/zones/{id}` gives each key three meanings (server ADR-310 and ADR-313). A list names
   the rules or the servers of the zone. An empty list closes the zone: nobody, whatever `[zones]`
   says. `null` takes the key out, so the zone takes the value of `[zones]` again. The route answers
@@ -131,19 +130,20 @@ two settings of the secondaries stand together.
   tables to theirs.
 - Each rule is a row, "From 192.0.2.53, 2001:db8::53", with the networks in the mono face. A long
   list wraps. With no rule, the field says "Nobody can transfer a zone."
-- Until `PATCH /api/server` takes the key, the field is `readOnly` for every role (ADR-007). A
-  read-only field has no "Use the default". The line "Change these rules on the server, in
-  server.toml." shows under it.
-- While the field is `readOnly`, the two tests of `tests/lib/drafts/fields.test.ts` that hold each
-  field to its schema read this field from the read schema: the member `allow` of `ZoneTransfer`,
-  through `transfer` of `ZoneDefaults`. Every other field still reads `ServerPatch`. A third test
-  fails once `ServerPatch` gains `zones.transfer.allow`, so that task 4 turns the field editable in
-  the release that adds the route. The tests do not loosen the rule for the other fields.
-- With the route, a writer gets "Edit" and "Remove" on each rule, and "Add a rule" under the list.
+- Until `PATCH /api/server` took the key, the field was `readOnly` for every role (ADR-007), with
+  the line "Change these rules on the server, in server.toml." under it. The tests of
+  `tests/lib/drafts/fields.test.ts` then read the field from the read schema, and a test failed
+  once `ServerPatch` gained `zones.transfer.allow`. Task 4 turned the field editable in the release
+  that adds the route, and the field now reads `ServerPatch`, as every other field does. A table
+  field has no "Use the default".
+- A writer gets "Edit" and "Remove" on each rule, and "Add a rule" under the list.
   The entry form has one input, "Networks", one network on each line. "Done" puts the rule in the
   list of the form, as for a forward. The save sends the whole list. After the last "Remove", it
   sends an empty list, and the server takes every rule out.
-- The review names a rule by its networks: "The rule from 192.0.2.53, 2001:db8::53".
+- The review names a rule by its networks: "The rule from 192.0.2.53, 2001:db8::53", with the
+  networks in the mono face. With no rule, the review says "Nobody can transfer a zone."
+  `valueShape` of `lib/drafts/values.ts` gives both from the field, so the conflict of a field
+  after a 409 shows the same words.
 - The words of a table go by the key of the table: `settings.table.add`, `settings.table.editTitle`,
   `settings.table.about` and `settings.table.emptyOf`, each with `zones.transfer.allow` under it.
   Where a table has no `emptyOf`, the field says `settings.table.empty`, as today.
@@ -350,7 +350,7 @@ serial into the files of a zone. `revisions.origin.witness` holds the word, and 
 | `settings.table.about.zones.transfer.allow`            | A secondary server at one of these networks can transfer the zones.                                                                                                                                                                        |
 | `settings.table.emptyOf.zones.transfer.allow`          | Nobody can transfer a zone.                                                                                                                                                                                                                |
 | `settings.table.ruleFrom`                              | From <networks>{{networks}}</networks>                                                                                                                                                                                                     |
-| `settings.table.readOnly`                              | Change these rules on the server, in server.toml.                                                                                                                                                                                          |
+| `settings.table.theRule`                               | The rule from <networks>{{networks}}</networks>                                                                                                                                                                                            |
 | `zones.transfers.title`                                | Transfers and NOTIFY                                                                                                                                                                                                                       |
 | `zones.transfers.titleOf`                              | Transfers and NOTIFY of {{name}}                                                                                                                                                                                                           |
 | `zones.transfers.transferInfo`                         | A zone transfer copies the whole zone to a secondary server, which then answers for it too.                                                                                                                                                |
@@ -417,7 +417,7 @@ said that the server does not send the notice yet.
       `GET /api/server`, on `main`. (about 250 lines)
 - [x] Give the origin `witness` its word on the History page, with its test. Update
       `manual/history.md`. Route: `GET /api/revisions`, on `main`. (about 40 lines)
-- [ ] Let a writer add, change and remove the rules of `[zones]` on the DNS page: the field is no
+- [x] Let a writer add, change and remove the rules of `[zones]` on the DNS page: the field is no
       longer `readOnly`, with the entry form, the review line and the place of a refusal. Update
       `manual/settings.md`, and remove the row of the route from `server-requests.md`. Route:
       `PATCH /api/server` with `zones.transfer.allow` (needs the task "`config` and `api`:
@@ -472,11 +472,12 @@ the two serial rows alone.
 - `tests/lib/drafts/tables.test.ts`: the members of `zones.transfer.allow` match `TransferAllow` of
   the fixture.
 - `tests/lib/drafts/fields.test.ts`: the section `transfers` holds `zones.transfer.allow` and
-  `zones.notify`, and `zones` no longer holds `zones.notify`. While the field is `readOnly`, the
-  test of the property and the test of the kind read it from `ZoneTransfer.allow`. `readOnly`
-  holds for `api_listen`, `console_listen` and `zones.transfer.allow` alone. A test fails once
-  `ServerPatch` has `zones.transfer.allow`. After task 4, the field reads `ServerPatch`, is not
-  `readOnly`, and `fieldOfProblem` of `zones.transfer.allow[1].from` gives the field.
+  `zones.notify`, and `zones` no longer holds `zones.notify`. The field reads `ServerPatch`, and
+  `readOnly` holds for `api_listen` and `console_listen` alone.
+- `tests/lib/drafts/draft.test.ts`: `fieldOfProblem` of `zones.transfer.allow[1].from` gives the
+  field. A changed list of rules is the whole list in the body, and the last "Remove" sends `[]`.
+- `tests/lib/drafts/values.test.ts`: `valueShape` with the field gives the networks of each rule,
+  and "Nobody" for no rule.
 - `tests/lib/drafts/tables.test.ts`: `entryName` of a forward, of an anchor and of a rule with two
   networks.
 - `tests/features/settings/words.test.ts`: each table has `add`, `editTitle` and `about`, and the

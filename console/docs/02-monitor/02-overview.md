@@ -40,7 +40,8 @@ cover a range one hour later than the hours. The next poll reads them all again 
   the key `other` sums the rest. The page sends `limit=10`.
 - A server that keeps no lists answers 503 to `GET /api/blocking/sources`.
 
-These routes do not exist yet. Each one has a row in `docs/99-reference/server-requests.md`:
+The server on `main` now answers each of these, but the console does not draw them yet. Each one
+keeps its row in `docs/99-reference/server-requests.md` until a release of the console uses it:
 
 - Top blocked names (D7).
 - Active devices per hour (D8).
