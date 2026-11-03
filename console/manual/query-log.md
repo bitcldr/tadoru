@@ -193,8 +193,8 @@ An operator or an admin sees one more button under the path. A viewer does not.
   Firefox that this network filters.
 
 The button opens the form of a name of the [Rules](rules.md) page, with the name filled in. It opens
-in a second panel, over the path. On a wide screen, it is narrower than the path, so a dimmed strip
-of the path stays in view at its left. On a phone, it rises from the bottom. You can change the name
+in a panel of its own, and the path hides while the form is open. On a phone, the form rises from
+the bottom. You can change the name
 and add a note. "Add to allowed names" or "Add to blocked names" saves the name at once, with no
 review. A toast names the list and the new revision. Click "Show in Rules" in the toast to open that
 list.
@@ -204,8 +204,9 @@ says which one wins: an allowed name wins over every block. If somebody changed 
 the form was open, the form reads them again and says so. Click the button again to add the
 name on top of the new rules.
 
-"Cancel", Escape, a click outside, such as on the strip of the path, and the close button close the
-form only. The path stays open, and the focus goes back to "Allow this name" or "Block this name".
+"Cancel", Escape, a click outside and the close button close the form. The path shows again, where
+you left it, and the focus goes back to "Allow this name" or "Block this name". A saved name closes
+the form in the same way.
 If you changed the name or the note, the first Escape or click turns "Cancel" into "Discard
 changes", and a second one closes the form. While the console saves the name, the form stays open.
 
