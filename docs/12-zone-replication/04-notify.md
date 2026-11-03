@@ -117,20 +117,21 @@ The rules:
 | The notify list of a zone and of `[zones]`, its checks and its warnings  | This one, `config` and `zone`, now |
 | The round of one NOTIFY to one secondary, over UDP                       | This one, `resolver`, now      |
 | The plan of the rounds and the task that runs them                       | This one, `tadoru`, now        |
-| The start of the task in the binary                                      | This one, after the task of `02-axfr.md` that opens zone transfers |
+| The start of the task in the binary                                      | This one, `tadoru`, now (it came after the task of `02-axfr.md` that opens zone transfers) |
 | The answer to a NOTIFY that this server gets, and `notify_from`          | This one, after `09-secondary-zone-types.md` |
 | The refresh that a NOTIFY starts on a secondary                          | `09-secondary-zone-types.md`, with the contract of "The receiving side" |
 | A signed NOTIFY and its signed reply                                     | `05-tsig.md`                   |
 | Which node of a cluster notifies                                         | Phase 14                       |
 
-**The gate (ADR-313).** The binary starts the task that sends NOTIFY only after the task of
-`02-axfr.md` that opens zone transfers. A NOTIFY asks a secondary to transfer, and the listeners
-refuse every transfer until then. A NOTIFY also names a serial, and the serial witness holds the
+**The gate (ADR-313).** The binary started the task that sends NOTIFY only after the task of
+`02-axfr.md` that opened zone transfers. A NOTIFY asks a secondary to transfer, and the listeners
+refused every transfer before that. A NOTIFY also names a serial, and the serial witness holds the
 serials of the binary only from that task (ADR-191). So until the task "open NOTIFY in the binary",
-the binary reads and checks each list, and sends nothing. Three files say so, with the words "This
+the binary read and checked each list, and sent nothing. Three files said so, with the words "This
 release reads and checks the list, and sends no NOTIFY yet": `raw.rs`, the default `server.toml` and
-`manual/configuration.md`. The code of the round, the plan and the task lands before that, and runs
-in tests alone.
+`manual/configuration.md`. The code of the round, the plan and the task landed before that, and ran
+in tests alone. The gate opened with the task "open NOTIFY in the binary", and those words are gone
+from the three files.
 
 Until `09-secondary-zone-types.md`, a NOTIFY that this server gets keeps the answer of today:
 NOTIMP, from the opcode check of `DnsService::decide`. RFC 1996 section 3.12 names that answer for
@@ -925,8 +926,8 @@ C-005 and C-006). The design above follows these answers:
 ## Tasks
 
 Each task is one commit of about 400 changed lines, tests included, in this order. The tasks up to
-"open NOTIFY in the binary" can land now. They run in tests alone, and no answer, no log line and
-no datagram of the binary changes.
+"open NOTIFY in the binary" ran in tests alone. No answer, no log line and no datagram of the
+binary changed. That task opened the gate, and the binary now sends NOTIFY.
 
 - [x] Documents: ADR-313 and ADR-314 in the log. This file. `00-phase.md` names the gate and the
       receiving side. `docs/README.md` notes the docs of feature 04. The RFC index keeps RFC 1996
@@ -1301,7 +1302,7 @@ no datagram of the binary changes.
           `127.0.0.3` instead. Its break: a reply claims both places of its target. The NOTIFY of
           the next change then waits 30 seconds for the claim, and the test and its control both
           fail.
-- [ ] `tadoru`: open NOTIFY in the binary (needs the task of `02-axfr.md` that opens zone
+- [x] `tadoru`: open NOTIFY in the binary (needs the task of `02-axfr.md` that opens zone
       transfers).
       - The binary starts the task.
       - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md` and
@@ -1315,6 +1316,41 @@ no datagram of the binary changes.
         `manual/observability.md`, so the manual test holds them (review A-006).
       - Tests: a built server with a list notifies a fake secondary after an update, and a start
         notifies it once. The manual tests pass.
+      - What it built. Three commits: the start with the stop, the tests of a built binary against
+        a fake secondary, and the tests of the failure points.
+        - The start. The task starts after the API bind and the setup check, and before updates.
+          The witness stop holds the start order, because a zone that must move waits stopped
+          until its move lands, and a stopped zone sends none.
+        - The stop. `Notifier` stops first. It sends the stop and waits for each round and for
+          the guard. This comes before the doors, the snapshots and the writers.
+        - A signal caught during the start. `Stops` listens before the API bind and checks once
+          after it. A signal found there starts no NOTIFY and serves no API client. A bind error
+          goes through the normal stop, and a second signal ends the process.
+        - The source rule and the sockets. `notify::task::clients` builds the client of each
+          revision, so a new `outbound_addresses` moves the source of the next round. All
+          revisions share one socket budget.
+        - The metrics. `ROUNDS`, `MESSAGES` and `WAITING` moved to `pipeline::telemetry`. The
+          three zone transfer metrics joined `ALL` and `COUNTERS` there.
+        - Q1. A reply with RA set stays invalid, as ADR-313 says. The manual says so.
+        - The words "sends no NOTIFY yet" left `raw.rs`, the default `server.toml`,
+          `manual/configuration.md` and the generated `manual/api.md`. The manual pages are
+          `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
+          `manual/rfcs.md` and `manual/install.md`. RFC 1996 is `partial` in the RFC index.
+        - Tests are in `tadoru/tests/zone_notify.rs` and in the task tests: the serial of a
+          restored zone, no list, a failed start, a held API socket, a signal during the start,
+          the source, a missing family, a list that names this server, the source of a new
+          revision, the shared budget, the stop that waits and the guard.
+        - Review. NTBIN-P-001 to NTBIN-P-007 came from the plan pass. The review gave
+          R-NTB-001 to R-NTB-005 and A-NTB-001 to A-NTB-003. The short check gave R-NTB2-001
+          and R-NTB2-002. Each is fixed with a test and a break that fails it.
+        - The wait for each round is held by `a_stop_waits_for_the_drop_of_each_round`, which runs
+          on two threads, because a runtime of one thread drops the rounds before the guard runs.
+- [ ] `tadoru`: a stop signal that comes after the check for a waiting signal and before `run`
+      serves its doors goes to the select of `run`, as for a running server. By then NOTIFY can
+      run, and the server can serve a waiting API client. Add a second check just
+      before the doors serve, with a test that can fail. The third round of review found it.
+- [ ] `tadoru`: `api::setup::ensure` still returns at a failure with no bounded stop, as the start
+      did before this task. Route it through the stop too.
 - [ ] The differential test, `differential/run.sh --secondary`, with NOTIFY (needs the task above
       and the differential task of `02-axfr.md`).
       - BIND runs as a secondary of a zone of the fixture with a refresh of one day. An update moves

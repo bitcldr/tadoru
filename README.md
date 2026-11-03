@@ -37,18 +37,19 @@ The web site is at [tadorudns.com](https://tadorudns.com). Its source is in
 - Local zones that this server answers itself, from a master file.
 - Dynamic updates of those zones (RFC 2136) from the networks that a rule names, kept in a journal on the disk.
 - Zone transfers of those zones to a secondary server (RFC 5936), over plain TCP, to the networks that a rule names.
+- NOTIFY of those zones to the secondary servers of a list (RFC 1996), at each change of the serial.
 - A query log in SQLite, with hourly aggregates and redaction decided at write time.
 - Configuration that changes while the server runs, with no restart.
 - Accounts with three roles, API tokens and session cookies.
 - Backup and restore, with a checksum for every file and the secrets encrypted under a passphrase.
 - A container image and a systemd unit.
 
-Not built yet: secondary zones, incremental zone transfers, NOTIFY, TSIG, DHCP, and a management API on a network
+Not built yet: secondary zones, incremental zone transfers, TSIG, DHCP, and a management API on a network
 address.
 
 ## Supported RFCs
 
-Tadoru implements 96 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/rfcs.md) lists each one
+Tadoru implements 97 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/rfcs.md) lists each one
 with a link, what it defines, and its state.
 
 ## Installation

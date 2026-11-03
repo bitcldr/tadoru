@@ -906,10 +906,11 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: their own, so uncomment [zones] with them, and keep it below every setting
 #: above: a setting written after [zones] belongs to the table.
 #:
-#: This release reads and checks every value here. Three of them act: serial
+#: This release reads and checks every value here. Four of them act: serial
 #: moves the serial of a zone on each dynamic update, query_from decides who
-#: gets answers from your zones, and transfer decides who can transfer them. A
-#: later release creates zones with the rest.
+#: gets answers from your zones, transfer decides who can transfer them, and
+#: notify names the secondaries that hear of each change. A later release
+#: creates zones with the rest.
 
 # [zones]
 
@@ -972,8 +973,8 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: The secondaries that a zone notifies when its serial changes, for every zone
 #: whose zone.toml names no list of its own. Up to 16 entries, each an address
 #: with a port after it or left out for 53, such as 192.0.2.53 or
-#: [2001:db8::53]:5300. Nobody by default. This release reads and checks the
-#: list, and sends no NOTIFY yet.
+#: [2001:db8::53]:5300. Nobody by default. A NOTIFY goes to each entry at a
+#: change of the serial and at each start, over UDP.
 
 # notify = []
 

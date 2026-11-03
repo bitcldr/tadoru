@@ -272,3 +272,20 @@ fn the_zones_page_names_the_hand_edit_that_a_crash_holds_back() {
         );
     }
 }
+
+/// The count of `README.md` is the count of `manual/rfcs.md`: "Tadoru implements N RFCs ... and M
+/// drafts" names as many RFCs and drafts as the page has rows, one row for each (review R-NTB-005).
+/// Break: add a row to the page and leave the count.
+#[test]
+fn the_readme_counts_the_rows_of_the_page_of_rfcs() {
+    let page = std::fs::read_to_string(manual().join("rfcs.md")).expect("rfcs.md reads");
+    let readme = std::fs::read_to_string(manual().parent().expect("the root").join("README.md"))
+        .expect("README.md reads");
+    let rows = |prefix: &str| page.lines().filter(|line| line.starts_with(prefix)).count();
+    let claim = format!(
+        "Tadoru implements {} RFCs (Requests for Comments) and {} drafts",
+        rows("| [RFC "),
+        rows("| [draft-")
+    );
+    assert!(readme.contains(&claim), "README.md does not say {claim:?}");
+}

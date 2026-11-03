@@ -2938,9 +2938,22 @@ name. One group in `clients.toml` can carry that setting on its own.
 
 ## A secondary does not hear of a change
 
-This release reads and checks the notify lists, and sends no NOTIFY yet. A secondary then learns of
-a change at the refresh time of the zone. The warnings below come as a revision starts to run.
-Each names a zone whose NOTIFY cannot work as written, and none refuses the revision.
+A zone with a notify list sends a NOTIFY to each of its secondaries at each change of its serial
+and at each start ([Zones](zones.md#notify)). A secondary that misses it learns of the change at
+the refresh time of the zone. The log names each secondary that did not take a NOTIFY. Each line
+comes once while the secondary stays in that state, and at the level `debug` after that:
+
+| The line says                                 | What it means, and what to check                                                                                                                                                                                                                                       |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `a secondary did not answer a NOTIFY`         | `outcome="unanswered"`: 6 copies in 2 minutes, and no answer came back. Check that the secondary listens on that address and port, and that no firewall drops UDP. A reply with the RA bit set does not count as an answer, so a secondary that offers recursion in its reply looks the same |
+| the same, with `outcome="unreachable"`        | The system said that the address or the port cannot be reached, so no more copies went out. Check the address, the port and the routes                                                                                                                                 |
+| the same, with `outcome="failed"` and `error` | The error says why the round stopped. With `sends=0` no datagram went out: no address of the family in `outbound_addresses`, an address that this machine no longer holds, or no socket free. With `sends` above 0, that many copies went out before a later send or read failed, so the secondary can have the NOTIFY all the same |
+| `a secondary refused a NOTIFY`                | The secondary answered with the code in `rcode`, most often REFUSED. A secondary takes a NOTIFY only from an address that it knows as a primary of the zone. Add the source address of this server to its primaries, or name that address in `outbound_addresses`      |
+| `a secondary does not take NOTIFY`, at `info` | The server answered NOTIMP: it has no use for NOTIFY. It polls at the refresh time instead. The line comes once for each address                                                                                                                                      |
+| `the task of NOTIFY stopped`, at `error`      | A fault of the program ended the sending of NOTIFY, and no NOTIFY goes out until a restart. Report it with the line                                                                                                                                                   |
+
+The warnings below come as a revision starts to run. Each names a zone whose NOTIFY cannot work as
+written, and none refuses the revision.
 
 | The warning says                                    | What it means, and what to check                                                                                                                                                                                        |
 | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -755,3 +755,236 @@ async fn a_round_that_ended_before_its_cancel_reports_its_own_end() {
         "{rendered}"
     );
 }
+
+/// A beat of 10 milliseconds, as [`started`] runs one, for a test that starts the task another way.
+fn beat() {
+    tokio::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+}
+
+/// One NOTIFY of `example.test.` to `target` on `client`, with one wait of a second.
+async fn probe(client: &UpstreamClient, target: SocketAddr) -> NotifyOutcome {
+    let apex = Name::from_text("example.test.").unwrap();
+    client
+        .exchange_notify(&apex, None, target, &[Duration::from_secs(1)], || {})
+        .await
+        .outcome
+}
+
+/// `Notifier::stop` returns only once every round of the task has ended (NTBIN-P-003). A round to
+/// a secondary that never answers holds the one socket of a shared budget, so an exchange on that
+/// budget fails while the task runs, the control. Right after the stop returns, the same exchange
+/// sends and gets its answer, so the socket of the round was closed before the return, and no copy
+/// of the round goes out after it. Break: a stop that does not wait for the guard, which leaves the
+/// socket held at the return. A task that returns at its stop with no wait for its rounds passes
+/// here, because this runtime drops the rounds that it aborts before it runs the guard, so
+/// [`a_stop_waits_for_the_drop_of_each_round`] holds that wait.
+#[tokio::test(start_paused = true)]
+async fn a_stop_returns_once_every_round_has_ended() {
+    beat();
+    let client = UpstreamClient::new().with_budget(resolver::SocketBudget::new(1));
+    let mut secondary = Secondary::new(false).await;
+    let answering = Secondary::new(true).await;
+    let live = Arc::new(config::Live::new(snapshot(
+        1,
+        config::Server::default(),
+        vec![notifying(
+            read("example", 1, ""),
+            &[secondary.address],
+            None,
+        )],
+    )));
+    let notifier = start(pipeline::DnsService::new(), &live, {
+        let client = client.clone();
+        move |_| client.clone()
+    });
+    // The first copy goes at 0 to 1 second, and the second at 2 seconds at the earliest.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(secondary.got().len(), 1);
+    assert!(
+        matches!(
+            probe(&client, answering.address).await,
+            NotifyOutcome::Failed(_)
+        ),
+        "the round holds the socket"
+    );
+    notifier.stop().await;
+    let after = probe(&client, answering.address).await;
+    assert!(
+        matches!(after, NotifyOutcome::Replied(Rcode::NOERROR)),
+        "{after:?}"
+    );
+    pass(130).await;
+    assert!(secondary.got().is_empty(), "a copy after the stop");
+}
+
+/// The guard of the task sets `dns_notify_waiting` to 0 however the task ends, and names a panic
+/// with an error line, once (NTBIN-P-007). A task that the stop ended, one that ended alone, and
+/// one that an abort cancelled write no error line. Each starts with the gauge at 3. Breaks: a
+/// guard with no reset of the gauge; a guard with no line; a guard that names every end that is
+/// no success, the cancel included.
+#[tokio::test]
+async fn the_guard_zeroes_the_gauge_and_names_a_panic() {
+    for ending in ["panic", "stop", "end", "abort"] {
+        let kept = Kept::default();
+        let _log = tracing::subscriber::set_default(kept.subscriber(tracing::Level::DEBUG));
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let metrics = recorder.handle();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
+        gauge!(WAITING).set(3.0);
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = match ending {
+            "panic" => tokio::spawn(async { panic!("a fault that this test makes") }),
+            "stop" => tokio::spawn(async move {
+                let _ = stopped.await;
+            }),
+            "end" => tokio::spawn(async {}),
+            _ => {
+                let task = tokio::spawn(std::future::pending::<()>());
+                task.abort();
+                task
+            }
+        };
+        guarded(task, stop).stop().await;
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains("dns_notify_waiting 0\n"),
+            "{ending}: {rendered}"
+        );
+        let errors = lines(&kept, "ERROR", "the task of NOTIFY stopped");
+        assert_eq!(errors, usize::from(ending == "panic"), "{ending}");
+    }
+}
+
+/// A zone `id` at `id.test.` with a REFRESH of 0, so its round sends at once, with no jitter.
+fn read_at_once(id: &str) -> Zone {
+    let text =
+        "$TTL 300\n@ IN SOA ns1 hostmaster 1 0 900 604800 300\n@ IN NS ns1\nns1 IN A 192.0.2.1\n";
+    let apex = Name::from_text(&format!("{id}.test.")).unwrap();
+    Zone::read(ZoneId::new(id).unwrap(), apex, text).unwrap()
+}
+
+/// A stop that comes with a change of the zones wins: no turn runs for the change, so no round of
+/// it starts and no datagram of it goes out (review R-NTB-002). On a runtime of two threads, the
+/// task is held inside its turn of revision 2, at the build of its client. Meanwhile revision 3
+/// adds a zone that notifies the fake secondary at once, and the stop is said. So the change and
+/// the stop are both ready when the task reaches its wait, 16 times over. The task never builds a
+/// client for revision 3, and the fake gets nothing. Control: with no stop, revision 3 is read and
+/// its zone notifies. Break: a select that takes any branch that is ready, with no look at the stop
+/// before a turn, and about half the tries read revision 3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_comes_with_a_change_runs_no_turn() {
+    for stops in [true, false] {
+        let tries = if stops { 16 } else { 1 };
+        for _ in 0..tries {
+            let mut secondary = Secondary::new(true).await;
+            let quiet = vec![read("quiet", 1, "")];
+            let live = Arc::new(config::Live::new(snapshot(
+                1,
+                config::Server::default(),
+                quiet.clone(),
+            )));
+            let held = Arc::new(std::sync::Barrier::new(2));
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let client_of = {
+                let (held, seen) = (Arc::clone(&held), Arc::clone(&seen));
+                move |snapshot: &config::Snapshot| {
+                    seen.lock().unwrap().push(snapshot.revision);
+                    if snapshot.revision == 2 {
+                        held.wait();
+                        held.wait();
+                    }
+                    UpstreamClient::new()
+                }
+            };
+            let notifier = start(pipeline::DnsService::new(), &live, client_of);
+            live.publish(snapshot(2, config::Server::default(), quiet.clone()));
+            tokio::task::spawn_blocking({
+                let held = Arc::clone(&held);
+                move || held.wait()
+            })
+            .await
+            .unwrap();
+            let mut more = quiet.clone();
+            more.push(notifying(read_at_once("loud"), &[secondary.address], None));
+            live.publish(snapshot(3, config::Server::default(), more));
+            let (stop, ended) = (notifier.stop, notifier.ended);
+            // The control keeps the stop until the end, and its drop then ends the task.
+            let kept = match stops {
+                true => {
+                    let _ = stop.send(());
+                    None
+                }
+                false => Some(stop),
+            };
+            tokio::task::spawn_blocking(move || held.wait())
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let read: Vec<u64> = seen.lock().unwrap().clone();
+            let got = secondary.got().len();
+            drop(kept);
+            let _ = ended.await;
+            // The first turn can read revision 2 already, so only revision 3 counts.
+            assert_eq!(read.contains(&3), !stops, "the turns read {read:?}");
+            assert_eq!(got, usize::from(!stops), "the datagrams of revision 3");
+        }
+    }
+}
+
+/// What a round of [`a_stop_waits_for_the_drop_of_each_round`] holds: its drop takes 300
+/// milliseconds, and marks `dropped` at its end.
+struct Slow {
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        std::thread::sleep(Duration::from_millis(300));
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// `Notifier::stop` returns only after each round of the task was dropped whole (review
+/// R-NTB-003). On a runtime of two threads, a round of the task holds a value whose drop takes
+/// 300 milliseconds. The round runs before the stop, and once the stop returns, its drop has
+/// ended. Break: a task that returns at its stop with no wait for its rounds, and the stop returns
+/// while the drop still sleeps on the other thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_waits_for_the_drop_of_each_round() {
+    let live = Arc::new(config::Live::new(snapshot(
+        1,
+        config::Server::default(),
+        Vec::new(),
+    )));
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (began, running) = oneshot::channel::<()>();
+    let mut task = Task::default();
+    let slow = Slow {
+        dropped: Arc::clone(&dropped),
+    };
+    task.running.spawn(async move {
+        let _slow = slow;
+        let _ = began.send(());
+        std::future::pending::<(RoundId, Ran)>().await
+    });
+    let (stop, stopped) = oneshot::channel();
+    let client_of = |_: &config::Snapshot| UpstreamClient::new();
+    let task = spawned(
+        task,
+        pipeline::DnsService::new(),
+        &live,
+        client_of,
+        Some(stopped),
+    );
+    running.await.unwrap();
+    guarded(task, stop).stop().await;
+    assert!(
+        dropped.load(std::sync::atomic::Ordering::SeqCst),
+        "the stop returned before the round was dropped"
+    );
+}
