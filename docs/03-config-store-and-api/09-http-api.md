@@ -516,10 +516,18 @@ history must not delay a configuration change.
       its type and to the list of the schema. A second test reads each word of the schema back
       to its type, through `from_label` or `from_parts`, or through an `ALL` that `Upgrade`,
       `CertificateState`, `NegativeAnchorState` and `blocklist::record::State` now carry.
-- [ ] The same for the account, client and query log answers: `AccountRow::role`,
+- [x] The same for the account, client and query log answers: `AccountRow::role`,
       `Identity::role`, `ClientGroup::sources`, `ClientGroup::mode`,
       `ClientGroup::private_relay`, `Query::source`, `Query::policy`, `Query::block_origin`,
-      `Query::kind`, `Redacted::column` and `StillStored::column`.
+      `Query::kind`, `Redacted::column` and `StillStored::column`. What it built: seven more
+      enums in `api::routes::vocabulary`, and `Query::source` and `Query::policy` take the
+      `QuerySource` and `QueryPolicy` that the filter of `GET /api/queries` already named, so
+      a row and its filter share one set of words. `mode` maps every address shape of
+      `Blocked` to `address`, as `Blocked::mode` does. The tests hold each word to a literal
+      and to its label, and read each word of the schema back to its type through
+      `from_label`, which `state::telemetry::Origin` and `Kind` now offer outside their
+      crate. `Blocked` carries its addresses, so one value of each shape stands in for an
+      `ALL`.
 - [ ] The same for the zone answers: `Checkpointed::result`, `Checkpointed::text`,
       `RecordProblem::list` and `RecordRefusal::list`.
 - [ ] The same for `GET /api/blocking/search`: `Search::policy`, `SearchRule::action`,
