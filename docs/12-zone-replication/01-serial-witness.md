@@ -3423,13 +3423,26 @@ sees. Its line says so with "(ADR-194)".
         run: the failed copy taken for a refusal of the witness; a copy that cannot be written read
         as a store of the node; every failure of the copy taken for the target; and the place of
         the merge given as a store of the node.
-- [ ] 19c. `config`: the dry run of a restore writes on its scratch copies after it makes them: the
+- [x] 19c. `config`: the dry run of a restore writes on its scratch copies after it makes them: the
       open of a copy of `control.sqlite`, which can make its `-shm` or migrate it, the settles, and
       the prune of the applied entries and of the quarantine. A full staging disk there still gives
       a `Store` or a `Settle` refusal, with "with --yes" in front, though the run with `--yes`
       writes none of them. Map an error of no room on a write to a copy (os error 28, and SQLite
       "database or disk is full") to `WitnessRestoreError::Scratch`. Found by the review of task
       19b (A-19-001).
+      - What it built. `WitnessRestore::dry_run` passes each refusal of a write after the copies,
+        the open of each copy of `control.sqlite` and every refusal of the preflight on the copies,
+        through `on_copies` (`witness/restore.rs`). A `Store`, `Settle` or `Merge` whose cause says
+        no room, by the words of the system "(os error 28)" or of SQLite "database or disk is
+        full", becomes `Scratch`; every other error keeps its kind. `StoreError` holds its cause as
+        text, so the words are the test. The preflight of the run writes on the stores of the node,
+        and is not mapped. `tadoru` takes `Scratch` from there as it does from the copy, so its two
+        lines name the staging directory.
+      - Test (`witness/tests/dry_runs.rs`): a fault of the tests at each of the four steps (the open
+        of the copy, the settle, and the two prunes), each with a real error: a write to
+        `/dev/full`, a database of one page that cannot grow, and as the control an error of the
+        disk (os error 5), which stays `Store` or `Settle`. No room at the settle of the preflight
+        of the run stays `Settle`. Break run: map no write after the copies.
 - [ ] 19d. `tadoru`: the warnings of a restore over a whole frozen journal that no thaw takes, the
       orphan and the waiting thaw (`frozen_lines` in `cli.rs`), follow the running revision alone.
       Where the restored revision holds the zone of an orphan journal, the zone is served frozen at
