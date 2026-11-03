@@ -2684,7 +2684,7 @@ Role: `operator` or `admin`.
 | --- | --- | --- | --- | --- |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `column` | string | yes | Which column to clear: `name` or `client`. |
-| body | `purge` | boolean | no | Also drop the aggregates built from that column. Off by default. A cleared row and a kept top list leave the value readable in the list. Somebody asking for a value to be gone means the list too. |
+| body | `purge` | boolean | no | Also drop the aggregates built from that column. Off by default. A cleared row and a kept top list leave the value readable in the list. Somebody asking for a value to be gone means the list too. A redaction of `client`, with or without `purge`, keeps the `devices` and `transports` counts of `GET /api/stats/hourly`. A count names no address, so the counts of an hour stay right. But on a network with one client of DNS over HTTPS, the `https` count of an hour still says when that machine asked, and how much. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -2746,14 +2746,29 @@ curl -s --unix-socket $S -H "$A" \
 ```json
 [
   {
+    "authoritative": 40,
     "blocked": 0,
     "cached": 1201,
+    "devices": 7,
     "failed": 3,
+    "failures": 6,
+    "forwarded": 590,
     "hour": 1789134000000,
+    "local": 44,
     "p50_us": 180,
     "p95_us": 14200,
     "p99_us": 31000,
-    "queries": 1842
+    "queries": 1842,
+    "recursed": 0,
+    "stale": 2,
+    "synthesized": 5,
+    "transports": {
+      "https": 60,
+      "quic": 0,
+      "tcp": 12,
+      "tls": 160,
+      "udp": 1610
+    }
   }
 ]
 ```
@@ -4095,14 +4110,40 @@ One hour of the aggregates.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `authoritative` | integer | no | How many this server answered from a zone that it holds: a `local` answer with the AA bit. At most `local`. An alias of a zone that an upstream finished counts in `forwarded` or `recursed` alone. A question of an older build has no AA bit, so the count can be short in the hour of an upgrade. Absent for an hour that an older build counted. |
 | `blocked` | integer | yes | How many of them a blocklist answered. |
 | `cached` | integer | yes | How many the cache answered without asking anybody. |
-| `failed` | integer | yes | How many failed: SERVFAIL, a timeout, or no upstream that answered. |
+| `devices` | integer | no | How many distinct devices asked. A client that `clients.toml` names counts once, whatever addresses it used. A client with no name counts once for each address, so a phone with temporary IPv6 addresses can count more than once. Absent for an hour where no question names a client, for an hour first counted with `store_clients` off, and for an hour that an older build counted. |
+| `failed` | integer | yes | How many were answered with SERVFAIL, such as after a timeout or where no upstream answered. `failures` counts every code of a failure. |
+| `failures` | integer | no | How many failed: not blocked, with a code other than NOERROR and NXDOMAIN. These are the rows that `failure=true` of `GET /api/queries` finds. `failed` counts SERVFAIL alone. Absent for an hour that an older build counted. |
+| `forwarded` | integer | no | How many were asked upstream. Absent for an hour that an older build counted. |
 | `hour` | integer | yes | The start of the hour, in milliseconds since the Unix epoch. |
+| `local` | integer | no | How many answers this server wrote itself: those from a zone, and also a REFUSED or a SERVFAIL of its own. `local` less `authoritative` is the rest of them. Absent for an hour that an older build counted. |
 | `p50_us` | integer | yes | How long an answer took, in microseconds, at the middle and the tail. Not an average: a small number of very slow answers is what a person notices, and it barely moves a mean. |
 | `p95_us` | integer | yes | The slowest answer in the fastest 95 out of 100, in microseconds. |
 | `p99_us` | integer | yes | The same for 99 out of 100, which is where a person notices. |
 | `queries` | integer | yes | How many queries arrived in that hour. |
+| `recursed` | integer | no | How many were walked from the root, in the recursive mode. Absent for an hour that an older build counted. |
+| `stale` | integer | no | How many the cache answered past the time to live, because no current answer came. Absent for an hour that an older build counted. |
+| `synthesized` | integer | no | How many were made from denials that the server proved before, with no query upstream. Absent for an hour that an older build counted. |
+| `transports` | [`HourTransports`](#schema-hourtransports) | no | How many came over each transport. Absent for an hour that an older build counted. |
+
+<a id="schema-hourtransports"></a>
+
+### HourTransports
+
+The questions of one hour by the transport that they came over.
+
+A question with no transport counts in none of them: a question of an older build, and a
+question written with `store_clients` off. So the sum can be less than `queries`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `https` | integer | yes | DNS over HTTPS, `doh.sock` included. |
+| `quic` | integer | yes | DNS over QUIC. |
+| `tcp` | integer | yes | DNS over TCP. |
+| `tls` | integer | yes | DNS over TLS. |
+| `udp` | integer | yes | DNS over UDP. |
 
 <a id="schema-identity"></a>
 
@@ -4763,7 +4804,7 @@ What a redaction asks for.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `column` | string | yes | Which column to clear: `name` or `client`. |
-| `purge` | boolean | no | Also drop the aggregates built from that column. Off by default. A cleared row and a kept top list leave the value readable in the list. Somebody asking for a value to be gone means the list too. |
+| `purge` | boolean | no | Also drop the aggregates built from that column. Off by default. A cleared row and a kept top list leave the value readable in the list. Somebody asking for a value to be gone means the list too. A redaction of `client`, with or without `purge`, keeps the `devices` and `transports` counts of `GET /api/stats/hourly`. A count names no address, so the counts of an hour stay right. But on a network with one client of DNS over HTTPS, the `https` count of an hour still says when that machine asked, and how much. |
 
 <a id="schema-redacted"></a>
 
