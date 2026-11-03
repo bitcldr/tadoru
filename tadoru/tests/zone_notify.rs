@@ -647,6 +647,256 @@ fn a_signal_in_a_hold_of_the_start(variable: &str) {
     }
 }
 
+/// A signal that comes during an early step of the start lets that step finish, and the start
+/// then stops through its own stop (review A-NTS-OLD-1). See [`an_early_stop`].
+#[cfg(debug_assertions)]
+#[test]
+fn a_signal_in_an_early_step_lets_it_finish_and_stops() {
+    an_early_stop(Early::Step);
+}
+
+/// The same where the thread of the signals records the signal a second late: the look after the
+/// step reads the signal off its own streams, so the start stops all the same (review R-ES-001).
+/// Break: a look that reads the record of the thread alone, and the start goes on to the moves.
+#[cfg(debug_assertions)]
+#[test]
+fn a_signal_that_the_thread_records_late_still_stops_the_start() {
+    an_early_stop(Early::Late);
+}
+
+/// A signal during the load of the blocklists cuts the load, which writes nothing: the start
+/// stops while the load is still held, and replays nothing (review R-ES-002). Control: the load
+/// ends, and the start goes on. Break: the load of the blocklists with no look at a signal, and the
+/// start waits for the hold.
+#[cfg(debug_assertions)]
+#[test]
+fn a_signal_in_the_load_of_the_blocklists_cuts_it() {
+    an_early_stop(Early::Load);
+}
+
+/// A second signal after the runtime stopped, while the stop drains the query log, ends the
+/// process at once with the warning and status 1 (review R-ES-003). Control: with the hold let go,
+/// the stop ends with status 0. Break: the thread of the signals on the runtime of the server, and
+/// the second signal is not heard.
+#[cfg(debug_assertions)]
+#[test]
+fn a_second_signal_after_the_runtime_ends_the_early_stop() {
+    an_early_stop(Early::Again);
+}
+
+/// One signal, which the thread of the signals records a second late, after `Stops` read it and
+/// the stop began on it: the stop waits in its hold after the runtime past that second, with no
+/// warning, and only a second signal ends it with status 1 (review R-ES2-001). Control: with the
+/// hold let go, the stop ends with status 0. Break: a thread that reads the begun stop as a second
+/// signal, and the process ends with status 1 while it is held.
+#[cfg(debug_assertions)]
+#[test]
+fn one_signal_that_the_thread_hears_late_is_not_a_second_one() {
+    an_early_stop(Early::LateAgain);
+}
+
+/// The case of [`an_early_stop`].
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Early {
+    /// The hold before the replay, released once the server logged the signal.
+    Step,
+    /// The same hold, with the record of the thread a second late, released once the kernel
+    /// handed the signal over.
+    Late,
+    /// The hold inside the load of the blocklists, never released in the signal case.
+    Load,
+    /// The hold before the replay, then the hold after the runtime stopped, and a second signal.
+    Again,
+    /// `Late` and `Again` together: the thread hears the first signal only after the stop began.
+    LateAgain,
+}
+
+/// A first run takes an update into the journal of `lab.test`. The second run is held at the
+/// place of `case`, as a long step would hold it, and the test sends SIGTERM there.
+/// - `Step` and `Late`: once the signal is in, the hold goes. The replay runs to its end, the start
+///   stops with success and the line of a stop of the start, and serves nothing.
+/// - `Load`: the start stops with the hold still in place, and replays nothing.
+/// - `Again`: the stop reaches the hold after the runtime, and a second SIGTERM ends it with the
+///   warning and status 1.
+///
+/// A third run recovers nothing and transfers the zone at the serial of the update, so nothing was
+/// left half done. Control: with no signal, the second run starts, or with `Again` it ends with
+/// status 0 once its hold after the runtime goes.
+#[cfg(debug_assertions)]
+fn an_early_stop(case: Early) {
+    for signal in [true, false] {
+        let dir = data_dir();
+        a_zone_in(dir.path(), "lab-test", "lab.test", OPEN, 1);
+        let (listen, _) = node_of(dir.path(), "");
+        let (server, listen) = started_on(dir.path(), 1, Some(&listen));
+        assert_eq!(update(&listen), 0, "the update applies");
+        stop(server);
+
+        let hold = dir.path().join("hold-early");
+        let after = dir.path().join("hold-after-runtime");
+        let late = dir.path().join("late");
+        // The steps of the start, at debug, beside the hold.
+        let steps = Path::new("info,tadoru::start=debug");
+        let mut holds: Vec<(&str, &Path)> = vec![("TADORU_LOG", steps)];
+        match case {
+            Early::Load => holds.push(("TADORU_TEST_HOLD_IN_LOAD", &hold)),
+            _ => holds.push(("TADORU_TEST_HOLD_EARLY", &hold)),
+        }
+        match case {
+            Early::Late => holds.push(("TADORU_TEST_DELAY_FORWARD", &late)),
+            Early::Again => holds.push(("TADORU_TEST_HOLD_AFTER_RUNTIME", &after)),
+            Early::LateAgain => {
+                holds.push(("TADORU_TEST_DELAY_FORWARD", &late));
+                holds.push(("TADORU_TEST_HOLD_AFTER_RUNTIME", &after));
+            }
+            Early::Step | Early::Load => {}
+        }
+        let mut process = spawned(dir.path(), 2, &holds);
+        assert!(
+            appears(&hold),
+            "{case:?}: the early step was not reached: {}",
+            logged(dir.path(), 2)
+        );
+        let asked = "asked to stop, so the server stops after the step that runs";
+        let again = matches!(case, Early::Again | Early::LateAgain);
+        if signal || again {
+            terminated(&process);
+            assert!(
+                delivered(&process),
+                "{case:?}: SIGTERM still waits: {}",
+                logged(dir.path(), 2)
+            );
+            if !matches!(case, Early::Late | Early::LateAgain) {
+                assert!(
+                    logs_within(dir.path(), 2, asked, Duration::from_secs(10)),
+                    "{case:?}: the signal was not recorded: {}",
+                    logged(dir.path(), 2)
+                );
+            }
+        }
+        if case != Early::Load || !signal {
+            std::fs::remove_file(&hold).expect("the hold goes");
+        }
+        if case == Early::LateAgain {
+            assert!(
+                appears(&after),
+                "the hold after the runtime was not reached: {}",
+                logged(dir.path(), 2)
+            );
+            // Past the second for which the thread waits before it reads the one signal.
+            std::thread::sleep(Duration::from_secs(2));
+            assert!(
+                process.try_wait().expect("a status").is_none(),
+                "the one signal ended the stop: {}",
+                plain(dir.path(), 2)
+            );
+            assert!(
+                !plain(dir.path(), 2).contains("asked again to stop"),
+                "{}",
+                plain(dir.path(), 2)
+            );
+        }
+        let text = match (case, signal) {
+            (Early::Again | Early::LateAgain, true) => {
+                assert!(
+                    appears(&after),
+                    "the hold after the runtime was not reached: {}",
+                    logged(dir.path(), 2)
+                );
+                terminated(&process);
+                let status = ended(&mut process, Duration::from_secs(5));
+                let text = plain(dir.path(), 2);
+                assert!(
+                    status.is_some_and(|status| status.code() == Some(1)),
+                    "{status:?}: {text}"
+                );
+                assert!(
+                    text.contains("asked again to stop, so the stop ends here"),
+                    "{text}"
+                );
+                text
+            }
+            (Early::Again | Early::LateAgain, false) => {
+                assert!(
+                    appears(&after),
+                    "the hold after the runtime was not reached: {}",
+                    logged(dir.path(), 2)
+                );
+                std::fs::remove_file(&after).expect("the hold after the runtime goes");
+                let status = ended(&mut process, Duration::from_secs(15));
+                let text = plain(dir.path(), 2);
+                assert!(status.is_some_and(|status| status.success()), "{text}");
+                text
+            }
+            (_, true) => {
+                let status = ended(&mut process, Duration::from_secs(15));
+                let text = plain(dir.path(), 2);
+                assert!(
+                    status.is_some_and(|status| status.success()),
+                    "{case:?}: {status:?}: {text}"
+                );
+                text
+            }
+            (_, false) => {
+                assert!(
+                    logs_within(dir.path(), 2, "tadoru started", Duration::from_secs(30)),
+                    "{case:?}: the control: {}",
+                    plain(dir.path(), 2)
+                );
+                let text = plain(dir.path(), 2);
+                stop(Server { process });
+                assert!(!text.contains("stopping before the start ends"), "{text}");
+                text
+            }
+        };
+        let stepped = |step: &str| lines_with(&text, &["the start reached a step", step]);
+        if signal || again {
+            assert!(
+                text.contains("stopping before the start ends"),
+                "{case:?}: {text}"
+            );
+            assert!(!text.contains("tadoru started"), "{case:?}: {text}");
+            assert_eq!(
+                (stepped("published"), stepped("moved")),
+                (0, 0),
+                "{case:?}: the steps: {text}"
+            );
+            match case {
+                // The replay ran to its end, and the start stopped right after it.
+                Early::Load => {
+                    assert!(hold.exists(), "the load was let go: {text}");
+                    assert!(!text.contains("replayed the journal"), "{text}");
+                }
+                _ => assert!(text.contains("replayed the journal of the zone"), "{text}"),
+            }
+        }
+
+        let (server, listen) = started_on(dir.path(), 3, Some(&listen));
+        let serial = transferred(&listen);
+        stop(server);
+        let text = plain(dir.path(), 3);
+        assert!(
+            !text.contains("recovered commands the last run did not finish"),
+            "{case:?}: {text}"
+        );
+        assert_eq!(serial, 2, "{case:?}: the update of the journal: {text}");
+    }
+}
+
+/// Whether the log of run `run` of `dir` holds `words` within `bound`.
+#[cfg(debug_assertions)]
+fn logs_within(dir: &Path, run: usize, words: &str, bound: Duration) -> bool {
+    let until = Instant::now() + bound;
+    while Instant::now() < until {
+        if plain(dir, run).contains(words) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
 /// A start that cannot bind `api.sock` takes the stop of a running server, and a signal still
 /// ends that stop (review R-NTB2-002). See [`a_failed_start_stops`].
 #[cfg(debug_assertions)]
