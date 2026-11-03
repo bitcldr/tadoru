@@ -90,14 +90,24 @@ fn scratch_roots(here: &Path) -> Roots {
     }
 }
 
-/// What the dry run says, the zones whose frozen journals refuse the run with `--yes`, and the
-/// directory of the scratch copy of the ledger of this node that the dry run settled. `ledger` is
-/// `None` where the dry run of the witness refused: the copy can be missing or empty then, and
-/// the run with `--yes` stops at that refusal before it judges a frozen journal (R-W14-001).
+/// What the dry run says, the zones whose frozen journals refuse the run with `--yes`, and what
+/// came of the scratch copy of the ledger of this node.
 pub(super) struct Preview {
     pub lines: Vec<String>,
     pub refused: BTreeSet<zone::ZoneId>,
-    pub ledger: Option<PathBuf>,
+    pub ledger: DryLedger,
+}
+
+/// The scratch copy of the ledger of this node, for the judgment of the frozen journals.
+pub(super) enum DryLedger {
+    /// The directory of the copy that the dry run of the witness settled.
+    Settled(PathBuf),
+    /// The dry run of the witness refused. The copy can be missing or empty then, and the run
+    /// with `--yes` stops at that refusal before it judges a frozen journal (R-W14-001).
+    Refused,
+    /// The dry run could not write its scratch copies of the stores, such as on a full staging
+    /// disk. The run with `--yes` makes none, so this stops it at nothing (task 19b).
+    Unwritten,
 }
 
 /// The dry run of the witness: the preflight on scratch copies of `control.sqlite`,
@@ -117,8 +127,16 @@ pub(super) fn preview(
     let mut preview = Preview {
         lines: Vec::new(),
         refused: BTreeSet::new(),
-        ledger: None,
+        ledger: DryLedger::Refused,
     };
+    #[cfg(all(test, debug_assertions))]
+    if let Some(taken) = NO_ROOM.with(std::cell::Cell::take) {
+        // A file where a copy goes, as a full disk refuses that copy.
+        let taken = scratch.join(taken);
+        std::fs::create_dir_all(taken.parent().unwrap_or(&scratch))
+            .and_then(|()| std::fs::write(&taken, ""))
+            .map_err(|error| format!("the hook of the tests failed: {error}"))?;
+    }
     let preflight = match config::WitnessRestore::dry_run(
         &roots.state.path,
         &ledger_put_back(roots, staged),
@@ -128,8 +146,19 @@ pub(super) fn preview(
         &scratch,
     ) {
         Ok(preflight) => {
-            preview.ledger = Some(scratch.join("here"));
+            preview.ledger = DryLedger::Settled(scratch.join("here"));
             preflight
+        }
+        // No refusal of the run with `--yes`, so no line says "with --yes".
+        Err(
+            unwritten @ config::WitnessRestoreRefused {
+                error: config::WitnessRestoreError::Scratch(_),
+                ..
+            },
+        ) => {
+            preview.lines = unwritten.lines();
+            preview.ledger = DryLedger::Unwritten;
+            return Ok(preview);
         }
         Err(refused) => {
             let mut lines = refused.lines();
@@ -248,6 +277,10 @@ thread_local! {
     /// Set by a test so that the next check of the frozen journals with `--yes` finds no manager,
     /// as where the ledger beside the restore does not open (task 18b).
     pub(super) static NO_MANAGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test to a path under the scratch directory of the next dry run, where a file then
+    /// stands so that a copy cannot be written there, as on a full staging disk (task 19b).
+    pub(super) static NO_ROOM: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Whether a test took the manager away from the next check of the frozen journals, which

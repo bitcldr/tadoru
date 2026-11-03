@@ -2653,19 +2653,32 @@ fn frozen_lines(
         .collect()
 }
 
+/// How the dry run of a restore judges the frozen journals of the state root.
+enum Judged<'a> {
+    /// Over the scratch copy of the ledger in this directory, as the run judges them.
+    Over(&'a Path),
+    /// Not at all: a refusal named above stops the run with `--yes` before it judges them.
+    StoppedAbove,
+    /// Not at all: the dry run could not write its scratch copies of the stores, which the run
+    /// makes none of.
+    Unwritten,
+}
+
 /// What the dry run of a restore says of the frozen journals of the state root, written to
 /// `report`. It judges them as the run does, with a manager over the files of the node and the
-/// scratch copy of the ledger in `ledger` that the dry run of the witness settled, so it opens no
-/// database of the node (review FR2-002). A journal that the dry run of the witness refused
-/// already, by its zone in `refused`, is not named again.
+/// scratch copy of the ledger that `judged` names, which the dry run of the witness settled, so it
+/// opens no database of the node (review FR2-002). A journal that the dry run of the witness
+/// refused already, by its zone in `refused`, is not named again.
 ///
-/// The run with `--yes` judges no frozen journal past a refusal (R-W14-001). So where `ledger` is
-/// `None`, because a refusal named above stops the run before this check, and where one journal
-/// refuses, each journal that does not refuse is named from its file with words that say so, and
-/// none with the warning that the restore goes on. The refusals come first, so "above" holds.
+/// The run with `--yes` judges no frozen journal past a refusal (R-W14-001). So where a refusal
+/// named above stops the run before this check, and where one journal refuses, each journal that
+/// does not refuse is named from its file with words that say so, and none with the warning that
+/// the restore goes on. The refusals come first, so "above" holds. Where the dry run could not
+/// write its copy of the ledger, each journal is named from its file with words that say the dry
+/// run could not judge it (task 19b).
 fn frozen_preview(
     roots: &Roots,
-    ledger: Option<&Path>,
+    judged: Judged<'_>,
     refused: &std::collections::BTreeSet<zone::ZoneId>,
     restored: &std::collections::BTreeSet<zone::ZoneId>,
     report: &mut dyn std::io::Write,
@@ -2693,11 +2706,29 @@ fn frozen_preview(
              is gone, a dry run says whether --yes refuses the restore for it"
         )
     };
-    let Some(ledger) = ledger else {
-        for (zone, serial) in &serials {
-            say(report, &unjudged(zone, *serial))?;
+    let ledger = match judged {
+        Judged::Over(ledger) => ledger,
+        Judged::StoppedAbove => {
+            for (zone, serial) in &serials {
+                say(report, &unjudged(zone, *serial))?;
+            }
+            return Ok(());
         }
-        return Ok(());
+        Judged::Unwritten => {
+            for (zone, serial) in &serials {
+                say(
+                    report,
+                    &format!(
+                        "zone {zone} is frozen at serial {serial} by its journal here. The dry \
+                         run could not write its scratch copies in the staging directory, a \
+                         folder under TMPDIR that the restore removes, so it could not judge that \
+                         journal. Free space on the disk of TMPDIR, or run the dry run with TMPDIR \
+                         on a larger disk, to see whether --yes refuses the restore for it"
+                    ),
+                )?;
+            }
+            return Ok(());
+        }
     };
     // A refusal names the files of the node, and no path of their copies (A-001 of r-b14).
     let here = |why: String| {
@@ -2965,11 +2996,13 @@ fn restore_reporting(
         // refuses it: no entry stops the sweep, the ledger here is taken, the dry run of the
         // witness settled its copy of the ledger, and no frozen journal is past the reach of a
         // thaw (R-W14-001).
-        let judged = preview.ledger.as_deref().filter(|_| {
-            blocked_restore(&blockers).is_none()
-                && ledger_here.is_ok()
-                && preview.refused.is_empty()
-        });
+        let above = blocked_restore(&blockers).is_some() || ledger_here.is_err();
+        let judged = match &preview.ledger {
+            _ if above || !preview.refused.is_empty() => Judged::StoppedAbove,
+            restore_witness::DryLedger::Settled(ledger) => Judged::Over(ledger),
+            restore_witness::DryLedger::Refused => Judged::StoppedAbove,
+            restore_witness::DryLedger::Unwritten => Judged::Unwritten,
+        };
         frozen_preview(
             roots,
             judged,
