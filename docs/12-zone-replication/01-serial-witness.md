@@ -3536,12 +3536,21 @@ sees. Its line says so with "(ADR-194)".
         the zone and the freeze alone for a start first; and the ledger of the dry run left settled
         after a refusal with no zone. Not run: a cut after the backup on the same node (case 3 of
         the plan).
-- [ ] 19f. `config`: "Start the server first" is not given where a start would append the thaw but
+- [x] 19f. `config`: "Start the server first" is not given where a start would append the thaw but
       the journal has an earlier freeze and thaw out of order before its matching last freeze:
       `unheld_thaws_of` also requires `reading.state()` to succeed, and `append_waiting_thaw`
       does not. The words then send the operator to another archive. Return the result of
       `appends_at_start` alone, and test that order, with the damaged and the foreign journal as
       controls. Found by the short check of task 19e (R-19E-002, it fails safe).
+      - What it built. `unheld_thaws_of` gives, for each zone, the sequence of the freeze after
+        which a start here appends the thaw, from `appends_at_start` alone, so the marks before the
+        last freeze are not read, as the append does not read them.
+      - Test (`cli/tests/restore_frozen.rs`): a node with two updates, a freeze and a thaw whose
+        append fails, whose first transaction is then written again as a thaw with no freeze
+        before it. The dry run and `--yes` say to start the server first and change nothing. After
+        one start no thaw waits, and the archive meets only the refusal of the marks out of order,
+        with its own way out. The damaged and the foreign journal of 19e are the controls. Break
+        run: the order of the marks held too.
 - [ ] 20. Benchmarks of the cost.
       - The update path at the 50th and the 99th percentile and its rate, with and without the sync
         of the witness, on an SSD and on an SD card where one is at hand.
