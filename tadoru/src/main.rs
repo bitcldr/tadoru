@@ -1253,66 +1253,58 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             Ok(api::setup::Setup::NotNeeded) => Ok(()),
         };
     // The socket of the API, bound here and served by `run`, so that a socket that another server
-    // holds fails the start before the task of NOTIFY below sends anything (review R-NTB-001).
-    let api_socket = set_up.and_then(|()| {
+    // holds fails the start before the task of NOTIFY sends anything (review R-NTB-001). A token or
+    // a socket that fails goes to the stop below, as a stop of a running server does
+    // (review R-NTB2-002).
+    let going_on = set_up.and_then(|()| {
         let api_socket = runtime
             .block_on(api::listening_on(&roots.runtime.path))
             .map_err(|error| format!("the management API failed: {error}"))?;
         held_for_tests("TADORU_TEST_HOLD_AFTER_BIND");
         Ok(api_socket)
     });
-    // Whether the start goes on. A token or a socket that fails, and a signal that came during the
-    // start, all go to the stop below, as a stop of a running server does: no NOTIFY goes out,
-    // and the API serves no client that waits on its socket (review R-NTB2-001 and R-NTB2-002).
-    let going_on = api_socket.map(|api_socket| match runtime.block_on(stops.pending()) {
-        Some(signal) => {
-            tracing::info!(%signal, "stopping before the start ends");
-            None
-        }
-        None => Some(api_socket),
-    });
-
-    // The task of NOTIFY, after the last step of the start that can fail, so a start that fails
-    // sends no datagram (`12-zone-replication/04-notify.md`, ADR-313 point 8). The witness moved
-    // its serials and the prune ran, so its first read names the serials that the start serves,
-    // and plain TCP already streams the transfer that a NOTIFY leads to. Its client is the one of
-    // the walk, with the source addresses of `node.toml` and the sockets of the run. Every publish
-    // after this call wakes it, the updates below included.
-    let notifying = matches!(going_on, Ok(Some(_))).then(|| {
-        let (marks, sockets) = {
-            let walking = reload
-                .walking
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (Arc::clone(&walking.case_marks), walking.sockets.clone())
-        };
-        let _runtime = runtime.enter();
-        notify::task::start(
-            service.clone(),
-            &live,
-            notify::task::clients(sockets, marks),
-        )
-    });
-
-    // The command applier's end of the channel of updates. After `replay_and_publish` above, so no
-    // update applies before the zones it reads hold their journals. Updates that arrived since the
-    // listeners started wait in the channel with their deadlines, and one whose deadline passed is
-    // dropped unanswered. A start that does not go on answers none, and starts no timer: the
-    // stop below drops what waits.
+    // What starts once `run` has looked for a stop for the last time, just before the doors and
+    // the socket of the API serve. A start that fails, or that a signal stops, starts none of it.
     let (stop_checkpoints, checkpoints_stop) = tokio::sync::watch::channel(false);
-    let checkpoints = matches!(going_on, Ok(Some(_))).then(|| {
+    let mut notifying = None;
+    let mut checkpoints = None;
+    // The client of NOTIFY is the one of the walk, with the source addresses of `node.toml` and
+    // the sockets of the run. The lock of the walk can wait for a reconcile of the watcher, so it
+    // is taken here, before the last look for a stop, and `begin` waits on nothing (review
+    // R-NTS-001).
+    walk_held_for_tests(&reload);
+    let notify_client = {
+        marked_for_tests("TADORU_TEST_MARK_WALK");
+        let walking = reload
+            .walking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        notify::task::clients(walking.sockets.clone(), Arc::clone(&walking.case_marks))
+    };
+    let begin = || {
+        // The task of NOTIFY, after the last step of the start that can fail, so a start that
+        // fails sends no datagram (`12-zone-replication/04-notify.md`, ADR-313 point 8). The
+        // witness moved its serials and the prune ran, so its first read names the serials that
+        // the start serves, and plain TCP already streams the transfer that a NOTIFY leads to.
+        // Every publish after this call wakes it, the updates below included.
+        notifying = Some(notify::task::start(service.clone(), &live, notify_client));
+        // The command applier's end of the channel of updates. After `replay_and_publish` above,
+        // so no update applies before the zones it reads hold their journals. Updates that
+        // arrived since the listeners started wait in the channel with their deadlines, and one
+        // whose deadline passed is dropped unanswered. A start that does not go on answers none:
+        // the stop drops what waits.
         start_step("updates");
         runtime.spawn(updates::answer(Arc::clone(&manager), update_requests));
         // The timer of the checkpoints beside it. It gives way while the queue of the query path
         // holds an update, and it stops before the runtime does.
         start_step("timer");
-        runtime.spawn(updates::checkpoints(
+        checkpoints = Some(runtime.spawn(updates::checkpoints(
             Arc::clone(&manager),
             service.update_queue().unwrap_or_default(),
             checkpoints_stop,
             prune_warnings,
-        ))
-    });
+        )));
+    };
 
     // The two cache routes, answered on the query path. The flush has the snapshot task delete the
     // file, so it goes through that task's handle (`06-advanced-cache/04-cache-api.md`).
@@ -1329,8 +1321,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
 
     let outcome = match going_on {
         Err(error) => Err(error),
-        Ok(None) => Ok(()),
-        Ok(Some(api_socket)) => runtime.block_on(run(
+        Ok(api_socket) => runtime.block_on(run(
             Parts {
                 live: &live,
                 manager: &manager,
@@ -1356,6 +1347,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             api_socket,
             &mut stops,
             stopping,
+            begin,
         )),
     };
     // A second SIGTERM or SIGINT ends the stop where it stands, so a stop that waits on a writer
@@ -2647,6 +2639,7 @@ async fn run(
     api_socket: api::Listening,
     stops: &mut Stops,
     mut stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
+    begin: impl FnOnce(),
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Parts {
         live,
@@ -2670,28 +2663,7 @@ async fn run(
         started,
         serving,
     } = parts;
-    let snapshot = live.snapshot();
-    let listen = snapshot
-        .node
-        .listen()
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let metrics = snapshot
-        .node
-        .metrics_listen()
-        .map_or_else(|| "off".to_string(), |address| address.to_string());
-
-    tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
-        revision = snapshot.revision,
-        %listen,
-        %metrics,
-        workers = snapshot.node.udp_workers().count(),
-        "tadoru started"
-    );
-
+    held_for_tests("TADORU_TEST_HOLD_IN_RUN");
     // The management API, on a socket in the runtime directory. Not a port: an
     // interface that can change what a network resolves has no business being
     // reachable from that network by default (`09-http-api.md`).
@@ -2769,6 +2741,39 @@ async fn run(
         info: Some(Arc::new(process(started))),
         serving: Some(serving),
     };
+    // The one look for a stop of the start, the last step before anybody outside sees the server.
+    // A signal that came at any step of the start up to here stops it before NOTIFY, the updates
+    // and the timer begin, and before the doors and the socket of the API serve, so a client that
+    // waits on the socket gets no answer and changes nothing (review R-NTB2-001). Nothing from
+    // this look to the serve below waits, so a later signal is one that came while the server ran.
+    if let Some(signal) = stops.pending().await {
+        tracing::info!(%signal, "stopping before the start ends");
+        return Ok(());
+    }
+    begin();
+
+    let snapshot = live.snapshot();
+    let listen = snapshot
+        .node
+        .listen()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let metrics = snapshot
+        .node
+        .metrics_listen()
+        .map_or_else(|| "off".to_string(), |address| address.to_string());
+
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        revision = snapshot.revision,
+        %listen,
+        %metrics,
+        workers = snapshot.node.udp_workers().count(),
+        "tadoru started"
+    );
+
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
     report_switch(Arc::clone(switch));
@@ -2935,6 +2940,44 @@ fn held_for_tests(variable: &str) {
 
 #[cfg(not(debug_assertions))]
 fn held_for_tests(_variable: &str) {}
+
+/// A mark for a test of the built binary, in a debug build alone: where the variable `variable`
+/// names a path, this writes a file there and goes on. It tells a test that the start reached the
+/// step after it, such as the lock of the walk, where a hold of another thread keeps it.
+#[cfg(debug_assertions)]
+fn marked_for_tests(variable: &str) {
+    if let Some(path) = std::env::var_os(variable) {
+        let _ = std::fs::write(path, b"marked");
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn marked_for_tests(_variable: &str) {}
+
+/// A hold of the lock of the walk for a test of the built binary, in a debug build alone, as a
+/// reconcile of the watcher holds it. Where `TADORU_TEST_HOLD_WALK` names a path, a thread takes
+/// the lock, then holds it as [`held_for_tests`] holds, and this returns once the lock is taken.
+#[cfg(debug_assertions)]
+fn walk_held_for_tests(reload: &Arc<Reload>) {
+    const VARIABLE: &str = "TADORU_TEST_HOLD_WALK";
+    if std::env::var_os(VARIABLE).is_none() {
+        return;
+    }
+    let reload = Arc::clone(reload);
+    let (taken, waiting) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _walking = reload
+            .walking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = taken.send(());
+        held_for_tests(VARIABLE);
+    });
+    let _ = waiting.recv();
+}
+
+#[cfg(not(debug_assertions))]
+fn walk_held_for_tests(_reload: &Arc<Reload>) {}
 
 /// A revision as a gauge value.
 ///

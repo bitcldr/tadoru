@@ -430,10 +430,10 @@ it only to a stop that does not end.
 
 A signal that comes while the server starts stops it before the management API serves anybody and
 before any NOTIFY goes out, with the line `stopping before the start ends`. A request that waited
-on `api.sock` during the start gets no answer, and changes nothing. A start that cannot bind
-`api.sock` takes the same stop, and then ends with the error `the management API failed`. So does a
-start that cannot write the setup token, with the error `the setup token file could not be
-written`.
+on `api.sock` during the start gets no answer, and changes nothing. A dynamic update that waited is
+not applied. A start that cannot bind `api.sock` takes the same stop, and then ends with the error
+`the management API failed`. So does a start that cannot write the setup token, with the error
+`the setup token file could not be written`.
 
 A writer cut off half way is what the stop exists to avoid. The queries in flight then get up to
 five seconds, and the stop abandons them after that. A stop that never finishes is worse than one
