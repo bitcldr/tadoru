@@ -469,3 +469,227 @@ fn a_dry_run_with_no_room_for_its_copies_judges_nothing() {
             .unwrap_or_else(|error| panic!("{taken:?}: {error}"));
     }
 }
+
+/// When the archive of [`orphan_or_waiting`] is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArchiveAt {
+    /// At revision 1, before the zone: the restored revision holds no such zone.
+    BeforeZone,
+    /// At revision 2, with the zone and before the freeze, so its ledger holds no row of the
+    /// journal that the freeze makes.
+    WithZone,
+    /// At revision 2, after the freeze, so its ledger holds the history of the journal.
+    AfterFreeze,
+    /// Last, at the running revision itself.
+    Last,
+}
+
+/// A node that made `home-arpa` at serial 1 over revision 1, with updates allowed from
+/// 192.0.2.1, through one start, and froze it, as `kind` says: an orphan, thawed and rolled back to
+/// revision 1 with the frozen journal put back by hand, or a thaw that waits for the start. Its
+/// archive is written at `at`.
+#[cfg(debug_assertions)]
+fn orphan_or_waiting(kind: Kind, at: ArchiveAt) -> (tempfile::TempDir, Roots, PathBuf) {
+    let (dir, roots) = adopted();
+    let archive = dir.path().join("node.tar.gz");
+    let back_up = || backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    if at == ArchiveAt::BeforeZone {
+        back_up();
+    }
+    let file = |name: &str, content: &str| config::Payload::CreateFile {
+        path: PathBuf::from(format!("zones/home-arpa/{name}")),
+        content: content.into(),
+    };
+    open(&roots)
+        .unwrap()
+        .submit(
+            config::Command {
+                id: config::CommandId::new("home-arpa-add-zone").unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::Batch(vec![
+                    file(
+                        "zone.toml",
+                        "name = \"home.arpa\"\nkind = \"primary\"\n[[update.allow]]\n\
+                         from = [\"192.0.2.1\"]\nnames = [\"*.home.arpa\"]\ntypes = [\"A\"]\n",
+                    ),
+                    file("records.zone", ZONE),
+                ]),
+            },
+            150,
+        )
+        .unwrap();
+    super::witness_commands::a_start(&roots);
+    if at == ArchiveAt::WithZone {
+        back_up();
+    }
+    freeze_zone(&roots, "home-arpa").unwrap();
+    if at == ArchiveAt::AfterFreeze {
+        back_up();
+    }
+    let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+    match kind {
+        Kind::Orphan => {
+            let bytes = std::fs::read(&journal).unwrap();
+            thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap();
+            rollback(&roots, 1).unwrap();
+            std::fs::write(&journal, bytes).unwrap();
+        }
+        Kind::Waiting => {
+            let records = roots.config.path.join("zones/home-arpa/records.zone");
+            let edited = format!("{}new IN A 192.0.2.9\n", ZONE.replace("( 1 ", "( 2 "));
+            std::fs::write(records, edited).unwrap();
+            config::fail_next_thaw_append_for_tests();
+            thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap_err();
+        }
+        Kind::Held | Kind::Damaged => unreachable!("{kind:?}"),
+    }
+    if at == ArchiveAt::Last {
+        back_up();
+    }
+    (dir, roots, archive)
+}
+
+/// Task 19d. The warnings of an orphan journal and of a thaw that waits follow the revision that
+/// the restore puts back, in the dry run and with `--yes`. Where the restored revision holds the
+/// zone, they say what the start after the restore does, and a start then does it (A-19CD-003):
+/// with an archive taken after the freeze, whose ledger holds the history of the journal, it
+/// serves the zone frozen at serial 1, and an update is refused as frozen; with one taken before
+/// the freeze, it stops the zone until `tadoru zone journal settle-freeze` states the freeze, and
+/// an update is refused as stopped. The thaw waits for the start only where the restore puts back
+/// the running revision, whose record holds it. The controls: a restored revision with no such
+/// zone says that the journal stays. Break: the words of the running revision alone, and the zone
+/// that the restored revision holds is named as one made again. The archive of the running
+/// revision itself keeps its words of before in the dry run, and its run with `--yes` is task
+/// 19e: it fails after its files, since the thaw that waits holds off the revision of the restore.
+#[cfg(debug_assertions)]
+#[test]
+fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
+    let served = "The restored revision holds the zone: the start after the restore serves it \
+                  frozen where the restored ledger holds the history of that journal, and else the \
+                  start stops the zone until tadoru zone journal settle-freeze home-arpa states its \
+                  freeze. The restore goes on";
+    let thawless = "The restored revision holds the zone and not that thaw: the start after the \
+                    restore serves it frozen where the restored ledger holds the history of that \
+                    journal, and else the start stops the zone until tadoru zone journal \
+                    settle-freeze home-arpa states its freeze. The restore goes on";
+    let stays = "and the journal stays: a zone made again at that id is served frozen where the \
+                 restored ledger holds the history of that journal, and else the start stops the \
+                 zone until tadoru zone journal settle-freeze home-arpa states its freeze";
+    let waits = "waits for the start. The restore goes on";
+    for (kind, at, said_of) in [
+        (Kind::Orphan, ArchiveAt::AfterFreeze, served),
+        (Kind::Orphan, ArchiveAt::WithZone, served),
+        (Kind::Orphan, ArchiveAt::BeforeZone, stays),
+        (Kind::Waiting, ArchiveAt::AfterFreeze, thawless),
+        (Kind::Waiting, ArchiveAt::WithZone, thawless),
+        (Kind::Waiting, ArchiveAt::BeforeZone, stays),
+        (Kind::Waiting, ArchiveAt::Last, waits),
+    ] {
+        let (_dir, roots, archive) = orphan_or_waiting(kind, at);
+        let case = format!("{kind:?} {at:?}");
+        let said = previewed(&roots, &archive);
+        let lines: Vec<&str> = said
+            .lines()
+            .filter(|line| line.contains("zone home-arpa"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{case}: {said}");
+        assert!(lines[0].ends_with(said_of), "{case}: {said}");
+        if at == ArchiveAt::Last {
+            continue;
+        }
+        let mut report = Vec::new();
+        restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report)
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        let run = String::from_utf8(report).unwrap();
+        assert!(
+            run.lines()
+                .any(|line| line.contains("zone home-arpa") && line.ends_with(said_of)),
+            "{case}: {run}"
+        );
+        let frozen = config::journal::frozen_zones(&roots.state.path)
+            .into_iter()
+            .any(|(zone, _)| zone.as_str() == "home-arpa");
+        assert!(frozen, "{case}: the journal still ends in the freeze");
+        if at == ArchiveAt::BeforeZone {
+            continue;
+        }
+        let (manager, live) = started(&roots);
+        let snapshot = live.snapshot();
+        let zone = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "home-arpa")
+            .unwrap_or_else(|| panic!("{case}: the zone is served"));
+        let refused = manager
+            .submit_update(an_update(&format!("{kind:?}-{at:?}-update")), 300)
+            .unwrap_err();
+        match at {
+            ArchiveAt::AfterFreeze => {
+                assert_eq!(zone.frozen().map(|frozen| frozen.serial), Some(1), "{case}");
+                assert!(
+                    matches!(refused, config::UpdateFailed::Frozen { .. }),
+                    "{case}: {refused:?}"
+                );
+            }
+            _ => {
+                let stopped = zone.stopped().unwrap_or_default();
+                assert!(
+                    stopped.contains("tadoru zone journal settle-freeze home-arpa"),
+                    "{case}: {stopped}"
+                );
+                assert!(
+                    refused.to_string().contains("is stopped"),
+                    "{case}: {refused:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A start as [`super::witness_commands::a_start`] runs it, which gives its manager and what it
+/// published.
+#[cfg(debug_assertions)]
+fn started(roots: &Roots) -> (ConfigManager, std::sync::Arc<config::Live>) {
+    config::make_roots(roots).unwrap();
+    let _claim = Owner::take(&roots.state.path).unwrap();
+    let now = state::backup::now();
+    let live = std::sync::Arc::new(config::Live::starting());
+    let manager = ConfigManager::open(roots)
+        .unwrap()
+        .with_live(std::sync::Arc::clone(&live));
+    manager.open_witness(now).unwrap();
+    manager.recover(now).unwrap();
+    let running = manager.generations().current().unwrap().unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
+    manager
+        .replay_and_publish(snapshot, |snapshot| {
+            live.publish(snapshot);
+            Ok::<(), config::CommandError>(())
+        })
+        .unwrap();
+    (manager, live)
+}
+
+/// An update of `home.arpa` from 192.0.2.1 that adds `a.home.arpa` A 192.0.2.1, under `id`.
+fn an_update(id: &str) -> config::Command {
+    let wire = b"\x04home\x04arpa\x00";
+    let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+    bytes.extend_from_slice(wire);
+    bytes.extend_from_slice(&[0, 6, 0, 1, 1, b'a']);
+    bytes.extend_from_slice(wire);
+    bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 1]);
+    config::Command {
+        id: config::CommandId::new(id).unwrap(),
+        origin: config::ChangeOrigin::DynamicUpdate {
+            zone: "home-arpa".into(),
+        },
+        revision: None,
+        payload: config::Payload::ZoneUpdate {
+            zone: zone::ZoneId::new("home-arpa").unwrap(),
+            update: dns_proto::Update::parse(&bytes).unwrap().into_owned(),
+            sender: std::net::IpAddr::from([192, 0, 2, 1]),
+            transport: tadoru_core::Transport::Tcp,
+        },
+    }
+}

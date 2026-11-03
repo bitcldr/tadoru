@@ -159,9 +159,13 @@ the thaw, or for a damaged journal the cut, the statement of the freeze, a start
 a journal that does not say whether its zone is frozen, such as one that does not read, until a cut
 or a remake and `tadoru zone journal settle-freeze`. Each refusal names the zone, and comes before
 anything is replaced. A frozen journal inside the reach of a thaw gives a warning, and the restore
-goes on. For a damaged journal, the warning says whether the restored revision holds its zone: if it
-does, the next start stops that zone; if not, the journal stays, and a zone made again at that id
-stops.
+goes on. The warning says whether the restored revision holds the zone of the journal. If it does,
+the start after the restore reads the journal. A damaged journal stops the zone. A whole one serves
+the zone frozen where the restored ledger holds the history of that journal, as in an archive taken
+after the freeze. Else the start stops the zone until `tadoru zone journal settle-freeze` states its
+freeze. If the restored revision does not hold the zone, the journal stays, for a zone made again at
+that id. A thaw that waits for the next start belongs to the running revision, so it waits only
+where the restore puts back that same revision.
 
 It also compares the files of one generation against each other. A group that names a source
 `blocking.toml` does not define is refused here too, and nothing in your state root is

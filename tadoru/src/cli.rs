@@ -2588,15 +2588,13 @@ struct FrozenLine {
 /// The lines of a restore with `--yes` about the frozen journals that `classified` judges
 /// ([`ConfigManager::frozen_at_restore`]), or about why the manager did not judge them: one
 /// warning, and the restore goes on. The run and its dry run take their lines from here, so the
-/// dry run says what `--yes` does with each journal. `restored` holds the zones of the revision
-/// that the restore puts back, which the start after it reads.
-fn frozen_lines(
-    classified: Result<Vec<(zone::ZoneId, config::journal::FrozenAtRestore)>, String>,
-    restored: &std::collections::BTreeSet<zone::ZoneId>,
-) -> Vec<FrozenLine> {
+/// dry run says what `--yes` does with each journal. `classified` holds the running revision
+/// too. `restored` is the revision that the restore puts back, which the start after it serves
+/// (R-W14-003, task 19d).
+fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> Vec<FrozenLine> {
     use config::journal::FrozenAtRestore;
-    let journals = match classified {
-        Ok(journals) => journals,
+    let (running, journals) = match classified {
+        Ok(classified) => classified,
         Err(why) => {
             return vec![FrozenLine {
                 zone: None,
@@ -2624,25 +2622,15 @@ fn frozen_lines(
                 ),
                 FrozenAtRestore::Orphan(freeze) => (
                     false,
-                    format!(
-                        "warning: the journal of zone {zone} ends in the freeze at serial {}, and \
-                         the running revision holds no such zone. The restore goes on, and a zone \
-                         made again at that id is frozen",
-                        freeze.serial
-                    ),
+                    orphan(&zone, freeze.serial, restored.zones.contains(&zone)),
                 ),
                 FrozenAtRestore::Damaged(freeze) => (
                     false,
-                    damaged(&zone, freeze.serial, restored.contains(&zone)),
+                    damaged(&zone, freeze.serial, restored.zones.contains(&zone)),
                 ),
-                FrozenAtRestore::Waiting(freeze) => (
-                    false,
-                    format!(
-                        "warning: a thaw of zone {zone} from the freeze at serial {} waits for the \
-                         start. The restore goes on",
-                        freeze.serial
-                    ),
-                ),
+                FrozenAtRestore::Waiting(freeze) => {
+                    (false, waiting(&zone, freeze.serial, running, restored))
+                }
             };
             FrozenLine {
                 zone: Some(zone),
@@ -2651,6 +2639,16 @@ fn frozen_lines(
             }
         })
         .collect()
+}
+
+/// The running revision of `manager`, and how a restore takes each frozen journal of its state
+/// root ([`ConfigManager::frozen_at_restore`]).
+fn classify(manager: &ConfigManager) -> Result<Classified, config::CommandError> {
+    let running = manager
+        .generations()
+        .current()
+        .map_err(config::CommandError::Invalid)?;
+    Ok((running, manager.frozen_at_restore()?))
 }
 
 /// How the dry run of a restore judges the frozen journals of the state root.
@@ -2680,7 +2678,7 @@ fn frozen_preview(
     roots: &Roots,
     judged: Judged<'_>,
     refused: &std::collections::BTreeSet<zone::ZoneId>,
-    restored: &std::collections::BTreeSet<zone::ZoneId>,
+    restored: &Restored,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let journals = config::journal::frozen_zones(&roots.state.path);
@@ -2738,7 +2736,7 @@ fn frozen_preview(
         )
     };
     let classified = ConfigManager::open_beside_ledger_at(roots, ledger)
-        .and_then(|manager| manager.frozen_at_restore())
+        .and_then(|manager| classify(&manager))
         .map_err(|error| here(error.to_string()));
     let lines: Vec<FrozenLine> = frozen_lines(classified, restored)
         .into_iter()
@@ -2791,6 +2789,93 @@ fn damaged(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
     }
 }
 
+/// The warning of a restore over the whole journal of `zone`, which ends in the freeze at `serial`,
+/// of a zone that the running revision does not hold, so no thaw takes it. The start after the
+/// restore reads the journal of each zone of the restored revision, so where `restored` says that
+/// revision holds it, the start serves it frozen or stops it ([`frozen_after`]). Else the journal
+/// stays for a zone made again at that id (task 19d).
+fn orphan(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
+    match restored {
+        true => format!(
+            "warning: the journal of zone {zone} ends in the freeze at serial {serial}, and the \
+             running revision holds no such zone, so no thaw takes it. The restored revision holds \
+             the zone: {}. The restore goes on",
+            frozen_after(zone, "the start after the restore serves it")
+        ),
+        false => format!(
+            "warning: the journal of zone {zone} ends in the freeze at serial {serial}, and \
+             neither the running revision nor the restored one holds such a zone. The restore goes \
+             on, and the journal stays: {}",
+            frozen_after(zone, "a zone made again at that id is served")
+        ),
+    }
+}
+
+/// What a start does with a whole journal that ends in a freeze, for the zone that `served` names.
+/// The start holds the journal to the history that the ledger records of it, and the ledger in
+/// place after a restore is the archive's, or the one here where the archive carries none, so
+/// which of the two it does is not known before the restore (A-19CD-003 of task 19d).
+fn frozen_after(zone: &zone::ZoneId, served: &str) -> String {
+    format!(
+        "{served} frozen where the restored ledger holds the history of that journal, and else \
+         the start stops the zone until tadoru zone journal settle-freeze {zone} states its freeze"
+    )
+}
+
+/// The warning of a restore over the journal of `zone`, frozen at `serial`, whose thaw the
+/// running revision `running` records and the journal does not hold yet. The thaw is in the record
+/// of that revision, so it waits for the start only where the restore puts back that revision.
+/// Else the start after the restore finds the journal frozen, as for an orphan (task 19d).
+fn waiting(zone: &zone::ZoneId, serial: u32, running: Option<u64>, restored: &Restored) -> String {
+    let waits = format!("warning: a thaw of zone {zone} from the freeze at serial {serial}");
+    match (running, restored.zones.contains(zone)) {
+        (Some(running), _) if running == restored.revision => {
+            format!("{waits} waits for the start. The restore goes on")
+        }
+        (running, true) => format!(
+            "{waits} waits for the start in {}, which the restore replaces. The restored revision \
+             holds the zone and not that thaw: {}. The restore goes on",
+            revision_words(running),
+            frozen_after(zone, "the start after the restore serves it")
+        ),
+        (running, false) => format!(
+            "{waits} waits for the start in {}, which the restore replaces, and the restored \
+             revision holds no such zone. The restore goes on, and the journal stays: {}",
+            revision_words(running),
+            frozen_after(zone, "a zone made again at that id is served")
+        ),
+    }
+}
+
+/// `revision N`, or the words of no revision.
+fn revision_words(revision: Option<u64>) -> String {
+    match revision {
+        Some(revision) => format!("revision {revision}"),
+        None => String::from("the running revision"),
+    }
+}
+
+/// The running revision, and how a restore takes each frozen journal of the state root.
+type Classified = (
+    Option<u64>,
+    Vec<(zone::ZoneId, config::journal::FrozenAtRestore)>,
+);
+
+/// The revision that a restore puts back, and its zones.
+struct Restored {
+    revision: u64,
+    zones: std::collections::BTreeSet<zone::ZoneId>,
+}
+
+/// The revision that `manifest` puts back, and its zones, by the `zone.toml` of each under
+/// `generations/<revision>/zones/`.
+fn restored_of(manifest: &state::backup::Manifest) -> Restored {
+    Restored {
+        revision: manifest.revision,
+        zones: restored_zones(manifest),
+    }
+}
+
 /// The zones of the revision that `manifest` puts back, by the `zone.toml` of each under
 /// `generations/<revision>/zones/`.
 fn restored_zones(manifest: &state::backup::Manifest) -> std::collections::BTreeSet<zone::ZoneId> {
@@ -2820,14 +2905,14 @@ fn restored_zones(manifest: &state::backup::Manifest) -> std::collections::BTree
 /// apply a migration, which the restore then replaces.
 fn frozen_at_restore(
     roots: &Roots,
-    restored: &std::collections::BTreeSet<zone::ZoneId>,
+    restored: &Restored,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     if config::journal::frozen_zones(&roots.state.path).is_empty() {
         return Ok(());
     }
     let classified = ConfigManager::open_beside(roots)
-        .and_then(|manager| manager.frozen_at_restore())
+        .and_then(|manager| classify(&manager))
         .map_err(|error| error.to_string());
     let lines = frozen_lines(classified, restored);
     if let Some(refusal) = lines.iter().find(|frozen| frozen.refuses) {
@@ -3007,7 +3092,7 @@ fn restore_reporting(
             roots,
             judged,
             &preview.refused,
-            &restored_zones(&staged.manifest),
+            &restored_of(&staged.manifest),
             report,
         )?;
         // Replaced, rather than written. The roots and the lock file are there by now,
@@ -3066,7 +3151,7 @@ fn restore_reporting(
     // the running configuration, whose warnings say that the restore goes on, so they come once
     // nothing of the witness refuses it.
     let here = restore_witness::preflight(roots, &staged, copy.as_ref(), at)?.here;
-    frozen_at_restore(roots, &restored_zones(&staged.manifest), report)?;
+    frozen_at_restore(roots, &restored_of(&staged.manifest), report)?;
     restore_step("after the preflight")?;
 
     // Before anything is replaced. A restore is several durability domains and
