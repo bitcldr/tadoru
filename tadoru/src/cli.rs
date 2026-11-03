@@ -2824,14 +2824,14 @@ fn frozen_after(zone: &zone::ZoneId, served: &str) -> String {
 
 /// The warning of a restore over the journal of `zone`, frozen at `serial`, whose thaw the
 /// running revision `running` records and the journal does not hold yet. The thaw is in the record
-/// of that revision, so it waits for the start only where the restore puts back that revision.
-/// Else the start after the restore finds the journal frozen, as for an orphan (task 19d).
+/// of that revision, which the restore replaces. A restored revision whose own record holds a thaw
+/// that no journal here holds refuses the restore before its mark (task 19e), so this line meets
+/// only a restored revision with no such thaw: the start after the restore finds the journal
+/// frozen, as for an orphan (task 19d). Whether the restore puts back that revision is the answer
+/// of that check, and not the number of the revision, which repeats (A-19CD-002).
 fn waiting(zone: &zone::ZoneId, serial: u32, running: Option<u64>, restored: &Restored) -> String {
     let waits = format!("warning: a thaw of zone {zone} from the freeze at serial {serial}");
     match (running, restored.zones.contains(zone)) {
-        (Some(running), _) if running == restored.revision => {
-            format!("{waits} waits for the start. The restore goes on")
-        }
         (running, true) => format!(
             "{waits} waits for the start in {}, which the restore replaces. The restored revision \
              holds the zone and not that thaw: {}. The restore goes on",
@@ -2861,9 +2861,8 @@ type Classified = (
     Vec<(zone::ZoneId, config::journal::FrozenAtRestore)>,
 );
 
-/// The revision that a restore puts back, and its zones.
+/// The zones of the revision that a restore puts back.
 struct Restored {
-    revision: u64,
     zones: std::collections::BTreeSet<zone::ZoneId>,
 }
 
@@ -2871,7 +2870,6 @@ struct Restored {
 /// `generations/<revision>/zones/`.
 fn restored_of(manifest: &state::backup::Manifest) -> Restored {
     Restored {
-        revision: manifest.revision,
         zones: restored_zones(manifest),
     }
 }
@@ -3284,7 +3282,23 @@ fn restore_reporting(
             );
             applied.revision
         }
+        // A thaw of the restored revision that no journal here holds: no start runs while the
+        // mark stands, so the way out of the write path, a start, is not one here. The check
+        // before the mark keeps a run of this build from it (task 19e). A build before it could
+        // reach it, and a run of the same archive meets it again.
         Err(error) => {
+            if let Ok(Some((zone, _))) = manager.waiting_thaw() {
+                return Err(format!(
+                    "the files are restored and the revision could not be recorded: {}",
+                    restore_witness::thaw_refusal(
+                        &zone,
+                        staged.manifest.revision,
+                        false,
+                        true,
+                        &roots.state.path,
+                    )
+                ));
+            }
             return Err(format!(
                 "the files are restored and the revision could not be recorded: {error}. \
                  Roll back to a revision that verifies, or run an older archive"

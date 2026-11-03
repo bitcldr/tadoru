@@ -2286,6 +2286,9 @@ that a refusal wrote comes first.
 | `the restore could not settle the commands of the serial witness that did not finish` | Fix the cause that it names, such as a full disk, and run the same archive again                    |
 | `the command log of this archive could not be written whole in the staging directory` | The restore could not fold the mark of the witness into the ledger that it puts in place. Free space on the disk of `TMPDIR`, and run it again |
 | `zone Z is frozen at serial H by its journal here, and the serial witness holds serial S ... too far past it` | Thaw the zone first with `tadoru zone thaw Z`, then restore. Where its journal holds a damaged frame after the freeze, the refusal names the cut, the statement of the freeze, a start and the thaw |
+| `zone Z: revision N of this archive thaws the zone, and its journal here does not hold that thaw yet` | Start the server first, so that it appends the thaw, then restore |
+| `zone Z: revision N of this archive thaws the zone, and the journal of the zone here does not hold that thaw, and a start here cannot append it` | Restore an archive of a revision made after that thaw, or of one from before it. A machine that holds no journal of the zone, such as a new one, takes this archive |
+| `zone Z: revision N, which this restore puts back, thaws the zone`    | A restore of an older build stopped after its files. Keep the server stopped, and do not delete `restore-unfinished` by hand: a start would take the configuration files from before the restore as edits. A later build adds a way to finish it |
 | `the journal of zone Z here does not say whether the zone is frozen`   | With the server stopped, cut or remake the journal where it does not read, state its freeze state with `tadoru zone journal settle-freeze Z`, and restore |
 
 The check of the frozen journals reads only where a witness stands after the restore. It holds a

@@ -1937,8 +1937,9 @@ impl ConfigManager {
         }
         // A thaw that the running generation commits and its journal does not hold holds every
         // generation back until a start appends it, from the record of that generation, whatever
-        // process made the thaw (`command/thaw.rs`).
-        self.no_waiting_thaw()?;
+        // process made the thaw (`command/thaw.rs`). The revision of a restore passes one whose
+        // zone has no journal here (ADR-321).
+        self.no_waiting_thaw_for(&command.payload)?;
         #[cfg(test)]
         crash_point(CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A

@@ -556,12 +556,11 @@ fn orphan_or_waiting(kind: Kind, at: ArchiveAt) -> (tempfile::TempDir, Roots, Pa
 /// with an archive taken after the freeze, whose ledger holds the history of the journal, it
 /// serves the zone frozen at serial 1, and an update is refused as frozen; with one taken before
 /// the freeze, it stops the zone until `tadoru zone journal settle-freeze` states the freeze, and
-/// an update is refused as stopped. The thaw waits for the start only where the restore puts back
-/// the running revision, whose record holds it. The controls: a restored revision with no such
-/// zone says that the journal stays. Break: the words of the running revision alone, and the zone
-/// that the restored revision holds is named as one made again. The archive of the running
-/// revision itself keeps its words of before in the dry run, and its run with `--yes` is task
-/// 19e: it fails after its files, since the thaw that waits holds off the revision of the restore.
+/// an update is refused as stopped. The controls: a restored revision with no such zone says that
+/// the journal stays. Break: the words of the running revision alone, and the zone that the
+/// restored revision holds is named as one made again. The archive of the running revision itself,
+/// whose record holds the thaw that waits, refuses the restore before its mark (task 19e, the test
+/// below).
 #[cfg(debug_assertions)]
 #[test]
 fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
@@ -576,7 +575,6 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
     let stays = "and the journal stays: a zone made again at that id is served frozen where the \
                  restored ledger holds the history of that journal, and else the start stops the \
                  zone until tadoru zone journal settle-freeze home-arpa states its freeze";
-    let waits = "waits for the start. The restore goes on";
     for (kind, at, said_of) in [
         (Kind::Orphan, ArchiveAt::AfterFreeze, served),
         (Kind::Orphan, ArchiveAt::WithZone, served),
@@ -584,7 +582,6 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
         (Kind::Waiting, ArchiveAt::AfterFreeze, thawless),
         (Kind::Waiting, ArchiveAt::WithZone, thawless),
         (Kind::Waiting, ArchiveAt::BeforeZone, stays),
-        (Kind::Waiting, ArchiveAt::Last, waits),
     ] {
         let (_dir, roots, archive) = orphan_or_waiting(kind, at);
         let case = format!("{kind:?} {at:?}");
@@ -595,9 +592,6 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
             .collect();
         assert_eq!(lines.len(), 1, "{case}: {said}");
         assert!(lines[0].ends_with(said_of), "{case}: {said}");
-        if at == ArchiveAt::Last {
-            continue;
-        }
         let mut report = Vec::new();
         restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report)
             .unwrap_or_else(|error| panic!("{case}: {error}"));
@@ -692,4 +686,258 @@ fn an_update(id: &str) -> config::Command {
             transport: tadoru_core::Transport::Tcp,
         },
     }
+}
+
+/// The revision that `archive` puts back.
+fn revision_of(archive: &Path) -> u64 {
+    state::backup::manifest_of(archive).unwrap().revision
+}
+
+/// Whether the state root of `roots` holds the mark of an unfinished restore.
+fn marked(roots: &Roots) -> bool {
+    state::backup::unfinished(&roots.state.path)
+}
+
+/// A change of the configuration of `roots` that makes a revision, under `id`.
+#[cfg(debug_assertions)]
+fn a_change(roots: &Roots, id: &str) {
+    open(roots)
+        .unwrap()
+        .submit(
+            config::Command {
+                id: config::CommandId::new(id).unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::CreateFile {
+                    path: PathBuf::from(format!("{id}.md")),
+                    content: "# a note\n".into(),
+                },
+            },
+            200,
+        )
+        .unwrap();
+}
+
+/// Task 19e (decisions 117 and 118, ADR-321). A restore whose revision records a thaw that the
+/// journal here does not hold is refused before its mark, in the dry run and with `--yes`, where a
+/// journal of the zone is here:
+/// - on the node where the append of the thaw failed, an archive of that revision says to start
+///   the server first, and changes nothing; after a start appends the thaw, the same archive
+///   restores, and the mark clears.
+///
+/// A machine with no journal of the zone takes the archive (ADR-321): the same archive restores on
+/// a new machine, and so does one of that revision taken after the append. The zone starts from its
+/// restored files, no thaw waits after the restore, a change of the configuration lands, and a
+/// start runs.
+///
+/// Breaks run: no check with `--yes`, and the restore stops after its files with its mark; the
+/// revision of a restore held to a thaw with no journal, and the new machine strands.
+#[cfg(debug_assertions)]
+#[test]
+fn a_thaw_that_no_journal_here_holds_refuses_the_restore_before_its_mark() {
+    let start_first = "its journal here does not hold that thaw yet, so the restore could not \
+                       record its revision. Start the server first, so that it appends the thaw, \
+                       then restore. Nothing was replaced";
+    let (dir, roots, archive) = orphan_or_waiting(Kind::Waiting, ArchiveAt::Last);
+    let refused = format!(
+        "zone home-arpa: revision {} of this archive thaws the zone",
+        revision_of(&archive)
+    );
+
+    // The node of the thaw that waits, with its journal.
+    let said = previewed(&roots, &archive);
+    assert!(
+        said.contains(&format!("with --yes, this restore is refused: {refused}")),
+        "{said}"
+    );
+    assert!(said.contains(start_first), "{said}");
+    assert!(!said.contains("The restore goes on"), "{said}");
+    let before = kept(&roots);
+    let error = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        error.contains(&refused) && error.contains(start_first),
+        "{error}"
+    );
+    assert!(!marked(&roots), "the restore wrote its mark");
+    assert!(kept(&roots) == before, "the restore changed a file");
+
+    // A new machine, with no journal of the zone, takes the same archive.
+    restores_on_a_new_machine(&archive);
+
+    // A start appends the thaw. An archive of the same revision, taken after the append, restores
+    // on a new machine too, and the first archive restores on its node, which holds the thaw now.
+    super::witness_commands::a_start(&roots);
+    let appended = dir.path().join("appended.tar.gz");
+    backup(&roots, Some(appended.clone()), false, None, "0.1.0").unwrap();
+    assert_eq!(revision_of(&appended), revision_of(&archive));
+    restores_on_a_new_machine(&appended);
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert!(!marked(&roots));
+}
+
+/// `archive` restores onto an empty state root with no thaw that waits after it, a change of the
+/// configuration lands, and a start runs. The start stops the zone as for any journal that is
+/// gone, until `tadoru zone journal settle-freeze` states its freeze (and the witness of a restore
+/// onto a new machine is fenced, as ever).
+#[cfg(debug_assertions)]
+fn restores_on_a_new_machine(archive: &Path) {
+    let new = tempfile::tempdir().unwrap();
+    let fresh = super::restore_witness::empty_roots(new.path());
+    let said = previewed(&fresh, archive);
+    assert!(!said.contains("this restore is refused"), "{said}");
+    restore(&fresh, archive, None, true, "0.1.0").unwrap_or_else(|error| panic!("{error}"));
+    assert!(!marked(&fresh));
+    assert!(
+        open(&fresh).unwrap().waiting_thaw().unwrap().is_none(),
+        "a thaw waits after the restore"
+    );
+    a_change(&fresh, "after-the-restore");
+    let (_manager, live) = started(&fresh);
+    let snapshot = live.snapshot();
+    let zone = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "home-arpa")
+        .unwrap_or_else(|| panic!("the zone is served"));
+    let stopped = zone.stopped().unwrap_or_default();
+    assert!(
+        stopped.contains("the journal of zone home-arpa is gone")
+            && stopped.contains("tadoru zone journal sett"),
+        "{stopped}"
+    );
+}
+
+/// R-19E-002 and A-19E-002. "Start the server first" is said only where a start here appends this
+/// very thaw. A damaged frame after the freeze stops the append, and so does the thaw of another
+/// node at the same sequence and serial: each gives the words of another archive, and the restore
+/// is refused before its mark. The control is the clean waiting thaw of the test above, which
+/// restores after one start. Break: the old test of the zone and the freeze alone, and both say to
+/// start the server first.
+#[cfg(debug_assertions)]
+#[test]
+fn a_thaw_that_a_start_cannot_append_gives_the_words_of_another_archive() {
+    let other = "and a start here cannot append it, so the restore could not record its \
+                 revision. Restore an archive of a revision made after that thaw, or of one from \
+                 before it. A machine that holds no journal of the zone, such as a new one, takes \
+                 this archive";
+    // A damaged frame after the freeze of the thaw that waits.
+    let (_dir, roots, archive) = orphan_or_waiting(Kind::Waiting, ArchiveAt::Last);
+    let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+    let mut bytes = std::fs::read(&journal).unwrap();
+    bytes.extend_from_slice(&[0xff; 64]);
+    std::fs::write(&journal, bytes).unwrap();
+    let said = previewed(&roots, &archive);
+    assert!(said.contains(other), "damaged: {said}");
+    assert!(!said.contains("Start the server first"), "damaged: {said}");
+    let error = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(error.contains(other), "damaged: {error}");
+    assert!(!marked(&roots));
+    // The thaw of another node at the same sequence and serial.
+    let (_dir, roots, _archive) = orphan_or_waiting(Kind::Waiting, ArchiveAt::Last);
+    let (_other_dir, _other, foreign) = orphan_or_waiting(Kind::Waiting, ArchiveAt::Last);
+    let said = previewed(&roots, &foreign);
+    assert!(said.contains(other), "foreign: {said}");
+    assert!(!said.contains("Start the server first"), "foreign: {said}");
+    let error = restore(&roots, &foreign, None, true, "0.1.0").unwrap_err();
+    assert!(error.contains(other), "foreign: {error}");
+    assert!(!marked(&roots));
+}
+
+/// R-19E-001. A refusal of the check of the thaws that names no zone, here a record of the restored
+/// revision that does not read, stops the dry run there too: no frozen journal is judged after it,
+/// and none says that the restore goes on. The control: with a record that reads, the orphan says
+/// that the restore goes on. Break: leave the ledger of the dry run settled after a refusal with
+/// no zone, and the orphan says that the restore goes on.
+#[cfg(debug_assertions)]
+#[test]
+fn a_record_that_does_not_read_stops_the_dry_run_before_the_frozen_journals() {
+    for unread in [true, false] {
+        let (_dir, roots, archive) = frozen(Kind::Orphan, 1);
+        super::super::restore_witness::UNREAD_RECORD.with(|hook| hook.set(unread));
+        let said = previewed(&roots, &archive);
+        assert!(
+            !super::super::restore_witness::UNREAD_RECORD.with(std::cell::Cell::get),
+            "the dry run read the hook"
+        );
+        assert_eq!(
+            said.contains(
+                "with --yes, this restore is refused: the restore could not read the record"
+            ),
+            unread,
+            "{unread}: {said}"
+        );
+        assert_eq!(
+            said.contains("The restore goes on"),
+            !unread,
+            "{unread}: {said}"
+        );
+    }
+}
+
+/// A-19CD-002 (task 19e). Whether a restore puts back the revision of a thaw that waits is the
+/// answer of the check of its record, and not the number of the revision, which repeats across
+/// nodes: an archive of another node at the same revision number, whose record holds no thaw,
+/// gives the words of a revision that the restore replaces, and never that the thaw waits for the
+/// start. Break: the number comparison of 19d kept, and the line says that the thaw waits.
+#[cfg(debug_assertions)]
+#[test]
+fn a_thaw_that_waits_is_judged_by_its_record_and_not_by_a_number() {
+    let (_dir, roots, _archive) = orphan_or_waiting(Kind::Waiting, ArchiveAt::WithZone);
+    let running = open(&roots)
+        .unwrap()
+        .generations()
+        .current()
+        .unwrap()
+        .unwrap();
+    let (other_dir, other) = adopted();
+    let mut made = 1;
+    while made < running {
+        a_change(&other, &format!("other-{made}"));
+        made += 1;
+    }
+    let archive = other_dir.path().join("other.tar.gz");
+    backup(&other, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    assert_eq!(revision_of(&archive), running);
+    let said = previewed(&roots, &archive);
+    let line: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("a thaw of zone home-arpa"))
+        .collect();
+    assert_eq!(line.len(), 1, "{said}");
+    assert!(
+        line[0].contains(&format!(
+            "waits for the start in revision {running}, which the restore replaces"
+        )),
+        "{said}"
+    );
+    assert!(
+        !line[0].contains("waits for the start. The restore goes on"),
+        "{said}"
+    );
+}
+
+/// Task 19e. A node that a build before the check stranded: its restore stopped after its files,
+/// with its mark, since a thaw of the restored revision waits and no start runs while the mark
+/// stands. The words say so, and not "Restart the server": keep the server stopped, and do not
+/// delete the mark by hand. A run of the same archive with the check refuses before it writes
+/// anything more, with the same advice, and the mark stays. Break: the words of the write path
+/// after the files, and the refusal says to restart the server.
+#[cfg(debug_assertions)]
+#[test]
+fn a_node_that_an_older_build_stranded_is_told_to_stay_stopped() {
+    let stay = "Keep the server stopped, and do not delete";
+    let (_dir, roots, archive) = orphan_or_waiting(Kind::Waiting, ArchiveAt::Last);
+    super::super::restore_witness::BEFORE_THE_CHECK.with(|before| before.set(true));
+    let error = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        error.starts_with("the files are restored and the revision could not be recorded"),
+        "{error}"
+    );
+    assert!(error.contains(stay), "{error}");
+    assert!(!error.contains("Restart the server"), "{error}");
+    assert!(marked(&roots), "the older build leaves its mark");
+    let error = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(error.contains(stay), "{error}");
+    assert!(!error.contains("the files are restored"), "{error}");
+    assert!(marked(&roots));
 }
