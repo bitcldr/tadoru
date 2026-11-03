@@ -169,6 +169,32 @@ pub(super) fn preview(
         }
     };
     preview.lines.extend(preflight.lines());
+    // The thaws of the restored revision, from the scratch copies of the ledger that the restore
+    // puts in place and of the ledger here, as the run checks them before its mark. A refusal stops
+    // the run there, so nothing after it is judged (task 19e).
+    let put_back_copy = match ledger_put_back(roots, staged) == roots.state.path {
+        true => scratch.join("here"),
+        false => scratch.join("staged"),
+    };
+    let unheld = unheld_thaws(
+        roots,
+        &put_back_copy,
+        &scratch.join("here"),
+        staged.manifest.revision,
+        rerun,
+    );
+    if !unheld.is_empty() {
+        for (zone, refusal) in unheld {
+            preview.refused.extend(zone);
+            preview
+                .lines
+                .push(format!("with --yes, this restore is refused: {refusal}"));
+        }
+        // Every refusal stops the judgment of the frozen journals, one with no zone too
+        // (R-19E-001).
+        preview.ledger = DryLedger::Refused;
+        return Ok(preview);
+    }
     if !preflight.witnessed {
         return Ok(preview);
     }
@@ -243,6 +269,16 @@ pub(super) fn preflight(
             super::print_lines(&lines);
             refusal
         })?;
+    // Before the mark: a thaw of the restored revision that no journal here holds refuses the
+    // revision of the restore once its files are in place, and no run of the restore then finishes
+    // (task 19e). Read while the ledger of the archive is open, which its close then folds.
+    let unheld = unheld_thaws(
+        roots,
+        &ledger_put_back(roots, staged),
+        state_root,
+        staged.manifest.revision,
+        rerun,
+    );
     if let Some(ledger) = put_back_ledger {
         ledger.close().map_err(|error| {
             format!(
@@ -254,6 +290,10 @@ pub(super) fn preflight(
     }
     drop(here);
     super::print_lines(&preflight.lines());
+    if !unheld.is_empty() {
+        let refused: Vec<String> = unheld.into_iter().map(|(_, refusal)| refusal).collect();
+        return Err(refused.join("\n"));
+    }
     if preflight.witnessed {
         let restored = put_back(roots, staged)?;
         let manager = match no_manager() {
@@ -272,6 +312,99 @@ pub(super) fn preflight(
     Ok(preflight)
 }
 
+/// Each thaw of revision `revision`, the revision that the restore puts back, that no journal here
+/// holds, as the refusal of the restore with its way out, by its zone (task 19e). `put_back` is the
+/// directory of the ledger that the restore puts in place, and `here` that of the ledger of this
+/// node, or their scratch copies in the dry run. The journals are those of the state root.
+///
+/// After the files, the restored revision runs, and a thaw of its record that its journal does not
+/// hold refuses the revision of the restore ([`ConfigManager::unheld_thaws_of`]). A zone with no
+/// journal here, as on a new machine, passes (ADR-321). Where a start here appends this very thaw,
+/// the way out is a start first. Else the journal here cannot take it, and the way out is an
+/// archive of another revision, or a machine with no journal of the zone. While the mark of an
+/// earlier run stands, `rerun`, no start runs: the words say what not to do.
+pub(super) fn unheld_thaws(
+    roots: &Roots,
+    put_back: &Path,
+    here: &Path,
+    revision: u64,
+    rerun: bool,
+) -> Vec<(Option<zone::ZoneId>, String)> {
+    #[cfg(all(test, debug_assertions))]
+    if BEFORE_THE_CHECK.with(|before| before.replace(false)) {
+        return Vec::new();
+    }
+    let unread = |error: config::CommandError| {
+        vec![(
+            None,
+            format!(
+                "the restore could not read the record of revision {revision} in the command log \
+                 that it puts in place, to check the thaws of that revision: {error}. Nothing was \
+                 replaced"
+            ),
+        )]
+    };
+    #[cfg(all(test, debug_assertions))]
+    if UNREAD_RECORD.with(|unread| unread.replace(false)) {
+        return unread(config::CommandError::Invalid(config::ConfigError::invalid(
+            put_back,
+            "generation",
+            String::from("a record that does not read, for a test"),
+        )));
+    }
+    let unheld = match ConfigManager::open_beside_ledger_at(roots, here).and_then(|here| {
+        ConfigManager::open_beside_ledger_at(roots, put_back)
+            .and_then(|manager| manager.unheld_thaws_of(revision, &here))
+    }) {
+        Ok(unheld) => unheld,
+        Err(error) => return unread(error),
+    };
+    unheld
+        .into_iter()
+        .map(|(zone, appends)| {
+            let start_first = appends.is_some();
+            let refusal = thaw_refusal(&zone, revision, start_first, rerun, &roots.state.path);
+            (Some(zone), refusal)
+        })
+        .collect()
+}
+
+/// The refusal of a restore whose revision `revision` thaws `zone` and no journal here holds the
+/// thaw, with its way out: a start first where `start_first`, an archive of a later revision else,
+/// and while the mark of an earlier run stands, `rerun`, what not to do. The same words serve the
+/// revision of the restore that a waiting thaw refuses after the files, which a build before this
+/// check could reach.
+pub(super) fn thaw_refusal(
+    zone: &zone::ZoneId,
+    revision: u64,
+    start_first: bool,
+    rerun: bool,
+    state_root: &Path,
+) -> String {
+    match (rerun, start_first) {
+        (true, _) => format!(
+            "zone {zone}: revision {revision}, which this restore puts back, thaws the zone, and the \
+             journal here does not hold that thaw, so the restore cannot record its revision, and no start \
+             runs while the restore is unfinished. Keep the server stopped, and do not delete {} \
+             by hand: a start would then take the configuration files from before the restore as \
+             edits. This build has no way to finish such a restore",
+            state::backup::unfinished_path(state_root).display()
+        ),
+        (false, true) => format!(
+            "zone {zone}: revision {revision} of this archive thaws the zone, and its journal here \
+             does not hold that thaw yet, so the restore could not record its revision. Start the \
+             server first, so that it appends the thaw, then restore. Nothing was replaced"
+        ),
+        (false, false) => format!(
+            "zone {zone}: revision {revision} of this archive thaws the zone, and the journal of \
+             the zone here does not hold that thaw, and a start here cannot append it, so the \
+             restore could not record its revision. Restore an archive of a revision made after \
+             that thaw, or of one from before it. A machine that holds no journal of the zone, \
+             such as a new one, takes this archive. Nothing was replaced"
+        ),
+    }
+}
+
 #[cfg(all(test, debug_assertions))]
 thread_local! {
     /// Set by a test so that the next check of the frozen journals with `--yes` finds no manager,
@@ -281,6 +414,13 @@ thread_local! {
     /// stands so that a copy cannot be written there, as on a full staging disk (task 19b).
     pub(super) static NO_ROOM: std::cell::Cell<Option<&'static str>> =
         const { std::cell::Cell::new(None) };
+    /// Set by a test so that the next check of the thaws of the restored revision finds none, as a
+    /// build before that check ran (task 19e).
+    pub(super) static BEFORE_THE_CHECK: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    /// Set by a test so that the next check of the thaws of the restored revision reads a record
+    /// that does not read (R-19E-001).
+    pub(super) static UNREAD_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether a test took the manager away from the next check of the frozen journals, which

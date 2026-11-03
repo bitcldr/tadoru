@@ -1044,11 +1044,15 @@ impl ConfigManager {
     /// puts back is the running one, and a thaw of its record that its journal does not hold
     /// refuses the revision of the restore ([`ConfigManager::waiting_thaw`]), so the restore checks
     /// before its mark with a manager over the journals here and the ledger that it puts in place.
-    /// Each zone comes with the freeze that its journal here ends in, where that is the freeze
-    /// that the thaw follows, as on the node where the append of the thaw failed. It is `None`
-    /// where no journal of the zone is here, as on a new machine, since an archive carries no
-    /// journal, or where the journal does not read or ends elsewhere. A record that the ledger
-    /// does not hold has no thaw.
+    ///
+    /// A thaw whose zone has no journal file here, as on a new machine, since an archive carries
+    /// no journal, is passed over: the zone starts from its restored files, and the revision of the
+    /// restore passes it ([`ConfigManager::no_waiting_thaw_for`], ADR-321). Each other zone comes
+    /// with the freeze that its journal here ends in, where a start of `here`, a manager over the
+    /// same journals and the ledger of this node, appends this very thaw onto it
+    /// ([`ConfigManager::appends_at_start`]), and `None` where it cannot: another thaw, a damaged
+    /// tail, another journal, or a journal that does not read. A record that the ledger does not
+    /// hold has no thaw.
     ///
     /// # Errors
     ///
@@ -1056,6 +1060,7 @@ impl ConfigManager {
     pub fn unheld_thaws_of(
         &self,
         revision: u64,
+        here: &ConfigManager,
     ) -> Result<Vec<(zone::ZoneId, Option<zone::journal::Frozen>)>, CommandError> {
         let Some(record) = self.recorded_generation(revision)? else {
             return Ok(Vec::new());
@@ -1063,19 +1068,55 @@ impl ConfigManager {
         Ok(self
             .unheld_thaws(revision, &record)
             .into_iter()
+            .filter(|(zone, _, _)| self.journal_here(zone))
             .map(|(zone, thaw, reading)| {
-                let follows = reading
-                    .and_then(|reading| match reading.state() {
-                        Ok(zone::journal::Freezing::Frozen(frozen)) => Some(frozen),
-                        _ => None,
-                    })
-                    .filter(|frozen| {
-                        frozen.sequence.checked_add(1) == Some(thaw.sequence)
-                            && frozen.serial == thaw.serial_before
-                    });
-                (zone, follows)
+                let marks = record
+                    .journals
+                    .iter()
+                    .find(|marks| marks.zone == zone.as_str());
+                let appended = reading.filter(|reading| {
+                    marks.is_some_and(|marks| here.appends_at_start(&zone, thaw, marks, reading))
+                });
+                let freeze = appended.and_then(|reading| match reading.state() {
+                    Ok(zone::journal::Freezing::Frozen(frozen)) => Some(frozen),
+                    _ => None,
+                });
+                (zone, freeze)
             })
             .collect())
+    }
+
+    /// Whether a file stands at the journal of `zone` here, whatever it holds.
+    fn journal_here(&self, zone: &zone::ZoneId) -> bool {
+        std::fs::symlink_metadata(self.journal_path(zone)).is_ok()
+    }
+
+    /// Whether a start of this manager appends `thaw`, with `marks`, to the journal of `zone` as
+    /// `reading` reads it, by the rules of [`ConfigManager::append_waiting_thaw`], with nothing
+    /// written: the record of the running revision holds this very thaw with these marks, the
+    /// journal ends in its freeze with no damaged frame after it (`thaw_pending`), and the ledger
+    /// knows no transaction past the freeze (R-19E-002).
+    fn appends_at_start(
+        &self,
+        zone: &zone::ZoneId,
+        thaw: &ThawRecord,
+        marks: &crate::generation::ZoneMarks,
+        reading: &zone::journal::Outline,
+    ) -> bool {
+        let Ok(Some(current)) = self.generations.current() else {
+            return false;
+        };
+        let Ok(Some(record)) = self.recorded_generation(current) else {
+            return false;
+        };
+        let same = record.thaws.iter().any(|ours| ours == thaw)
+            && record
+                .journals
+                .iter()
+                .any(|ours| ours.zone == zone.as_str() && ours == marks);
+        same && !matches!(reading.end, zone::journal::End::Damaged { .. })
+            && super::updates::thaw_pending(reading, marks, thaw)
+            && !self.knows_past(reading.header.id.octets(), thaw.sequence.saturating_sub(1))
     }
 
     /// Each thaw of `record`, the record of `revision`, that the journal of its zone here does not
@@ -1179,6 +1220,31 @@ impl ConfigManager {
             at = from;
         }
         false
+    }
+
+    /// [`ConfigManager::no_waiting_thaw`] for `payload`. The revision of a restore, an `Adopt`,
+    /// passes a thaw of the revision that it puts back where no journal file of its zone stands
+    /// here, as on a new machine: the zone starts from its restored files, and the revision that
+    /// it records holds no thaw (ADR-321). Every other change, and an `Adopt` beside a journal,
+    /// waits as before.
+    pub(super) fn no_waiting_thaw_for(&self, payload: &Payload) -> Result<(), CommandError> {
+        if matches!(payload, Payload::Adopt) && self.waiting_thaws_have_no_journal()? {
+            return Ok(());
+        }
+        self.no_waiting_thaw()
+    }
+
+    /// Whether some thaw of the running revision waits, and the zone of each that waits has no
+    /// journal file here.
+    fn waiting_thaws_have_no_journal(&self) -> Result<bool, CommandError> {
+        let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
+            return Ok(false);
+        };
+        let Some(record) = self.recorded_generation(revision)? else {
+            return Ok(false);
+        };
+        let unheld = self.unheld_thaws(revision, &record);
+        Ok(!unheld.is_empty() && unheld.iter().all(|(zone, _, _)| !self.journal_here(zone)))
     }
 
     /// Refuse a change while a thaw waits for the start ([`ConfigManager::waiting_thaw`]).

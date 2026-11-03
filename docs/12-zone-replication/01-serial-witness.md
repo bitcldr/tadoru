@@ -3316,7 +3316,14 @@ sees. Its line says so with "(ADR-194)".
 - [ ] 17j. `tadoru`: a node whose mark of an unfinished restore stands after a restore that failed on
       a pair of names has no way to finish: the same archive fails again, the mark refuses every
       other archive, and the server and a backup refuse the root. Give it a way out, and name it in
-      `manual/backup.md`. Found by the plan pass of task 17i (W17I-P-004).
+      `manual/backup.md`. Found by the plan pass of task 17i (W17I-P-004). The same holds for a node
+      that a build before task 19e stranded on a thaw: its restore stopped after the files because
+      a thaw of the restored revision waits beside a journal of the zone, and a run of the same
+      archive now refuses before more is written, with the words "Keep the server stopped, and do
+      not delete restore-unfinished by hand ... This build has no way to finish such a restore".
+      The way out covers it too, and updates those words, the paragraph of `manual/backup.md` on
+      the older build, and the row "zone Z: revision N, which this restore puts back, thaws the
+      zone" of `manual/troubleshooting.md` (A-19E-003).
 - [x] 18. The preflight of a restore for frozen journals (ADR-194). It reads the merged W of the
       preflight of 17b (W17P-004). Its check lands before the call (18a), and its call in the
       restore in the commit of the call (18b, decision 91).
@@ -3469,7 +3476,7 @@ sees. Its line says so with "(ADR-194)".
         and refuses an update as stopped where it came before. And the waiting thaw with an
         archive of the running revision itself, in the dry run. Break run: the words of the running
         revision alone.
-- [ ] 19e. `config` or `tadoru`: a restore with `--yes` of an archive of the running revision, while
+- [x] 19e. `config` or `tadoru`: a restore with `--yes` of an archive of the running revision, while
       a thaw of that revision waits for the start, fails after its files: "the files are restored
       and the revision could not be recorded: ... a thaw of zone Z waits for the start to append
       it ... Restart the server". The mark of the restore stands, a run of the same archive fails
@@ -3481,6 +3488,60 @@ sees. Its line says so with "(ADR-194)".
       and numbers repeat, on one node after a restore of an older archive and across nodes, so
       they decide it from the record of that revision in the ledger that the restore puts in place
       (A-19CD-002).
+      - What it built (decision 117, way A of the plan). `ConfigManager::unheld_thaws_of` (thaw.rs)
+        gives each thaw of the record of a revision that the journals here do not hold, by
+        `thaw_resolved`, with the freeze that its journal here ends in where the thaw follows it.
+        `waiting_thaw_record` shares its loop, so the two read one rule. A missing journal holds no
+        thaw. The restore runs it before its mark (`restore_witness::unheld_thaws`) with a manager
+        over the journals here and the ledger that it puts in place: the ledger of the archive, or
+        the one here where the archive carries none. With `--yes` it reads that ledger while it is
+        open and before its close folds it, after the preflight of the witness and before the
+        check of the frozen journals. The dry run reads the scratch copies, and says "with --yes,
+        this restore is refused" and judges nothing after it. The way out: where the journal here
+        ends in the freeze of the thaw and the running revision here waits for that thaw, start the
+        server first; else restore an archive of a later revision. While the mark of an earlier run
+        stands, the words say to keep the server stopped and not to delete the mark by hand. The
+        failure after the files, which an older build reaches, says the same in place of the
+        "Restart the server" of the write path. The 19d waiting line drops its comparison of
+        numbers: a restored revision whose record holds the waiting thaw is refused before. The
+        node that an older build stranded waits for the rescue of task 17j.
+      - The review round (decision 118, ADR-321, R-19E-001, R-19E-002, A-19E-001 to 003). A thaw
+        whose zone has no journal file here passes: `unheld_thaws_of` passes over it, and the
+        revision of the restore, an `Adopt`, passes such a thaw (`no_waiting_thaw_for`, the one
+        line in `command.rs`), so a new machine takes the archive and no thaw waits after it. Its
+        start stops the zone as for any journal that is gone, until `settle-freeze` states its
+        freeze, beside the fence of the witness of a restore onto a new machine.
+        "Start the server first" now needs a start here to append this very thaw
+        (`appends_at_start`: the running record holds the same thaw and marks, the journal ends in
+        its freeze with no damaged frame, and the ledger knows nothing past it). Else the words
+        give an archive of another revision, or a machine with no journal of the zone. Every
+        refusal of the check stops the dry run, one with no zone too.
+      - The new machine decided how wide the case was: an archive of a revision that a thaw made
+        refused there even when it was taken after the thaw was appended on its node, since the
+        record of the revision holds the thaw and no journal there holds it. Decision 118 then let
+        such a machine take it (ADR-321).
+      - Tests (`cli/tests/restore_frozen.rs`): on the node of a thaw that waits, the dry run and
+        `--yes` refuse with the way of a start, with no mark and no file changed; on a new machine
+        the same archive, and one taken after the append, restore, with no thaw that waits after,
+        a change that lands, and a start that stops the zone for its journal that is gone; after a start, the archive restores on its node; a damaged
+        frame after the freeze, and the thaw of another node at the same sequence and serial, give
+        the words of another archive; a record of the restored revision that does not read stops
+        the dry run before the frozen journals, with the control of one that reads; an archive of
+        another node at the same revision number gives the words of a replaced revision; and a node
+        that an older build stranded, through a hook that skips the check once, is told to stay
+        stopped, after the files and on the run again. Breaks run: no check with `--yes`; the
+        ledger here in place of the one that the restore puts in place; a missing journal taken as
+        one that holds the thaw; the number comparison of 19d kept; the words of the write path
+        after the files; the revision of a restore held to a thaw with no journal; the old test of
+        the zone and the freeze alone for a start first; and the ledger of the dry run left settled
+        after a refusal with no zone. Not run: a cut after the backup on the same node (case 3 of
+        the plan).
+- [ ] 19f. `config`: "Start the server first" is not given where a start would append the thaw but
+      the journal has an earlier freeze and thaw out of order before its matching last freeze:
+      `unheld_thaws_of` also requires `reading.state()` to succeed, and `append_waiting_thaw`
+      does not. The words then send the operator to another archive. Return the result of
+      `appends_at_start` alone, and test that order, with the damaged and the foreign journal as
+      controls. Found by the short check of task 19e (R-19E-002, it fails safe).
 - [ ] 20. Benchmarks of the cost.
       - The update path at the 50th and the 99th percentile and its rate, with and without the sync
         of the witness, on an SSD and on an SD card where one is at hand.

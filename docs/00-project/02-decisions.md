@@ -8887,3 +8887,37 @@ the review.
   - A restore keeps the file as it is, and the restored configuration prunes it at the next start.
   - `top` and `top-blocked` answer an object with the list and `names_since`, the oldest hour that still holds
     names, so a reader can say how far back the names reach. The maintainer chose the new field on 2026-11-02.
+
+## ADR-321: A restore onto a machine that holds no journal of a zone passes a thaw that the restored revision records for that zone (amends task 19e of `12-zone-replication/01-serial-witness.md`)
+
+Decided 2026-11-03 by the maintainer (decision 118), in the review of task 19e (A-19E-001).
+
+- **Context:**
+  - A thaw is recorded in the record of the revision that it makes (`ConfigGeneration::thaws`), and a start appends
+    it to the journal of the zone. While the journal does not hold it, the write path refuses every change, the
+    revision of a restore too (`ConfigManager::waiting_thaw`). An archive carries no journal.
+  - Task 19e first refused, before the mark, every restore whose restored revision records a thaw that no journal
+    here holds. On a new machine that is every archive of a revision that a thaw made, even one taken long after
+    the thaw was appended on its node. Athena's case of a disaster: a node whose last change was a thaw dies, and
+    the operator restores its newest archive onto a new machine. That archive is refused, and so is every newer one,
+    since none is newer. The only way left is an older archive, which loses changes, or a change made on a node that
+    is gone.
+- **Decision:**
+  1. Where no journal file of the zone stands in the state root, the check of a restore passes the thaw of that
+     zone (`ConfigManager::unheld_thaws_of`).
+  2. The revision of the restore, the `Adopt` that records it after the files, passes such a thaw too
+     (`ConfigManager::no_waiting_thaw_for`), so the restore finishes and its mark clears.
+  3. The revision that the restore records holds no thaw, so nothing waits after the restore. The thaw itself is
+     not replayed: no journal is there to take it. The start then meets the zone as it meets any zone whose journal
+     is gone: it stops the zone as freeze-uncertain until `tadoru zone journal settle-freeze` states its freeze, and
+     then the zone serves its restored files. A restore onto a new machine fences its witness rows as ever
+     (ADR-317), so `tadoru zone witness accept` or `raise` comes first.
+- **Scope:** only a zone with no journal file here. Where a journal of the zone is here and does not hold the thaw,
+  the refusal of 19e stays: a start first where a start here appends this very thaw, else an archive of another
+  revision. Every other change keeps waiting for a thaw as before.
+- **Consequences:**
+  - A new machine takes any archive of a revision that a thaw made. The files of the restored revision are what the
+    thaw put in place, so the zone serves them once its freeze is stated.
+  - A node whose journal of the zone was deleted by hand takes the archive the same way, and its zone meets the same
+    stop of a gone journal.
+  - The write path holds one more rule for `Adopt`. A first boot never meets it, since no revision runs then.

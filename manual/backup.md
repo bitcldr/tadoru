@@ -171,8 +171,25 @@ the start after the restore reads the journal. A damaged journal stops the zone.
 the zone frozen where the restored ledger holds the history of that journal, as in an archive taken
 after the freeze. Else the start stops the zone until `tadoru zone journal settle-freeze` states its
 freeze. If the restored revision does not hold the zone, the journal stays, for a zone made again at
-that id. A thaw that waits for the next start belongs to the running revision, so it waits only
-where the restore puts back that same revision.
+that id. A thaw that waits for the next start belongs to the running revision, which the restore
+replaces.
+
+A revision that a thaw made records that thaw, and the archive carries no journal. A machine that
+holds no journal of the zone, such as a new one, takes such an archive, and no thaw waits after the
+restore. Its start stops the zone as for any journal that is gone, until `tadoru zone journal
+settle-freeze` states its freeze, and then the zone serves its restored files. Where a journal of
+the zone is here and does not hold that thaw, the restore is refused before anything is replaced,
+because the server could not record the revision of the restore after its files. Where the thaw
+waits for the next start on this machine, start the server first, so that it appends the thaw, then
+restore. Where a start cannot append it, such as after a damaged frame or for the thaw of another
+machine, restore an archive of a revision made after that thaw, or of one from before it, or restore
+onto a machine with no journal of the zone.
+
+An older build did not check this, and its restore stopped after its files, with its mark, saying
+`the files are restored and the revision could not be recorded`. Keep that server stopped, and do
+not delete `restore-unfinished` by hand: a start would then take the configuration files from
+before the restore as edits. A run of the same archive with this build says the same and changes
+nothing more. A later build adds a way to finish such a restore.
 
 It also compares the files of one generation against each other. A group that names a source
 `blocking.toml` does not define is refused here too, and nothing in your state root is
