@@ -1349,10 +1349,23 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         `PATCH`.
       - Test: each spelling of a key path. The controls are a sibling key, `[zones]`, the table of
         another file and a key under the list.
-- [ ] `config`: a key of a table that only the header of a list of tables made, such as `zones`
+- [x] `config`: a key of a table that only the header of a list of tables made, such as `zones`
       of `[[zones.transfer.allow]]` in `server.toml` as it ships, comes to life where the file
       documents the table (review A-ZRP-001). Added on 2026-11-03. The edit of the document wrote
       `[zones]` above the banner of the file.
+      - What it built. Where a table has no header of its own and holds only tables
+        (`holds_only_tables`), `set_in_text` brings its commented header and the commented line of
+        the key to life in place. A commented header with a comment after it comes to life with
+        its comment. Where the file documents no header, the header and the key go right above
+        the first block of the table (`header_above_blocks`, review R-ZRP2-001).
+        `only_this_table_key_arrived` then takes the tables that the table held. `[transfer]` of
+        `zone.toml` holds `allow` alone, which the writer of blocks writes, so the shape does not
+        reach `set_in_text` there.
+      - Tests: the file as it ships with a list of rules, then `zones.default_ttl` and
+        `zones.retry`. `[zones]` stands where `# [zones]` stood, the text above it is the text as
+        it shipped, and the rules and both values read back. Four more files, each held to its
+        whole text: a banner above the blocks, a key and a comment above them, a commented header
+        with a comment after it, and a file of CRLF.
 - [ ] `config` and `api`: `PATCH /api/server` takes `zones.transfer.allow`, and `PATCH
       /api/zones/{id}` takes `transfer.allow`, as `[[...]]` blocks (ADR-092, ADR-310). Split in
       four on 2026-11-03: the two `config` tasks above, this one, and the tests of the bounds and
