@@ -84,7 +84,8 @@ export function PanelFailure({ problem, onRetry, busy }: Retry & { problem: Prob
 }
 
 type PanelSectionProps = {
-  title: string
+  // The words of the title, or a part that holds them, such as a CodeTip.
+  title: React.ReactNode
   // A card has a small gray title. Another panel has a title in the weight
   // of a heading.
   card?: boolean

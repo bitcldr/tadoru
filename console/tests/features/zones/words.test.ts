@@ -1,7 +1,7 @@
 // Holds the words of the Zones pages to the tables "Words on the screen" of
-// docs/06-serve/01-zones.md, 02-zone-files-and-stubs.md and 03-record-fields.md. Each key of the table has its text in
-// common.json, and each key that the helpers of features/zones/ can give has a
-// text.
+// docs/06-serve/01-zones.md, 02-zone-files-and-stubs.md and 03-record-fields.md, and to the keys of the page
+// of a zone in the table of 04-zone-replication.md. Each key of the table has its text in common.json, and each
+// key that the helpers of features/zones/ can give has a text.
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -20,6 +20,13 @@ import { english, wordsTable } from "../../helpers.ts"
 const FEATURE = "docs/06-serve/01-zones.md"
 const FILES_FEATURE = "docs/06-serve/02-zone-files-and-stubs.md"
 const FIELDS_FEATURE = "docs/06-serve/03-record-fields.md"
+const REPLICATION_FEATURE = "docs/06-serve/04-zone-replication.md"
+
+// The rows of the table of zone replication that the page of a zone uses.
+// The other rows are the words of the DNS page and of History.
+function replicationRows(): [string, string][] {
+  return wordsTable(REPLICATION_FEATURE).filter(([key]) => key.startsWith("zones."))
+}
 
 const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
 
@@ -47,16 +54,30 @@ test("each key of the table of record fields has the text of the table", () => {
   }
 })
 
+test("each key of the page of a zone in the table of zone replication has the text of the table", () => {
+  const rows = replicationRows()
+  assert.ok(rows.length >= 34, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
 test("no key is in two tables", () => {
   const seen = new Set<string>()
-  for (const [key] of [FEATURE, FILES_FEATURE, FIELDS_FEATURE].flatMap((path) => wordsTable(path))) {
+  const rows = [...[FEATURE, FILES_FEATURE, FIELDS_FEATURE].flatMap((path) => wordsTable(path)), ...replicationRows()]
+  for (const [key] of rows) {
     assert.ok(!seen.has(key), key)
     seen.add(key)
   }
 })
 
 test("no key of the table is both a text and the parent of other keys", () => {
-  const keys = [...wordsTable(FEATURE), ...wordsTable(FILES_FEATURE), ...wordsTable(FIELDS_FEATURE)].map(([key]) => key)
+  const keys = [
+    ...wordsTable(FEATURE),
+    ...wordsTable(FILES_FEATURE),
+    ...wordsTable(FIELDS_FEATURE),
+    ...replicationRows(),
+  ].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
@@ -77,6 +98,8 @@ test("the page and the table use the keys of the table", () => {
     "features/zones/zone-page.tsx",
     "features/zones/records-table.tsx",
     "features/zones/stub-panel.tsx",
+    "features/zones/transfers-panel.tsx",
+    "features/zones/transfers.ts",
     "features/zones/aname-table.tsx",
     "features/zones/zone-menu.tsx",
     "features/zones/thaw-dialog.tsx",
@@ -340,6 +363,21 @@ test("the page and the table use the keys of the table", () => {
     "zones.fields.addParam",
     "zones.fields.removeParam",
     "zones.fields.aliasParams",
+    "zones.transfers.title",
+    "zones.transfers.titleInfo",
+    "zones.transfers.who",
+    "zones.transfers.notify",
+    "zones.transfers.fromDns",
+    "zones.transfers.listFromDns",
+    "zones.transfers.nobody",
+    "zones.transfers.theseRules",
+    "zones.transfers.theseServers",
+    "zones.transfers.dnsSettings",
+    "zones.transfers.dnsFailed",
+    "zones.transfers.off",
+    "zones.transfers.stopped",
+    "zones.transfers.aname",
+    "settings.table.ruleFrom",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)

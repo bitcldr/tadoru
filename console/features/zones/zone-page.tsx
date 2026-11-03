@@ -16,6 +16,7 @@ import { RecordsReview } from "@/features/zones/records-review"
 import { RECORDS_SHOWN } from "@/features/zones/record-pages"
 import { RecordsTable, type RecordsEditing } from "@/features/zones/records-table"
 import { StubPanel } from "@/features/zones/stub-panel"
+import { TransfersPanel } from "@/features/zones/transfers-panel"
 import { ReplaceDialog } from "@/features/zones/replace-dialog"
 import { ThawDialog } from "@/features/zones/thaw-dialog"
 import { ZoneMenu } from "@/features/zones/zone-menu"
@@ -89,6 +90,12 @@ function ZoneBody({ id }: { id: string }) {
     readAgain()
     setRecordsNotice(null)
     void client.resetQueries({ queryKey: cacheKeys.records(id), exact: true })
+  }
+  // "Read again" also reads the DNS settings, where the transfers panel shows
+  // them. An invalidation reads only a query that a component uses.
+  const readAll = () => {
+    reload()
+    void client.invalidateQueries({ queryKey: cacheKeys.settings("server"), exact: true })
   }
   const change = useZoneChange({
     id,
@@ -177,7 +184,7 @@ function ZoneBody({ id }: { id: string }) {
             </Button>
           ) : null}
           {stub ? null : <Download id={id} name={zone.data.name} variant={editable ? "outline" : "default"} />}
-          <Button variant="outline" size="sm" disabled={reading} onClick={reload}>
+          <Button variant="outline" size="sm" disabled={reading} onClick={readAll}>
             <RiRefreshLine aria-hidden="true" data-icon="inline-start" />
             {t("zones.readAgain")}
           </Button>
@@ -195,6 +202,7 @@ function ZoneBody({ id }: { id: string }) {
       {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
       <StaleProblem problem={error} />
       {stub && stubRow ? <StubPanel panel={stubPanel(stubRow, i18n.language)} /> : null}
+      {zone.data.kind === "primary" ? <TransfersPanel zone={zone.data} /> : null}
       {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
       {turnOnToEdit(zone.data, role) ? (
         <div className="flex flex-wrap items-center gap-3">

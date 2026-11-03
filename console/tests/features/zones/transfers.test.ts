@@ -4,11 +4,18 @@ import { test } from "node:test"
 import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import type { Role } from "../../../lib/session/store.ts"
+import type { ServerSettings } from "../../../lib/api/settings.ts"
 import {
+  CHOICE_WORDS,
   canChangeTransfers,
+  dnsEntries,
+  dnsView,
   notifyChoice,
+  readsDnsSettings,
+  ROW_LABELS,
   transferChoice,
   transfersEdit,
+  transfersLines,
   transfersNote,
   transfersRows,
 } from "../../../features/zones/transfers.ts"
@@ -81,6 +88,89 @@ test("notifyChoice gives the list of the DNS settings, nobody, or the servers of
   assert.equal(notifyChoice(null), "dns")
   assert.equal(notifyChoice([]), "nobody")
   assert.equal(notifyChoice(["192.0.2.53:53", "[2001:db8::53]:5300"]), "these")
+})
+
+const RULES = [{ from: ["192.0.2.53", "2001:db8::53"] }, { from: ["198.51.100.0/28"] }]
+
+test("transfersLines gives each row of the read with its choice and the entries of the zone", () => {
+  assert.deepEqual(transfersLines(["transfer", "notify"], { transfer: { allow: RULES }, notify: ["192.0.2.53:53"] }), [
+    { row: "transfer", choice: "these", entries: ["192.0.2.53, 2001:db8::53", "198.51.100.0/28"] },
+    { row: "notify", choice: "these", entries: ["192.0.2.53:53"] },
+  ])
+  assert.deepEqual(transfersLines(["transfer", "notify"], { transfer: { allow: [] }, notify: [] }), [
+    { row: "transfer", choice: "nobody", entries: [] },
+    { row: "notify", choice: "nobody", entries: [] },
+  ])
+  assert.deepEqual(transfersLines(["transfer", "notify"], { transfer: null, notify: null }), [
+    { row: "transfer", choice: "dns", entries: [] },
+    { row: "notify", choice: "dns", entries: [] },
+  ])
+})
+
+test("transfersLines keeps only the rows that the schema gives", () => {
+  const replication = { transfer: null, notify: [] }
+  assert.deepEqual(
+    transfersLines(["notify"], replication).map((line) => line.row),
+    ["notify"],
+  )
+  assert.deepEqual(
+    transfersLines(["transfer", "servedSerial", "firstSerial"], replication).map((line) => line.row),
+    ["transfer"],
+  )
+  assert.deepEqual(transfersLines([], replication), [])
+})
+
+test("a read without replication gives no row", () => {
+  assert.deepEqual(transfersLines(["transfer", "notify"], undefined), [])
+})
+
+test("the panel reads the DNS settings only where a row takes the value of [zones]", () => {
+  const lines = (replication: ZoneRow["replication"]) => transfersLines(["transfer", "notify"], replication)
+  assert.equal(readsDnsSettings(lines({ transfer: null, notify: [] })), true)
+  assert.equal(readsDnsSettings(lines({ transfer: { allow: [] }, notify: null })), true)
+  assert.equal(readsDnsSettings(lines({ transfer: { allow: RULES }, notify: ["192.0.2.53:53"] })), false)
+  assert.equal(readsDnsSettings(lines({ transfer: { allow: [] }, notify: [] })), false)
+  assert.equal(readsDnsSettings([]), false)
+})
+
+test("dnsEntries gives the rules and the servers of [zones], and none where the DNS settings name none", () => {
+  const settings: ServerSettings = { zones: { transfer: { allow: RULES }, notify: ["[2001:db8::53]:5300"] } }
+  assert.deepEqual(dnsEntries("transfer", settings), ["192.0.2.53, 2001:db8::53", "198.51.100.0/28"])
+  assert.deepEqual(dnsEntries("notify", settings), ["[2001:db8::53]:5300"])
+  for (const empty of [{}, { zones: null }, { zones: {} }, { zones: { transfer: null, notify: [] } }]) {
+    assert.deepEqual(dnsEntries("transfer", empty), [], JSON.stringify(empty))
+    assert.deepEqual(dnsEntries("notify", empty), [], JSON.stringify(empty))
+  }
+  assert.deepEqual(dnsEntries("transfer", { zones: { transfer: { allow: null } } }), [])
+})
+
+test("dnsView gives the entries of a read that worked, and a gray line while the first read runs", () => {
+  const settings: ServerSettings = { zones: { transfer: { allow: RULES }, notify: [] } }
+  assert.deepEqual(dnsView("transfer", { data: { settings }, error: null }), {
+    kind: "entries",
+    entries: ["192.0.2.53, 2001:db8::53", "198.51.100.0/28"],
+  })
+  assert.deepEqual(dnsView("notify", { data: { settings }, error: null }), { kind: "entries", entries: [] })
+  assert.deepEqual(dnsView("transfer", { data: undefined, error: null }), { kind: "loading" })
+})
+
+test("dnsView names a first read that failed, and keeps the old entries of a later read that failed as stale", () => {
+  const problem = { type: "about:blank", title: "Bad Gateway", status: 502 }
+  assert.deepEqual(dnsView("transfer", { data: undefined, error: problem }), { kind: "failed" })
+  const settings: ServerSettings = { zones: { transfer: { allow: RULES } } }
+  assert.deepEqual(dnsView("transfer", { data: { settings }, error: problem }), {
+    kind: "stale",
+    entries: ["192.0.2.53, 2001:db8::53", "198.51.100.0/28"],
+  })
+})
+
+test("each label and each word of a choice is a row of the words of the design", () => {
+  const keys = new Set(wordsTable("docs/06-serve/04-zone-replication.md").map(([key]) => key))
+  const words = [
+    ...Object.values(ROW_LABELS),
+    ...Object.values(CHOICE_WORDS).flatMap((choices) => Object.values(choices)),
+  ]
+  for (const key of words) assert.ok(keys.has(key), key)
 })
 
 const ANAMES: NonNullable<ZoneRow["anames"]> = [{ owner: "home.arpa.", state: "fresh" }]
