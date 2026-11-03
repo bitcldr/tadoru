@@ -2071,6 +2071,12 @@ takes the rules of `[zones]` again. A list that checks to the rules of the file 
 `transfer`, the table by its own name, is refused with 400: send the list. The route does not serve
 a stub zone.
 
+`GET /api/zones/{id}` answers the rules of the zone in `replication.transfer`. `{"allow": [...]}`
+holds the rules of `zone.toml`, in the order of the file. `null` means that the zone writes no
+`[transfer]`, so it takes the rules of `[zones]`, which `GET /api/server` answers. `{"allow": []}`
+means that the zone is closed. Send `allow` back as `transfer.allow`, or `null` where
+`replication.transfer` is `null`, and the `PATCH` changes nothing.
+
 ### NOTIFY: `notify`
 
 A zone can name the secondaries that it notifies when its serial changes, in place of `notify` of
