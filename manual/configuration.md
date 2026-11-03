@@ -2113,6 +2113,11 @@ notify = []
 list of `[zones]` again. `PATCH /api/server` changes `zones.notify` the same way. A list that reads
 as the one in the file changes nothing, such as `["192.0.2.53:53"]` for `notify = ["192.0.2.53"]`.
 
+`GET /api/zones/{id}` answers the list of the zone in `replication.notify`, each entry with its
+port, such as `192.0.2.53:53`. `null` means that the zone writes no `notify`, so it takes the list
+of `[zones]`, which `GET /api/server` answers. `[]` means that the zone notifies nobody. The list,
+sent back as `notify` of a `PATCH`, changes nothing.
+
 ### Aging: `[update.aging]`
 
 A record that an update adds can age. Where nobody refreshes it for the two intervals, the server

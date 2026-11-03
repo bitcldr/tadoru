@@ -742,9 +742,13 @@ answers. The receiving side writes one row for each NOTIFY, as for an update: th
 **API.** `GET /api/server` answers `zones.notify`, and the schema of the read holds it from the
 types of `config::raw`. `PATCH /api/server` takes `zones.notify` and `PATCH /api/zones/{id}` takes
 `notify`, as they take `query_from`. `manual/api.md` is generated again. `GET /api/zones/{id}`
-answers the rules of a transfer of `zone.toml` in `replication.transfer`, from a task of
-`02-axfr.md`. The notify list goes in beside them, so the API part of the exit criterion holds for
-NOTIFY.
+answers the notify list of a primary zone in `replication.notify`, beside the rules of a transfer
+of `02-axfr.md`, so the API part of the exit criterion holds for NOTIFY. A list holds the targets
+of `zone.toml` in its order, each an address with its port, as `GET /api/server` writes them.
+`null` means that the file names no `notify`, so the zone takes the list of `[zones]`. An empty
+list means `notify = []`, so the zone notifies nobody. The field is required and nullable in the
+schema. The read answers the value of `zone.toml` alone, never the list that the zone takes from
+`[zones]`, and the list sent back as a `PATCH` changes nothing.
 
 **Manual pages.**
 
@@ -1447,8 +1451,21 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
         `notify` or `outbound_addresses`. Here, with BIND 9.20.30, BIND moved from serial 1 to 2
         in under a second, and 60 of 60 questions agreed with 3 left out. The control held. With
         the notify list taken out, `--secondary` fails with BIND at serial 1 after 10 seconds.
-- [ ] `api`: `GET /api/zones/{id}` answers the notify list of the zone, `null` where it takes that
+- [x] `api`: `GET /api/zones/{id}` answers the notify list of the zone, `null` where it takes that
       of `[zones]` (with the task of `02-axfr.md` that answers the rules of a zone).
+      - What it built. `ReplicationRow`, the `replication` of a primary zone, gains `notify`, a
+        list of strings read from `Overrides::notify` of the zone that runs, `null` with no key
+        and `[]` for `notify = []`. The field is required and nullable. Each target is written
+        with its port, as `GET /api/server` writes `zones.notify`, a form that `notify::kept`
+        reads as the list of the file. `manual/api.md` is generated again, and
+        `manual/configuration.md` says how to read the list.
+      - Tests: with a target in `[zones]`, a zone with two targets of its own, one with
+        `notify = []` and one with no key answer the two targets in order with their ports, `[]`
+        and `null`. Each of the three zones holds another state of its rules of transfers. A stub
+        zone has no `replication`, and the structure of the schema holds the field as required
+        and nullable. The test of a read sent back as a `PATCH` now reads the list from this
+        field. Breaks: `notify: None`, a filter that drops an empty list, `Some` of `[]` for no
+        key, the targets in reverse, and `nullable = false`.
 - [ ] `config`: `notify_from` in `zone.toml` of a secondary and in `[zones]` (needs the secondary
       kind of `09-secondary-zone-types.md`).
       - In the forms of `query_from`, 64 entries at most, replacing the list of `[zones]` whole. A
