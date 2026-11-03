@@ -6415,6 +6415,90 @@ impl Reader {
         Ok(ranked)
     }
 
+    /// The most blocked names across a range, the most first, and whether the answer is exact.
+    ///
+    /// From the folded hours alone: the lists of `stats_blocked` summed over the buckets of the
+    /// range. Ranked by the blocked questions, so a name blocked 50 times in an hour of busier
+    /// names is here, and in the `other` of [`Reader::top`]. At most `limit` names, and one row
+    /// under [`OTHER`] for the blocked questions of the range that the answer leaves out, as
+    /// [`Reader::top`] builds its own remainder.
+    ///
+    /// `exact` is true where every folded hour of the range holds its whole list: the rows of the
+    /// hour sum to `blocked` of its bucket, and none of them is `other`. Then every blocked name
+    /// of the range is in the lists. The sum is part of the rule because an hour that an older
+    /// build folded, an hour first folded with `store_names` off and an hour after a purge of
+    /// `name` hold no list, and no `other` row either (`10-web-console/07-hourly-stats.md`, "Top
+    /// blocked names"). A range with no folded hour is exact, with no names.
+    ///
+    /// One snapshot, so a fold that commits during the read cannot give a list beside the
+    /// buckets of another fold.
+    pub fn top_blocked(&self, from: i64, to: i64, limit: usize) -> Result<BlockedTop, StoreError> {
+        const FAILED: &str = "reading the blocked names";
+        let snapshot = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
+        // By `lower(name)`, as `top` does, so an hour that an older build folded counts a name
+        // once. The remainder row is left out and built again below.
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT lower(name), SUM(blocked) FROM stats_blocked
+                 WHERE hour >= ?1 AND hour <= ?2 AND name <> ?3
+                 GROUP BY lower(name) ORDER BY SUM(blocked) DESC, lower(name) LIMIT ?4",
+            )
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
+        let found = statement
+            .query_map(
+                params![from, to, OTHER, i64::try_from(limit).unwrap_or(i64::MAX)],
+                |row| {
+                    Ok(BlockedRanked {
+                        key: row.get(0)?,
+                        blocked: row.get::<_, i64>(1)?.unsigned_abs(),
+                    })
+                },
+            )
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
+        let mut names = Vec::new();
+        for row in found {
+            names.push(row.map_err(|error| StoreError::failed(FAILED, &error))?);
+        }
+        drop(statement);
+        #[cfg(test)]
+        between_reads::run();
+
+        let (_, blocked_total) = self.bucket_totals(from, to)?;
+        let listed: u64 = names.iter().map(|ranked| ranked.blocked).sum();
+        let rest = blocked_total.saturating_sub(listed);
+        if rest > 0 {
+            names.push(BlockedRanked {
+                key: String::from(OTHER),
+                blocked: rest,
+            });
+        }
+
+        // An hour whose rows do not sum to its bucket, or that holds an `other` row, is not whole.
+        let inexact: bool = self
+            .connection
+            .query_row(
+                "SELECT EXISTS (
+                     SELECT 1 FROM stats_hourly AS h
+                     WHERE h.hour >= ?1 AND h.hour <= ?2
+                       AND (COALESCE((SELECT SUM(b.blocked) FROM stats_blocked AS b
+                                      WHERE b.hour = h.hour), 0) <> h.blocked
+                            OR EXISTS (SELECT 1 FROM stats_blocked AS b
+                                       WHERE b.hour = h.hour AND b.name = ?3)))",
+                params![from, to, OTHER],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
+        drop(snapshot);
+        Ok(BlockedTop {
+            names,
+            exact: !inexact,
+        })
+    }
+
     /// The totals of the hourly buckets in a range, for the remainder above.
     fn bucket_totals(&self, from: i64, to: i64) -> Result<(u64, u64), StoreError> {
         self.connection
@@ -6886,6 +6970,15 @@ pub(crate) enum Tally {
 pub struct Tallied {
     pub key: i64,
     pub queries: u64,
+}
+
+/// The most blocked names of a range, and whether the list is the whole truth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedTop {
+    /// The most blocked first, then one [`OTHER`] row for the rest, where something is left out.
+    pub names: Vec<BlockedRanked>,
+    /// Whether every folded hour of the range held its whole list.
+    pub exact: bool,
 }
 
 /// One blocked name of an hour, and how many of its questions were blocked. The key is [`OTHER`]

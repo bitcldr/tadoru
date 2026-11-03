@@ -309,6 +309,31 @@ Each hour also says how the questions were answered and how they came:
 
 An hour that an earlier release counted has none of these fields.
 
+### The most blocked names
+
+`/api/stats/top` ranks names by the questions asked. A name that is blocked often and asked less than
+your busiest names is not in its first rows. `/api/stats/top-blocked` ranks by the blocked
+questions instead:
+
+```bash
+curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top-blocked?limit=20"
+```
+
+It takes `from`, `to` and `limit` as `/api/stats/top` does, and every role reads it. The answer is
+`{ "names": [...], "exact": true }`. Each name has its `key` and its `blocked` count, the most
+blocked first. One `other` row holds the blocked questions that the list leaves out, so the rows add
+up to the blocked questions of the range. It counts the hours that the server has already counted,
+which is a few minutes behind the clock.
+
+Each hour keeps its 1000 most blocked names. A name that is 1001st in every hour of a long range can
+still have the most blocks in the range, and not be in the list. So `exact` says whether the list is
+the whole truth. It is `false` where any hour of the range has more than 1000 blocked names, where
+an earlier release counted the hour, where the server counted the hour with `store_names` off, or
+where a redaction of `name` cleared the names of the hour. A home network blocks tens or hundreds of
+names an hour, so it is `true` in the normal case. An hour that the server counts with
+`store_names` off adds no name, and its blocked questions are in `other`. Hours that it counted
+with the setting on keep their names.
+
 ### Sort by time taken
 
 The rows come newest first. `sort=duration` sorts them by the time that the answer took, and

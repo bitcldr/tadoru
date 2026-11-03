@@ -115,6 +115,7 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/stats/hourly", get(hourly))
         .route("/stats/top", get(top))
+        .route("/stats/top-blocked", get(top_blocked))
         .route("/blocking/search", get(crate::search::search))
         .route("/cache", get(crate::cache::browse))
         .route("/cache/flush", post(crate::cache::flush))
@@ -179,6 +180,7 @@ pub const PATHS: &[&str] = &[
     "/api/queries/redact",
     "/api/stats/hourly",
     "/api/stats/top",
+    "/api/stats/top-blocked",
     "/api/blocking/sources",
     "/api/blocking/sources/{id}/refresh",
     "/api/blocking/sources/{id}/accept",
@@ -5209,6 +5211,116 @@ async fn top(
     }
 }
 
+/// What a list of the most blocked names asks for.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+pub struct TopBlockedOf {
+    /// From this moment, in milliseconds since the Unix epoch. Left out, it means every
+    /// hour the buckets still hold.
+    #[param(example = 1789134000000_i64)]
+    pub from: Option<i64>,
+    /// To this moment, in milliseconds since the Unix epoch. The default is now.
+    #[param(example = 1789137600000_i64)]
+    pub to: Option<i64>,
+    /// How many names at most, and a thousand at the very most. A hundred by default, and the
+    /// blocked questions the list leaves out are summed into one `other` row.
+    #[param(example = 20)]
+    pub limit: Option<usize>,
+}
+
+/// One blocked name in the list of the most blocked.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BlockedRank {
+    /// The name, or `other` for the blocked questions the list left out.
+    pub key: String,
+    /// How many questions for that name were blocked in the range.
+    pub blocked: u64,
+}
+
+/// The names with the most blocked questions across a range.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TopBlocked {
+    /// The most blocked first, then one `other` row for what the answer left out.
+    pub names: Vec<BlockedRank>,
+    /// Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a
+    /// name that was 1001st in each of many hours can have the most blocks in the range and still
+    /// be missing. It is `false` where any hour of the range holds a partial list or none: more
+    /// than 1000 blocked names in an hour, an hour that an older build counted, an hour counted
+    /// with `store_names` off, or an hour whose names a purge of `name` dropped.
+    pub exact: bool,
+}
+
+/// The names with the most blocked questions across a range.
+///
+/// Ranked by the blocked questions, so a name that is blocked often and asked less than the
+/// busiest names is here, and in the `other` row of `GET /api/stats/top`. From the hours that
+/// the folding has counted. `exact` says whether the list is the whole truth.
+///
+/// Role: any role.
+#[utoipa::path(
+    get,
+    path = "/api/stats/top-blocked",
+    tag = "statistics",
+    params(TopBlockedOf),
+    responses(
+        (status = 200, body = TopBlocked, description = "The most blocked first, and whether the list is exact", example = json!({"names": [{"key": "ads.example.", "blocked": 412}, {"key": "other", "blocked": 18}], "exact": true})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a limit this cannot read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+async fn top_blocked(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+    asked: Result<axum::extract::Query<TopBlockedOf>, axum::extract::rejection::QueryRejection>,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
+        return problem.into_response();
+    }
+    // A query that does not read, such as a `limit` that is not a number, is a problem document
+    // too, and it comes after the credentials.
+    let Ok(axum::extract::Query(asked)) = asked else {
+        return Problem::bad_request("from, to and limit come once each, and are numbers")
+            .into_response();
+    };
+    let Some(store) = state.queries.clone() else {
+        return no_stats().into_response();
+    };
+    let (from, to) = match window(asked.from, asked.to) {
+        Ok(window) => window,
+        Err(problem) => return problem.into_response(),
+    };
+    let limit = asked.limit.unwrap_or(100).min(MAX_RANKED);
+
+    let read =
+        tokio::task::spawn_blocking(move || store.reader()?.top_blocked(from, to, limit)).await;
+    match read {
+        Ok(Ok(found)) => Json(TopBlocked {
+            names: found
+                .names
+                .into_iter()
+                .map(|ranked| BlockedRank {
+                    key: ranked.key,
+                    blocked: ranked.blocked,
+                })
+                .collect(),
+            exact: found.exact,
+        })
+        .into_response(),
+        Ok(Err(error)) => Problem::query_log(
+            "The blocked names could not be read",
+            NOTHING_TO_AGGREGATE,
+            &error,
+        )
+        .into_response(),
+        Err(error) => {
+            Problem::storage("The blocked names could not be read", error).into_response()
+        }
+    }
+}
+
 /// The range a stats question asks about, checked.
 fn window(from: Option<i64>, to: Option<i64>) -> Result<(i64, i64), Problem> {
     let to = to.unwrap_or_else(|| now_seconds().saturating_mul(1000));
@@ -7008,6 +7120,7 @@ pub(crate) fn now_seconds() -> i64 {
         redact,
         hourly,
         top,
+        top_blocked,
         crate::info::read,
         crate::search::search,
         crate::cache::browse,
@@ -14351,6 +14464,52 @@ mod tests {
         drop(writer);
     }
 
+    /// An hour counted with `store_names` off holds blocks and no names, so the list of the most
+    /// blocked says `exact: false` and puts those blocks in `other`.
+    #[tokio::test]
+    async fn top_blocked_is_not_exact_after_an_hour_counted_with_names_off() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        let store = state.queries.clone().expect("a query log");
+        let log = state.query_log.clone().expect("a writer");
+        let router = crate::testing::router(state, crate::Door::Socket);
+        wait_for_rows(&router, 2).await;
+        // The hour of the fixture is folded with its names, as the writer's own pass does.
+        {
+            let (store, log) = (store.clone(), log.clone());
+            tokio::task::spawn_blocking(move || store.fold_now(&log))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        call(&router, patch(r#"{"store_names":false}"#)).await;
+        // A new hour, after the hour of the fixture.
+        log.record(state::QueryRow::new(
+            3_600_000 + 1,
+            1,
+            0,
+            state::telemetry::Source::Blocked,
+        ));
+        tokio::task::spawn_blocking(move || store.fold_now(&log))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (status, body) = call(&router, get("/api/stats/top-blocked")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let blocked: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(blocked["exact"], false, "{body}");
+        assert_eq!(
+            blocked["names"],
+            serde_json::json!([
+                {"key": "one.example.", "blocked": 1},
+                {"key": "other", "blocked": 1}
+            ]),
+            "{body}"
+        );
+        drop(writer);
+    }
+
     /// A column this build does not know is refused, and a viewer cannot clear
     /// anything.
     #[tokio::test]
@@ -14421,6 +14580,30 @@ mod tests {
                 .sum::<u64>(),
             2
         );
+
+        // The blocked row of the fixture is the one blocked name, and the answer is exact.
+        let (status, body) = call(&router, get("/api/stats/top-blocked")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let blocked: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            blocked,
+            serde_json::json!({"names": [{"key": "one.example.", "blocked": 1}], "exact": true}),
+            "{body}"
+        );
+        let (status, body) = call(&router, get("/api/stats/top-blocked?limit=abc")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("\"status\":400"), "{body}");
+        // A limit of 0 lists no name, and the one blocked question is in `other`.
+        let (status, body) = call(&router, get("/api/stats/top-blocked?limit=0")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let blocked: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            blocked["names"],
+            serde_json::json!([{"key": "other", "blocked": 1}]),
+            "{body}"
+        );
+        let (status, body) = call(&router, get("/api/stats/top-blocked?from=2000&to=1000")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
         let (status, body) = call(&router, get("/api/stats/top?kind=nothing")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -14928,7 +15111,11 @@ mod tests {
     async fn the_stats_need_credentials_and_a_log() {
         let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
         let router = crate::testing::router(state, crate::Door::Socket);
-        for path in ["/api/stats/hourly", "/api/stats/top"] {
+        for path in [
+            "/api/stats/hourly",
+            "/api/stats/top",
+            "/api/stats/top-blocked",
+        ] {
             assert_eq!(call(&router, get(path)).await.0, StatusCode::OK, "{path}");
             let bare = Request::builder().uri(path).body(Body::empty()).unwrap();
             assert_eq!(
@@ -14943,6 +15130,10 @@ mod tests {
         let router = crate::testing::router(state, crate::Door::Socket);
         assert_eq!(
             call(&router, get("/api/stats/hourly")).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            call(&router, get("/api/stats/top-blocked")).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
