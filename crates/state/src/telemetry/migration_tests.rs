@@ -2444,3 +2444,177 @@ fn a_crash_inside_the_counts_of_an_hour_leaves_version_14() {
     }
     assert!(has_table(&connection, "stats_kept"));
 }
+
+/// The three tables of migration 16, with their columns in order.
+const LISTS_OF_16: [(&str, [&str; 3]); 3] = [
+    ("stats_qtypes", ["hour", "qtype", "queries"]),
+    ("stats_rcodes", ["hour", "rcode", "queries"]),
+    ("stats_blocked", ["hour", "name", "blocked"]),
+];
+
+/// The rows of the three lists of `hour`, as text, in the order of the key.
+fn lists_of(connection: &Connection, hour: i64) -> Vec<(String, String, i64)> {
+    let mut found = Vec::new();
+    for (table, [_, key, count]) in LISTS_OF_16 {
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT CAST({key} AS TEXT), {count} FROM {table} WHERE hour = ?1 ORDER BY {key}"
+            ))
+            .unwrap();
+        let rows = statement
+            .query_map([hour], |row| {
+                Ok((table.to_owned(), row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        found.extend(rows.map(Result::unwrap));
+    }
+    found
+}
+
+/// A file at version 15 with three questions in `HOUR`, one of them blocked, folded by that
+/// build: a bucket with every count of migration 15, and the watermark past the rows.
+fn at_fifteen_folded(state_root: &Path) {
+    let connection = open(
+        &state_root.join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..15],
+    )
+    .unwrap();
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO queries (id, at, client, name, qtype, rcode, answers, elapsed_us, source)
+                 VALUES (1, {HOUR} + 1, '192.0.2.1', 'a.example.', 1, 0, 1, 10, 'forwarded'),
+                        (2, {HOUR} + 2, '192.0.2.2', 'b.example.', 28, 0, 1, 10, 'blocked'),
+                        (3, {HOUR} + 3, '192.0.2.3', 'c.example.', 1, 2, 1, 10, 'recursed');
+             INSERT INTO stats_hourly
+                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
+                  authoritative, forwarded, recursed, local, stale, synthesized, failures,
+                  udp, tcp, tls, https, quic)
+                 VALUES ({HOUR}, 3, 1, 0, 1, 10, 10, 10, 3, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0);
+             INSERT INTO stats_watermark (id, folded_rowid) VALUES (1, 3);"
+        ))
+        .unwrap();
+}
+
+/// Migration 16 adds three empty tables to a log at version 15 with no free space at all: the
+/// step writes no row, so the prepare measures nothing. Each table has its columns, its types,
+/// `NOT NULL` on each, its key of two columns, and `STRICT`. The hour that the older build folded
+/// keeps no list while no new row lands in it, and keeps its bucket. A row of the next hour gives
+/// that hour its three lists, and a row of the old hour rebuilds it with its lists from its rows.
+/// Break: send version 16 to `index_room` in the prepare, and the open refuses with `NoRoom`.
+#[test]
+fn a_log_at_version_15_gains_the_lists_of_an_hour_with_no_room_to_spare() {
+    let dir = tempfile::tempdir().unwrap();
+    at_fifteen_folded(dir.path());
+    for (table, _) in LISTS_OF_16 {
+        assert!(!has_table(&raw(dir.path()), table), "{table}");
+    }
+    {
+        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        let telemetry = opened(dir.path());
+        assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+        assert!(lists_of(&raw(dir.path()), HOUR).is_empty());
+        let old = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .hourly(0, i64::MAX)
+            .unwrap();
+        assert_eq!((old.len(), old[0].queries, old[0].blocked), (1, 3, 1));
+
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("d.example.")),
+            ..QueryRow::new(HOUR + HOUR_MS + 1, 16, 3, Source::Blocked)
+        });
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+        assert!(lists_of(&raw(dir.path()), HOUR).is_empty());
+        let next = |text: &str, count| (String::from(text), count);
+        assert_eq!(
+            lists_of(&raw(dir.path()), HOUR + HOUR_MS)
+                .into_iter()
+                .map(|(table, key, count)| (format!("{table} {key}"), count))
+                .collect::<Vec<_>>(),
+            [
+                next("stats_qtypes 16", 1),
+                next("stats_rcodes 3", 1),
+                next("stats_blocked d.example.", 1),
+            ]
+        );
+
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("b.example.")),
+            ..QueryRow::new(HOUR + 4, 28, 0, Source::Blocked)
+        });
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+        assert_eq!(
+            lists_of(&raw(dir.path()), HOUR)
+                .into_iter()
+                .map(|(table, key, count)| (format!("{table} {key}"), count))
+                .collect::<Vec<_>>(),
+            [
+                next("stats_qtypes 1", 2),
+                next("stats_qtypes 28", 2),
+                next("stats_rcodes 0", 3),
+                next("stats_rcodes 2", 1),
+                next("stats_blocked b.example.", 2),
+            ]
+        );
+    }
+
+    let connection = raw(dir.path());
+    for (table, names) in LISTS_OF_16 {
+        let found = columns(&connection, table);
+        let kind = |column: &str| if column == "name" { "TEXT" } else { "INTEGER" };
+        let want: Vec<ColumnInfo> = names
+            .iter()
+            .zip([1, 2, 0])
+            .map(|(column, key)| {
+                (
+                    (*column).to_owned(),
+                    kind(column).to_owned(),
+                    true,
+                    None,
+                    key,
+                )
+            })
+            .collect();
+        assert_eq!(found, want, "{table}");
+        let sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(sql.trim_end().ends_with("STRICT"), "{sql}");
+    }
+}
+
+/// A process killed inside the transaction of migration 16 leaves the file at version 15 with
+/// none of the three tables and its bucket as it was, and a later open adds all three. Break: the
+/// gate after the `COMMIT` of the step, and the version reads 16 after the kill.
+#[test]
+#[cfg(debug_assertions)]
+fn a_crash_inside_the_lists_of_an_hour_leaves_version_15() {
+    let dir = tempfile::tempdir().unwrap();
+    at_fifteen_folded(dir.path());
+    killed_inside_a_step(dir.path());
+
+    assert_eq!(gate::version(dir.path()).unwrap(), 15);
+    let connection = raw(dir.path());
+    for (table, _) in LISTS_OF_16 {
+        assert!(!has_table(&connection, table), "{table}");
+    }
+    let queries: i64 = connection
+        .query_row("SELECT queries FROM stats_hourly", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(queries, 3);
+    drop(connection);
+
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    let connection = raw(dir.path());
+    for (table, _) in LISTS_OF_16 {
+        assert!(has_table(&connection, table), "{table}");
+    }
+}

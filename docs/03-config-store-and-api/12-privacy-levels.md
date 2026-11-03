@@ -157,6 +157,11 @@ So turning a setting off offers three things, and the operator picks one:
 | `redact` | Stops new values, and clears the column in existing rows.    |
 | `purge`  | Stops new values, clears the column, and drops the aggregates that were built from it. |
 
+A purge of `name` drops the list of names and the list of blocked names
+(`10-web-console/07-hourly-stats.md`). A purge of `client` drops the list of
+clients. No purge drops the counts by record type or by response code, because a
+type and a code name neither a machine nor a name.
+
 `keep` is the default, because deleting somebody's history because they changed
 a setting is not a decision to make on their behalf. The API says how many rows
 and how many buckets carry the value, so the choice is made with the number in

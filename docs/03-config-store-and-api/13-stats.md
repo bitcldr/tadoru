@@ -35,6 +35,9 @@ One row per hour per counted thing:
 | `stats_kept`     | hour                       | The devices and the transports of an hour as a redaction of `client` found them |
 | `stats_clients`  | hour, client               | Queries and blocked, per client |
 | `stats_domains`  | hour, domain               | Queries and blocked, per domain |
+| `stats_qtypes`   | hour, qtype                | Queries per record type: the 32 most frequent, and -1 for the rest (since migration 16, `10-web-console/07-hourly-stats.md`) |
+| `stats_rcodes`   | hour, rcode                | Queries per response code: the 16 most frequent, and -1 for the rest |
+| `stats_blocked`  | hour, name                 | Blocked queries, per name: the 1000 most blocked, and `other` for the rest |
 
 The hour is the truncated timestamp, so a bucket is addressable rather than
 found by a range.
