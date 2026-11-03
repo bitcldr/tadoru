@@ -11,6 +11,7 @@
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,9 @@ use dns_proto::{Class, Message, Name, Opcode, Question, RData, RecordType};
 mod common;
 mod witness;
 
-use witness::{a_zone_in, command, logged, records_of, said, started_on, stop};
+use witness::{
+    BINARY, Server, a_zone_in, command, logged, records_of, revision, said, started_on, stop,
+};
 
 /// The rule of `zone.toml` that opens a zone to a transfer from 127.0.0.1. It is a table, so a key
 /// of the zone goes before it.
@@ -361,4 +364,437 @@ fn no_list_sends_nothing() {
         (Some(2.0), Some(2.0), Some(2.0)),
         "the control"
     );
+}
+
+/// What run `run` of `dir` logged, with the marks of color taken out, so a test can read a field
+/// and its value together.
+fn plain(dir: &Path, run: usize) -> String {
+    let text = logged(dir, run);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(one) = chars.next() {
+        if one == '\u{1b}' {
+            chars.by_ref().find(|&mark| mark == 'm');
+        } else {
+            out.push(one);
+        }
+    }
+    out
+}
+
+/// The lines of `text` that hold each of `words`.
+fn lines_with(text: &str, words: &[&str]) -> usize {
+    text.lines()
+        .filter(|line| words.iter().all(|word| line.contains(word)))
+        .count()
+}
+
+/// A start that fails at its last step sends no NOTIFY (NTBIN-P-001). A directory where the setup
+/// token goes fails the start at the token, after the listeners serve and before the updates: the
+/// server ends with an error, and the fake gets nothing. Control: the same data directory with the
+/// directory gone starts and notifies. The zone has a REFRESH of 0, so its round sends at once,
+/// with no jitter: a task that starts too early sends before the start fails. Break: start the
+/// task above the setup token, at the place of the refresh of the learned stubs, and the fake gets
+/// a NOTIFY.
+#[test]
+fn a_start_that_fails_sends_no_notify() {
+    let secondary = Secondary::new(true);
+    let dir = data_dir();
+    notifying_at_once(dir.path(), &secondary);
+    let (listen, _) = node_of(dir.path(), "");
+    let token = dir.path().join("state/setup-token");
+    std::fs::create_dir_all(&token).expect("a directory where the token goes");
+    let status = ran(dir.path(), 1);
+    assert!(!status.success(), "{}", logged(dir.path(), 1));
+    assert!(
+        plain(dir.path(), 1).contains("listening address="),
+        "the start failed before its listeners: {}",
+        logged(dir.path(), 1)
+    );
+    let got = secondary.during(QUIET);
+    assert!(got.is_empty(), "a NOTIFY of a start that failed: {got:?}");
+
+    std::fs::remove_dir(&token).expect("the directory goes");
+    let (server, _) = started_on(dir.path(), 2, Some(&listen));
+    let first = secondary.next(COMES);
+    stop(server);
+    assert!(first.is_some(), "the control: {}", logged(dir.path(), 2));
+}
+
+/// A start whose socket of the API another program holds sends no NOTIFY (review R-NTB-001). The
+/// start binds the socket before it starts the task of NOTIFY, so the held socket fails the start
+/// with the error of the API, and the fake gets nothing. The zone has a REFRESH of 0, so a task
+/// that starts first sends at once. The debug hold of the stop keeps the process alive for the
+/// time of a NOTIFY before it ends, so a task that started is seen every time, not only where it
+/// wins the race with the exit. Control: with the socket let go, the start takes it over and
+/// notifies. Break: bind the socket in `run`, after the task starts, and the fake gets a NOTIFY.
+#[test]
+fn a_start_whose_api_socket_is_held_sends_no_notify() {
+    let secondary = Secondary::new(true);
+    let dir = data_dir();
+    notifying_at_once(dir.path(), &secondary);
+    let (listen, _) = node_of(dir.path(), "");
+    let held = std::os::unix::net::UnixListener::bind(dir.path().join("run/api.sock"))
+        .expect("the test holds the socket of the API");
+    let hold = dir.path().join("hold-stop");
+    let mut process = spawned(dir.path(), 1, &[("TADORU_TEST_HOLD_IN_STOP", &hold)]);
+    assert!(
+        appears(&hold),
+        "the stop was not reached: {}",
+        logged(dir.path(), 1)
+    );
+    let got = secondary.during(QUIET);
+    std::fs::remove_file(&hold).expect("the hold goes");
+    let status = ended(&mut process, Duration::from_secs(15)).expect("the start ends");
+    let text = plain(dir.path(), 1);
+    assert!(!status.success(), "{text}");
+    assert!(text.contains("the management API failed"), "{text}");
+    assert!(got.is_empty(), "a NOTIFY of a start that failed: {got:?}");
+
+    drop(held);
+    let (server, _) = started_on(dir.path(), 2, Some(&listen));
+    let first = secondary.next(COMES);
+    stop(server);
+    assert!(first.is_some(), "the control: {}", logged(dir.path(), 2));
+}
+
+/// A signal that comes during the start stops it before NOTIFY and before the API serves anybody
+/// (review R-NTB2-001). The debug hold keeps the start just after the bind of `api.sock`. A client
+/// connects there and sends a change, `PATCH /api/server`, and the test sends SIGTERM and lets the
+/// start go. The server stops with success: the fake gets no NOTIFY of its zone of REFRESH 0, the
+/// client gets no answer, and the revision does not move. The debug hold of the stop keeps the
+/// process alive for the time of a NOTIFY and of an answer before the stop goes on, so a task of
+/// NOTIFY or a socket that serves is seen every time, not only where it wins the race with the
+/// stop. Control: with no signal, the NOTIFY comes, the change answers 200, and the revision moves.
+/// Break: no look at a signal that waits before the task of NOTIFY and `run`, and the NOTIFY and
+/// the change both go.
+#[test]
+fn a_signal_during_the_start_sends_no_notify_and_runs_no_change() {
+    for signal in [true, false] {
+        let secondary = Secondary::new(true);
+        let dir = data_dir();
+        notifying_at_once(dir.path(), &secondary);
+        let (listen, _) = node_of(dir.path(), "");
+        let first = started_on(dir.path(), 1, Some(&listen)).0;
+        let _ = secondary.during(QUIET);
+        stop(first);
+        let before = revision(dir.path());
+        let hold = dir.path().join("hold-bind");
+        let held_stop = dir.path().join("hold-stop");
+        let holds: &[(&str, &Path)] = match signal {
+            true => &[
+                ("TADORU_TEST_HOLD_AFTER_BIND", &hold),
+                ("TADORU_TEST_HOLD_IN_STOP", &held_stop),
+            ],
+            false => &[("TADORU_TEST_HOLD_AFTER_BIND", &hold)],
+        };
+        let mut process = spawned(dir.path(), 2, holds);
+        assert!(
+            appears(&hold),
+            "the bind was not reached: {}",
+            logged(dir.path(), 2)
+        );
+        let mut client = std::os::unix::net::UnixStream::connect(dir.path().join("run/api.sock"))
+            .expect("the socket takes a connection");
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("a read timeout");
+        let body = "{\"failure_ttl\": 61}";
+        write!(
+            client,
+            "PATCH /api/server HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("the change goes");
+        if signal {
+            terminated(&process);
+            // The signal reaches the runtime of the server before the start goes on.
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        std::fs::remove_file(&hold).expect("the hold goes");
+        if signal {
+            assert!(
+                appears(&held_stop),
+                "the stop was not reached: {}",
+                logged(dir.path(), 2)
+            );
+        }
+        let mut answer = String::new();
+        let _ = client.read_to_string(&mut answer);
+        let got = secondary.during(QUIET);
+        let status = match signal {
+            true => {
+                std::fs::remove_file(&held_stop).expect("the hold of the stop goes");
+                ended(&mut process, Duration::from_secs(15))
+            }
+            false => {
+                stop(Server { process });
+                None
+            }
+        };
+        let text = plain(dir.path(), 2);
+        if signal {
+            assert!(got.is_empty(), "a NOTIFY after the signal: {got:?}");
+            assert!(answer.is_empty(), "the change was answered: {answer}");
+            assert_eq!(revision(dir.path()), before, "the change ran");
+            assert!(status.is_some_and(|status| status.success()), "{text}");
+            assert!(text.contains("stopping before the start ends"), "{text}");
+        } else {
+            assert_eq!(got.len(), 1, "the control: {text}");
+            assert!(
+                answer.starts_with("HTTP/1.0 200") || answer.starts_with("HTTP/1.1 200"),
+                "{answer}"
+            );
+            assert_ne!(revision(dir.path()), before, "the control");
+        }
+    }
+}
+
+/// A start that cannot bind `api.sock` takes the stop of a running server, and a signal still
+/// ends that stop (review R-NTB2-002). The debug hold keeps the stop at its start, as a writer with
+/// no bound would. With the hold in place, SIGTERM ends the process within 5 seconds, with the
+/// warning of a second request to stop. Control: with no signal, the process waits on the hold for
+/// 2 seconds, and once the hold goes it ends within 15 seconds with the error of the API. Breaks:
+/// return the error of the bind past the stop, and the hold is never reached; drop the listener of
+/// the signals before the stop, and SIGTERM leaves the process held.
+#[test]
+fn a_start_that_cannot_bind_the_api_stops_and_a_signal_ends_it() {
+    for signal in [true, false] {
+        let dir = data_dir();
+        a_zone_in(dir.path(), "lab-test", "lab.test", "", 1);
+        node_of(dir.path(), "");
+        let _held = std::os::unix::net::UnixListener::bind(dir.path().join("run/api.sock"))
+            .expect("the test holds the socket of the API");
+        let hold = dir.path().join("hold-stop");
+        let mut process = spawned(dir.path(), 1, &[("TADORU_TEST_HOLD_IN_STOP", &hold)]);
+        assert!(
+            appears(&hold),
+            "the stop was not reached: {}",
+            logged(dir.path(), 1)
+        );
+        if signal {
+            terminated(&process);
+            let status = ended(&mut process, Duration::from_secs(5));
+            let text = plain(dir.path(), 1);
+            assert!(status.is_some_and(|status| !status.success()), "{text}");
+            assert!(
+                text.contains("asked again to stop, so the stop ends here"),
+                "{text}"
+            );
+        } else {
+            std::thread::sleep(Duration::from_secs(2));
+            assert!(
+                process.try_wait().expect("a status").is_none(),
+                "it ended while held"
+            );
+            std::fs::remove_file(&hold).expect("the hold goes");
+            let status = ended(&mut process, Duration::from_secs(15));
+            let text = plain(dir.path(), 1);
+            assert!(status.is_some_and(|status| !status.success()), "{text}");
+            assert!(text.contains("the management API failed"), "{text}");
+        }
+        let _ = process.kill();
+        let _ = process.wait();
+    }
+}
+
+/// Start the server on the roots of `dir` with the variables `holds`, which name the files of the
+/// debug holds, and its log in `run-<run>.log`.
+fn spawned(dir: &Path, run: usize, holds: &[(&str, &Path)]) -> std::process::Child {
+    let log = std::fs::File::create(dir.join(format!("run-{run}.log"))).expect("a log file");
+    let mut command = Command::new(BINARY);
+    command
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(dir.join("run"))
+        .env("TADORU_LOG", "info")
+        .env_remove("TADORU_LOG_FORMAT")
+        .env_remove("RUST_LOG")
+        .stdout(log.try_clone().expect("the log file again"))
+        .stderr(log)
+        .stdin(Stdio::null());
+    for (variable, path) in holds {
+        command.env(variable, path);
+    }
+    command.spawn().expect("the server starts")
+}
+
+/// Whether the file of a hold at `path` appears within 30 seconds.
+fn appears(path: &Path) -> bool {
+    let until = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < until {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// Send SIGTERM to `process`.
+fn terminated(process: &std::process::Child) {
+    let sent = Command::new("kill")
+        .arg("-TERM")
+        .arg(process.id().to_string())
+        .status()
+        .expect("kill runs");
+    assert!(sent.success(), "SIGTERM was not sent");
+}
+
+/// The status of `process` where it ends within `bound`.
+fn ended(process: &mut std::process::Child, bound: Duration) -> Option<std::process::ExitStatus> {
+    let until = Instant::now() + bound;
+    while Instant::now() < until {
+        if let Some(status) = process.try_wait().expect("a status") {
+            return Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+/// The zone `lab.test` of `dir`, which notifies `secondary`, with a REFRESH of 0: its rounds send
+/// at once, with no jitter.
+fn notifying_at_once(dir: &Path, secondary: &Secondary) {
+    a_zone_in(dir, "lab-test", "lab.test", &secondary.listed(), 1);
+    std::fs::write(
+        dir.join("config/zones/lab-test/records.zone"),
+        "$TTL 300\n@ IN SOA ns admin ( 1 0 600 604800 300 )\n@ IN NS ns\nns IN A 192.0.2.1\n",
+    )
+    .expect("records.zone can be written");
+}
+
+/// Run the server on the roots of `dir` until it ends by itself, with its log in `run-<run>.log`.
+fn ran(dir: &Path, run: usize) -> std::process::ExitStatus {
+    let log = std::fs::File::create(dir.join(format!("run-{run}.log"))).expect("a log file");
+    Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(dir.join("run"))
+        .env("TADORU_LOG", "info")
+        .env_remove("TADORU_LOG_FORMAT")
+        .env_remove("RUST_LOG")
+        .stdout(log.try_clone().expect("the log file again"))
+        .stderr(log)
+        .stdin(Stdio::null())
+        .status()
+        .expect("the server runs")
+}
+
+/// A NOTIFY leaves from the first address of `outbound_addresses` in the family of its target, so
+/// a secondary that knows that address takes it. With `::1` and `127.0.0.2`, the NOTIFY to
+/// 127.0.0.1 leaves from 127.0.0.2. Linux alone, where every address of 127.0.0.0/8 binds. Break:
+/// a client of the task with no source addresses, and it leaves from 127.0.0.1.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_notify_leaves_from_the_first_outbound_address_of_its_family() {
+    let secondary = Secondary::new(true);
+    let dir = data_dir();
+    a_zone_in(dir.path(), "lab-test", "lab.test", &secondary.listed(), 1);
+    let more = "outbound_addresses = [\"::1\", \"127.0.0.2\"]\n";
+    let (listen, _) = node_of(dir.path(), more);
+    let (server, _) = started_on(dir.path(), 1, Some(&listen));
+    let first = secondary.next(COMES);
+    stop(server);
+    let first = first.unwrap_or_else(|| panic!("no NOTIFY:\n{}", logged(dir.path(), 1)));
+    assert_eq!(first.from.ip().to_string(), "127.0.0.2");
+}
+
+/// A target of a family that `outbound_addresses` does not name gets no NOTIFY, and the log says
+/// so twice: the warning of the revision, and the warning of the round with `outcome="failed"`
+/// and its error. Break: let the system pick the source for a family that the list lacks, and the
+/// fake gets the NOTIFY.
+#[test]
+fn a_family_that_outbound_addresses_lacks_gets_no_notify() {
+    let secondary = Secondary::new(true);
+    let dir = data_dir();
+    a_zone_in(dir.path(), "lab-test", "lab.test", &secondary.listed(), 1);
+    let (listen, _) = node_of(dir.path(), "outbound_addresses = [\"::1\"]\n");
+    let (server, _) = started_on(dir.path(), 1, Some(&listen));
+    let got = secondary.during(QUIET);
+    stop(server);
+    let text = plain(dir.path(), 1);
+    assert!(got.is_empty(), "a NOTIFY with no source: {got:?}");
+    assert_eq!(
+        lines_with(&text, &["outbound_addresses names no IPv4 address"]),
+        1,
+        "{text}"
+    );
+    let failed = [
+        "a secondary did not answer a NOTIFY",
+        "outcome=\"failed\"",
+        "error=",
+    ];
+    assert_eq!(lines_with(&text, &failed), 1, "{text}");
+}
+
+/// A notify list that names this server itself gets one bounded round, and whether the reply of
+/// this server ends it depends on the RA bit (NTBIN-P-004, Q1). A server with no forwarder offers
+/// no recursion: its NOTIMP has RA clear, so the round ends after one copy with the info line of
+/// NOTIMP, once. A server with a forwarder offers recursion to 127.0.0.1, so its NOTIMP carries
+/// RA, and the check of a reply drops a reply with RA set: the round sends its copies at 0, 2 and
+/// 6 seconds and holds 3 near 10 seconds, before the fourth at 14, with no line of NOTIMP. The
+/// server answers a query of its zone all the while. Break: a check of a reply that takes RA, and
+/// the round of the second server ends at the first NOTIMP, with 1 copy and the line.
+#[test]
+fn a_list_that_names_this_server_gets_one_bounded_round() {
+    for recursive in [false, true] {
+        let dir = data_dir();
+        if recursive {
+            std::fs::write(
+                dir.path().join("config/server.toml"),
+                "forwarders = [\"192.0.2.53\"]\n",
+            )
+            .expect("server.toml can be written");
+        }
+        let (listen, metrics) = node_of(dir.path(), "");
+        let own = format!("notify = [\"{listen}\"]\n");
+        a_zone_in(dir.path(), "lab-test", "lab.test", &own, 1);
+        let (server, listen) = started_on(dir.path(), 1, Some(&listen));
+        let until = Instant::now() + COMES;
+        while metric(&metrics, "dns_notify_messages_total").is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let first = Instant::now();
+        let flags = soa_flags(&listen);
+        std::thread::sleep(Duration::from_secs(10).saturating_sub(first.elapsed()));
+        let sent = metric(&metrics, "dns_notify_messages_total");
+        let alive = soa_flags(&listen);
+        stop(server);
+        let text = plain(dir.path(), 1);
+        assert_eq!(flags & 0x0080 != 0, recursive, "RA: {flags:#06x}");
+        assert_eq!(alive & 0x000f, 0, "the answer of the zone during the round");
+        let notimp = lines_with(&text, &["a secondary does not take NOTIFY"]);
+        match recursive {
+            false => assert_eq!((sent, notimp), (Some(1.0), 1), "{text}"),
+            true => assert_eq!((sent, notimp), (Some(3.0), 0), "{text}"),
+        }
+    }
+}
+
+/// The flags word of the answer of `listen` over UDP to the SOA query of `lab.test`.
+fn soa_flags(listen: &str) -> u16 {
+    let question = Question {
+        name: Name::from_text("lab.test").expect("a name"),
+        qtype: RecordType::SOA,
+        qclass: Class::IN,
+    };
+    let mut query = Vec::new();
+    Message::query(0x5a02, Opcode::QUERY, question)
+        .write(&mut query)
+        .expect("the query writes");
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a client socket");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout");
+    socket.send_to(&query, listen).expect("the query goes out");
+    let mut answer = [0u8; 1232];
+    let (len, _) = socket
+        .recv_from(&mut answer)
+        .expect("the query is answered");
+    assert!(len >= 12, "an answer with a header");
+    u16::from_be_bytes([answer[2], answer[3]])
 }
