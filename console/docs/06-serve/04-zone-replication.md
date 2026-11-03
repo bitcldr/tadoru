@@ -453,7 +453,7 @@ said that the server does not send the notice yet.
       secondary. Read `manual/settings.md` and `manual/zones.md` whole against the screens, and
       write what the check found under Testing.
 
-Two lines that this design found, and that it does not change:
+Three lines that this design found, and that it does not change:
 
 - [ ] `docs/07-parity/00-phase.md`, the table "Functions of later server phases": the rows of the
       TSIG keys, the secondary zones and the conversion of a zone still give the numbers of server
@@ -463,6 +463,9 @@ Two lines that this design found, and that it does not change:
       Give each a word, as task 3 does for `witness`. The header line of a settings form
       (`headerPhrase` of `features/settings/header.ts`) shows the word of the server for
       `witness`, `dynamic-update` and `acme`. Give each its line there too.
+- [ ] Give the title of `PanelSection` and of the ANAME table the weight 600 that
+      `03-design-system.md` gives every heading (the maintainer, 2026-11-03). Both use 500 now.
+      Add the screenshots of the pages that use them.
 
 The first three tasks need no new route. The tasks that need a route wait for it, in the order of
 this list. Task 9 can land before task 5 where its route comes first: it then adds the panel with
