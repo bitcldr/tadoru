@@ -2588,9 +2588,11 @@ struct FrozenLine {
 /// The lines of a restore with `--yes` about the frozen journals that `classified` judges
 /// ([`ConfigManager::frozen_at_restore`]), or about why the manager did not judge them: one
 /// warning, and the restore goes on. The run and its dry run take their lines from here, so the
-/// dry run says what `--yes` does with each journal.
+/// dry run says what `--yes` does with each journal. `restored` holds the zones of the revision
+/// that the restore puts back, which the start after it reads.
 fn frozen_lines(
     classified: Result<Vec<(zone::ZoneId, config::journal::FrozenAtRestore)>, String>,
+    restored: &std::collections::BTreeSet<zone::ZoneId>,
 ) -> Vec<FrozenLine> {
     use config::journal::FrozenAtRestore;
     let journals = match classified {
@@ -2629,7 +2631,10 @@ fn frozen_lines(
                         freeze.serial
                     ),
                 ),
-                FrozenAtRestore::Damaged(freeze) => (false, damaged(&zone, freeze.serial)),
+                FrozenAtRestore::Damaged(freeze) => (
+                    false,
+                    damaged(&zone, freeze.serial, restored.contains(&zone)),
+                ),
                 FrozenAtRestore::Waiting(freeze) => (
                     false,
                     format!(
@@ -2662,6 +2667,7 @@ fn frozen_preview(
     roots: &Roots,
     ledger: Option<&Path>,
     refused: &std::collections::BTreeSet<zone::ZoneId>,
+    restored: &std::collections::BTreeSet<zone::ZoneId>,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let journals = config::journal::frozen_zones(&roots.state.path);
@@ -2703,7 +2709,7 @@ fn frozen_preview(
     let classified = ConfigManager::open_beside_ledger_at(roots, ledger)
         .and_then(|manager| manager.frozen_at_restore())
         .map_err(|error| here(error.to_string()));
-    let lines: Vec<FrozenLine> = frozen_lines(classified)
+    let lines: Vec<FrozenLine> = frozen_lines(classified, restored)
         .into_iter()
         .filter(|frozen| {
             frozen
@@ -2736,12 +2742,43 @@ fn frozen_preview(
 }
 
 /// The warning of a restore over the journal of `zone`, which ends in the freeze at `serial`
-/// before a damaged frame.
-fn damaged(zone: &zone::ZoneId, serial: u32) -> String {
-    format!(
-        "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
-         damaged frame, so the start stops the zone. The restore goes on"
-    )
+/// before a damaged frame. The start after the restore reads the journal of each zone of the
+/// restored revision, so it stops the zone where `restored` says that revision holds it. Else no
+/// start reads the journal, which stays, until a zone is made again at that id, and the check of
+/// that generation stops it (R-W14-003).
+fn damaged(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
+    match restored {
+        true => format!(
+            "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
+             damaged frame, so the start stops the zone. The restore goes on"
+        ),
+        false => format!(
+            "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
+             damaged frame, and the restored revision holds no such zone. The restore goes on, \
+             the journal stays, and a zone made again at that id stops"
+        ),
+    }
+}
+
+/// The zones of the revision that `manifest` puts back, by the `zone.toml` of each under
+/// `generations/<revision>/zones/`.
+fn restored_zones(manifest: &state::backup::Manifest) -> std::collections::BTreeSet<zone::ZoneId> {
+    let zones = Path::new("generations")
+        .join(manifest.revision.to_string())
+        .join(config::zones::DIR);
+    manifest
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let inside = entry.path.strip_prefix(&zones).ok()?;
+            let mut parts = inside.components();
+            let id = parts.next()?.as_os_str().to_str()?;
+            let meta = parts.next()?.as_os_str();
+            (meta == config::zones::META && parts.next().is_none())
+                .then(|| zone::ZoneId::new(id).ok())
+                .flatten()
+        })
+        .collect()
 }
 
 /// What a restore with `--yes` says of the frozen journals of the state root: the first one that
@@ -2750,14 +2787,18 @@ fn damaged(zone: &zone::ZoneId, serial: u32) -> String {
 /// line says that a refused restore goes on (R-W14-001). It opens the state root beside its owner ([`ConfigManager::open_beside`]), so it
 /// sweeps no staging directory and records no first boot. The opening of `control.sqlite` can
 /// apply a migration, which the restore then replaces.
-fn frozen_at_restore(roots: &Roots, report: &mut dyn std::io::Write) -> Result<(), String> {
+fn frozen_at_restore(
+    roots: &Roots,
+    restored: &std::collections::BTreeSet<zone::ZoneId>,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
     if config::journal::frozen_zones(&roots.state.path).is_empty() {
         return Ok(());
     }
     let classified = ConfigManager::open_beside(roots)
         .and_then(|manager| manager.frozen_at_restore())
         .map_err(|error| error.to_string());
-    let lines = frozen_lines(classified);
+    let lines = frozen_lines(classified, restored);
     if let Some(refusal) = lines.iter().find(|frozen| frozen.refuses) {
         return Err(refusal.line.clone());
     }
@@ -2929,7 +2970,13 @@ fn restore_reporting(
                 && ledger_here.is_ok()
                 && preview.refused.is_empty()
         });
-        frozen_preview(roots, judged, &preview.refused, report)?;
+        frozen_preview(
+            roots,
+            judged,
+            &preview.refused,
+            &restored_zones(&staged.manifest),
+            report,
+        )?;
         // Replaced, rather than written. The roots and the lock file are there by now,
         // which review was right to call a write. Nothing of the installation was
         // touched, and that is what an operator is reading this line for.
@@ -2986,7 +3033,7 @@ fn restore_reporting(
     // the running configuration, whose warnings say that the restore goes on, so they come once
     // nothing of the witness refuses it.
     let here = restore_witness::preflight(roots, &staged, copy.as_ref(), at)?.here;
-    frozen_at_restore(roots, report)?;
+    frozen_at_restore(roots, &restored_zones(&staged.manifest), report)?;
     restore_step("after the preflight")?;
 
     // Before anything is replaced. A restore is several durability domains and
