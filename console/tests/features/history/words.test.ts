@@ -21,10 +21,24 @@ import { headerPhrase } from "../../../features/settings/header.ts"
 import { english, laterWord, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/04-server/04-history.md"
+const ZONE_REPLICATION = "docs/06-serve/04-zone-replication.md"
 
 test("each key of the table has the text of the table", () => {
   const rows = wordsTable(FEATURE)
   assert.ok(rows.length >= 24, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
+// The table of zone replication gives the word of the origin witness. Its
+// other rows are the words of the settings and of the page of a zone.
+test("each key of the History page in the table of zone replication has the text of the table", () => {
+  const rows = wordsTable(ZONE_REPLICATION).filter(([key]) => key.startsWith("revisions."))
+  assert.deepEqual(
+    rows.map(([key]) => key),
+    ["revisions.origin.witness"],
+  )
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
   }
@@ -103,6 +117,7 @@ test("each key that the helpers give has a text", () => {
     revision({ revision: 44, state: "failed", origin: laterWord("replica") }),
     revision({ revision: 43, running: true }),
     revision({ revision: 42 }),
+    revision({ revision: 41, origin: "witness", actor: undefined }),
   ])
   const question = rollBackQuestion(38)
   const phrases: Phrase[] = [
@@ -114,7 +129,7 @@ test("each key that the helpers give has a text", () => {
     stalePhrase(),
     notInListPhrase(42),
   ]
-  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 14)
+  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 15)
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }

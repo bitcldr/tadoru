@@ -415,7 +415,7 @@ said that the server does not send the notice yet.
       read schema, and add the test that fails once `ServerPatch` gains the key. Extend the tables
       and words tests. Update `manual/settings.md`. Route:
       `GET /api/server`, on `main`. (about 250 lines)
-- [ ] Give the origin `witness` its word on the History page, with its test. Update
+- [x] Give the origin `witness` its word on the History page, with its test. Update
       `manual/history.md`. Route: `GET /api/revisions`, on `main`. (about 40 lines)
 - [ ] Let a writer add, change and remove the rules of `[zones]` on the DNS page: the field is no
       longer `readOnly`, with the entry form, the review line and the place of a refusal. Update
@@ -457,7 +457,9 @@ Two lines that this design found, and that it does not change:
       phase 12 from before server ADR-191. The TSIG keys are now 12.05, the secondary zones 12.07
       and 12.09, and the conversion 12.09.
 - [ ] The History page shows the words of the server for the origins `dynamic-update` and `acme`.
-      Give each a word, as task 3 does for `witness`.
+      Give each a word, as task 3 does for `witness`. The header line of a settings form
+      (`headerPhrase` of `features/settings/header.ts`) shows the word of the server for
+      `witness`, `dynamic-update` and `acme`. Give each its line there too.
 
 The first three tasks need no new route. The tasks that need a route wait for it, in the order of
 this list. Task 9 can land before task 5 where its route comes first: it then adds the panel with

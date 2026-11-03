@@ -84,6 +84,13 @@ test("revisionRows names the origin of a row from the file and from the cluster"
   })
 })
 
+test("revisionRows names the origin of a row from the serial witness", () => {
+  assert.deepEqual(onlyRow({ origin: "witness", actor: undefined }).who, {
+    key: "revisions.origin.witness",
+    values: {},
+  })
+})
+
 test("revisionRows gives the word of the server for an unknown origin", () => {
   assert.deepEqual(onlyRow({ origin: laterWord("replica") }).who, {
     key: "revisions.origin.other",

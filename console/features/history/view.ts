@@ -66,14 +66,16 @@ function stateOf(state: string): StateWord {
   return STATES[state] ?? { key: "revisions.stateWord.other", values: { state }, color: "ochre" }
 }
 
+// The origins with nobody behind them that have a word. The serial witness,
+// `witness`, writes a moved serial into the files of a zone.
+const NAMED_ORIGINS: ReadonlySet<string> = new Set(["filesystem", "cluster", "witness"])
+
 // The actor of a change through the API, such as "dana" or "uid:998", as it
 // comes. An origin with nobody behind it has a word. An origin that a newer
 // server sends, or an API change with no actor, shows the word of the server.
 function whoOf(revision: Revision): Phrase | string {
   if (revision.origin === "api" && revision.actor) return revision.actor
-  if (revision.origin === "filesystem" || revision.origin === "cluster") {
-    return { key: `revisions.origin.${revision.origin}`, values: {} }
-  }
+  if (NAMED_ORIGINS.has(revision.origin)) return { key: `revisions.origin.${revision.origin}`, values: {} }
   return { key: "revisions.origin.other", values: { origin: revision.origin } }
 }
 

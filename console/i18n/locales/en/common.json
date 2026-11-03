@@ -942,6 +942,7 @@
     "origin": {
       "filesystem": "On the server",
       "cluster": "From the cluster",
+      "witness": "Serial witness",
       "other": "{{origin}}"
     },
     "stateWord": {

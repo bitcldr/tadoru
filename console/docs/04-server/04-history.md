@@ -52,9 +52,9 @@ running, restorable, changed? }`. `tag` is the entity tag of the revision, as a 
 - If the server cannot list the generations that it keeps, `GET /api/revisions` answers 500
   `/problems/storage`, "The kept configurations could not be listed". It never answers a page
   where every row reads `restorable: false` for that reason.
-- `origin` is `api`, `filesystem` or `cluster`. `state` is `activated`, `failed`, `staged` or
-  `received`. `summary` is the words of the server, such as "set max_retries to 4 in
-  server.toml".
+- `origin` is `api`, `filesystem`, `cluster`, `dynamic-update`, `acme` or `witness`. `state` is
+  `activated`, `failed`, `staged` or `received`. `summary` is the words of the server, such as
+  "set max_retries to 4 in server.toml".
 - A rollback sends `POST` with `If-Match`, `Idempotency-Key`, the forgery token and no body. It
   writes a new revision with the content of every settings file of the older one. It answers
   `Applied`.
@@ -113,7 +113,8 @@ The design stays small, so a change after the review is cheap.
   Each row has the revision, the time, the words of who, the summary of the server, what
   changed, and the state. Each text is a `Phrase`.
 - Who: the `actor` for `api`, "On the server" for `filesystem`, "From the cluster" for `cluster`,
-  and the word of the server otherwise. An actor such as `uid:998` stays as it is.
+  "Serial witness" for `witness` (`06-serve/04-zone-replication.md`), and the word of the server
+  otherwise. An actor such as `uid:998` stays as it is.
 - The state: `activated` is "Applied" in `pine`, and `failed` is "Refused" in `crimson`. `staged`
   and `received` are "Interrupted" in `ochre`. Another state shows the word of the server in
   `ochre`.
