@@ -358,3 +358,71 @@ fn a_dry_run_judges_no_frozen_journal_past_a_refusal() {
         assert_eq!(run.is_err(), refused, "{case}: {run:?}");
     }
 }
+
+/// A node that imported `home-arpa` at serial 1 over revision 1, through one start, then froze
+/// it, thawed it and rolled back to revision 1, with the frozen journal put back by hand and a
+/// damaged frame after the freeze: the running revision holds no such zone. Its archive is of
+/// revision 2, which holds the zone, where `restored_holds` says, and else of revision 1, taken
+/// before the import.
+#[cfg(debug_assertions)]
+fn damaged_orphan(restored_holds: bool) -> (tempfile::TempDir, Roots, PathBuf) {
+    let (dir, roots) = adopted();
+    let archive = dir.path().join("node.tar.gz");
+    if !restored_holds {
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    }
+    let file = zone_file(&dir, "home.zone", ZONE);
+    import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+    super::witness_commands::a_start(&roots);
+    if restored_holds {
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    }
+    freeze_zone(&roots, "home-arpa").unwrap();
+    let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+    let mut bytes = std::fs::read(&journal).unwrap();
+    thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap();
+    rollback(&roots, 1).unwrap();
+    bytes.extend_from_slice(&[0xff; 64]);
+    std::fs::write(&journal, bytes).unwrap();
+    (dir, roots, archive)
+}
+
+/// R-W14-003 (task 19a). A damaged frozen journal of a zone that neither the running revision nor
+/// the restored one holds says that the restore goes on and the journal stays, and that a zone
+/// made again at that id stops, in the dry run and with `--yes`. It does not say that the start
+/// stops the zone, since no start reads it. The control: an archive whose revision holds the zone
+/// says that the start stops the zone. Break: the words of a held zone for every damaged journal,
+/// and the first case says that the start stops the zone.
+#[cfg(debug_assertions)]
+#[test]
+fn a_damaged_journal_of_no_zone_says_what_the_start_does_with_it() {
+    let stops = "ends in the freeze at serial 1 before a damaged frame, so the start stops the \
+                 zone. The restore goes on";
+    let stays = "ends in the freeze at serial 1 before a damaged frame, and the restored revision \
+                 holds no such zone. The restore goes on, the journal stays, and a zone made again \
+                 at that id stops";
+    for restored_holds in [false, true] {
+        let (_dir, roots, archive) = damaged_orphan(restored_holds);
+        let said = previewed(&roots, &archive);
+        let (expected, other) = match restored_holds {
+            true => (stops, stays),
+            false => (stays, stops),
+        };
+        assert!(said.contains(expected), "{restored_holds}: {said}");
+        assert!(!said.contains(other), "{restored_holds}: {said}");
+        let mut report = Vec::new();
+        restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report)
+            .unwrap_or_else(|error| panic!("{restored_holds}: {error}"));
+        let run = String::from_utf8(report).unwrap();
+        assert!(run.contains(expected), "{restored_holds}: {run}");
+        assert!(!run.contains(other), "{restored_holds}: {run}");
+        assert!(
+            roots
+                .state
+                .path
+                .join("zones/home-arpa/updates.jnl")
+                .exists(),
+            "{restored_holds}: the journal stays"
+        );
+    }
+}

@@ -3385,9 +3385,19 @@ sees. Its line says so with "(ADR-194)".
         `manual/observability.md`, and `manual/api.md` generated again.
       - Tests: each line and each metric for one move and one stop, and the fields of the API. The
         manual tests pass.
-- [ ] 19a. `tadoru`: a damaged frozen journal that is an orphan says that the next start stops its
+- [x] 19a. `tadoru`: a damaged frozen journal that is an orphan says that the next start stops its
       zone, but neither the running revision nor the restored one holds that zone. Say what the
       start does with it. Found by the review of task 17g (R-W14-003).
+      - What it built. The start after a restore runs the restored revision, so the words follow
+        that revision, read from the manifest of the archive (`restored_zones` in `cli.rs`). Where
+        it holds the zone, the line still says that the start stops the zone. Where it does not,
+        the line says that the restore goes on, the journal stays, and a zone made again at that id
+        stops, as the check of that generation stops a zone made again over a damaged journal. The
+        dry run and the run with `--yes` take the line from one place (`frozen_lines`).
+      - Test (`cli/tests/restore_frozen.rs`): a damaged frozen journal of a zone that neither
+        revision holds, in the dry run and with `--yes`, with the journal still there after, and
+        the control of an archive whose revision holds the zone. Break run: the words of a held
+        zone for every damaged journal.
 - [ ] 19b. `tadoru`: where the dry run of a restore cannot make its scratch copy of the ledger, for
       example on a full staging disk, it says that a refusal above stops `--yes`. But `--yes` makes
       no such copy and can go on. Say that the dry run could not judge the frozen journals. Found by
