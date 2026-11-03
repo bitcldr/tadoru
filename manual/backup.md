@@ -109,6 +109,13 @@ server fetches again at no cost. A restore does not touch the file. The next sta
 where the part of the configuration that decides an answer did not change after the write. So a
 restore that changed that part starts with an empty cache.
 
+The copies of overwritten edits, in `overwritten/` of the state root, are never in the archive.
+They are the text of saves that a change wrote over, and they belong to this machine. A restore
+neither replaces nor deletes them, so they are still there after it. `projected.toml`, the record
+of what the server wrote into the config root, is never in the archive either. A restore refuses
+an archive that names either one, in any case, so a crafted archive cannot replace them.
+[Troubleshooting](troubleshooting.md) says what they are and how to delete them.
+
 The root keys file, `trust-anchors.toml`, is never in the archive either, and a restore leaves
 the file of the machine as it is. The root can withdraw a key because somebody else holds it. A
 copy from before that withdrawal trusts the withdrawn key again. So each machine keeps the keys

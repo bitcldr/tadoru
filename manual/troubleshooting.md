@@ -3961,3 +3961,41 @@ covers four listening addresses plus 1024 outbound sockets. Each listening addre
 1000 TCP connections, one listening socket, and one socket per UDP worker. A unit somebody wrote
 by hand often carries the default of 1024, and one busy listener passes that on its own. A node
 listening on more than four addresses needs more than 8192.
+
+## A copy of an edit that cannot be kept
+
+The log says `could not write the running configuration into the config root`, and the reason
+says `so no copy of the edit can be kept`. Somebody saved a file at the moment a
+change from the API or the command line was applied. The change wins, and the server keeps a copy
+of the save in `overwritten/` of the state root (`/var/lib/tadoru/overwritten/` on a native
+install) before it writes over the file. Here it could not keep the copy, so it left the save in
+the file, and wrote no file after it.
+
+What happens next is what happened before this server kept copies at all. The next pass of the
+watcher, at most 30 seconds later, finds the save in the file, takes it for a new change and makes
+a revision of it. That revision undoes the change that wrote over it. So the save wins after all,
+and the other change is lost from the running configuration. Read the log, fix what stopped the
+copy, and send that change again if you still want it.
+
+| The reason says                     | What to do                                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------------------ |
+| `is a symbolic link`                | Remove the link at `overwritten`, or at the state root. The server makes `overwritten` itself |
+| `is not a directory`                | Move the file at `overwritten` away                                                  |
+| `is not there`                      | The state root is gone. Stop the server, and restore it from a backup |
+| `holds 10000 copies`                | Move the old copies of that file out of `overwritten`                                |
+| `changed while it was read`         | Something moved `overwritten` while the server wrote in it. Stop that                |
+| anything else, such as `No space left on device` | The disk or a permission stopped the copy. Fix that                     |
+
+In every case the save wins at the next pass. Fix the cause first, and then send the change that
+the save undid again. A change that you send while the cause stays is
+undone the same way, the next time somebody saves over it.
+
+The copies stay until you delete them. No backup carries them, a restore leaves them, and the
+server never deletes one. Each is named after the path of its file, with each `/` and each `\` as
+`_`, and `.1` and on for a later copy of the same file, or of another file whose name comes out the
+same, so `zones/home-arpa/records.zone` is kept as `zones_home-arpa_records.zone`. Read one, take what you need, and delete it with `rm`. The server
+makes the directory again for the next copy.
+
+A copy is made with a hard link and two flushes of directories, so the filesystem of the state
+root has to keep hard links and flush durably. A volatile overlay of a container does not: the
+image keeps the state root in the `/data` volume, which does.

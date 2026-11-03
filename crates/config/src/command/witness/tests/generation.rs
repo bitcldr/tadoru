@@ -1259,9 +1259,9 @@ fn root_text(dir: &tempfile::TempDir) -> String {
     std::fs::read_to_string(dir.path().join("config/zones/lab-test/records.zone")).unwrap()
 }
 
-/// The files kept aside by a projection that wrote over an edit, under the runtime root of `dir`.
+/// The files kept aside by a projection that wrote over an edit, under the state root of `dir`.
 fn rescued(dir: &tempfile::TempDir) -> usize {
-    std::fs::read_dir(dir.path().join("run").join("overwritten")).map_or(0, |read| read.count())
+    std::fs::read_dir(dir.path().join("state").join("overwritten")).map_or(0, |read| read.count())
 }
 
 /// A crash after the flip of a moved edit and before its projection leaves the edit at its old
