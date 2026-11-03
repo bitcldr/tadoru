@@ -31,7 +31,8 @@ One row per hour per counted thing:
 
 | Table            | Key                        | Holds                          |
 | ---------------- | -------------------------- | ------------------------------ |
-| `stats_hourly`   | hour                       | Totals: queries, blocked, cached, failed, and the latency percentiles |
+| `stats_hourly`   | hour                       | Totals: queries, blocked, cached, failed, the latency percentiles, and since migration 15 the devices, the sources, the failures and the transports (`10-web-console/07-hourly-stats.md`) |
+| `stats_kept`     | hour                       | The devices and the transports of an hour as a redaction of `client` found them |
 | `stats_clients`  | hour, client               | Queries and blocked, per client |
 | `stats_domains`  | hour, domain               | Queries and blocked, per domain |
 
