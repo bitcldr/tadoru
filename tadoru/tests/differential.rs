@@ -12,6 +12,9 @@
 //!   finds them here, and the zone reader agrees with it.
 //! - Every zone lets 127.0.0.1 transfer it, for `run.sh --secondary`, with a rule that the control
 //!   of that run can drop, and the zone that the control names is one that BIND must load.
+//! - The zone that notifies BIND in `run.sh --secondary` is one that BIND loads, names no notify
+//!   list of its own or of `server.toml`, so the control of the NOTIFY has none, and holds the SOA
+//!   record whose REFRESH `run.sh` rewrites.
 //!
 //! See `differential/README.md`.
 
@@ -291,5 +294,71 @@ fn every_zone_lets_loopback_transfer_it_in_a_rule_the_control_can_drop() {
     assert!(
         read_zone(&directory).anames().is_empty(),
         "the zone {dropped} of the control holds an ANAME, so BIND would not load it anyway"
+    );
+}
+
+/// `run.sh --secondary` gives the zone of `NOTIFIED="..."` a REFRESH of a day and a notify list,
+/// and `--notify-control` gives it none. So the fixture names no `notify` anywhere, and no
+/// `outbound_addresses`, which the run sets to 127.0.0.1: else the control would notify after all,
+/// or the run would refuse to start. The zone holds no ANAME, so BIND loads it. Its SOA record is
+/// the one line `@ IN SOA mname rname ( serial refresh ...` that the `sed` of `run.sh` rewrites.
+#[test]
+fn the_zone_that_notifies_bind_has_no_list_and_the_soa_that_run_sh_rewrites() {
+    let uncommented = |text: &str| -> String {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for file in ["config/server.toml", "config/node.toml"] {
+        let text = std::fs::read_to_string(fixture().join(file)).expect("a config file");
+        assert!(
+            !uncommented(&text).contains("notify"),
+            "{file} names a notify list, which --notify-control would keep"
+        );
+        assert!(
+            !uncommented(&text).contains("outbound_addresses"),
+            "{file} names outbound_addresses, which run.sh sets itself"
+        );
+    }
+    for directory in zone_directories() {
+        let text = std::fs::read_to_string(directory.join("zone.toml")).expect("a zone.toml");
+        assert!(
+            !uncommented(&text).contains("notify"),
+            "{}: a notify list, which --notify-control would keep",
+            directory.display()
+        );
+    }
+
+    let script = std::fs::read_to_string(fixture().join("run.sh")).expect("run.sh");
+    let notified = script
+        .lines()
+        .find_map(|line| line.strip_prefix("NOTIFIED=\"")?.strip_suffix('"'))
+        .expect("run.sh names the zone of the NOTIFY in NOTIFIED=\"...\"");
+    let directory = fixture().join("zones").join(notified);
+    assert!(
+        directory.is_dir(),
+        "the zone {notified} of the NOTIFY is not in the fixture"
+    );
+    assert!(
+        read_zone(&directory).anames().is_empty(),
+        "the zone {notified} of the NOTIFY holds an ANAME, so BIND would not load it"
+    );
+    let records = std::fs::read_to_string(directory.join("records.zone")).expect("a records.zone");
+    let rewritten: Vec<&str> = records
+        .lines()
+        .filter(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            matches!(
+                words.as_slice(),
+                ["@", "IN", "SOA", _, _, "(", serial, refresh, ..]
+                    if serial.parse::<u32>().is_ok() && refresh.parse::<u32>().is_ok()
+            )
+        })
+        .collect();
+    assert_eq!(
+        rewritten.len(),
+        1,
+        "{notified}: not one SOA line in the form that run.sh rewrites: {rewritten:?}"
     );
 }

@@ -1351,10 +1351,24 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
       before the doors serve, with a test that can fail. The third round of review found it.
 - [ ] `tadoru`: `api::setup::ensure` still returns at a failure with no bounded stop, as the start
       did before this task. Route it through the stop too.
-- [ ] The differential test, `differential/run.sh --secondary`, with NOTIFY (needs the task above
+- [x] The differential test, `differential/run.sh --secondary`, with NOTIFY (needs the task above
       and the differential task of `02-axfr.md`).
       - BIND runs as a secondary of a zone of the fixture with a refresh of one day. An update moves
         the serial, and BIND holds the new serial within 10 seconds. Its log shows the NOTIFY.
+      - What it built: `--secondary` now does it in its copy of the fixture. `example.test` gets a
+        REFRESH of 86400 and `notify = ["127.0.0.1:<theirs>"]`, and `node.toml` gets
+        `outbound_addresses = ["127.0.0.1"]`. So the NOTIFY leaves from the address that BIND
+        knows as the primary, and `sockets.py` finds no socket of this server beyond loopback.
+        After the check of the sockets, `tadoru zone change` adds `notified.example.test`. BIND
+        must hold the new serial within 10 seconds, log `notify from 127.0.0.1#...: serial N` of
+        that serial, and answer the new record. Then the questions run at the new serial. The
+        control, `run.sh --notify-control`, writes no notify list: this server moves the serial,
+        and BIND must keep the old one for the 10 seconds and log no NOTIFY. The workflow runs it
+        too. `tadoru/tests/differential.rs` holds the fixture to it: the zone of `NOTIFIED`
+        holds no ANAME and the SOA line that the run rewrites, and no file of the fixture names
+        `notify` or `outbound_addresses`. Here, with BIND 9.20.30, BIND moved from serial 1 to 2
+        in under a second, and 60 of 60 questions agreed with 3 left out. The control held. With
+        the notify list taken out, `--secondary` fails with BIND at serial 1 after 10 seconds.
 - [ ] `api`: `GET /api/zones/{id}` answers the notify list of the zone, `null` where it takes that
       of `[zones]` (with the task of `02-axfr.md` that answers the rules of a zone).
 - [ ] `config`: `notify_from` in `zone.toml` of a secondary and in `[zones]` (needs the secondary
