@@ -1026,6 +1026,68 @@ impl ConfigManager {
         let Some(record) = self.recorded_generation(revision)? else {
             return Ok(None);
         };
+        Ok(self
+            .unheld_thaws(revision, &record)
+            .into_iter()
+            .next()
+            .map(|(zone, thaw, _)| {
+                let why = format!(
+                    "revision {revision} thaws the zone, and its journal does not hold the thaw"
+                );
+                (zone, thaw.clone(), why)
+            }))
+    }
+
+    /// The thaws of the record of `revision` in the ledger of this manager that the journals of
+    /// its state root do not hold, for a restore (task 19e of
+    /// `12-zone-replication/01-serial-witness.md`). After its files, the revision that a restore
+    /// puts back is the running one, and a thaw of its record that its journal does not hold
+    /// refuses the revision of the restore ([`ConfigManager::waiting_thaw`]), so the restore checks
+    /// before its mark with a manager over the journals here and the ledger that it puts in place.
+    /// Each zone comes with the freeze that its journal here ends in, where that is the freeze
+    /// that the thaw follows, as on the node where the append of the thaw failed. It is `None`
+    /// where no journal of the zone is here, as on a new machine, since an archive carries no
+    /// journal, or where the journal does not read or ends elsewhere. A record that the ledger
+    /// does not hold has no thaw.
+    ///
+    /// # Errors
+    ///
+    /// A read of the ledger that fails.
+    pub fn unheld_thaws_of(
+        &self,
+        revision: u64,
+    ) -> Result<Vec<(zone::ZoneId, Option<zone::journal::Frozen>)>, CommandError> {
+        let Some(record) = self.recorded_generation(revision)? else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .unheld_thaws(revision, &record)
+            .into_iter()
+            .map(|(zone, thaw, reading)| {
+                let follows = reading
+                    .and_then(|reading| match reading.state() {
+                        Ok(zone::journal::Freezing::Frozen(frozen)) => Some(frozen),
+                        _ => None,
+                    })
+                    .filter(|frozen| {
+                        frozen.sequence.checked_add(1) == Some(thaw.sequence)
+                            && frozen.serial == thaw.serial_before
+                    });
+                (zone, follows)
+            })
+            .collect())
+    }
+
+    /// Each thaw of `record`, the record of `revision`, that the journal of its zone here does not
+    /// hold, by [`ConfigManager::thaw_resolved`], with that journal as it reads, where it does. A
+    /// journal that is missing or does not read holds no thaw. One rule for a thaw that waits and
+    /// for the check of a restore.
+    fn unheld_thaws<'r>(
+        &self,
+        revision: u64,
+        record: &'r crate::generation::ConfigGeneration,
+    ) -> Vec<(zone::ZoneId, &'r ThawRecord, Option<zone::journal::Outline>)> {
+        let mut unheld = Vec::new();
         for thaw in &record.thaws {
             let Ok(zone) = zone::ZoneId::new(&thaw.zone) else {
                 continue;
@@ -1037,22 +1099,17 @@ impl ConfigManager {
             else {
                 continue;
             };
-            let held = std::fs::read(self.journal_path(&zone))
+            let reading = std::fs::read(self.journal_path(&zone))
                 .ok()
-                .and_then(|bytes| zone::journal::outline(&bytes).ok())
-                .is_some_and(|reading| self.thaw_resolved(&zone, revision, marks, thaw, &reading));
+                .and_then(|bytes| zone::journal::outline(&bytes).ok());
+            let held = reading
+                .as_ref()
+                .is_some_and(|reading| self.thaw_resolved(&zone, revision, marks, thaw, reading));
             if !held {
-                return Ok(Some((
-                    zone,
-                    thaw.clone(),
-                    format!(
-                        "revision {revision} thaws the zone, and its journal does not hold the \
-                         thaw"
-                    ),
-                )));
+                unheld.push((zone, thaw, reading));
             }
         }
-        Ok(None)
+        unheld
     }
 
     /// Whether the thaw `thaw` that generation `revision` commits with the marks `marks` no
