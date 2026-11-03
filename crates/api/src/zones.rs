@@ -71,7 +71,7 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub anames: Option<Vec<AnameRow>>,
-    /// What `zone.toml` of the zone names for zone transfers, in place of `[zones]` of
+    /// What `zone.toml` of the zone names for zone transfers and NOTIFY, in place of `[zones]` of
     /// `server.toml`. Present for a primary zone on `GET /api/zones/{id}` alone, so the list stays
     /// small. A stub zone takes none of these keys, so it has none. Where it is absent, it says
     /// nothing of the rules of the zone: it does not mean that the zone takes those of `[zones]`.
@@ -80,16 +80,24 @@ pub struct ZoneRow {
     pub replication: Option<ReplicationRow>,
 }
 
-/// What `zone.toml` of a primary zone names for zone transfers. Each field replaces the same key of
-/// `[zones]` of `server.toml` whole. A field is `null` where `zone.toml` names nothing for it, so
-/// the zone takes what `[zones]` names, which `GET /api/server` answers. `null` is not an empty
-/// value: a table with no rule, or an empty list, names nobody, whatever `[zones]` names.
+/// What `zone.toml` of a primary zone names for zone transfers and NOTIFY. Each field replaces the
+/// same key of `[zones]` of `server.toml` whole. A field is `null` where `zone.toml` names nothing
+/// for it, so the zone takes what `[zones]` names, which `GET /api/server` answers. `null` is not
+/// an empty value: a table with no rule, or an empty list, names nobody, whatever `[zones]` names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ReplicationRow {
     /// Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file
     /// holds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`.
     #[schema(required = true)]
     pub transfer: Option<TransferRow>,
+    /// The secondaries that the zone notifies when its serial changes: the `notify` list of
+    /// `zone.toml`, in the order of the file, each an address with its port, such as
+    /// `192.0.2.53:53` or `[2001:db8::53]:5300`. `null` where the file names no `notify`, so the
+    /// zone notifies the list of `[zones]`. An empty list where the file names `notify = []`, so
+    /// the zone notifies nobody. Sent back as `notify` of `PATCH /api/zones/{id}`, the list
+    /// changes nothing.
+    #[schema(required = true)]
+    pub notify: Option<Vec<String>>,
 }
 
 /// The `[transfer]` table of the `zone.toml` of a zone: who can transfer it, in place of the rules
@@ -309,7 +317,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers, with `null` for a key that it leaves to `[zones]`",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -443,9 +451,10 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
     }
 }
 
-/// What `overrides`, the values of the `zone.toml` of a primary zone, name for zone transfers.
-/// Each is `None` where the file names none, and the value of the file where it names one, a table
-/// with no rule included: the value of `zone.toml` alone, never what `[zones]` gives the zone.
+/// What `overrides`, the values of the `zone.toml` of a primary zone, name for zone transfers and
+/// NOTIFY. Each is `None` where the file names none, and the value of the file where it names one,
+/// a table with no rule and an empty list included: the value of `zone.toml` alone, never what
+/// `[zones]` gives the zone.
 fn replication_row(overrides: &zone::Overrides) -> ReplicationRow {
     ReplicationRow {
         transfer: overrides.transfer().map(|rules| TransferRow {
@@ -457,6 +466,9 @@ fn replication_row(overrides: &zone::Overrides) -> ReplicationRow {
                 })
                 .collect(),
         }),
+        notify: overrides
+            .notify()
+            .map(|list| list.targets().iter().map(ToString::to_string).collect()),
     }
 }
 
@@ -1673,10 +1685,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// A server whose caller is a viewer, with a rule of transfers in `[zones]` of `server.toml`,
-    /// and three primary zones: `own-zone` names two rules of transfers of its own, `default-zone`
-    /// names none and takes those of `[zones]`, and `closed-zone` holds a `[transfer]` table with
-    /// no rule, which closes it.
+    /// A server whose caller is a viewer, with a rule of transfers and a notify list in `[zones]`
+    /// of `server.toml`, and three primary zones: `own-zone` names two rules of transfers of its
+    /// own, `default-zone` names none and takes those of `[zones]`, and `closed-zone` holds a
+    /// `[transfer]` table with no rule, which closes it. The notify lists cross the three:
+    /// `own-zone` notifies nobody, `default-zone` names two targets of its own, and `closed-zone`
+    /// takes the list of `[zones]`.
     fn replication_zones() -> (tempfile::TempDir, Router, Arc<config::ConfigManager>) {
         let (dir, state, manager, _token) = crate::testing::served_as(Role::Viewer);
         let file = |path: &str, content: &str| (path.to_owned(), content.to_owned());
@@ -1684,16 +1698,21 @@ pub(crate) mod tests {
                        ns IN A 192.0.2.1\n";
         let server = file(
             "server.toml",
-            "[zones]\n\n[[zones.transfer.allow]]\nfrom = [\"203.0.113.0/24\"]\n",
+            "[zones]\nnotify = [\"203.0.113.53\"]\n\n\
+             [[zones.transfer.allow]]\nfrom = [\"203.0.113.0/24\"]\n",
         );
         let zones = [
             file(
                 "zones/own-zone/zone.toml",
-                "name = \"own.test\"\n\n[[transfer.allow]]\nfrom = [\"198.51.100.0/28\"]\n\n\
+                "name = \"own.test\"\nnotify = []\n\n\
+                 [[transfer.allow]]\nfrom = [\"198.51.100.0/28\"]\n\n\
                  [[transfer.allow]]\nfrom = [\"192.0.2.53\", \"2001:db8::53\"]\n",
             ),
             file("zones/own-zone/records.zone", records),
-            file("zones/default-zone/zone.toml", "name = \"default.test\"\n"),
+            file(
+                "zones/default-zone/zone.toml",
+                "name = \"default.test\"\nnotify = [\"192.0.2.53\", \"[2001:db8::53]:5300\"]\n",
+            ),
             file("zones/default-zone/records.zone", records),
             file(
                 "zones/closed-zone/zone.toml",
@@ -1774,6 +1793,33 @@ pub(crate) mod tests {
         );
     }
 
+    /// One zone answers the notify list that its `zone.toml` names, and never the list that
+    /// `[zones]` gives it: its own list in the order of the file, each target with its port, an
+    /// empty list for `notify = []`, and `null` with no `notify`. `[zones]` names a target, so an
+    /// answer of the list that the zone notifies fails the third case. Each zone holds another
+    /// state of its rules of transfers, so an answer of one field for the other fails too.
+    /// Breaks: `notify: None`, a filter that drops an empty list, `Some` of `[]` for no key, and
+    /// the targets in reverse.
+    #[tokio::test]
+    async fn one_zone_gives_the_notify_list_of_its_own_file() {
+        let (_dir, router, _manager) = replication_zones();
+        let named = replication_of(&router, "default-zone").await;
+        assert_eq!(
+            named["notify"],
+            serde_json::json!(["192.0.2.53:53", "[2001:db8::53]:5300"]),
+            "{named}"
+        );
+        let nobody = replication_of(&router, "own-zone").await;
+        assert_eq!(nobody["notify"], serde_json::json!([]), "{nobody}");
+        let default = replication_of(&router, "closed-zone").await;
+        assert!(
+            default
+                .get("notify")
+                .is_some_and(serde_json::Value::is_null),
+            "{default}"
+        );
+    }
+
     /// The list carries no `replication`, so it stays small, and neither does one stub zone,
     /// which takes no key of a transfer. A primary zone of the same server is the control.
     #[tokio::test]
@@ -1794,6 +1840,7 @@ pub(crate) mod tests {
         assert!(stub.get("replication").is_none(), "{stub}");
         let primary = replication_of(&router, "home-zone").await;
         assert!(primary["transfer"].is_null(), "{primary}");
+        assert!(primary["notify"].is_null(), "{primary}");
     }
 
     /// A read of one zone writes nothing: the revision that runs and `zone.toml` stay as they
@@ -2344,9 +2391,11 @@ pub(crate) mod tests {
                 .map(|field| field.as_str().unwrap().to_owned())
                 .collect()
         };
-        assert!(required(row).iter().any(|name| name == "transfer"), "{row}");
-        let schema = &row["properties"]["transfer"];
-        assert!(crate::reference::nullable(schema), "{schema}");
+        for field in ["transfer", "notify"] {
+            assert!(required(row).iter().any(|name| name == field), "{row}");
+            let schema = &row["properties"][field];
+            assert!(crate::reference::nullable(schema), "{field}: {schema}");
+        }
         let table = &schemas["TransferRow"];
         assert_eq!(required(table), ["allow"]);
         assert!(!crate::reference::nullable(&table["properties"]["allow"]));

@@ -2081,9 +2081,9 @@ mod tests {
         let (status, _, answer) = call(&router, patch("static-zone", list, &[])).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(manager.generations().current().unwrap(), held);
-        // The list as the revision gives it, each entry with its port, sent back to a file that
-        // writes the entry without one, leaves the file and the revision as they were (review
-        // R-NT8-002).
+        // The list as `GET /api/zones/{id}` answers it, each entry with its port, sent back to a
+        // file that writes the entry without one, leaves the file and the revision as they were
+        // (review R-NT8-002).
         let text = "name = \"static.test\"\nkind = \"primary\"\nnotify = [\"198.51.100.53\"]\n";
         written(
             &manager,
@@ -2092,20 +2092,8 @@ mod tests {
             text,
         );
         let held = manager.generations().current().unwrap();
-        let snapshot = manager.live().unwrap().snapshot();
-        let zone = snapshot
-            .zones
-            .covering(&dns_proto::Name::from_text("static.test").unwrap())
-            .unwrap();
-        let answer: Vec<String> = zone
-            .overrides()
-            .notify()
-            .unwrap()
-            .targets()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(answer, ["198.51.100.53:53"]);
+        let answer = row(&router, "static-zone").await["replication"]["notify"].clone();
+        assert_eq!(answer, serde_json::json!(["198.51.100.53:53"]));
         let body = serde_json::json!({ "notify": answer }).to_string();
         let (status, _, reply) = call(&router, patch("static-zone", &body, &[])).await;
         assert_eq!(status, StatusCode::OK, "{reply}");

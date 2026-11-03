@@ -1177,7 +1177,7 @@ that opens transfers. The maintainer decided four more questions with them:
 - **DNS over TLS.** It keeps today's path until `06-xfr-over-tls-quic.md`.
 - **The rules of a zone in `GET /api/zones/{id}`.** `replication.transfer`, with the three
   states of ADR-310: a table with rules, `null` and a table with an empty `allow`. `replication` holds what `zone.toml` names
-  for replication, so the notify list of `04-notify.md` goes beside the rules.
+  for replication, so the notify list of `04-notify.md` is `replication.notify`, beside the rules.
 
 ## Tasks
 
