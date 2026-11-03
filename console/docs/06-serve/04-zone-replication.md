@@ -31,14 +31,14 @@ says that the server does not do what the secondary asked.
 
 ## Routes
 
-| Route                    | Role                  | What the console does with the answer                            | State on the server                                                    |
-| ------------------------ | --------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `GET /api/server`        | Any role              | Shows `zones.transfer` and `zones.notify` of `[zones]`           | On `main`                                                              |
-| `PATCH /api/server`      | `operator` or `admin` | Saves `zones.notify` and `zones.transfer.allow`                  | On `main`                                                              |
-| `POST /api/server/check` | `operator` or `admin` | Checks the change in the review of the DNS page                  | On `main`, with the rules                                              |
-| `GET /api/zones/{id}`    | Any role              | Shows the rules, the notify list and the two serials of the zone | Needs tasks of `02-axfr.md`, `04-notify.md` and `01-serial-witness.md` |
-| `PATCH /api/zones/{id}`  | `operator` or `admin` | Saves `notify` and `transfer.allow` of `zone.toml`               | `notify` on `main`. `transfer.allow` needs a task of `02-axfr.md`      |
-| `GET /api/revisions`     | Any role              | Gives the word of a revision that the serial witness made        | On `main`                                                              |
+| Route                    | Role                  | What the console does with the answer                            | State on the server                                              |
+| ------------------------ | --------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `GET /api/server`        | Any role              | Shows `zones.transfer` and `zones.notify` of `[zones]`           | On `main`                                                        |
+| `PATCH /api/server`      | `operator` or `admin` | Saves `zones.notify` and `zones.transfer.allow`                  | On `main`                                                        |
+| `POST /api/server/check` | `operator` or `admin` | Checks the change in the review of the DNS page                  | On `main`, with the rules                                        |
+| `GET /api/zones/{id}`    | Any role              | Shows the rules, the notify list and the two serials of the zone | `replication` on `main`. The serials need `01-serial-witness.md` |
+| `PATCH /api/zones/{id}`  | `operator` or `admin` | Saves `notify` and `transfer.allow` of `zone.toml`               | On `main`                                                        |
+| `GET /api/revisions`     | Any role              | Gives the word of a revision that the serial witness made        | On `main`                                                        |
 
 The server files are in `docs/12-zone-replication/` of the server repository. These facts of the
 routes shape the design:
@@ -64,18 +64,16 @@ routes shape the design:
 - The schema gives the limits, and the console reads them at run time (ADR-031): 16 rules
   (`ZoneTransfer.allow`), 1 to 64 networks in a rule (`TransferAllow.from`), and 16 servers to
   notify.
-- `GET /api/zones/{id}` on `main` does not answer a key of `zone.toml` yet. Three open server tasks
-  add what this feature reads:
-  - "`api`: `GET /api/zones/{id}` answers the rules of `[[transfer.allow]]` of the zone" in
-    `02-axfr.md`, and "`api`: `GET /api/zones/{id}` answers the notify list of the zone" in
-    `04-notify.md`. They land together, as the object `replication` of `ZoneRow`.
-  - Task 19, "What an operator sees", in `01-serial-witness.md`: `served_serial` and
-    `first_serial`, from the row of the apex.
+- `GET /api/zones/{id}` on `main` answers the rules and the notify list of `zone.toml`, as the
+  object `replication` of `ZoneRow`. The tasks "`api`: `GET /api/zones/{id}` answers the rules of
+  `[[transfer.allow]]` of the zone" of `02-axfr.md` and "`api`: `GET /api/zones/{id}` answers the
+  notify list of the zone" of `04-notify.md` added it. Task 19, "What an operator sees", of
+  `01-serial-witness.md` adds `served_serial` and `first_serial`, from the row of the apex.
 - `replication` (the schema `ReplicationRow`) has two fields. Both are required, and both can be
   `null`:
   - `transfer`: `null` where the zone takes the rules of `[zones]`. Else `{ "allow": [...] }`,
-    with one `TransferRuleRow` (`{ "from": [...] }`) for each rule. `{ "allow": [] }` is a closed
-    zone.
+    the schema `TransferRow`, with one `TransferRuleRow` (`{ "from": [...] }`) for each rule.
+    `{ "allow": [] }` is a closed zone.
   - `notify`: `null` where the zone takes the list of `[zones]`. `[]` notifies nobody. Else a list
     of addresses, each with its port, such as `192.0.2.53:53`.
 - A primary zone read by its id always carries `replication`. The list of `GET /api/zones` and the
@@ -165,8 +163,9 @@ The schema decides each row, not the read (ADR-013). `transfersRows(spec)` asks 
 `lib/api/capabilities.ts`. The rows of the transfers and of NOTIFY need
 `hasField(spec, "ZoneRow", "replication")`, and then `hasField(spec, "ReplicationRow", "transfer")`
 or `hasField(spec, "ReplicationRow", "notify")` for each row. The two serial rows need
-`hasField(spec, "ZoneRow", "served_serial")` or `"first_serial"`. The panel shows where it has one
-row at least. While the OpenAPI document loads, the panel shows gray rows. If the document fails,
+`hasField(spec, "ZoneRow", "served_serial")` or `"first_serial"`. `transfersRows` gives the names
+of the rows that show, in the order of the panel: `transfer`, `notify`, `servedSerial` and
+`firstSerial`. The panel shows where it has one row at least. While the OpenAPI document loads, the panel shows gray rows. If the document fails,
 `probeView` gives `waiting`, and the panel does not show (ADR-007). A primary zone read by its id
 always carries `replication`, so the panel reads `replication.transfer` and `replication.notify` as
 they come. A read without `served_serial` or `first_serial` shows a dash in its row.
@@ -186,8 +185,8 @@ they come. A read without `served_serial` or `first_serial` shows a dash in its 
 ```
 
 `transferChoice(replication.transfer)` and `notifyChoice(replication.notify)` in
-`features/zones/transfers.ts` give one of three choices from the value of the read. Each row shows
-the words of its choice:
+`features/zones/transfers.ts` give one of three choices from the value of the read: `dns`,
+`nobody` or `these`. Each row shows the words of its choice:
 
 | Value of the read                    | Who can transfer                       | Servers to notify                        |
 | ------------------------------------ | -------------------------------------- | ---------------------------------------- |
@@ -220,7 +219,9 @@ the words of its choice:
 An `operator` or an `admin` changes the two settings of a primary zone that is not frozen
 (`canChangeTransfers`). A frozen zone has no "Edit", because the route refuses a frozen zone.
 Where `canWrite(role)` holds, the panel shows the line "Thaw the zone first." in its place. A
-`viewer` gets no line. A zone that is off keeps "Edit".
+`viewer` gets no line. A zone that is off keeps "Edit". `transfersEdit(zone, role)` gives what the
+header of the panel shows: `edit`, `thawFirst` or `none`, as `rowMenu` of `view.ts` does for a row
+of the list.
 
 "Edit" opens the form drawer of ADR-049, beside the page: "Transfers and NOTIFY of home.arpa".
 
@@ -423,9 +424,10 @@ said that the server does not send the notice yet.
       `PATCH /api/server` with `zones.transfer.allow` (needs the task "`config` and `api`:
       `PATCH /api/server` takes `zones.transfer.allow`" of server `02-axfr.md`). (about 250
       lines)
-- [ ] Write the API types of the read of a zone with `replication`, its rules and its notify list.
+- [x] Write the API types of the read of a zone with `replication`, its rules and its notify list.
       Write `transfersRows`, `transferChoice`, `notifyChoice`, `transfersNote` and
-      `canChangeTransfers` in `features/zones/transfers.ts`, with their tests. Route:
+      `canChangeTransfers`, with `transfersEdit`, in `features/zones/transfers.ts`, with their
+      tests. Route:
       `GET /api/zones/{id}` (needs the task "`api`: `GET /api/zones/{id}` answers the rules of
       `[[transfer.allow]]`" of server `02-axfr.md`, and the task "`api`: `GET /api/zones/{id}`
       answers the notify list" of server `04-notify.md`). (about 250 lines)
@@ -496,8 +498,9 @@ the two serial rows alone.
   - `transfersNote` of a zone that is off, stopped, with `anames`, and of a zone at its files,
     which gives no line. A zone that is off and holds ANAME records gives the line of the zone that
     is off.
-  - `canChangeTransfers` of each role, of a frozen zone, of a zone that is off and of a stub. An
-    `operator` of a frozen zone gets the line "Thaw the zone first.", and a `viewer` gets no line.
+  - `canChangeTransfers` of each role, of a frozen zone, of a zone that is off and of a stub.
+    `transfersEdit` gives an `operator` of a frozen zone the line "Thaw the zone first.", and a
+    `viewer` no line.
   - `transfersErrors` of an empty rule, of "Only these rules" with no rule, of 17 rules and of 65
     networks against the limits of the fixture, and of "Only these servers" with no server.
   - `transfersEdited`: a change of the choice is a change. A change that the user takes back is
