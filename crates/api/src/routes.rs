@@ -13,6 +13,7 @@
 //!
 //! See `docs/03-config-store-and-api/09-http-api.md`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use axum::extract::{Path, State};
@@ -4924,6 +4925,47 @@ pub struct Hour {
     /// How many came over each transport. Absent for an hour that an older build counted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transports: Option<HourTransports>,
+    /// How many asked for each record type, by its name, such as `A`, `AAAA` or `TYPE65280` for a
+    /// number with no name. The 32 most frequent types of the hour, and `other` for the rest, so
+    /// the counts sum to `queries`. A name of a type is upper case, so `other` is never one.
+    /// Absent for an hour that an older build counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qtypes: Option<BTreeMap<String, u64>>,
+    /// How many were answered with each response code, by its name, such as `NOERROR`, `SERVFAIL`
+    /// or `RCODE23` for a number with no name. The 16 most frequent codes of the hour, and `other`
+    /// for the rest, so the counts sum to `queries`. Absent for an hour that an older build
+    /// counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rcodes: Option<BTreeMap<String, u64>>,
+}
+
+/// The key of the counts of `qtypes` and `rcodes` that the hour leaves out.
+const OTHER_KEY: &str = "other";
+
+/// A list of types or codes of an hour as the answer names it: each key by `name`, and the
+/// remainder, with every key that `name` cannot name, summed under `other`. A key that names
+/// nothing is a value of a damaged or foreign file, and summing it keeps the total equal to
+/// `queries`.
+fn named(list: &[state::Tallied], name: impl Fn(i64) -> Option<String>) -> BTreeMap<String, u64> {
+    let mut counts = BTreeMap::new();
+    for tallied in list {
+        let key = name(tallied.key).unwrap_or_else(|| OTHER_KEY.to_owned());
+        let count: &mut u64 = counts.entry(key).or_default();
+        *count = count.saturating_add(tallied.queries);
+    }
+    counts
+}
+
+/// The name of a record type, or `None` for a number that is no type.
+fn type_name(key: i64) -> Option<String> {
+    let value = u16::try_from(key).ok()?;
+    Some(dns_proto::RecordType::new(value).to_string())
+}
+
+/// The name of a response code, or `None` for a number that is no code.
+fn code_name(key: i64) -> Option<String> {
+    let value = u16::try_from(key).ok()?;
+    dns_proto::Rcode::new(value).map(|code| code.to_string())
 }
 
 /// The questions of one hour by the transport that they came over.
@@ -4971,6 +5013,8 @@ impl From<state::telemetry::Hourly> for Hour {
                 https: parts.transports.https,
                 quic: parts.transports.quic,
             }),
+            qtypes: hour.qtypes.as_deref().map(|list| named(list, type_name)),
+            rcodes: hour.rcodes.as_deref().map(|list| named(list, code_name)),
         }
     }
 }
@@ -5058,7 +5102,7 @@ pub const MAX_RANKED: usize = 1000;
     tag = "statistics",
     params(Hours),
     responses(
-        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 60, "quic": 0}}])),
+        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 60, "quic": 0}, "qtypes": {"A": 1020, "AAAA": 690, "HTTPS": 110, "PTR": 21, "other": 1}, "rcodes": {"NOERROR": 1700, "NXDOMAIN": 136, "SERVFAIL": 3, "REFUSED": 3}}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read, or one that holds more than 744 hours (`range-too-long`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -14530,8 +14574,10 @@ mod tests {
             p99_us: 30,
             devices: None,
             breakdown: None,
+            qtypes: None,
+            rcodes: None,
         };
-        let answered = serde_json::to_value(Hour::from(old)).unwrap();
+        let answered = serde_json::to_value(Hour::from(old.clone())).unwrap();
         let mut fields: Vec<&str> = answered
             .as_object()
             .expect("an object")
@@ -14558,6 +14604,130 @@ mod tests {
         assert_eq!(answered["devices"], 0, "{answered}");
         assert_eq!(answered["forwarded"], 0, "{answered}");
         assert_eq!(answered["transports"]["quic"], 0, "{answered}");
+    }
+
+    /// The types and the codes of an hour are keyed by the names that `dns-proto` writes. The
+    /// remainder, and every key that names nothing, such as a -1 or a number past the codes that a
+    /// damaged file holds, are summed under `other`, so the counts still sum to the questions.
+    /// Breaks: key by the number, and `A` reads `1`; give a bad key its own number, and `-1`
+    /// stands beside `other`.
+    #[test]
+    fn the_types_and_codes_of_an_hour_are_named() {
+        let tallied = |rows: &[(i64, u64)]| -> Vec<state::Tallied> {
+            rows.iter()
+                .map(|(key, queries)| state::Tallied {
+                    key: *key,
+                    queries: *queries,
+                })
+                .collect()
+        };
+        let types = named(
+            &tallied(&[(1, 5), (28, 3), (65_280, 2), (-1, 2), (70_000, 1)]),
+            type_name,
+        );
+        let want = |rows: &[(&str, u64)]| -> BTreeMap<String, u64> {
+            rows.iter()
+                .map(|(key, count)| ((*key).to_owned(), *count))
+                .collect()
+        };
+        assert_eq!(
+            types,
+            want(&[("A", 5), ("AAAA", 3), ("TYPE65280", 2), ("other", 3)])
+        );
+        let codes = named(
+            &tallied(&[(0, 4), (23, 1), (2, 6), (5_000, 2), (-1, 1)]),
+            code_name,
+        );
+        assert_eq!(
+            codes,
+            want(&[
+                ("NOERROR", 4),
+                ("RCODE23", 1),
+                ("SERVFAIL", 6),
+                ("other", 3)
+            ])
+        );
+    }
+
+    /// A folded hour answers its types and codes by name, end to end. No two counts of the two
+    /// maps are the same number, so a map that reads the other list fails. 40 types in another
+    /// hour give 32 names and `other`, which sum to the questions. Breaks: read the codes into
+    /// `qtypes`; `LIMIT 33` in the state, and 34 keys come.
+    #[tokio::test]
+    async fn an_hour_answers_its_types_and_codes_by_name() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        let store = state.queries.clone().expect("a query log");
+        let log = state.query_log.clone().expect("a writer");
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let hour = 7 * 3_600_000_i64;
+        let types = [(1_u16, 8), (28, 4), (65_280, 3)];
+        let codes = [(0_u16, 9), (2, 5), (23, 1)];
+        let rows = types
+            .iter()
+            .flat_map(|(qtype, many)| std::iter::repeat_n(*qtype, *many))
+            .zip(
+                codes
+                    .iter()
+                    .flat_map(|(rcode, many)| std::iter::repeat_n(*rcode, *many)),
+            );
+        for (at, (qtype, rcode)) in (0..).zip(rows) {
+            log.record(state::QueryRow::new(
+                hour + at,
+                qtype,
+                rcode,
+                state::telemetry::Source::Forwarded,
+            ));
+        }
+        let wide = hour + 3_600_000;
+        for qtype in 1..=40_u16 {
+            for at in 0..(41 - qtype) {
+                log.record(state::QueryRow::new(
+                    wide + i64::from(qtype) * 100 + i64::from(at),
+                    qtype,
+                    0,
+                    state::telemetry::Source::Forwarded,
+                ));
+            }
+        }
+        tokio::task::spawn_blocking(move || store.fold_now(&log))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (status, body) = call(
+            &router,
+            get(&format!("/api/stats/hourly?from={hour}&to={wide}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let hours: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let hours = hours.as_array().expect("hours");
+        assert_eq!(hours.len(), 2, "{body}");
+        assert_eq!(
+            hours[0]["qtypes"],
+            serde_json::json!({"A": 8, "AAAA": 4, "TYPE65280": 3}),
+            "{body}"
+        );
+        assert_eq!(
+            hours[0]["rcodes"],
+            serde_json::json!({"NOERROR": 9, "SERVFAIL": 5, "RCODE23": 1}),
+            "{body}"
+        );
+
+        let listed = hours[1]["qtypes"].as_object().expect("the types");
+        assert_eq!(listed.len(), 33, "{body}");
+        // Types 33 to 40, 8 down to 1 each.
+        assert_eq!(listed["other"], 36, "{body}");
+        assert_eq!(listed["A"], 40, "{body}");
+        assert_eq!(
+            listed
+                .values()
+                .filter_map(serde_json::Value::as_u64)
+                .sum::<u64>(),
+            hours[1]["queries"].as_u64().unwrap_or_default(),
+            "{body}"
+        );
+        drop(writer);
     }
 
     /// One answer of `GET /api/stats/hourly` covers 744 hours at most. Both ends are inside, so

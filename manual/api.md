@@ -2762,7 +2762,20 @@ curl -s --unix-socket $S -H "$A" \
     "p50_us": 180,
     "p95_us": 14200,
     "p99_us": 31000,
+    "qtypes": {
+      "A": 1020,
+      "AAAA": 690,
+      "HTTPS": 110,
+      "PTR": 21,
+      "other": 1
+    },
     "queries": 1842,
+    "rcodes": {
+      "NOERROR": 1700,
+      "NXDOMAIN": 136,
+      "REFUSED": 3,
+      "SERVFAIL": 3
+    },
     "recursed": 0,
     "stale": 2,
     "synthesized": 5,
@@ -4126,7 +4139,9 @@ One hour of the aggregates.
 | `p50_us` | integer | yes | How long an answer took, in microseconds, at the middle and the tail. Not an average: a small number of very slow answers is what a person notices, and it barely moves a mean. |
 | `p95_us` | integer | yes | The slowest answer in the fastest 95 out of 100, in microseconds. |
 | `p99_us` | integer | yes | The same for 99 out of 100, which is where a person notices. |
+| `qtypes` | object | no | How many asked for each record type, by its name, such as `A`, `AAAA` or `TYPE65280` for a number with no name. The 32 most frequent types of the hour, and `other` for the rest, so the counts sum to `queries`. A name of a type is upper case, so `other` is never one. Absent for an hour that an older build counted. |
 | `queries` | integer | yes | How many queries arrived in that hour. |
+| `rcodes` | object | no | How many were answered with each response code, by its name, such as `NOERROR`, `SERVFAIL` or `RCODE23` for a number with no name. The 16 most frequent codes of the hour, and `other` for the rest, so the counts sum to `queries`. Absent for an hour that an older build counted. |
 | `recursed` | integer | no | How many were walked from the root, in the recursive mode. Absent for an hour that an older build counted. |
 | `stale` | integer | no | How many the cache answered past the time to live, because no current answer came. Absent for an hour that an older build counted. |
 | `synthesized` | integer | no | How many were made from denials that the server proved before, with no query upstream. Absent for an hour that an older build counted. |

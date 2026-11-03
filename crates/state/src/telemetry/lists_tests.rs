@@ -828,3 +828,90 @@ fn an_hour_is_exact_only_where_its_list_sums_to_its_blocks() {
         .unwrap();
     assert_eq!(exact(HOUR), (false, true));
 }
+
+/// The keys and counts of a list that `Reader::hourly` gives.
+fn read_pairs(list: Option<&Vec<Tallied>>) -> Option<Vec<(i64, u64)>> {
+    list.map(|list| pairs(list))
+}
+
+/// `Reader::hourly` gives each folded hour its types and codes, the most frequent first, and an
+/// hour that an older build folded none. Break: leave the read of the lists out, and the folded
+/// hour has none.
+#[test]
+fn the_hourly_read_gives_the_types_and_codes_of_each_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let old = HOUR + 5 * HOUR_MS;
+    beside(&telemetry)
+        .execute(
+            "INSERT INTO stats_hourly
+                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
+             VALUES (?1, 4, 0, 0, 0, 1, 1, 1)",
+            [old],
+        )
+        .unwrap();
+
+    let hours = telemetry.store.reader().unwrap().hourly(HOUR, old).unwrap();
+    assert_eq!(hours.len(), 3);
+    assert_eq!(
+        read_pairs(hours[0].qtypes.as_ref()),
+        Some(vec![(28, 2), (1, 1)])
+    );
+    assert_eq!(
+        read_pairs(hours[0].rcodes.as_ref()),
+        Some(vec![(0, 2), (3, 1)])
+    );
+    assert_eq!(read_pairs(hours[1].qtypes.as_ref()), Some(vec![(15, 1)]));
+    assert_eq!(read_pairs(hours[1].rcodes.as_ref()), Some(vec![(2, 1)]));
+    assert_eq!(
+        (hours[2].qtypes.as_ref(), hours[2].rcodes.as_ref()),
+        (None, None)
+    );
+}
+
+/// A fold that commits between the read of the buckets and the read of their lists does not reach
+/// the answer: the bucket and both its lists are of one snapshot, and the lists sum to the bucket.
+/// The late question has a type and a code of its own, so each list shows it. The next read sees
+/// the fold. Breaks: read without the transaction, and the lists hold the new question while the
+/// bucket does not; read the codes alone after the end of the snapshot, and the codes hold it.
+#[test]
+fn the_buckets_and_their_lists_are_read_in_one_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let (log, store) = (telemetry.log.clone(), telemetry.store.clone());
+    between_reads::set(move || {
+        log.record(question(
+            HOUR + 7,
+            99,
+            5,
+            Source::Forwarded,
+            "late.example.",
+        ));
+        store.fold_now(&log).unwrap();
+    });
+    let reader = telemetry.store.reader().unwrap();
+    let hours = reader.hourly(HOUR, HOUR).unwrap();
+    between_reads::clear();
+    assert_eq!(hours[0].queries, 3);
+    assert_eq!(
+        read_pairs(hours[0].qtypes.as_ref()),
+        Some(vec![(28, 2), (1, 1)])
+    );
+    assert_eq!(
+        read_pairs(hours[0].rcodes.as_ref()),
+        Some(vec![(0, 2), (3, 1)])
+    );
+
+    let hours = reader.hourly(HOUR, HOUR).unwrap();
+    assert_eq!(hours[0].queries, 4);
+    assert_eq!(
+        read_pairs(hours[0].qtypes.as_ref()),
+        Some(vec![(28, 2), (1, 1), (99, 1)])
+    );
+    assert_eq!(
+        read_pairs(hours[0].rcodes.as_ref()),
+        Some(vec![(0, 2), (3, 1), (5, 1)])
+    );
+}

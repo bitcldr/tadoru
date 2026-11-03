@@ -18,14 +18,14 @@ fn opened(state_root: &Path) -> Telemetry {
 
 /// The bucket of `hour`, as the API reads it.
 fn bucket(telemetry: &Telemetry, hour: i64) -> Hourly {
-    let hours = telemetry
+    let mut hours = telemetry
         .store
         .reader()
         .unwrap()
         .hourly(hour, hour)
         .unwrap();
     assert_eq!(hours.len(), 1, "{hours:?}");
-    hours[0]
+    hours.swap_remove(0)
 }
 
 /// A question of `source` over `transport`, with this code and AA bit, from 192.0.2.1.

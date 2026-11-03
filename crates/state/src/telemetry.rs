@@ -38,6 +38,34 @@ mod filter;
 mod hourly_tests;
 #[cfg(test)]
 mod lists_tests;
+
+/// A hook of the tests between the read of the buckets and the read of their lists in
+/// [`Reader::hourly`], so a test can commit a fold there and show that the read does not see it.
+#[cfg(test)]
+pub(crate) mod between_reads {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Box<dyn Fn()>>> = RefCell::new(None);
+    }
+
+    /// Run `hook` at the point, on this thread, until [`clear`].
+    pub(crate) fn set(hook: impl Fn() + 'static) {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(crate) fn clear() {
+        HOOK.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    pub(super) fn run() {
+        HOOK.with(|slot| {
+            if let Some(hook) = slot.borrow().as_ref() {
+                hook();
+            }
+        });
+    }
+}
 #[cfg(test)]
 mod migration_tests;
 mod page;
@@ -5367,7 +5395,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(hours.len(), 2);
-        let first = hours[0];
+        let first = &hours[0];
         assert_eq!(first.queries, 4);
         assert_eq!(first.blocked, 1);
         assert_eq!(first.cached, 1);
@@ -5553,7 +5581,7 @@ mod tests {
             rows.iter().find(|row| row.0 == "n0000").map(|row| row.2),
             Some(1)
         );
-        let bucket = reader.hourly(0, i64::MAX).unwrap()[0];
+        let bucket = reader.hourly(0, i64::MAX).unwrap().swap_remove(0);
         assert_eq!(bucket.queries, 1010);
         assert_eq!(rows.iter().map(|row| row.1).sum::<i64>(), 1010);
         assert_eq!(
@@ -6013,7 +6041,7 @@ mod tests {
 }
 
 /// One hour, as the aggregates hold it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hourly {
     /// The start of the hour, in milliseconds since the Unix epoch.
     pub hour: i64,
@@ -6033,6 +6061,13 @@ pub struct Hourly {
     /// How the questions of the hour were answered and how they came. `None` for a bucket from
     /// before migration 15 that no new row has reached.
     pub breakdown: Option<Breakdown>,
+    /// The record types of the questions of the hour, the most frequent first, with the rest
+    /// under [`REMAINDER`]. The rows sum to `queries`. `None` for an hour that a build before
+    /// migration 16 folded and that no new row has reached: a folded hour with a question always
+    /// has a row.
+    pub qtypes: Option<Vec<Tallied>>,
+    /// The response codes the same way.
+    pub rcodes: Option<Vec<Tallied>>,
 }
 
 /// How the questions of one hour were answered, and the transports they came over.
@@ -6158,7 +6193,71 @@ impl Reader {
     ///
     /// From the buckets and never from the rows, which is what lets a question about
     /// a year be answered after the rows for it were pruned.
+    ///
+    /// The buckets and their lists of types and codes come from one snapshot, so a fold that
+    /// commits during the read cannot give a bucket beside the lists of another fold.
     pub fn hourly(&self, from: i64, to: i64) -> Result<Vec<Hourly>, StoreError> {
+        // A guard rather than a bare `BEGIN`, as in `between`: it rolls back however the read
+        // ends, so no snapshot stays open to pin the log.
+        let snapshot = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;
+        let mut hours = self.buckets(from, to)?;
+        #[cfg(test)]
+        between_reads::run();
+        let mut qtypes = self.tallies(Tally::Types, from, to)?;
+        let mut rcodes = self.tallies(Tally::Codes, from, to)?;
+        drop(snapshot);
+        for hour in &mut hours {
+            hour.qtypes = qtypes.remove(&hour.hour);
+            hour.rcodes = rcodes.remove(&hour.hour);
+        }
+        Ok(hours)
+    }
+
+    /// The lists of types or codes of the hours in a range, by hour, each most frequent first.
+    fn tallies(
+        &self,
+        which: Tally,
+        from: i64,
+        to: i64,
+    ) -> Result<std::collections::HashMap<i64, Vec<Tallied>>, StoreError> {
+        let (table, column) = match which {
+            Tally::Types => ("stats_qtypes", "qtype"),
+            Tally::Codes => ("stats_rcodes", "rcode"),
+        };
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT hour, {column}, queries FROM {table}
+                 WHERE hour >= ?1 AND hour <= ?2 ORDER BY hour, queries DESC, {column}"
+            ))
+            .map_err(|error| StoreError::failed("reading the types or codes of hours", &error))?;
+        let found = statement
+            .query_map(params![from, to], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    Tallied {
+                        key: row.get(1)?,
+                        queries: row.get::<_, i64>(2)?.unsigned_abs(),
+                    },
+                ))
+            })
+            .map_err(|error| StoreError::failed("reading the types or codes of hours", &error))?;
+        let mut lists: std::collections::HashMap<i64, Vec<Tallied>> =
+            std::collections::HashMap::new();
+        for row in found {
+            let (hour, tallied) = row.map_err(|error| {
+                StoreError::failed("reading the types or codes of hours", &error)
+            })?;
+            lists.entry(hour).or_default().push(tallied);
+        }
+        Ok(lists)
+    }
+
+    /// The rows of `stats_hourly` in a range, oldest first, with no list.
+    fn buckets(&self, from: i64, to: i64) -> Result<Vec<Hourly>, StoreError> {
         let mut statement = self
             .connection
             .prepare(
@@ -6222,6 +6321,8 @@ impl Reader {
                     p99_us: row.get::<_, i64>(7)?.unsigned_abs(),
                     devices: count(8)?,
                     breakdown,
+                    qtypes: None,
+                    rcodes: None,
                 })
             })
             .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;
