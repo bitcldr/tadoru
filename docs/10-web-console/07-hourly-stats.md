@@ -249,6 +249,8 @@ The read is the same code as the folding:
 - `bucket_of(connection, hour, reading) -> Bucket` computes every count of one hour from the rows:
   the totals, the percentiles, the sources, the transports, `devices`, `failures`, `qtypes` and
   `rcodes`. `reading` is one `Reading` of the privacy switches.
+  Task 2 lands `bucket_of` without `reading`, because the totals and percentiles do not follow a
+  switch. It gains `reading` with migration 15, where `devices` does.
 - `top_of(connection, hour, which, reading) -> Vec<Ranked>` computes one top list of one hour, with
   its remainder row, for names, clients and blocked names.
 - `fold_hours` calls both and writes what they give. So the folding of today becomes a call and a
@@ -314,7 +316,7 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
 
 - [x] Migration 14: `transport` and `authoritative`, written by `row_for` and `update::row`.
       `Query` gains both.
-- [ ] `bucket_of` and `top_of`, read-only, and `fold_hours` rebuilt on them. The tests of
+- [x] `bucket_of` and `top_of`, read-only, and `fold_hours` rebuilt on them. The tests of
       `13-stats.md` pass unchanged, which is the proof that the folding did not move.
 - [ ] Migration 15: `devices`, `authoritative`, the five sources, `failures` and the five transports
       in `stats_hourly`, folded. `authoritative` counts `source = 'local'` with the AA bit, so the
