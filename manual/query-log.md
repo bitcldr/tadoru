@@ -213,7 +213,7 @@ curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?limit=100" \
         | {client_name, name, block_group, block_origin, block_list, block_rule,
            block_name, chain}'
 
-# Hour by hour, and the busiest names.
+# Hour by hour for the last 31 days, and the busiest names.
 curl -s --unix-socket $S -H "$A" http://localhost/api/stats/hourly
 curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top?kind=domains&limit=20"
 ```
@@ -281,6 +281,13 @@ reports what it lost.
 The hourly buckets carry the counts and the latency at the middle and at the tail. A
 bucket is kept for 400 days after the hour it counts, so it outlives the rows it was
 folded from. A question about last month has an answer after those rows are gone.
+
+One answer of `/api/stats/hourly` holds 744 hours (31 days) at most. Both ends of a range are
+inside, so the hour that starts at `to` is in the answer. With no `from`, it answers the 744 hours
+that end with the hour of `to`, or of now. A range that holds more hours is refused with 400 and
+the type `/problems/range-too-long`. Ask for a long range, such as a year, in parts of 744 hours at
+most. Start each part at the start of the hour after the hour of the `to` of the part before. If
+that `to` is 12:30, the next part starts at 13:00. The `detail` of the 400 names the timestamps.
 
 Each hour also says how the questions were answered and how they came:
 

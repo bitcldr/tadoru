@@ -2722,17 +2722,21 @@ What happened, hour by hour.
 From the buckets and never from the rows. A bucket is kept for 400 days after the
 hour it counts, so it outlives the rows it was folded from.
 
+One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
+range in parts, and start each part at the start of the hour after the hour of the `to` of
+the part before.
+
 Role: any role.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| query | `from` | integer | no | From this moment, in milliseconds since the Unix epoch. Left out, it means every hour the buckets still hold. |
-| query | `to` | integer | no | To this moment, in milliseconds since the Unix epoch. The default is now. |
+| query | `from` | integer | no | From this moment, in milliseconds since the Unix epoch. Left out, it means the 744 hours (31 days) that end with the hour of `to`. A range that holds more than 744 hours is refused. |
+| query | `to` | integer | no | To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are inside, so the hour that starts at `to`, or holds it, is in the answer. The next part of a long range starts at the start of the hour after the hour of the last `to`. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | array of [`Hour`](#schema-hour) as `application/json` | The hours, oldest first |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range this cannot read, or one that holds more than 744 hours (`range-too-long`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
