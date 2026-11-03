@@ -1048,10 +1048,11 @@ impl ConfigManager {
     /// A thaw whose zone has no journal file here, as on a new machine, since an archive carries
     /// no journal, is passed over: the zone starts from its restored files, and the revision of the
     /// restore passes it ([`ConfigManager::no_waiting_thaw_for`], ADR-321). Each other zone comes
-    /// with the freeze that its journal here ends in, where a start of `here`, a manager over the
-    /// same journals and the ledger of this node, appends this very thaw onto it
+    /// with the sequence of the freeze that its journal here ends in, where a start of `here`, a
+    /// manager over the same journals and the ledger of this node, appends this very thaw after it
     /// ([`ConfigManager::appends_at_start`]), and `None` where it cannot: another thaw, a damaged
-    /// tail, another journal, or a journal that does not read. A record that the ledger does not
+    /// tail, another journal, or a journal that does not read. The marks before that freeze are
+    /// not read, as the append does not read them (task 19f). A record that the ledger does not
     /// hold has no thaw.
     ///
     /// # Errors
@@ -1061,7 +1062,7 @@ impl ConfigManager {
         &self,
         revision: u64,
         here: &ConfigManager,
-    ) -> Result<Vec<(zone::ZoneId, Option<zone::journal::Frozen>)>, CommandError> {
+    ) -> Result<Vec<(zone::ZoneId, Option<u64>)>, CommandError> {
         let Some(record) = self.recorded_generation(revision)? else {
             return Ok(Vec::new());
         };
@@ -1074,14 +1075,15 @@ impl ConfigManager {
                     .journals
                     .iter()
                     .find(|marks| marks.zone == zone.as_str());
-                let appended = reading.filter(|reading| {
-                    marks.is_some_and(|marks| here.appends_at_start(&zone, thaw, marks, reading))
-                });
-                let freeze = appended.and_then(|reading| match reading.state() {
-                    Ok(zone::journal::Freezing::Frozen(frozen)) => Some(frozen),
-                    _ => None,
-                });
-                (zone, freeze)
+                // The answer of the rules of the append alone: the journal ends in the freeze of
+                // the thaw, whatever order the marks before it hold, as the append reads it (19f).
+                let appends = reading
+                    .filter(|reading| {
+                        marks
+                            .is_some_and(|marks| here.appends_at_start(&zone, thaw, marks, reading))
+                    })
+                    .map(|_| thaw.sequence.saturating_sub(1));
+                (zone, appends)
             })
             .collect())
     }

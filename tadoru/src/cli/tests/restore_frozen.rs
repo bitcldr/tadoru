@@ -667,10 +667,15 @@ fn started(roots: &Roots) -> (ConfigManager, std::sync::Arc<config::Live>) {
 
 /// An update of `home.arpa` from 192.0.2.1 that adds `a.home.arpa` A 192.0.2.1, under `id`.
 fn an_update(id: &str) -> config::Command {
+    an_update_of(id, b'a')
+}
+
+/// An update of `home.arpa` from 192.0.2.1 that adds `<label>.home.arpa` A 192.0.2.1, under `id`.
+fn an_update_of(id: &str, label: u8) -> config::Command {
     let wire = b"\x04home\x04arpa\x00";
     let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
     bytes.extend_from_slice(wire);
-    bytes.extend_from_slice(&[0, 6, 0, 1, 1, b'a']);
+    bytes.extend_from_slice(&[0, 6, 0, 1, 1, label]);
     bytes.extend_from_slice(wire);
     bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 1]);
     config::Command {
@@ -940,4 +945,112 @@ fn a_node_that_an_older_build_stranded_is_told_to_stay_stopped() {
     assert!(error.contains(stay), "{error}");
     assert!(!error.contains("the files are restored"), "{error}");
     assert!(marked(&roots));
+}
+
+/// Task 19f (R-19E-002 of the short check). "Start the server first" follows the rules of the
+/// append alone, which read the last freeze and not the order of the marks before it. A node takes
+/// two updates, then a freeze and a thaw whose append fails; its first transaction is then written
+/// again as a thaw with no freeze before it, so the marks of the journal are out of order before
+/// the matching last freeze. The dry run and `--yes` say to start the server first and change
+/// nothing. One start appends the thaw, and the same archive then meets only the refusal of the
+/// marks out of order, with its own way out, and no word of the thaw. The damaged and the foreign
+/// journal of the test above are the controls, which say otherwise. Break: hold the order of the
+/// marks too, and the dry run sends the operator to another archive.
+#[cfg(debug_assertions)]
+#[test]
+fn a_thaw_after_marks_out_of_order_still_says_to_start_first() {
+    let start_first = "Start the server first, so that it appends the thaw, then restore";
+    // A node that took two updates before its freeze.
+    let (dir, roots) = adopted();
+    let file = |name: &str, content: &str| config::Payload::CreateFile {
+        path: PathBuf::from(format!("zones/home-arpa/{name}")),
+        content: content.into(),
+    };
+    open(&roots)
+        .unwrap()
+        .submit(
+            config::Command {
+                id: config::CommandId::new("home-arpa-add-zone").unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::Batch(vec![
+                    file(
+                        "zone.toml",
+                        "name = \"home.arpa\"\nkind = \"primary\"\n[[update.allow]]\n\
+                         from = [\"192.0.2.1\"]\nnames = [\"*.home.arpa\"]\ntypes = [\"A\"]\n",
+                    ),
+                    file("records.zone", ZONE),
+                ]),
+            },
+            150,
+        )
+        .unwrap();
+    super::witness_commands::a_start(&roots);
+    {
+        let (manager, _live) = started(&roots);
+        for (id, label) in [("first", b'a'), ("second", b'b')] {
+            manager.submit_update(an_update_of(id, label), 300).unwrap();
+        }
+    }
+    freeze_zone(&roots, "home-arpa").unwrap();
+    let records = roots.config.path.join("zones/home-arpa/records.zone");
+    // The two updates moved the serial to 3, so the edited file goes past it.
+    let edited = format!("{}new IN A 192.0.2.9\n", ZONE.replace("( 1 ", "( 4 "));
+    std::fs::write(records, edited).unwrap();
+    config::fail_next_thaw_append_for_tests();
+    let waits = thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap_err();
+    assert!(
+        waits.contains("the next start, which writes the thaw"),
+        "{waits}"
+    );
+    let archive = dir.path().join("node.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+
+    // The first transaction written again as a thaw with no freeze before it.
+    let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+    let decoded = zone::journal::decode(&std::fs::read(&journal).unwrap()).unwrap();
+    let mut written = Vec::new();
+    decoded.outline().header.write(&mut written);
+    for (_, transaction) in decoded.frames() {
+        let transaction = match transaction.sequence {
+            1 => zone::journal::Transaction::thaw(
+                1,
+                transaction.serial_before,
+                transaction.serial_before,
+                transaction.time,
+                transaction.command,
+            ),
+            _ => transaction.clone(),
+        };
+        transaction.write(&mut written).unwrap();
+    }
+    std::fs::write(&journal, &written).unwrap();
+    let outline = zone::journal::outline(&written).unwrap();
+    assert!(outline.state().is_err(), "the marks are out of order");
+    assert!(
+        outline
+            .frames
+            .last()
+            .is_some_and(|frame| frame.kind == zone::journal::Kind::Freeze),
+        "the journal ends in its freeze"
+    );
+
+    let said = previewed(&roots, &archive);
+    assert!(said.contains(start_first), "{said}");
+    let before = kept(&roots);
+    let error = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(error.contains(start_first), "{error}");
+    assert!(!marked(&roots));
+    assert!(kept(&roots) == before, "the restore changed a file");
+    // One start appends the thaw. The marks out of order are a cause of their own, which the check
+    // of the frozen journals then names with its way out, and no refusal names the thaw again.
+    super::witness_commands::a_start(&roots);
+    assert!(open(&roots).unwrap().waiting_thaw().unwrap().is_none());
+    let error = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(!error.contains("thaws the zone"), "{error}");
+    assert!(
+        error.contains("are out of order") && error.contains("settle-freeze home-arpa"),
+        "{error}"
+    );
+    assert!(!marked(&roots));
 }
