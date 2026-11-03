@@ -297,7 +297,7 @@ The page has five tabs. Each tab holds these sections:
 - "Cache and DNSSEC": "Cache", "DNSSEC" and "Client subnet".
 - "Safety": "Rebinding protection" and "Rate limits".
 - "Privacy": "Query log and privacy".
-- "Zones": "Zone defaults".
+- "Zones": "Zone defaults" and "Transfers and NOTIFY".
 
 The sections hold these settings:
 
@@ -315,6 +315,29 @@ The sections hold these settings:
 - "Rate limits": how many queries and connections one client address can use.
 - "Query log and privacy": what the query log stores, and how long it keeps each row.
 - "Zone defaults": the values of a zone that nobody wrote a value for.
+- "Transfers and NOTIFY": the secondary servers of the zones. A secondary server keeps a copy of a
+  zone and answers for it too.
+
+### Transfers and NOTIFY
+
+A zone transfer copies a whole zone to a secondary server. NOTIFY is a short message that tells a
+secondary server that a zone changed, so that it asks for the new version at once. A zone that
+names its own rules or its own list uses them in place of the settings of this section.
+
+- "Who can transfer the zones": the rules of the zones that name no rules of their own. Each rule
+  is a row, such as "From 192.0.2.53, 2001:db8::53", with the networks of one secondary server.
+  With no rule, the setting says "Nobody can transfer a zone." No rule means nobody, this server
+  included.
+- "Servers to notify": the secondary servers that a zone tells at each change of its serial, one
+  on each line. Without a port, the server uses port 53. Empty means nobody.
+
+You cannot change the rules on this page yet. The line "Change these rules on the server, in
+server.toml." shows under them. You can change "Servers to notify", as any other setting.
+
+The server also decides who gets a zone. A client can transfer a zone only if a rule names its
+address. The networks that can ask the zone must also hold the address: "Who can ask the zones",
+or the list of the zone itself where it has one. The lists of the zones of this server below it
+must hold the address too.
 
 ### Lists of entries
 

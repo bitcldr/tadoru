@@ -4,6 +4,7 @@ import { test } from "node:test"
 import {
   entriesOf,
   entryInputs,
+  entryName,
   entryOf,
   entrySummary,
   isTableKey,
@@ -15,11 +16,18 @@ import { readFixture } from "../../helpers.ts"
 
 type Property = { type?: string | string[]; enum?: unknown[]; default?: unknown; items?: unknown }
 
-const SCHEMAS: Record<TableKey, string> = { forward: "Forward", negative_trust_anchor: "NegativeTrustAnchor" }
+const SCHEMAS: Record<TableKey, string> = {
+  forward: "Forward",
+  negative_trust_anchor: "NegativeTrustAnchor",
+  "zones.transfer.allow": "TransferAllow",
+}
+
+function schemaOf(table: TableKey): { properties?: unknown; required?: unknown } {
+  return readFixture().components?.schemas?.[SCHEMAS[table]] ?? {}
+}
 
 function propertiesOf(table: TableKey): Record<string, Property> {
-  const schema = readFixture().components?.schemas?.[SCHEMAS[table]]
-  return (schema?.properties ?? {}) as Record<string, Property>
+  return (schemaOf(table).properties ?? {}) as Record<string, Property>
 }
 
 const TYPE_OF_KIND: Record<MemberKind, string> = {
@@ -53,12 +61,46 @@ for (const table of Object.keys(TABLE_MEMBERS) as TableKey[]) {
         )
     }
   })
+
+  test(`each member that the schema of ${table} requires is required`, () => {
+    const required = schemaOf(table).required
+    const names = Array.isArray(required) ? required : []
+    for (const name of names) {
+      assert.equal(TABLE_MEMBERS[table].find((member) => member.key === name)?.required, true, name)
+    }
+  })
 }
 
-test("isTableKey knows the two tables", () => {
+test("a rule of who can transfer a zone has one member, its networks, and the schema requires it", () => {
+  assert.deepEqual(TABLE_MEMBERS["zones.transfer.allow"], [{ key: "from", kind: "list", required: true }])
+  assert.deepEqual(schemaOf("zones.transfer.allow").required, ["from"])
+})
+
+test("isTableKey knows the three tables", () => {
   assert.equal(isTableKey("forward"), true)
   assert.equal(isTableKey("negative_trust_anchor"), true)
+  assert.equal(isTableKey("zones.transfer.allow"), true)
   assert.equal(isTableKey("forwarders"), false)
+  assert.equal(isTableKey("zones.transfer"), false)
+})
+
+test("entryName gives the suffix of a forward and of an anchor, and the networks of a rule", () => {
+  assert.equal(entryName("forward", { suffix: "home.lan.", to: ["192.168.1.1"] }), "home.lan.")
+  assert.equal(entryName("negative_trust_anchor", { suffix: "broken.example.", until: "x" }), "broken.example.")
+  assert.equal(entryName("zones.transfer.allow", { from: ["192.0.2.53", "2001:db8::53"] }), "192.0.2.53, 2001:db8::53")
+  assert.equal(entryName("zones.transfer.allow", { from: null }), "")
+  assert.equal(entryName("forward", {}), "")
+})
+
+test("a rule takes its networks one on each line, and a rule with none gives the required error", () => {
+  const read = { from: ["192.0.2.53", "198.51.100.0/28"] }
+  const inputs = entryInputs("zones.transfer.allow", read)
+  assert.deepEqual(inputs, { from: "192.0.2.53\n198.51.100.0/28" })
+  assert.deepEqual(entryOf("zones.transfer.allow", inputs, read), { ok: true, entry: read })
+  assert.deepEqual(entryOf("zones.transfer.allow", { from: " \n " }), {
+    ok: false,
+    errors: { from: { key: "settings.table.required", values: {} } },
+  })
 })
 
 test("entriesOf keeps the objects of a list", () => {
@@ -145,6 +187,7 @@ test("entrySummary says where a forward goes, and when an anchor ends", () => {
     key: "settings.table.untilUnknown",
     values: {},
   })
+  assert.equal(entrySummary("zones.transfer.allow", { from: ["192.0.2.53"] }), null)
 })
 
 test("entryOf of an entry as the server reads it, with no change, gives the same entry", () => {
