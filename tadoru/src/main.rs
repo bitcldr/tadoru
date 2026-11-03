@@ -676,6 +676,17 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         "storage roots"
     );
 
+    // The signals that mean "stop", from the moment that the log can say what they do. They are
+    // heard on a thread of their own, so a signal from here waits for the step of the start that
+    // runs, and the start looks for it after each step that can take long and stops there, through
+    // the stop of [`stopped_early`] (review A-NTS-OLD-1). The steps that write finish: the
+    // recovery, the adoption, the pass over the config root, the replay of the journals, the moves
+    // of the serial witness and the prune each commit on their own, and one cut in the middle is
+    // what the recovery of the next start has to settle. The load of the blocklists writes nothing,
+    // so a signal cuts it. A second signal ends the process at once. The look for the last time is
+    // in `run`, before anything serves.
+    let mut stops = Stops::listen();
+
     // The directories first, because everything needs them. The default files
     // come after the generation store is open, so that a config file deleted
     // while the server was stopped reaches the reconcile as a deletion rather
@@ -862,6 +873,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             ANSWER_ALLOWANCE,
         ))
         .with_clock(Arc::clone(&clock));
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, runtime, telemetry);
+    }
 
     // The serial witness, before the recovery and before anything publishes a zone: it is made at
     // the first start of this build, made again with the mark of a lost history where it is lost,
@@ -881,6 +895,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         "opened the serial witness"
     );
     start_step("witness");
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, runtime, telemetry);
+    }
 
     // Only when there is no configuration yet. Afterwards the generation is
     // what the configuration is, and a missing file is somebody's deletion.
@@ -935,6 +952,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             "recovered commands the last run did not finish"
         );
     }
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, runtime, telemetry);
+    }
 
     // A file that the running revision records under a name that the walk skips, which an older
     // build could write: said once, before the adoption and the pass below read by the walk and
@@ -954,6 +974,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             revision,
             "adopted the configuration files as revision {revision}"
         );
+    }
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, runtime, telemetry);
     }
 
     // One pass over the config root before anything reads it, so an edit made
@@ -985,6 +1008,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         }
     }
     start_step("reconciled");
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, runtime, telemetry);
+    }
 
     // No fallback to the defaults here, and that is the point. Once a
     // generation is running, a file that is missing is somebody's deletion:
@@ -1026,12 +1052,23 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let held = manager.snapshot_of(revision)?;
     // And when the body behind each of them arrived, which a report needs and the record of the
     // last pass cannot say after a restart (`02-atomic-list-compilation.md`).
-    let loaded = runtime.block_on(blocklist_sources::load(
-        &roots,
-        held.blocking.sources(),
-        &held.blocking,
-        &compiled,
-    ));
+    // A signal cuts it, since it writes nothing.
+    let loaded = runtime.block_on(async {
+        tokio::select! {
+            biased;
+            signal = stops.asked() => Err(signal),
+            loaded = async {
+                held_for_tests_async("TADORU_TEST_HOLD_IN_LOAD").await;
+                blocklist_sources::load(&roots, held.blocking.sources(), &held.blocking, &compiled)
+                    .await
+            } => Ok(loaded),
+        }
+    });
+    let loaded = match loaded {
+        Ok(loaded) => loaded,
+        Err(signal) => return stopped_early(&signal, &stops, runtime, telemetry),
+    };
+    held_for_tests("TADORU_TEST_HOLD_EARLY");
 
     // The journal of each zone, replayed onto the zone of the generation, and the result published:
     // an update is answered once its transaction is in the journal, so a zone served without it
@@ -1065,6 +1102,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     for (zone, transactions) in &replayed.replayed {
         tracing::info!(%zone, transactions, "replayed the journal of the zone");
     }
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, runtime, telemetry);
+    }
     // One batch of each prune of the record changes, after the recovery settled the rows that the
     // last run left and the replay published the revision whose journals the audit pins, and
     // before the updates and the timer of the checkpoints start below (task 9b of
@@ -1094,8 +1134,14 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         );
     }
     start_step("moved");
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, runtime, telemetry);
+    }
     let prune_warnings = record_prune::at_start(&manager);
     start_step("pruned");
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, runtime, telemetry);
+    }
     // The refresh of the stub zones that learn their servers, once the start published its
     // revision. Each commit of the start loaded what the stubs kept in `stub.zone`, so a restart
     // does not wait for a primary, and the task follows from the last of them. It gets the client
@@ -1192,16 +1238,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // rather than only when it starts.
     let watcher = config::watcher::Watcher::start(Arc::clone(&manager), unix_time);
 
-    // The signals that mean "stop", listened for from the first step that the stop below has to
-    // end: the snapshots and the watcher run from here, so a failure from here on goes to that
-    // stop rather than returning past it (review R-NTB2-002). The socket of the API comes after
-    // this, too. A supervisor reads that socket as the sign that the server is up, and a SIGTERM
-    // before a listener exists would end the process where it stands, with no snapshot of the
-    // cache and no drain of the query log. Found by the test of the cache snapshot.
-    let mut stops = {
-        let _runtime = runtime.enter();
-        Stops::listen()
-    };
+    // The snapshots and the watcher run from here, so a failure from here on goes to the stop
+    // below rather than returning past it (review R-NTB2-002).
 
     // The one-time token that creates the first administrator, when there is
     // nobody who can log in (ADR-008). Written to a file at mode 0600 and printed
@@ -1350,9 +1388,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             begin,
         )),
     };
-    // A second SIGTERM or SIGINT ends the stop where it stands, so a stop that waits on a writer
-    // with no bound can still be ended without SIGKILL (review R-NTB2-002).
-    runtime.spawn(stops.again());
+    // A signal from here on ends the stop where it stands, so a stop that waits on a writer with
+    // no bound can still be ended without SIGKILL (review R-NTB2-002).
+    stops.begin_stop();
     held_for_tests("TADORU_TEST_HOLD_IN_STOP");
     // NOTIFY first, and joined: a change that commits during the stop would else send a NOTIFY
     // while the listeners go, and the transfer that it asks for would fail. The stop cuts each
@@ -2746,7 +2784,7 @@ async fn run(
     // and the timer begin, and before the doors and the socket of the API serve, so a client that
     // waits on the socket gets no answer and changes nothing (review R-NTB2-001). Nothing from
     // this look to the serve below waits, so a later signal is one that came while the server ran.
-    if let Some(signal) = stops.pending().await {
+    if let Some(signal) = stops.pending() {
         tracing::info!(%signal, "stopping before the start ends");
         return Ok(());
     }
@@ -2836,30 +2874,174 @@ async fn run(
 /// The signals that mean "stop": `SIGTERM`, which a supervisor sends, and `SIGINT`, which a
 /// terminal sends.
 ///
-/// Each is listened for from [`Stops::listen`] on, so a signal that comes while the start still
-/// runs waits for [`Stops::asked`]. A signal that this cannot listen for leaves its half pending,
-/// so the server keeps running rather than stopping for a reason nobody gave.
+/// Each is heard from [`Stops::listen`] on, by a thread of its own with a runtime of its own, so
+/// a signal is heard while a step of the start runs and after the runtime of the server stopped.
+/// The first signal waits for [`Stops::pending`] or [`Stops::asked`]. The second one ends the
+/// process at once, with a warning, and so does the first one where the stop began with no
+/// signal ([`Stops::begin_stop`]): a stop or a step that waits with no bound can still be ended
+/// without SIGKILL. The thread alone counts them. A signal that this cannot listen for is never heard, so the server keeps running
+/// rather than stopping for a reason nobody gave.
 struct Stops {
+    /// What the thread and this share: the first signal, and whether the stop began.
+    said: Arc<Said>,
+    /// The first signal, as [`Said`] holds it.
+    asked: tokio::sync::watch::Receiver<Option<&'static str>>,
+    /// Streams of the two signals of their own, which [`Stops::pending`] reads without waiting.
+    /// The driver of either runtime marks them at once, so a look does not wait for the thread to
+    /// be scheduled (review R-ES-001).
+    streams: Signals,
+}
+
+/// The state of the stop that [`Stops`] and its thread share.
+struct Said {
+    /// The first signal that either of them heard.
+    first: tokio::sync::watch::Sender<Option<&'static str>>,
+    /// Whether the stop began, after which any signal ends the process.
+    ending: std::sync::atomic::AtomicBool,
+}
+
+impl Said {
+    /// Record `signal` where it is the first, and say so in the log once.
+    fn record(&self, signal: &'static str) {
+        let first = self.first.send_if_modified(|first| match first {
+            Some(_) => false,
+            None => {
+                *first = Some(signal);
+                true
+            }
+        });
+        if first {
+            tracing::info!(%signal, "asked to stop, so the server stops after the step that runs");
+        }
+    }
+}
+
+impl Stops {
+    /// Listen for both signals from now on, on a thread of its own.
+    fn listen() -> Self {
+        let (first, asked) = tokio::sync::watch::channel(None);
+        let said = Arc::new(Said {
+            first,
+            ending: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (handed, streams) = std::sync::mpsc::channel();
+        let shared = Arc::clone(&said);
+        let spawned = std::thread::Builder::new()
+            .name("signals".to_string())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        tracing::warn!(%error, "cannot listen for a signal to stop");
+                        return;
+                    }
+                };
+                let (mut heard, others) = {
+                    let _runtime = runtime.enter();
+                    (Signals::listen(true), Signals::listen(false))
+                };
+                let _ = handed.send(others);
+                runtime.block_on(async move {
+                    let mut before = false;
+                    loop {
+                        let signal = heard.next().await;
+                        forwarding_delayed_for_tests().await;
+                        // This thread alone counts the signals, on its own streams. Each signal
+                        // reaches every stream, so where `Stops` read the first one off its own
+                        // streams and the stop began on it, the first one here is that same signal
+                        // and not a second. A stop that began with no signal, such as a socket
+                        // that would not bind, ends at the first one (review R-ES2-001).
+                        let recorded = shared.first.borrow().is_some();
+                        let ending = shared.ending.load(std::sync::atomic::Ordering::SeqCst);
+                        if before || (ending && !recorded) {
+                            tracing::warn!(%signal, "asked again to stop, so the stop ends here");
+                            std::process::exit(1);
+                        }
+                        before = true;
+                        shared.record(signal);
+                    }
+                });
+            });
+        let streams = match spawned {
+            Ok(_) => streams.recv().unwrap_or_default(),
+            Err(error) => {
+                tracing::warn!(%error, "cannot listen for a signal to stop");
+                Signals::default()
+            }
+        };
+        Self {
+            said,
+            asked,
+            streams,
+        }
+    }
+
+    /// Wait for the signal that means "stop", and say which one it was.
+    async fn asked(&mut self) -> String {
+        tokio::select! {
+            signal = self.streams.next() => {
+                self.said.record(signal);
+                signal.to_string()
+            }
+            signal = self.asked.wait_for(Option::is_some) => match signal.ok().and_then(|signal| *signal) {
+                Some(signal) => signal.to_string(),
+                None => std::future::pending().await,
+            },
+        }
+    }
+
+    /// The signal that came since [`Stops::listen`], where one did. It reads the streams of its
+    /// own without waiting, so a signal that the driver marked counts here even where the thread
+    /// has not run yet.
+    fn pending(&mut self) -> Option<String> {
+        if let Some(signal) = self.streams.ready() {
+            self.said.record(signal);
+        }
+        (*self.asked.borrow()).map(str::to_string)
+    }
+
+    /// The stop begins, so the next signal ends the process at once. The writer that the stop
+    /// waits for is cut off, which the operator asked for by asking again.
+    fn begin_stop(&self) {
+        self.said
+            .ending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The streams of the two signals.
+#[derive(Default)]
+struct Signals {
     #[cfg(unix)]
     terminate: Option<tokio::signal::unix::Signal>,
     #[cfg(unix)]
     interrupt: Option<tokio::signal::unix::Signal>,
 }
 
-impl Stops {
-    /// Listen for both signals from now on. Needs the runtime to be entered.
-    fn listen() -> Self {
+impl Signals {
+    /// Listen for both signals from now on, and warn where one cannot be listened for when `warn`
+    /// is true. Needs a runtime to be entered.
+    fn listen(warn: bool) -> Self {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{SignalKind, signal};
 
             let terminate = signal(SignalKind::terminate())
                 .inspect_err(|error| {
-                    tracing::warn!(%error, "cannot listen for SIGTERM, so a stop will be abrupt");
+                    if warn {
+                        tracing::warn!(%error, "cannot listen for SIGTERM, so a stop will be abrupt");
+                    }
                 })
                 .ok();
             let interrupt = signal(SignalKind::interrupt())
-                .inspect_err(|error| tracing::warn!(%error, "cannot listen for SIGINT"))
+                .inspect_err(|error| {
+                    if warn {
+                        tracing::warn!(%error, "cannot listen for SIGINT");
+                    }
+                })
                 .ok();
             Self {
                 terminate,
@@ -2868,57 +3050,113 @@ impl Stops {
         }
         #[cfg(not(unix))]
         {
+            let _ = warn;
             Self {}
         }
     }
 
-    /// Wait for the signal that means "stop", and say which one it was.
-    async fn asked(&mut self) -> String {
+    /// The next signal, by its name.
+    async fn next(&mut self) -> &'static str {
         #[cfg(unix)]
         {
             async fn received(signal: &mut Option<tokio::signal::unix::Signal>) {
                 match signal {
                     Some(signal) => {
-                        signal.recv().await;
+                        if signal.recv().await.is_none() {
+                            std::future::pending::<()>().await;
+                        }
                     }
                     None => std::future::pending().await,
                 }
             }
             tokio::select! {
-                () = received(&mut self.terminate) => String::from("SIGTERM"),
-                () = received(&mut self.interrupt) => String::from("SIGINT"),
+                () = received(&mut self.terminate) => "SIGTERM",
+                () = received(&mut self.interrupt) => "SIGINT",
             }
         }
         #[cfg(not(unix))]
         {
             match tokio::signal::ctrl_c().await {
-                Ok(()) => String::from("an interrupt"),
-                Err(_) => {
-                    std::future::pending::<()>().await;
-                    unreachable!("pending never finishes")
-                }
+                Ok(()) => "an interrupt",
+                Err(_) => std::future::pending().await,
             }
+        }
+    }
+
+    /// The signal that the driver marked on these streams, without waiting.
+    fn ready(&mut self) -> Option<&'static str> {
+        #[cfg(unix)]
+        {
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            let mut marked = |signal: &mut Option<tokio::signal::unix::Signal>| {
+                signal.as_mut().is_some_and(|signal| {
+                    matches!(
+                        signal.poll_recv(&mut context),
+                        std::task::Poll::Ready(Some(()))
+                    )
+                })
+            };
+            if marked(&mut self.terminate) {
+                return Some("SIGTERM");
+            }
+            if marked(&mut self.interrupt) {
+                return Some("SIGINT");
+            }
+            None
+        }
+        #[cfg(not(unix))]
+        {
+            None
         }
     }
 }
 
-impl Stops {
-    /// The signal that came since [`Stops::listen`] and that nobody took yet, where one did.
-    async fn pending(&mut self) -> Option<String> {
-        tokio::select! {
-            biased;
-            signal = self.asked() => Some(signal),
-            () = std::future::ready(()) => None,
+/// A wait of the thread of [`Stops`] between a signal and its record, for a test of the built
+/// binary, in a debug build alone: where `TADORU_TEST_DELAY_FORWARD` is set, a second.
+async fn forwarding_delayed_for_tests() {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TADORU_TEST_DELAY_FORWARD").is_some() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// The stop of a start that a signal asked to stop at a step of its own: the step that ran
+/// finished, nothing after it starts, and what the start began ends here, in the bounds of the stop
+/// of a running server. Nothing writes the configuration yet, so no writer is waited for. The
+/// thread of [`Stops`] outlives the runtime, so a second signal still ends the drain of the query
+/// log (review R-ES-003).
+fn stopped_early(
+    signal: &str,
+    stops: &Stops,
+    runtime: tokio::runtime::Runtime,
+    telemetry: state::telemetry::Telemetry,
+) -> Result<(), Box<dyn std::error::Error>> {
+    tracing::info!(%signal, "stopping before the start ends");
+    stops.begin_stop();
+    runtime.shutdown_timeout(STOPPING);
+    held_for_tests("TADORU_TEST_HOLD_AFTER_RUNTIME");
+    drop(telemetry);
+    Ok(())
+}
+
+/// [`held_for_tests`] for a future, which waits without holding its thread, so a `select!` beside
+/// it still runs. A release build has no such hold.
+async fn held_for_tests_async(variable: &str) {
+    #[cfg(debug_assertions)]
+    {
+        let Some(path) = std::env::var_os(variable).map(std::path::PathBuf::from) else {
+            return;
+        };
+        if std::fs::write(&path, b"held").is_err() {
+            return;
+        }
+        let until = tokio::time::Instant::now() + Duration::from_secs(60);
+        while path.exists() && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
-
-    /// The signal that comes during the stop: it ends the process at once, with a warning. The
-    /// writer that the stop waits for is cut off, which the operator asked for by asking twice.
-    async fn again(mut self) {
-        let signal = self.asked().await;
-        tracing::warn!(%signal, "asked again to stop, so the stop ends here");
-        std::process::exit(1);
-    }
+    #[cfg(not(debug_assertions))]
+    let _ = variable;
 }
 
 /// A hold of the start or of the stop for a test of the built binary, in a debug build alone.
