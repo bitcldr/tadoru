@@ -47,7 +47,7 @@ external servers (ADR-007).
    source that `outbound_addresses` names, or that the system picks where the list is empty, in
    rounds paced near the limits of a transfer as best effort (ADR-313). The binary now sends NOTIFY:
    the task that opens it is done, and it followed the one that opens zone transfers. The
-   differential test with NOTIFY and the later lines stay open. The receiving side waits for `09-secondary-zone-types.md`, and over
+   differential test with NOTIFY is done too, and the later lines stay open. The receiving side waits for `09-secondary-zone-types.md`, and over
    UDP it answers only a sender that the zone allows (ADR-314). That file also sends NOTIFY
    downstream from a secondary, and RFC 1996 waits for it.
 5. `05-tsig.md` - RFC 8945, HMAC algorithms (RFC 4635), key management API. A key is a

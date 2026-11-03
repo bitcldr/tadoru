@@ -36,6 +36,7 @@ answers each question as this server does. The workflow runs every form of this 
 ```bash
 ./differential/run.sh --secondary
 ./differential/run.sh --control
+./differential/run.sh --notify-control
 ```
 
 `--secondary` makes BIND a secondary of every zone of the fixture, the zone with an ANAME included.
@@ -54,7 +55,18 @@ machine would. Each `zone.toml` of the fixture has a rule that lets 127.0.0.1 tr
 - `sockets.py` reads the open sockets of BIND and of this server, and stops the run where either
   listens beyond loopback. BIND gets `SYS_PTRACE` in its container for this, because named runs as
   another user, and root in the container reads its open files only with it.
-- Then both servers answer every question, as in the other forms.
+- The NOTIFY. The run gives `example.test` a REFRESH of one day and the notify list
+  `127.0.0.1:` and the port of `--theirs`, in its copy of the fixture. It sets
+  `outbound_addresses = ["127.0.0.1"]`, so the NOTIFY comes from the address that BIND knows as
+  the primary, and no socket of this server is bound beyond loopback. Then `tadoru zone change`
+  adds a record and moves the serial. BIND must hold the new serial within 10 seconds, log the
+  NOTIFY of that serial, and answer the new record. A refresh of a day cannot do that, so the
+  NOTIFY did.
+- Then both servers answer every question, as in the other forms, at the new serial.
+
+`--notify-control` checks that the NOTIFY is what moves BIND. The zone gets no notify list, and the
+rest is the same. This server must serve the new serial, and BIND must keep the old one for the
+10 seconds and log no NOTIFY. The exit status is 0 where it does, and no question is asked.
 
 `--control` checks that the run can fail. It drops the transfer rule of `sub.example.test`, and
 BIND must then load every other zone that it can serve, and not that one, within the 30 seconds,

@@ -20,10 +20,17 @@
 #                   each one over AXFR from this server, rather than from the files. It runs in the
 #                   network of the host and listens on 127.0.0.1:THEIRS alone. Each zone that must
 #                   load loads, BIND logs the refusal of the zone with an ANAME, and the answers
-#                   must still agree.
+#                   must still agree. The zone example.test has a REFRESH of one day and notifies
+#                   BIND. A change moves its serial, and BIND must hold the new serial within 10
+#                   seconds and log the NOTIFY, before the questions.
 #   --control       The control of --secondary: the zone sub.example.test loses its transfer rule,
 #                   and BIND must then fail to load it, and it alone. The exit status is 0 where it
 #                   does, before any question is asked.
+#   --notify-control
+#                   The control of the NOTIFY of --secondary: example.test notifies nobody. After
+#                   the change, BIND must keep the old serial for the 10 seconds and log no NOTIFY,
+#                   since its refresh is a day away. The exit status is 0 where it does, before any
+#                   question is asked.
 #
 # A zone whose records hold an ANAME is never served by BIND: BIND reads no ANAME in a file, and no
 # transfer carries one (ADR-068). As a primary, BIND leaves it out of named.conf. compare.py leaves
@@ -40,9 +47,16 @@ BASE=""
 EXPORTS=""
 SECONDARY=""
 CONTROL=""
+QUIET=""
 # The zone whose transfer rule the control drops, and how long BIND has to load each zone.
 DROPPED="sub-example-test"
 WAIT=30
+# The zone that notifies BIND in --secondary, the record that the change adds to it, and how long
+# BIND has to hold the new serial. Its REFRESH is a day, so only a NOTIFY moves BIND that soon.
+NOTIFIED="example-test"
+ADDED="300 IN A 192.0.2.99"
+NOTIFIED_WAIT=10
+REFRESH=86400
 IMAGE="tadoru-differential-bind"
 CONTAINER="tadoru-differential-bind-$$"
 
@@ -60,6 +74,7 @@ while [ $# -gt 0 ]; do
 	--exports) EXPORTS=1; shift ;;
 	--secondary) SECONDARY=1; shift ;;
 	--control) SECONDARY=1; CONTROL=1; shift ;;
+	--notify-control) SECONDARY=1; QUIET=1; shift ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -71,6 +86,8 @@ command -v docker >/dev/null || die "docker is needed to run BIND"
 command -v python3 >/dev/null || die "python3 is needed to compare the answers"
 [ -z "$EXPORTS" ] || [ -z "$SECONDARY" ] ||
 	die "--exports serves BIND files, and --secondary has it transfer the zones, so not both"
+[ -z "$CONTROL" ] || [ -z "$QUIET" ] ||
+	die "--control stops before the change that --notify-control watches, so not both"
 
 # Whether a records file holds an ANAME, on a line that is not a comment.
 holds_aname() {
@@ -153,9 +170,38 @@ if [ -n "$CONTROL" ]; then
 		die "the control did not drop the transfer rule of $DROPPED"
 fi
 
+# The NOTIFY of --secondary. The zone gets a REFRESH of a day, so BIND, which transfers it once at
+# its start, asks again only when this server notifies it. The zone notifies BIND, apart from the
+# control, and every query of this server leaves from 127.0.0.1, so its NOTIFY comes from the
+# address that BIND knows as the primary and binds no socket beyond loopback.
+notified=""
+if [ -n "$SECONDARY" ]; then
+	node="$SCRATCH/config/node.toml"
+	! grep -q '^outbound_addresses' "$node" || die "config/node.toml names outbound_addresses already"
+	echo 'outbound_addresses = ["127.0.0.1"]' >>"$node"
+	meta="$SCRATCH/config/zones/$NOTIFIED/zone.toml"
+	records="$SCRATCH/config/zones/$NOTIFIED/records.zone"
+	notified=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$meta")
+	[ -n "$notified" ] || die "the zone $NOTIFIED of the NOTIFY is not in the fixture"
+	# The second number of the SOA record, between the parenthesis and the RETRY.
+	sed -i.orig -E "s/^(@[[:space:]]+IN[[:space:]]+SOA[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+\([[:space:]]*[0-9]+[[:space:]]+)[0-9]+/\1$REFRESH/" "$records"
+	rm -f "$records.orig"
+	grep -Eq "^@[[:space:]]+IN[[:space:]]+SOA[[:space:]].*\([[:space:]]*[0-9]+[[:space:]]+$REFRESH[[:space:]]" "$records" ||
+		die "the SOA record of $NOTIFIED did not take the REFRESH of a day"
+	if [ -z "$QUIET" ]; then
+		# Above the first block, where a key of the zone goes.
+		awk -v line="notify = [\"127.0.0.1:$THEIRS\"]" \
+			'!done && /^\[\[transfer\.allow\]\]$/ { print line; print ""; done = 1 } { print }' \
+			"$meta" >"$meta.new" && mv "$meta.new" "$meta"
+		grep -q "^notify = \[\"127.0.0.1:$THEIRS\"\]$" "$meta" ||
+			die "the zone $NOTIFIED did not take its notify list"
+	fi
+fi
+
 # BIND: one zone statement per zone it can serve, with the name its zone.toml declares. As a
 # secondary BIND runs in the network of the host, so it listens on loopback alone, on the port of
-# the run. It sends no NOTIFY, has no control channel, sends from 127.0.0.1, and asks for AXFR.
+# the run. It sends no NOTIFY, has no control channel, sends from 127.0.0.1, and asks for AXFR. It
+# takes a NOTIFY from its primary, 127.0.0.1, which is the default of a secondary.
 {
 	echo 'options {'
 	echo '    directory "/var/cache/bind";'
@@ -253,6 +299,19 @@ refused() {
 		grep -q 'REFUSED'
 }
 
+# The serial that the server on 127.0.0.1:PORT answers for a zone, or nothing. A dig that gets no
+# answer is nothing too, rather than the end of the run.
+serial_of() {
+	{ dig +short +norec +time=1 +tries=1 @127.0.0.1 -p "$1" "$2" SOA 2>/dev/null || true; } |
+		awk 'NF == 7 { print $3 }'
+}
+
+# The lines of BIND's log about a NOTIFY of a zone from this server.
+notifies() {
+	docker logs "$CONTAINER" 2>&1 | grep -F "zone $1/IN: notify from 127.0.0.1#" |
+		sed 's/^.*zone /BIND: zone /'
+}
+
 # The open files of a process and the tables of the network it is in, the input of sockets.py.
 # The text is a script, so it runs the same on this machine and in the container of BIND.
 # shellcheck disable=SC2016
@@ -310,6 +369,46 @@ if [ -n "$SECONDARY" ]; then
 		die "BIND listens beyond loopback, or not on 127.0.0.1:$THEIRS"
 	sh -c "$snapshot" sh "$PID" | python3 "$here/sockets.py" --who "this server" --expect "$OURS" ||
 		die "this server listens beyond loopback, or not on 127.0.0.1:$OURS"
+
+	# The NOTIFY: a change of the zone on this server moves its serial, and BIND holds the new one
+	# within the time, with a NOTIFY in its log. In the control, BIND keeps the old one.
+	before=$(serial_of "$THEIRS" "$notified")
+	[ -n "$before" ] && [ "$before" = "$(serial_of "$OURS" "$notified")" ] ||
+		die "BIND and this server do not hold one serial of $notified before the change"
+	"$BINARY" --config-dir "$SCRATCH/config" --state-dir "$SCRATCH/state" \
+		--runtime-dir "$SCRATCH/run" zone change "$NOTIFIED" --add "notified.$notified. $ADDED" \
+		>"$SCRATCH/change.txt" 2>&1 ||
+		{ cat "$SCRATCH/change.txt" >&2; die "this server did not take the change of $NOTIFIED"; }
+	after=$(serial_of "$OURS" "$notified")
+	[ -n "$after" ] && [ "$after" != "$before" ] ||
+		die "the change did not move the serial of $notified on this server from $before"
+	from=$(date +%s)
+	held=""
+	while [ "$(date +%s)" -lt $((from + NOTIFIED_WAIT)) ]; do
+		held=$(serial_of "$THEIRS" "$notified")
+		[ -z "$QUIET" ] && [ "$held" = "$after" ] && break
+		sleep 0.25
+	done
+	took=$(($(date +%s) - from))
+	if [ -n "$QUIET" ]; then
+		held=$(serial_of "$THEIRS" "$notified")
+		if [ "$held" != "$before" ] || [ -n "$(notifies "$notified")" ]; then
+			docker logs "$CONTAINER" >&2
+			die "the control failed: with no notify list, BIND moved to serial '$held' or logged a NOTIFY"
+		fi
+		echo "the control holds: with no notify list, this server moved $notified from serial $before"
+		echo "to $after, and BIND kept $before for $NOTIFIED_WAIT seconds and logged no NOTIFY."
+		exit 0
+	fi
+	if [ "$held" != "$after" ]; then
+		docker logs "$CONTAINER" >&2
+		die "BIND held serial '$held' of $notified, not $after, $NOTIFIED_WAIT seconds after the change"
+	fi
+	notifies "$notified" | grep -E ": serial $after\$" ||
+		{ docker logs "$CONTAINER" >&2; die "BIND logged no NOTIFY of serial $after of $notified"; }
+	[ "$(dig +short +norec +time=1 +tries=1 @127.0.0.1 -p "$THEIRS" "notified.$notified" A || true)" = \
+		"${ADDED##* }" ] || die "BIND does not answer the record that the change added"
+	echo "BIND: $notified moved from serial $before to $after, $took whole seconds after the change"
 	echo
 fi
 
