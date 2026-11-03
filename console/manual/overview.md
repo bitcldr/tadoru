@@ -113,8 +113,9 @@ this range".
 
 ## Active devices per hour
 
-This panel says "Arrives with a later Tadoru release". The server does not count the devices of
-each hour yet. The panel keeps its place, and a later release of Tadoru fills it.
+This panel says "Arrives with a later Tadoru release". The server counts the devices of each hour,
+but the console does not show them yet. The panel keeps its place, and a later release of Tadoru
+fills it.
 
 ## The top lists
 
@@ -125,8 +126,8 @@ under the other.
 - "Top devices" lists the 10 devices that sent the most queries. Click the address of a device to
   open the query log with the queries of that device only, in the same time range. The query log
   has no range of 30 days, so from "30 days" it opens all the queries of the device.
-- "Top blocked names" says "Arrives with a later Tadoru release". The server cannot list the
-  blocked names yet.
+- "Top blocked names" says "Arrives with a later Tadoru release". The server lists the blocked
+  names, but the console does not show them yet.
 
 Each list has three columns:
 
@@ -177,8 +178,8 @@ The panels "Record types" and "Transports" say "Arrives with a later Tadoru rele
 - "Record types" will show the types of the questions, such as A, AAAA and HTTPS.
 - "Transports" will show how the queries came: UDP, TCP, or one of the encrypted ways.
 
-The server does not count these yet. Each panel keeps its place, and a later release of Tadoru
-fills it.
+The server counts these. The console does not show them yet. Each panel keeps its place, and a
+later release of Tadoru fills it.
 
 ## The reads of the page
 

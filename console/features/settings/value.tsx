@@ -1,4 +1,4 @@
-import { useTranslation } from "react-i18next"
+import { Trans, useTranslation } from "react-i18next"
 
 import { formatBytes } from "@/lib/format"
 import type { Field } from "@/lib/drafts/fields"
@@ -9,13 +9,14 @@ import { type Input, valueOf, valueShape } from "@/lib/drafts/values"
 // of a list on its own line, or the text in the mono face. The view of a
 // viewer, the review list and a field in conflict all use it, so the same
 // value reads the same everywhere. With a field, a whole number shows its
-// unit. Each part is a span, so it fits inside a label too. `sent` marks a
+// unit, and a rule of who can transfer a zone says "The rule from" and its
+// networks. Each part is a span, so it fits inside a label too. `sent` marks a
 // value that a save sends: there a null puts the setting back to its
 // default (C6), so it says "The default".
 export function ValueView({ value, field, sent = false }: { value: unknown; field?: Field; sent?: boolean }) {
   const { t } = useTranslation()
   if (sent && value === null) return <span className="text-muted-foreground">{t("settings.defaultValue")}</span>
-  const shape = valueShape(value)
+  const shape = valueShape(value, field)
   switch (shape.kind) {
     case "switch":
       return <span>{t(shape.on ? "settings.on" : "settings.off")}</span>
@@ -26,6 +27,22 @@ export function ValueView({ value, field, sent = false }: { value: unknown; fiel
         <span className="flex flex-col font-mono break-all">
           {shape.entries.map((entry, index) => (
             <span key={index}>{entry}</span>
+          ))}
+        </span>
+      )
+    case "nobody":
+      return <span className="text-muted-foreground">{t("settings.table.emptyOf.zones.transfer.allow")}</span>
+    case "rules":
+      return (
+        <span className="flex flex-col break-words">
+          {shape.networks.map((networks, index) => (
+            <span key={index}>
+              <Trans
+                i18nKey="settings.table.theRule"
+                values={{ networks }}
+                components={{ networks: <span className="font-mono break-all" /> }}
+              />
+            </span>
           ))}
         </span>
       )

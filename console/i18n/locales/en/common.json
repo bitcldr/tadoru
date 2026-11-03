@@ -273,7 +273,7 @@
       "until": "No checks until {{time}}",
       "untilUnknown": "No end time",
       "ruleFrom": "From <networks>{{networks}}</networks>",
-      "readOnly": "Change these rules on the server, in server.toml."
+      "theRule": "The rule from <networks>{{networks}}</networks>"
     },
     "list": {
       "add": "Add {{entry}}",

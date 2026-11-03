@@ -331,8 +331,19 @@ names its own rules or its own list uses them in place of the settings of this s
 - "Servers to notify": the secondary servers that a zone tells at each change of its serial, one
   on each line. Without a port, the server uses port 53. Empty means nobody.
 
-You cannot change the rules on this page yet. The line "Change these rules on the server, in
-server.toml." shows under them. You can change "Servers to notify", as any other setting.
+To change the rules, you must be an `operator` or an `admin`:
+
+1. To add a rule, click "Add a rule" under the rules.
+2. In the dialog, type the networks of the secondary server in "Networks", one on each line, such
+   as `192.0.2.53` or `198.51.100.0/28`.
+3. Click "Done". The rule goes into the list of the form.
+4. Click "Review and save" to send the change, as for any other setting.
+
+To change a rule, click "Edit" on its row. To take it out, click "Remove". The review names each
+rule by its networks, such as "The rule from 192.0.2.53, 2001:db8::53". If you remove the last
+rule, the review says "Nobody can transfer a zone." and the save takes every rule out of
+`server.toml`. The server takes 16 rules at most, and 1 to 64 networks in each rule. If the server
+refuses a rule, such as a network in a wrong form, the reason shows under the rules.
 
 The server also decides who gets a zone. A client can transfer a zone only if a rule names its
 address. The networks that can ask the zone must also hold the address: "Who can ask the zones",

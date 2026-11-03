@@ -183,12 +183,10 @@ export const FIELDS: readonly Field[] = [
     choice("zones.serial"),
     whole("zones.soa_ttl", "seconds"),
   ]),
-  // The rules of who can transfer a zone, and the servers to notify. The
-  // console reads the rules and does not change them, because PATCH
-  // /api/server does not take zones.transfer.allow yet (ADR-007). A test
-  // fails once ServerPatch has the key, so the field turns editable in the
-  // release that adds it.
-  ...section("server", "transfers", [{ ...table("zones.transfer.allow"), readOnly: true }, list("zones.notify")]),
+  // The rules of who can transfer a zone, and the servers to notify. A save
+  // sends the rules as one whole list, and an empty list takes every rule
+  // out.
+  ...section("server", "transfers", [table("zones.transfer.allow"), list("zones.notify")]),
   ...section("node", "identity", [text("name")]),
   ...section("node", "listeners", [
     list("listen"),

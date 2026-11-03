@@ -250,6 +250,20 @@ export type BelowEntry = {
 export type BlockedMode = 'zero' | 'nodata' | 'nxdomain' | 'address';
 
 /**
+ * One blocked name in the list of the most blocked.
+ */
+export type BlockedRank = {
+    /**
+     * How many questions for that name were blocked in the range.
+     */
+    blocked: number;
+    /**
+     * The name, or `other` for the blocked questions the list left out.
+     */
+    key: string;
+};
+
+/**
  * `blocking.toml`: the lists this server blocks from, and the names an operator decided
  * about.
  *
@@ -367,7 +381,7 @@ export type BlockingEntry = {
      * The name. It covers the names under it, the same as a plain name in a source with
      * `subtree` on.
      */
-    name: string | null;
+    name: string;
     /**
      * Why, for the person reading the file in a year. Nothing reads it, and it goes in the
      * audit row of the change that added it.
@@ -557,7 +571,7 @@ export type BlockingRegex = {
      * The expression, matched against the name in lower case with no trailing dot. It is
      * required, and it is matched unanchored, so `ads\.` matches `img.ads.example.com`.
      */
-    pattern: string | null;
+    pattern: string;
     /**
      * The query types this rule applies to, such as `["A", "AAAA"]`. Every type where the key
      * is absent, and 16 distinct types at most: a type named twice counts once. An empty list
@@ -586,7 +600,7 @@ export type BlockingSource = {
      * and unique in the file. It names the files the content is written to and the
      * `block_list` column of a blocked query's row, so it is checked like a name.
      */
-    id: string | null;
+    id: string;
     /**
      * The most bytes this one source's compiled set may take.
      */
@@ -1102,7 +1116,7 @@ export type ClientsClient = {
      * and unique in the file. It names the client in a query log row, so it is checked like
      * a name. `default` is refused: that is the name every query matching no selector has.
      */
-    name: string | null;
+    name: string;
     /**
      * Prefixes whose addresses are this client, such as `192.168.20.0/24`. A bare address is
      * a range of one. `/0` is refused, because that is what the `default` client means. It
@@ -1163,13 +1177,18 @@ export type ClientsGroup = {
      * What to call this group. The alphabet and the length of a client name. `default` is
      * allowed here and means the group every client with no `group` key is in.
      */
-    name: string | null;
+    name: string;
     /**
      * What this group does about the Private Relay names: `allow` or `block`. The
      * `private_relay` of `blocking.toml` where this group names none.
      */
     private_relay?: 'allow' | 'block' | null;
-    sources: null | ClientsSourceChoice;
+    /**
+     * Which sources of `blocking.toml` apply: the word `all`, or a list of 64 of their ids at
+     * most. It is required, because an absent key that meant `all` and an empty list that meant none
+     * were two lines differing by two characters.
+     */
+    sources: ClientsSourceChoice;
 };
 
 /**
@@ -1772,9 +1791,27 @@ export type Hour = {
      */
     p99_us: number;
     /**
+     * How many asked for each record type, by its name, such as `A`, `AAAA` or `TYPE65280` for a
+     * number with no name. The 32 most frequent types of the hour, and `other` for the rest, so
+     * the counts sum to `queries`. A name of a type is upper case, so `other` is never one.
+     * Absent for an hour that an older build counted.
+     */
+    qtypes?: {
+        [key: string]: number;
+    } | null;
+    /**
      * How many queries arrived in that hour.
      */
     queries: number;
+    /**
+     * How many were answered with each response code, by its name, such as `NOERROR`, `SERVFAIL`
+     * or `RCODE23` for a number with no name. The 16 most frequent codes of the hour, and `other`
+     * for the rest, so the counts sum to `queries`. Absent for an hour that an older build
+     * counted.
+     */
+    rcodes?: {
+        [key: string]: number;
+    } | null;
     /**
      * How many were walked from the root, in the recursive mode. Absent for an hour that an
      * older build counted.
@@ -3422,6 +3459,25 @@ export type RefreshAll = {
 };
 
 /**
+ * What `zone.toml` of a primary zone names for zone transfers and NOTIFY. Each field replaces the
+ * same key of `[zones]` of `server.toml` whole. A field is `null` where `zone.toml` names nothing
+ * for it, so the zone takes what `[zones]` names, which `GET /api/server` answers. `null` is not
+ * an empty value: a table with no rule, or an empty list, names nobody, whatever `[zones]` names.
+ */
+export type ReplicationRow = {
+    /**
+     * The secondaries that the zone notifies when its serial changes: the `notify` list of
+     * `zone.toml`, in the order of the file, each an address with its port, such as
+     * `192.0.2.53:53` or `[2001:db8::53]:5300`. `null` where the file names no `notify`, so the
+     * zone notifies the list of `[zones]`. An empty list where the file names `notify = []`, so
+     * the zone notifies nobody. Sent back as `notify` of `PATCH /api/zones/{id}`, the list
+     * changes nothing.
+     */
+    notify: Array<string> | null;
+    transfer: null | TransferRow;
+};
+
+/**
  * One revision, as the history shows it.
  */
 export type Revision = {
@@ -3901,7 +3957,7 @@ export type Server = {
 };
 
 /**
- * The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. The rules of `[[zones.transfer.allow]]` are not sent here yet: change them in the file.
+ * The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `zones.transfer.allow` takes the rules of zone transfers the same way, as `[[zones.transfer.allow]]` blocks after every other key of `[zones]`. The table `zones.transfer` is not sent by its own name.
  */
 export type ServerPatch = {
     /**
@@ -4245,6 +4301,13 @@ export type ServerPatch = {
      * default.
      */
     'zones.soa_ttl'?: number | null;
+    /**
+     * The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one
+     * `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer
+     * the zone, where the `query_from` of the zone, and that of each zone of this server below
+     * it, hold the client too. No rule allows nobody.
+     */
+    'zones.transfer.allow'?: Array<TransferAllow> | null;
 };
 
 /**
@@ -4695,6 +4758,24 @@ export type TokenRow = {
 };
 
 /**
+ * The names with the most blocked questions across a range.
+ */
+export type TopBlocked = {
+    /**
+     * Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a
+     * name that was 1001st in each of many hours can have the most blocks in the range and still
+     * be missing. It is `false` where any hour of the range holds a partial list or none: more
+     * than 1000 blocked names in an hour, an hour that an older build counted, an hour counted
+     * with `store_names` off, or an hour whose names a purge of `name` dropped.
+     */
+    exact: boolean;
+    /**
+     * The most blocked first, then one `other` row for what the answer left out.
+     */
+    names: Array<BlockedRank>;
+};
+
+/**
  * Which list `GET /api/stats/top` answers with.
  *
  * The schema's vocabulary for the `kind` parameter. The store has its own type for the
@@ -4704,14 +4785,41 @@ export type TokenRow = {
 export type TopKind = 'domains' | 'clients';
 
 /**
- * One `[[transfer.allow]]`: the conditions that a client must all match.
+ * One rule of `allow`, a `[[zones.transfer.allow]]` block of `server.toml` or a
+ * `[[transfer.allow]]` block of `zone.toml`: the conditions that a client must all match.
  */
 export type TransferAllow = {
     /**
      * The networks a client comes from: 1 to 64 addresses or ranges, in the forms of
      * `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. Required.
      */
-    from: Array<string> | null;
+    from: Array<string>;
+};
+
+/**
+ * The `[transfer]` table of the `zone.toml` of a zone: who can transfer it, in place of the rules
+ * of `[zones]` whole.
+ */
+export type TransferRow = {
+    /**
+     * The `[[transfer.allow]]` rules, in the order of the file. An empty list where the table
+     * holds no rule, which closes the zone to every client. One rule that allows a client is
+     * enough. The client also needs to be inside the `query_from` of the zone, and inside the
+     * `query_from` of each zone of this server below it.
+     */
+    allow: Array<TransferRuleRow>;
+};
+
+/**
+ * One `[[transfer.allow]]` rule of a zone. A client that matches each condition of the rule can
+ * transfer the zone.
+ */
+export type TransferRuleRow = {
+    /**
+     * The networks that a client comes from, in the order of the file: 1 to 64, each an address
+     * alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`.
+     */
+    from: Array<string>;
 };
 
 /**
@@ -4916,6 +5024,13 @@ export type ZoneRow = {
      */
     records_off?: number;
     /**
+     * What `zone.toml` of the zone names for zone transfers and NOTIFY, in place of `[zones]` of
+     * `server.toml`. Present for a primary zone on `GET /api/zones/{id}` alone, so the list stays
+     * small. A stub zone takes none of these keys, so it has none. Where it is absent, it says
+     * nothing of the rules of the zone: it does not mean that the zone takes those of `[zones]`.
+     */
+    replication?: ReplicationRow;
+    /**
      * The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of
      * its own.
      */
@@ -4948,9 +5063,10 @@ export type ZoneState = 'off' | 'stopped' | 'at_files' | 'unsettled';
  */
 export type ZoneTransfer = {
     /**
-     * The rules, one `[[transfer.allow]]` each, 16 at most. A client that one rule allows can
-     * transfer the zone, where the `query_from` of the zone, and that of each zone of this
-     * server below it, hold the client too. No rule allows nobody.
+     * The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one
+     * `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer
+     * the zone, where the `query_from` of the zone, and that of each zone of this server below
+     * it, hold the client too. No rule allows nobody.
      */
     allow?: Array<TransferAllow> | null;
 };
@@ -7744,12 +7860,15 @@ export type HourlyData = {
     path?: never;
     query?: {
         /**
-         * From this moment, in milliseconds since the Unix epoch. Left out, it means every
-         * hour the buckets still hold.
+         * From this moment, in milliseconds since the Unix epoch. Left out, it means the 744 hours
+         * (31 days) that end with the hour of `to`. A range that holds more than 744 hours is
+         * refused.
          */
         from?: number | null;
         /**
-         * To this moment, in milliseconds since the Unix epoch. The default is now.
+         * To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are
+         * inside, so the hour that starts at `to`, or holds it, is in the answer. The next part of a
+         * long range starts at the start of the hour after the hour of the last `to`.
          */
         to?: number | null;
     };
@@ -7758,7 +7877,7 @@ export type HourlyData = {
 
 export type HourlyErrors = {
     /**
-     * A range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * A range this cannot read, or one that holds more than 744 hours (`range-too-long`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
@@ -7850,6 +7969,62 @@ export type TopResponses = {
 };
 
 export type TopResponse = TopResponses[keyof TopResponses];
+
+export type TopBlockedData = {
+    body?: never;
+    path: {
+        /**
+         * From this moment, in milliseconds since the Unix epoch. Left out, it means every
+         * hour the buckets still hold.
+         */
+        from: number | null;
+        /**
+         * To this moment, in milliseconds since the Unix epoch. The default is now.
+         */
+        to: number | null;
+        /**
+         * How many names at most, and a thousand at the very most. A hundred by default, and the
+         * blocked questions the list leaves out are summed into one `other` row.
+         */
+        limit: number | null;
+    };
+    query?: never;
+    url: '/api/stats/top-blocked';
+};
+
+export type TopBlockedErrors = {
+    /**
+     * A range or a limit this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading the query log failed
+     */
+    500: Problem;
+    /**
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)
+     */
+    503: Problem;
+};
+
+export type TopBlockedError = TopBlockedErrors[keyof TopBlockedErrors];
+
+export type TopBlockedResponses = {
+    /**
+     * The most blocked first, and whether the list is exact
+     */
+    200: TopBlocked;
+};
+
+export type TopBlockedResponse = TopBlockedResponses[keyof TopBlockedResponses];
 
 export type ListTokensData = {
     body?: never;
@@ -8264,7 +8439,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`
      */
     200: ZoneRow;
 };
@@ -8273,7 +8448,7 @@ export type OneResponse = OneResponses[keyof OneResponses];
 
 export type PatchData = {
     /**
-     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again
+     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name
      */
     body: {
         [key: string]: unknown;
