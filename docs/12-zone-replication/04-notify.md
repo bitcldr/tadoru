@@ -1345,10 +1345,32 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
           and R-NTB2-002. Each is fixed with a test and a break that fails it.
         - The wait for each round is held by `a_stop_waits_for_the_drop_of_each_round`, which runs
           on two threads, because a runtime of one thread drops the rounds before the guard runs.
-- [ ] `tadoru`: a stop signal that comes after the check for a waiting signal and before `run`
+- [x] `tadoru`: a stop signal that comes after the check for a waiting signal and before `run`
       serves its doors goes to the select of `run`, as for a running server. By then NOTIFY can
       run, and the server can serve a waiting API client. Add a second check just
       before the doors serve, with a test that can fail. The third round of review found it.
+      - What it built: one check, not two. `start` no longer looks for a stop. `run` looks once,
+        after the state of the API is built and just before the doors serve. Only then does it
+        call `begin`, which starts NOTIFY, the applier of updates and the timer of the checkpoints,
+        in that order. Then the doors and the socket serve. Nothing between the look and the serve
+        waits. The line `tadoru started` now comes after the look. A new debug hold,
+        `TADORU_TEST_HOLD_IN_RUN`, keeps the start at the top of `run`. The test of a signal there
+        runs the test of a signal after the bind with that hold: no NOTIFY, no answer to the
+        waiting `PATCH`, and no move of the revision. The control gets all three. Breaks: the look
+        before the hold (5 of 5), no look, `begin` before the look, and the serve before the
+        look each fail it. `manual/install.md` adds that a waiting dynamic update is not applied.
+        Review R-NTS-001 found that `begin` took the lock of the walk, which a reconcile of the
+        watcher can hold, after the look. The start now takes that lock for the client of NOTIFY
+        before the look, and `begin` waits on nothing. A debug hook, `TADORU_TEST_HOLD_WALK`, holds
+        the lock from a thread. The test of a signal now also sends a dynamic update and reads
+        the steps of the start at debug: after the signal the update does not apply, the journal
+        does not grow, and neither the updates nor the timer start; the control does all of it.
+        The start marks the moment it tries that lock (`TADORU_TEST_MARK_WALK`), and the test
+        sends SIGTERM only then. It lets the hold go only once `/proc/<pid>/status` shows that the
+        handler took the signal, so no step of the test waits for a set time (review
+        R-NTS2-001). The run with the walk held fails 5 of 5 where the lock and its mark go back
+        into `begin`. The tests that need a debug hold carry `#[cfg(debug_assertions)]`, as
+        `start_prune.rs` does.
 - [x] `tadoru`: `api::setup::ensure` still returns at a failure with no bounded stop, as the start
       did before this task. Route it through the stop too.
       - What it built: `Stops` listens before the setup token now, right after the snapshots and
@@ -1362,6 +1384,14 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
         with the error of its step and a snapshot of the cache on disk. Breaks: the error
         returned past the stop, the snapshot not stopped, and the signals dropped before the
         stop each fail it.
+- [ ] `tadoru`: after the last look for a stop, two steps can still wait. A log line can block on
+      a full standard output, and `serve_doors` (`tadoru/src/listeners.rs`) takes the write lock
+      of its watch channel. So a stop can wait while NOTIFY sends or an update commits. Make those
+      steps non-blocking, or let the stop cut them (review R-NTS-001, short check).
+- [ ] `tadoru`: a SIGTERM before `Stops::listen` ends the process at once, with no stop, while the
+      journal replay, the moves of the serial witness, the prune and the load of the blocklists
+      run. Listen right after the runtime is built, or narrow the sentence of
+      `manual/install.md` about a signal during the start (review A-NTS-OLD-1).
 - [x] The differential test, `differential/run.sh --secondary`, with NOTIFY (needs the task above
       and the differential task of `02-axfr.md`).
       - BIND runs as a secondary of a zone of the fixture with a refresh of one day. An update moves

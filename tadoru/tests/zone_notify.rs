@@ -22,9 +22,10 @@ use dns_proto::{Class, Message, Name, Opcode, Question, RData, RecordType};
 mod common;
 mod witness;
 
-use witness::{
-    BINARY, Server, a_zone_in, command, logged, records_of, revision, said, started_on, stop,
-};
+use witness::{BINARY, a_zone_in, command, logged, records_of, said, started_on, stop};
+// For the tests of the debug holds alone.
+#[cfg(debug_assertions)]
+use witness::{Server, revision};
 
 /// The rule of `zone.toml` that opens a zone to a transfer from 127.0.0.1. It is a table, so a key
 /// of the zone goes before it.
@@ -180,6 +181,11 @@ fn metric(metrics: &str, series: &str) -> Option<f64> {
 
 /// Send an update over UDP that adds `a.lab.test A 192.0.2.7`, and give the code of the answer.
 fn update(listen: &str) -> u8 {
+    answer_of(&update_sent(listen), Duration::from_secs(5)).expect("the update is answered")
+}
+
+/// Send the update of [`update`], and give the socket that its answer comes to.
+fn update_sent(listen: &str) -> UdpSocket {
     let mut message = vec![0x51, 0x52, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
     message.extend_from_slice(b"\x03lab\x04test\x00");
     message.extend_from_slice(&[0, 6, 0, 1]);
@@ -187,20 +193,23 @@ fn update(listen: &str) -> u8 {
     message.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 7]);
     let socket = UdpSocket::bind("127.0.0.1:0").expect("a client socket");
     socket
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("a read timeout");
-    socket
         .send_to(&message, listen)
         .expect("the update goes out");
+    socket
+}
+
+/// The code of the answer of the update sent on `socket`, where it comes within `bound`.
+fn answer_of(socket: &UdpSocket, bound: Duration) -> Option<u8> {
+    socket
+        .set_read_timeout(Some(bound))
+        .expect("a read timeout");
     let mut answer = [0u8; 512];
-    let (len, _) = socket
-        .recv_from(&mut answer)
-        .expect("the update is answered");
+    let (len, _) = socket.recv_from(&mut answer).ok()?;
     assert!(
         len >= 12 && answer[..2] == [0x51, 0x52],
         "the answer of the update"
     );
-    answer[3] & 0x0f
+    Some(answer[3] & 0x0f)
 }
 
 /// The serial of the AXFR of `lab.test` from `listen`, read as a secondary reads it.
@@ -428,6 +437,7 @@ fn a_start_that_fails_sends_no_notify() {
 /// time of a NOTIFY before it ends, so a task that started is seen every time, not only where it
 /// wins the race with the exit. Control: with the socket let go, the start takes it over and
 /// notifies. Break: bind the socket in `run`, after the task starts, and the fake gets a NOTIFY.
+#[cfg(debug_assertions)]
 #[test]
 fn a_start_whose_api_socket_is_held_sends_no_notify() {
     let secondary = Secondary::new(true);
@@ -458,40 +468,85 @@ fn a_start_whose_api_socket_is_held_sends_no_notify() {
     assert!(first.is_some(), "the control: {}", logged(dir.path(), 2));
 }
 
-/// A signal that comes during the start stops it before NOTIFY and before the API serves anybody
-/// (review R-NTB2-001). The debug hold keeps the start just after the bind of `api.sock`. A client
-/// connects there and sends a change, `PATCH /api/server`, and the test sends SIGTERM and lets the
-/// start go. The server stops with success: the fake gets no NOTIFY of its zone of REFRESH 0, the
-/// client gets no answer, and the revision does not move. The debug hold of the stop keeps the
-/// process alive for the time of a NOTIFY and of an answer before the stop goes on, so a task of
-/// NOTIFY or a socket that serves is seen every time, not only where it wins the race with the
-/// stop. Control: with no signal, the NOTIFY comes, the change answers 200, and the revision moves.
-/// Break: no look at a signal that waits before the task of NOTIFY and `run`, and the NOTIFY and
-/// the change both go.
+/// A signal that comes just after the bind of `api.sock` stops the start before NOTIFY and before
+/// the API serves anybody (review R-NTB2-001). See [`a_signal_in_a_hold_of_the_start`].
+#[cfg(debug_assertions)]
 #[test]
 fn a_signal_during_the_start_sends_no_notify_and_runs_no_change() {
+    a_signal_in_a_hold_of_the_start("TADORU_TEST_HOLD_AFTER_BIND");
+}
+
+/// A signal that comes in `run`, after the rest of the start and before the doors serve, stops the
+/// start the same way (the third round of review): the one look for a stop comes after it. Break:
+/// look for the stop in `start`, before `run`, as before, and the NOTIFY and the change both go.
+/// See [`a_signal_in_a_hold_of_the_start`].
+#[cfg(debug_assertions)]
+#[test]
+fn a_signal_in_run_before_the_doors_serve_sends_no_notify_and_runs_no_change() {
+    a_signal_in_a_hold_of_the_start("TADORU_TEST_HOLD_IN_RUN");
+}
+
+/// A signal that comes while a reconcile of the watcher holds the lock of the walk stops the
+/// start the same way (review R-NTS-001): the start takes that lock for the client of NOTIFY
+/// before its last look for a stop. Break: take the lock in `begin`, after the look, and the
+/// NOTIFY, the change and the update all go. See [`a_signal_in_a_hold_of_the_start`].
+#[cfg(debug_assertions)]
+#[test]
+fn a_signal_while_the_walk_is_held_sends_no_notify_and_applies_nothing() {
+    a_signal_in_a_hold_of_the_start("TADORU_TEST_HOLD_WALK");
+}
+
+/// The debug hold `variable` keeps the start at its place, after the bind of `api.sock` and after
+/// the listeners serve. A client connects to the socket and sends a change, `PATCH /api/server`,
+/// another sends an update over UDP, and the test sends SIGTERM and lets the start go. The server
+/// stops with success: the fake gets no NOTIFY of its zone of REFRESH 0, the client gets no
+/// answer, the revision does not move, the update does not apply and the journal of the zone does
+/// not grow, and the start names neither the step of the updates nor that of the timer of the
+/// checkpoints. The debug hold of the stop keeps the process alive for the time of a NOTIFY and of
+/// an answer before the stop goes on, so a task of NOTIFY or a socket that serves is seen every
+/// time, not only where it wins the race with the stop. Control: with no signal, the NOTIFY comes,
+/// the change answers 200, the revision moves, the update applies into the journal, and the start
+/// names both steps. Break: no look at a signal that waits before the task of NOTIFY and the
+/// serve, and the NOTIFY and the change both go.
+#[cfg(debug_assertions)]
+fn a_signal_in_a_hold_of_the_start(variable: &str) {
     for signal in [true, false] {
         let secondary = Secondary::new(true);
         let dir = data_dir();
-        notifying_at_once(dir.path(), &secondary);
+        a_zone_in(
+            dir.path(),
+            "lab-test",
+            "lab.test",
+            &format!("{}{OPEN}", secondary.listed()),
+            1,
+        );
+        notifying_at_once_records(dir.path());
         let (listen, _) = node_of(dir.path(), "");
         let first = started_on(dir.path(), 1, Some(&listen)).0;
         let _ = secondary.during(QUIET);
         stop(first);
         let before = revision(dir.path());
-        let hold = dir.path().join("hold-bind");
+        let journal = dir.path().join("state/zones/lab-test/updates.jnl");
+        let journaled = || std::fs::metadata(&journal).map_or(0, |file| file.len());
+        let unjournaled = journaled();
+        let hold = dir.path().join("hold-start");
         let held_stop = dir.path().join("hold-stop");
-        let holds: &[(&str, &Path)] = match signal {
-            true => &[
-                ("TADORU_TEST_HOLD_AFTER_BIND", &hold),
-                ("TADORU_TEST_HOLD_IN_STOP", &held_stop),
-            ],
-            false => &[("TADORU_TEST_HOLD_AFTER_BIND", &hold)],
-        };
-        let mut process = spawned(dir.path(), 2, holds);
+        // Where a thread holds the lock of the walk, the start marks the moment that it tries to
+        // take that lock itself, so the signal comes while it waits there (review R-NTS2-001).
+        let mark = dir.path().join("mark-walk");
+        // The steps of the start, at debug, beside the holds.
+        let steps = Path::new("info,tadoru::start=debug");
+        let mut holds: Vec<(&str, &Path)> = vec![(variable, &hold), ("TADORU_LOG", steps)];
+        if signal {
+            holds.push(("TADORU_TEST_HOLD_IN_STOP", &held_stop));
+            if variable == "TADORU_TEST_HOLD_WALK" {
+                holds.push(("TADORU_TEST_MARK_WALK", &mark));
+            }
+        }
+        let mut process = spawned(dir.path(), 2, &holds);
         assert!(
             appears(&hold),
-            "the bind was not reached: {}",
+            "{variable}: the hold was not reached: {}",
             logged(dir.path(), 2)
         );
         let mut client = std::os::unix::net::UnixStream::connect(dir.path().join("run/api.sock"))
@@ -507,10 +562,22 @@ fn a_signal_during_the_start_sends_no_notify_and_runs_no_change() {
             body.len()
         )
         .expect("the change goes");
+        let updating = update_sent(&listen);
         if signal {
+            if variable == "TADORU_TEST_HOLD_WALK" {
+                assert!(
+                    appears(&mark),
+                    "the start did not try the lock of the walk: {}",
+                    logged(dir.path(), 2)
+                );
+            }
             terminated(&process);
-            // The signal reaches the runtime of the server before the start goes on.
-            std::thread::sleep(Duration::from_millis(500));
+            // The handler of the server took the signal before the start goes on.
+            assert!(
+                delivered(&process),
+                "SIGTERM still waits: {}",
+                logged(dir.path(), 2)
+            );
         }
         std::fs::remove_file(&hold).expect("the hold goes");
         if signal {
@@ -522,6 +589,7 @@ fn a_signal_during_the_start_sends_no_notify_and_runs_no_change() {
         }
         let mut answer = String::new();
         let _ = client.read_to_string(&mut answer);
+        let updated = answer_of(&updating, Duration::from_secs(5));
         let got = secondary.during(QUIET);
         let status = match signal {
             true => {
@@ -534,25 +602,54 @@ fn a_signal_during_the_start_sends_no_notify_and_runs_no_change() {
             }
         };
         let text = plain(dir.path(), 2);
+        let stepped = |step: &str| lines_with(&text, &["the start reached a step", step]);
         if signal {
-            assert!(got.is_empty(), "a NOTIFY after the signal: {got:?}");
-            assert!(answer.is_empty(), "the change was answered: {answer}");
-            assert_eq!(revision(dir.path()), before, "the change ran");
+            assert!(
+                got.is_empty(),
+                "{variable}: a NOTIFY after the signal: {got:?}"
+            );
+            assert!(
+                answer.is_empty(),
+                "{variable}: the change was answered: {answer}"
+            );
+            assert_eq!(revision(dir.path()), before, "{variable}: the change ran");
+            assert_ne!(updated, Some(0), "{variable}: the update applied");
+            assert_eq!(journaled(), unjournaled, "{variable}: the journal grew");
+            assert_eq!(
+                (stepped("updates"), stepped("timer")),
+                (0, 0),
+                "{variable}: the updates or the timer started: {text}"
+            );
             assert!(status.is_some_and(|status| status.success()), "{text}");
             assert!(text.contains("stopping before the start ends"), "{text}");
         } else {
-            assert_eq!(got.len(), 1, "the control: {text}");
+            assert!(!got.is_empty(), "{variable}: the control: {text}");
             assert!(
                 answer.starts_with("HTTP/1.0 200") || answer.starts_with("HTTP/1.1 200"),
-                "{answer}"
+                "{variable}: {answer}"
             );
-            assert_ne!(revision(dir.path()), before, "the control");
+            assert_ne!(revision(dir.path()), before, "{variable}: the control");
+            assert_eq!(
+                updated,
+                Some(0),
+                "{variable}: the update of the control: {text}"
+            );
+            assert!(
+                journaled() > unjournaled,
+                "{variable}: the journal of the control"
+            );
+            assert_eq!(
+                (stepped("updates"), stepped("timer")),
+                (1, 1),
+                "{variable}: the steps of the control: {text}"
+            );
         }
     }
 }
 
 /// A start that cannot bind `api.sock` takes the stop of a running server, and a signal still
 /// ends that stop (review R-NTB2-002). See [`a_failed_start_stops`].
+#[cfg(debug_assertions)]
 #[test]
 fn a_start_that_cannot_bind_the_api_stops_and_a_signal_ends_it() {
     a_failed_start_stops(Failing::ApiSocket);
@@ -561,12 +658,14 @@ fn a_start_that_cannot_bind_the_api_stops_and_a_signal_ends_it() {
 /// A start whose setup token cannot be written takes the stop of a running server too, and a
 /// signal still ends that stop. Before, the error of `api::setup::ensure` returned past the stop.
 /// See [`a_failed_start_stops`].
+#[cfg(debug_assertions)]
 #[test]
 fn a_start_whose_setup_token_fails_stops_and_a_signal_ends_it() {
     a_failed_start_stops(Failing::SetupToken);
 }
 
 /// The step of a start that fails, after the snapshots and the watcher run.
+#[cfg(debug_assertions)]
 #[derive(Clone, Copy, Debug)]
 enum Failing {
     /// Another program holds `api.sock`.
@@ -582,6 +681,7 @@ enum Failing {
 /// seconds with the error of the step. The stop wrote the snapshot of the cache, so it ran to its
 /// end. Breaks: return the error of the step past the stop, and the hold is never reached; drop
 /// the listener of the signals before the stop, and SIGTERM leaves the process held.
+#[cfg(debug_assertions)]
 fn a_failed_start_stops(failing: Failing) {
     for signal in [true, false] {
         let dir = data_dir();
@@ -647,6 +747,7 @@ fn a_failed_start_stops(failing: Failing) {
 
 /// Start the server on the roots of `dir` with the variables `holds`, which name the files of the
 /// debug holds, and its log in `run-<run>.log`.
+#[cfg(debug_assertions)]
 fn spawned(dir: &Path, run: usize, holds: &[(&str, &Path)]) -> std::process::Child {
     let log = std::fs::File::create(dir.join(format!("run-{run}.log"))).expect("a log file");
     let mut command = Command::new(BINARY);
@@ -668,6 +769,7 @@ fn spawned(dir: &Path, run: usize, holds: &[(&str, &Path)]) -> std::process::Chi
 }
 
 /// Whether the file of a hold at `path` appears within 30 seconds.
+#[cfg(debug_assertions)]
 fn appears(path: &Path) -> bool {
     let until = Instant::now() + Duration::from_secs(30);
     while Instant::now() < until {
@@ -680,6 +782,7 @@ fn appears(path: &Path) -> bool {
 }
 
 /// Send SIGTERM to `process`.
+#[cfg(debug_assertions)]
 fn terminated(process: &std::process::Child) {
     let sent = Command::new("kill")
         .arg("-TERM")
@@ -689,7 +792,37 @@ fn terminated(process: &std::process::Child) {
     assert!(sent.success(), "SIGTERM was not sent");
 }
 
+/// Whether the SIGTERM sent to `process` left the signals that wait for it within 10 seconds,
+/// which says that its handler took it. Linux shows those in `/proc/<pid>/status`, as the masks
+/// `SigPnd` of the thread and `ShdPnd` of the process.
+#[cfg(debug_assertions)]
+fn delivered(process: &std::process::Child) -> bool {
+    const SIGTERM: u64 = 1 << (15 - 1);
+    let status = format!("/proc/{}/status", process.id());
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        let Ok(text) = std::fs::read_to_string(&status) else {
+            return false;
+        };
+        let waiting = text
+            .lines()
+            .filter_map(|line| {
+                let mask = line
+                    .strip_prefix("SigPnd:")
+                    .or_else(|| line.strip_prefix("ShdPnd:"))?;
+                u64::from_str_radix(mask.trim(), 16).ok()
+            })
+            .any(|mask| mask & SIGTERM != 0);
+        if !waiting {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
 /// The status of `process` where it ends within `bound`.
+#[cfg(debug_assertions)]
 fn ended(process: &mut std::process::Child, bound: Duration) -> Option<std::process::ExitStatus> {
     let until = Instant::now() + bound;
     while Instant::now() < until {
@@ -705,6 +838,11 @@ fn ended(process: &mut std::process::Child, bound: Duration) -> Option<std::proc
 /// at once, with no jitter.
 fn notifying_at_once(dir: &Path, secondary: &Secondary) {
     a_zone_in(dir, "lab-test", "lab.test", &secondary.listed(), 1);
+    notifying_at_once_records(dir);
+}
+
+/// The records of [`notifying_at_once`]: a REFRESH of 0.
+fn notifying_at_once_records(dir: &Path) {
     std::fs::write(
         dir.join("config/zones/lab-test/records.zone"),
         "$TTL 300\n@ IN SOA ns admin ( 1 0 600 604800 300 )\n@ IN NS ns\nns IN A 192.0.2.1\n",
