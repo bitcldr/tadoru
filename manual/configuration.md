@@ -1331,7 +1331,10 @@ whole text of `server.toml`. `GET /api/server` answers the rules as `zones.trans
 `null` for `zones.transfer` where there is none.
 
 `PATCH /api/server` changes one key of the table by its dotted name, such as
-`{"zones.default_ttl": 600}`. The table sent whole as an object is refused.
+`{"zones.default_ttl": 600}`. The table sent whole as an object is refused. In the file as it
+ships, the first key of the table brings the commented `# [zones]` to life where it stands. That
+holds too where the file has `[[zones.transfer.allow]]` blocks and no `[zones]` header yet.
+Where the file documents no `# [zones]`, the header and the key go right above the first block.
 `{"zones.default_ttl": null}` takes the key out of the table, and the header `[zones]` stays.
 
 ## `blocking.toml`: the lists this server blocks from

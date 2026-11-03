@@ -4291,6 +4291,27 @@ fn set_in_text(
         .into());
     }
 
+    // A table with no header of its own, which holds only tables: the header of a list of tables
+    // under it made it, as `[[zones.transfer.allow]]` makes `zones` in the file as it ships. Where
+    // the file documents the table with a commented header and the commented line of the key,
+    // both come to life in place, as for a table that the file does not hold. Where it does not,
+    // the header and the key go right above the first block of the table. The edit of the
+    // document below wrote the header of the table above the banner. Review found it (A-ZRP-001,
+    // R-ZRP2-001).
+    if let [parent, key] = path.as_slice()
+        && document.get(parent).is_some_and(holds_only_tables)
+    {
+        let in_place = uncomment_table_default(text, parent, key, value, false);
+        let beside = || header_above_blocks(text, parent, key, value);
+        for written in [in_place, beside()].into_iter().flatten() {
+            if let Ok(parsed) = written.parse::<toml_edit::DocumentMut>()
+                && only_this_table_key_arrived(&document, &parsed, parent, key)
+            {
+                return Ok(written);
+            }
+        }
+    }
+
     // A key that the live table does not hold yet, where the file documents it in a commented
     // line under the table: that line comes to life in place too. The edit of the document below
     // left the commented default standing, and wrote a bare line end into a file of CRLF. Review
@@ -4735,9 +4756,15 @@ fn uncomment_table_default(
     fn commented(line: &str) -> Option<&str> {
         line.trim_start().strip_prefix('#').map(str::trim)
     }
+    // A comment after a commented header, as in `# [zones] # defaults`, is not part of it.
+    fn without_comment(line: &str) -> &str {
+        line.split_once('#')
+            .map_or(line, |(before, _)| before)
+            .trim()
+    }
     // The header as it stands: commented where the table is not live yet, and live where it is.
     let mut headers = lines.iter().enumerate().filter(|(_, line)| match live {
-        false => commented(line) == Some(header.as_str()),
+        false => commented(line).map(without_comment) == Some(header.as_str()),
         true => line.trim() == header,
     });
     let (at, _) = headers.next()?;
@@ -4761,8 +4788,9 @@ fn uncomment_table_default(
     let mut written = String::with_capacity(text.len() + value.len());
     for (line_at, line) in lines.iter().enumerate() {
         if line_at == at && !live {
-            written.push_str(&header);
-            written.push_str(ending(line));
+            // The header comes to life with the comment after it, if it has one.
+            let bare = line.trim_start().strip_prefix('#').unwrap_or(line);
+            written.push_str(bare.trim_start());
         } else if line_at == number {
             written.push_str(key);
             written.push_str(" = ");
@@ -4778,17 +4806,62 @@ fn uncomment_table_default(
 /// Whether the rewritten file holds what it held, plus the table `table` with the one key `key`.
 /// The check of [`uncomment_table_default`], for the reason [`only_this_setting_arrived`] gives:
 /// a setting that the uncommented header takes from the top level shows here as a missing key.
+/// Where the file held `table` with no header, for the tables under it (see [`holds_only_tables`]),
+/// the table now holds those tables and the key.
 fn only_this_table_key_arrived(
     before: &toml_edit::DocumentMut,
     after: &toml_edit::DocumentMut,
     table: &str,
     key: &str,
 ) -> bool {
+    if let Some(held) = before.get(table).and_then(toml_edit::Item::as_table) {
+        return one_key_joined(held, before, after, table, key);
+    }
     only_this_setting_arrived(before, after, table)
         && after
             .get(table)
             .and_then(toml_edit::Item::as_table)
             .is_some_and(|inner| inner.len() == 1 && inner.get(key).is_some())
+}
+
+/// The text with a header of `table` and the line `key = value` right above the first live block
+/// of a table or a list of tables under `table`, such as `[[zones.transfer.allow]]`, and a blank
+/// line between. The text above the block stays as it is, a banner included. `None` where no live
+/// header of the file names a table under `table`. The caller parses the result and refuses it
+/// where it holds more than the file and this one key.
+fn header_above_blocks(text: &str, table: &str, key: &str, value: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let at = lines.iter().position(|line| {
+        !line.trim_start().starts_with('#')
+            && header_of(line)
+                .map(|name| name.trim_matches(['[', ']']))
+                .and_then(|name| toml_edit::Key::parse(name).ok())
+                .is_some_and(|keys| keys.len() > 1 && keys[0].get() == table)
+    })?;
+    let end = match ending(lines[at]) {
+        "" => "\n",
+        end => end,
+    };
+    let mut written = String::with_capacity(text.len() + table.len() + key.len() + value.len() + 8);
+    for line in &lines[..at] {
+        written.push_str(line);
+    }
+    written.push_str(&format!("[{table}]{end}{key} = {value}{end}{end}"));
+    for line in &lines[at..] {
+        written.push_str(line);
+    }
+    Some(written)
+}
+
+/// Whether `item` is a table with no header of its own that holds only tables and lists of
+/// tables, such as `zones` in a file whose only line of it is `[[zones.transfer.allow]]`.
+fn holds_only_tables(item: &toml_edit::Item) -> bool {
+    item.as_table().is_some_and(|table| {
+        table.is_implicit()
+            && table
+                .iter()
+                .all(|(_, inner)| inner.is_table() || inner.is_array_of_tables())
+    })
 }
 
 /// Whether the rewritten file holds what it held, with the one key `key` added to the live table
@@ -12701,6 +12774,115 @@ mod tests {
         assert_eq!(server.zone_defaults().default_ttl(), 600);
         let another = set_in_text(path, &later, "zones.retry", "60").unwrap();
         assert_eq!(read(&another).zone_defaults().soa_times()[2], 60);
+    }
+
+    /// A list of rules of transfers in the file as it ships writes `[[zones.transfer.allow]]` at the
+    /// end, so `zones` is a table with no header of its own. A key of `[zones]` after it brings the
+    /// commented `# [zones]` and the line of the key to life in place, as in the file with no list.
+    /// The edit of the document wrote `[zones]` above the banner (review A-ZRP-001). The files with
+    /// no usable commented header are in the next test.
+    #[test]
+    fn a_key_of_zones_after_the_rules_of_transfers_is_written_in_place() {
+        let shipped = crate::ConfigFile::Server.default_text();
+        let path = std::path::Path::new("server.toml");
+        let set = |text: &str, setting: &str, value: &str| {
+            let payload = Payload::Set {
+                path: std::path::PathBuf::from("server.toml"),
+                setting: setting.to_owned(),
+                value: value.to_owned(),
+            };
+            edit_text(path, text, &payload).unwrap()
+        };
+        let rules = set(
+            shipped,
+            "zones.transfer.allow",
+            r#"[{ from = ["192.0.2.53"] }]"#,
+        );
+        assert!(
+            rules.starts_with(shipped),
+            "the rules go at the end: {rules}"
+        );
+        let after = set(&rules, "zones.default_ttl", "600");
+
+        let before: Vec<&str> = rules.lines().collect();
+        let lines: Vec<&str> = after.lines().collect();
+        assert_eq!(lines.len(), before.len(), "{after}");
+        let header = before
+            .iter()
+            .position(|line| *line == "# [zones]")
+            .expect("the file documents the table");
+        assert_eq!(
+            lines[..header],
+            before[..header],
+            "the text above the table moved"
+        );
+        assert_eq!(lines[header], "[zones]");
+        let key = lines
+            .iter()
+            .position(|line| line.starts_with("default_ttl"))
+            .expect("the key is written");
+        assert!(key > header && lines[key] == "default_ttl = 600", "{after}");
+
+        let read = |text: &str| {
+            let raw: crate::raw::Server = toml::from_str(text).unwrap();
+            crate::Server::validate(raw, path).unwrap()
+        };
+        let networks = |server: &crate::Server| -> Vec<Vec<String>> {
+            let rules = server.zone_defaults().transfer().rules();
+            rules
+                .iter()
+                .map(|rule| rule.networks().iter().map(ToString::to_string).collect())
+                .collect()
+        };
+        let server = read(&after);
+        assert_eq!(server.zone_defaults().default_ttl(), 600);
+        assert_eq!(networks(&server), [vec!["192.0.2.53"]]);
+        let another = set(&after, "zones.retry", "60");
+        let server = read(&another);
+        assert_eq!(server.zone_defaults().soa_times()[2], 60);
+        assert_eq!(server.zone_defaults().default_ttl(), 600);
+        assert_eq!(networks(&server), [vec!["192.0.2.53"]]);
+        assert!(another.starts_with(&shipped[..shipped.find("# [zones]").unwrap()]));
+    }
+
+    /// Where `zones` stands only in the headers of its blocks, a key of `[zones]` keeps the order of
+    /// the text (review R-ZRP2-001). With no commented `# [zones]`, the header and the key go right
+    /// above the first block, below a banner or any other text. A commented header with a comment
+    /// after it comes to life with its comment. The edit of the document wrote `[zones]` above the
+    /// banner in both. Breaks: no header above the blocks, and a commented header matched only
+    /// without a comment.
+    #[test]
+    fn a_key_of_zones_beside_its_blocks_keeps_the_order_of_the_text() {
+        let path = std::path::Path::new("server.toml");
+        let blocks = "[[zones.transfer.allow]]\nfrom = [\"192.0.2.53\"]\n";
+        for (before, after) in [
+            (
+                format!("#: server banner\n{blocks}"),
+                format!("#: server banner\n[zones]\ndefault_ttl = 600\n\n{blocks}"),
+            ),
+            (
+                format!("max_retries = 4\n\n# the rack\n{blocks}"),
+                format!("max_retries = 4\n\n# the rack\n[zones]\ndefault_ttl = 600\n\n{blocks}"),
+            ),
+            (
+                format!("#: banner\n\n# [zones] # defaults\n\n# default_ttl = 3600\n\n{blocks}"),
+                format!("#: banner\n\n[zones] # defaults\n\ndefault_ttl = 600\n\n{blocks}"),
+            ),
+            (
+                format!("#: banner\r\n{}", blocks.replace('\n', "\r\n")),
+                format!(
+                    "#: banner\r\n[zones]\r\ndefault_ttl = 600\r\n\r\n{}",
+                    blocks.replace('\n', "\r\n")
+                ),
+            ),
+        ] {
+            let written = set_in_text(path, &before, "zones.default_ttl", "600").unwrap();
+            assert_eq!(written, after, "{before:?}");
+            let raw: crate::raw::Server = toml::from_str(&written).unwrap();
+            let server = crate::Server::validate(raw, path).unwrap();
+            assert_eq!(server.zone_defaults().default_ttl(), 600);
+            assert_eq!(server.zone_defaults().transfer().rules().len(), 1);
+        }
     }
 
     /// A key of a table that the file neither holds nor documents is refused, and so is one whose
