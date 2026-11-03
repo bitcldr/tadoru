@@ -302,6 +302,10 @@ Each hour also says how the questions were answered and how they came:
 - `failures` counts the answers that `failure=true` finds. `failed` counts SERVFAIL alone.
 - `transports` counts the questions that came over `udp`, `tcp`, `tls`, `https` and `quic`. A row
   written with `store_clients` off has no transport, so the sum can be less than `queries`.
+- `qtypes` counts the questions by record type, such as `A`, `AAAA` or `TYPE65280` for a type with
+  no name, and `rcodes` by response code, such as `NOERROR` or `RCODE23`. Each holds the 32 most
+  frequent types, or the 16 most frequent codes, of the hour, and `other` holds the rest, so each
+  sums to `queries`. No privacy setting covers them, and no purge drops them.
 
 An hour that an earlier release counted has none of these fields.
 

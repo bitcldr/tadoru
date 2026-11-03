@@ -2371,7 +2371,7 @@ fn a_log_at_version_14_gains_the_counts_of_an_hour_with_no_room_to_spare() {
             ..QueryRow::new(HOUR + 4, 1, 0, Source::Forwarded)
         });
         telemetry.store.fold_now(&telemetry.log).unwrap();
-        let rebuilt = hourly(&telemetry)[0];
+        let rebuilt = hourly(&telemetry).swap_remove(0);
         assert_eq!((rebuilt.queries, rebuilt.devices), (4, Some(4)));
         let parts = rebuilt.breakdown.unwrap();
         assert_eq!(
