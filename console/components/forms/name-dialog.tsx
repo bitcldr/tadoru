@@ -2,22 +2,21 @@ import { type FormEvent, type ReactNode, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { EditTitle } from "@/components/forms/edit-title"
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import type { Phrase } from "@/lib/phrase"
-import { nameEntryOf, nameInputs, otherListLine } from "@/lib/blocking/names"
+import { nameEdited, nameEntryOf, nameOpened, otherListLine } from "@/lib/blocking/names"
 import type { Entry } from "@/lib/drafts/list-changes"
 
 type NameDialogProps = {
+  // False closes the drawer. The page keeps the other props while the drawer
+  // slides out, so its words do not change during the slide.
+  open: boolean
+  // The form opens over another panel, such as the path of an answer
+  // (FormDrawer).
+  stacked?: boolean
   list: "block" | "allow"
   // The name to edit, or none for a new one.
   entry: Entry | undefined
@@ -28,25 +27,57 @@ type NameDialogProps = {
   other: readonly string[]
   onClose: () => void
   onDone: (entry: Entry) => void
-  // A dialog that saves at once, as in the query log, gives its own words:
+  // A form that saves at once, as in the query log, gives its own words:
   // the name that it starts with, its title, its line under the title and
-  // its button. `busy` holds the button while a read or a save runs, and
+  // its button. `busy` holds the button while a read or a save runs.
+  // `sending` holds the drawer while a save runs, so nothing closes it.
   // `lines` are the lines of the read and the save above the buttons.
   start?: string
   words?: { title: string; about: string; done: string }
   busy?: boolean
+  sending?: boolean
   lines?: ReactNode
 }
 
-// One blocked or allowed name in a dialog: "Name" and "Note". On the Rules
-// page, "Done" puts it in the draft, and "Save changes" sends it. A name that
-// the other list holds gets a line that says which one wins, as the user
-// types.
-export function NameDialog(props: NameDialogProps) {
-  const { list, entry, taken, removed, other, onClose, onDone, start, words, busy = false, lines } = props
+type FormProps = Omit<NameDialogProps, "open" | "stacked" | "words" | "onClose"> & { done: string }
+
+// One blocked or allowed name in the form drawer (ADR-049): "Name" and
+// "Note". On the Rules page, "Done" puts it in the draft, and "Save changes"
+// sends it. A name that the other list holds gets a line that says which one
+// wins, as the user types. The query log opens it from the path panel, and
+// there it stacks on the panel: Escape and a click outside close the form
+// only, and the focus goes back to the button that opened it.
+export function NameDialog({ open, stacked = false, words, onClose, ...rest }: NameDialogProps) {
+  const { t } = useTranslation()
+  const { list, entry } = rest
+  const title = words ? (
+    words.title
+  ) : entry ? (
+    <EditTitle text={String(entry.name ?? "")} />
+  ) : (
+    t(list === "block" ? "rules.addBlock" : "rules.addAllow")
+  )
+  return (
+    <FormDrawer
+      open={open}
+      stacked={stacked}
+      // A long name breaks anywhere, so the title fits a phone.
+      title={<span className="leading-snug break-all">{title}</span>}
+      description={words?.about ?? t("rules.dialog.about")}
+      onClose={onClose}
+    >
+      <NameForm {...rest} done={words?.done ?? t("settings.table.done")} />
+    </FormDrawer>
+  )
+}
+
+function NameForm(props: FormProps) {
+  const { list, entry, taken, removed, other, onDone, start, done, busy = false, sending = false, lines } = props
   const { t } = useTranslation()
   const id = useId()
-  const [inputs, setInputs] = useState(() => nameInputs(entry ?? (start === undefined ? undefined : { name: start })))
+  // What the form opened with, so a close asks only after a change.
+  const [opened] = useState(() => nameOpened(entry, start))
+  const [inputs, setInputs] = useState(opened)
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
   const form = useRef<HTMLFormElement>(null)
   const both = otherListLine(list, inputs.name, other)
@@ -98,35 +129,19 @@ export function NameDialog(props: NameDialogProps) {
     )
   }
 
-  const title = words ? (
-    words.title
-  ) : entry ? (
-    <EditTitle text={String(entry.name ?? "")} />
-  ) : (
-    t(list === "block" ? "rules.addBlock" : "rules.addAllow")
-  )
   return (
-    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent className="sm:max-w-lg">
-        <form ref={form} onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>
-          <DialogHeader>
-            {/* A long name breaks anywhere, so the title fits a phone. */}
-            <DialogTitle className="pr-6 leading-snug break-all">{title}</DialogTitle>
-            <DialogDescription>{words?.about ?? t("rules.dialog.about")}</DialogDescription>
-          </DialogHeader>
-          {field("name", true)}
-          {field("note", false)}
-          {lines}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              {t("feedback.cancel")}
-            </Button>
-            <Button type="submit" disabled={busy} aria-busy={busy}>
-              {words?.done ?? t("settings.table.done")}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <form ref={form} onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody>
+        {field("name", true)}
+        {field("note", false)}
+        {lines}
+      </FormDrawerBody>
+      <FormDrawerFooter edited={nameEdited(opened, inputs)} sending={sending}>
+        <FormDrawerCancel />
+        <Button type="submit" disabled={busy} aria-busy={busy}>
+          {done}
+        </Button>
+      </FormDrawerFooter>
+    </form>
   )
 }

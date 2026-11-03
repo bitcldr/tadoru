@@ -43,7 +43,9 @@ type PathPanelProps = {
 // it takes the whole width. At the top, a list of labeled facts says what the
 // query was. Under it, the stops follow each other from top to bottom: the
 // device, its group and policy, the decision, and the answer. Each stop has a
-// label. Escape closes the sheet.
+// label. Escape closes the sheet. The name form of "Allow this name" stacks
+// on the sheet (ADR-049): on a wide screen, a dimmed strip of the sheet
+// stays in view beside it.
 export function PathPanel({ row, openedAt, range, sort, onClose, opener }: PathPanelProps) {
   const { t } = useTranslation()
   // The panel keeps the last row while it closes, so its text does not
@@ -62,7 +64,9 @@ export function PathPanel({ row, openedAt, range, sort, onClose, opener }: PathP
         side="right"
         showCloseButton={false}
         finalFocus={opener}
-        className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-lg"
+        // A form over the sheet, such as "Allow this name", dims it, so the
+        // strip that stays in view beside the form reads as behind it.
+        className="overflow-y-auto data-nested-dialog-open:brightness-90 data-[side=right]:w-full data-[side=right]:sm:max-w-lg dark:data-nested-dialog-open:brightness-75"
       >
         {shown === null ? null : <PathBody row={shown} range={range} sort={sort} devices={devices} now={now} />}
         <SheetClose render={<Button variant="ghost" className="absolute top-3 right-3" size="icon-sm" />}>

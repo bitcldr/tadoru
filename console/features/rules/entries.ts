@@ -87,6 +87,17 @@ export function withMode(inputs: PatternInputs, mode: string): PatternInputs {
   return { ...inputs, mode }
 }
 
+// True when the form of a pattern holds something other than what it opened
+// with, so a close asks first (ADR-049). A change that the user takes back is
+// no change: a switch to "Allow" and back, or a group checked off and on,
+// also where the group goes back to another place in the list.
+export function patternEdited(opened: PatternInputs, now: PatternInputs): boolean {
+  const { groups: before, ...rest } = opened
+  const { groups: after, ...others } = now
+  const sameGroups = before.every((group) => after.includes(group)) && after.every((group) => before.includes(group))
+  return !sameGroups || (Object.keys(rest) as (keyof typeof rest)[]).some((key) => rest[key] !== others[key])
+}
+
 // The entry of a pattern. It starts from the entry that the dialog opened,
 // so a member that the console does not know stays. An empty member goes
 // out, or stays null where the read gave null, so an entry that the user

@@ -5,6 +5,7 @@ import {
   listOfKey,
   otherNames,
   removedNames,
+  ruleDone,
   reviewGroups,
   ruleTabMarks,
   takenNames,
@@ -94,4 +95,16 @@ test("the removed names of a list are the struck-out rows", () => {
   const state = removeEntry(read(), "block", "k-1")
   assert.deepEqual(removedNames(state, "block"), ["ads.example.com"])
   assert.deepEqual(removedNames(state, "allow"), [])
+})
+
+test("Done adds or edits only in the open form of its kind", () => {
+  assert.deepEqual(ruleDone({ list: "block", key: "new" }, "name"), { kind: "add", list: "block" })
+  assert.deepEqual(ruleDone({ list: "allow", key: "k2" }, "name"), { kind: "edit", list: "allow", key: "k2" })
+  assert.deepEqual(ruleDone({ list: "regex", key: "new" }, "pattern"), { kind: "add", list: "regex" })
+  // A drawer that slides out has no open form, and its Done does nothing.
+  assert.equal(ruleDone(null, "name"), null)
+  assert.equal(ruleDone(null, "pattern"), null)
+  // The form of a name slides out while the form of a pattern opens.
+  assert.equal(ruleDone({ list: "regex", key: "new" }, "name"), null)
+  assert.equal(ruleDone({ list: "block", key: "k1" }, "pattern"), null)
 })
