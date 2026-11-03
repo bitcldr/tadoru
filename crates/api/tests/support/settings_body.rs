@@ -26,9 +26,11 @@
 //!   the setting and one key of an entry, which are parts of the body, around a fixed sentence.
 //! - A body sent as JSON that is a non-empty object of `null`, a string, a boolean, a number that
 //!   TOML holds, or a list of those with no `null` and no object, is not refused, unless a member
-//!   names a list of tables that no `PATCH` writes yet, a key under one, or the table that holds
-//!   one (`config::rules::deferred_arrays_of`). Such a member is refused whatever its value, and no
-//!   payload holds one.
+//!   names the table that holds a list of tables, in any spelling of its key path: `transfer` of
+//!   `zone.toml` and `zones.transfer` of `server.toml` ([`HELD_TABLES`]). Such a member is refused
+//!   whatever its value, and no payload holds one. The list itself, `transfer.allow`, is taken.
+//! - A list of objects is taken at a name that reads, as a key path, as a list of tables of the
+//!   file, in any spelling, such as `'transfer'.allow`.
 
 use axum::http::{HeaderMap, HeaderValue, header};
 use config::Payload;
@@ -128,19 +130,40 @@ fn carriable(value: &Value, top: bool) -> bool {
     }
 }
 
-/// Whether `name`, read as a TOML key path, is a list of tables of `file` that no `PATCH` writes
-/// yet, a key under one, or the table that holds one.
-fn deferred(file: &str, name: &str) -> bool {
-    let Ok(keys) = toml_edit::Key::parse(name) else {
+/// The tables that hold a list of tables, by the file name and the key path of the table, written
+/// here by hand rather than read from `config`, so the model does not copy the code it checks.
+pub const HELD_TABLES: [(&str, &[&str]); 2] = [
+    ("server.toml", &["zones", "transfer"]),
+    ("zone.toml", &["transfer"]),
+];
+
+/// The key path of `name`, each key as it reads, or `None` where it does not read.
+fn key_path(name: &str) -> Option<Vec<String>> {
+    let keys = toml_edit::Key::parse(name).ok()?;
+    Some(keys.iter().map(|key| key.get().to_owned()).collect())
+}
+
+/// Whether `name`, read as a TOML key path, is the table of `file` that holds a list of tables.
+pub fn held_table(file: &str, name: &str) -> bool {
+    let Some(keys) = key_path(name) else {
         return false;
     };
-    let keys: Vec<&str> = keys.iter().map(toml_edit::Key::get).collect();
-    config::rules::deferred_arrays_of(std::path::Path::new(file))
+    let file_name = std::path::Path::new(file)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str);
+    HELD_TABLES
         .iter()
-        .any(|list| {
-            let list: Vec<&str> = list.split('.').collect();
-            keys.starts_with(&list) || list.split_last().is_some_and(|(_, table)| keys == table)
-        })
+        .any(|(held, table)| file_name == Some(*held) && keys.iter().eq(table.iter()))
+}
+
+/// Whether `name`, read as a TOML key path, is a list of tables of `file`.
+fn takes_tables(file: &str, name: &str) -> bool {
+    let Some(keys) = key_path(name) else {
+        return false;
+    };
+    config::rules::arrays_of(std::path::Path::new(file))
+        .iter()
+        .any(|array| keys.iter().map(String::as_str).eq(array.setting.split('.')))
 }
 
 /// Run `settings_payload` on `input`, panic where its answer breaks a rule above, and give it.
@@ -165,7 +188,7 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
             let model = object.as_ref().filter(|object| {
                 !object.is_empty()
                     && object.values().all(|value| carriable(value, true))
-                    && !object.keys().any(|name| deferred(input.file, name))
+                    && !object.keys().any(|name| held_table(input.file, name))
             });
             assert!(
                 !input.json || model.is_none(),
@@ -186,8 +209,8 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
     assert_eq!(members.len(), object.len(), "one change per member");
     for (member, (name, sent)) in members.iter().zip(&object) {
         assert!(
-            !deferred(input.file, name),
-            "{name} is a list of tables that no PATCH writes, and it was taken"
+            !held_table(input.file, name),
+            "{name} is the table that holds a list of tables, and it was taken"
         );
         let (path, setting) = match member {
             Payload::Set { path, setting, .. } | Payload::Unset { path, setting } => {
@@ -228,9 +251,8 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
             .as_array()
             .is_some_and(|items| items.iter().any(Value::is_object))
         {
-            let arrays = config::rules::arrays_of(std::path::Path::new(input.file));
             assert!(
-                arrays.iter().any(|array| array.setting == name),
+                takes_tables(input.file, name),
                 "{name} takes no tables in {}",
                 input.file
             );

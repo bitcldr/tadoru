@@ -301,19 +301,6 @@ pub fn array_inside(path: &std::path::Path, setting: &str) -> Option<&'static Ar
     })
 }
 
-/// The arrays of tables inside a table of the file at `path`, by their dotted names, which a
-/// `PATCH` does not take yet: `zones.transfer.allow` of `server.toml` and `transfer.allow` of
-/// `zone.toml` (`12-zone-replication/02-axfr.md`). [`arrays_of`] names them too, so the writer of
-/// blocks writes them, and the API refuses them until the task of `02-axfr.md` that opens the
-/// routes takes this list out. A test holds each name to [`arrays_of`].
-pub fn deferred_arrays_of(path: &std::path::Path) -> &'static [&'static str] {
-    match path.file_name().and_then(std::ffi::OsStr::to_str) {
-        Some(crate::server::FILE) => &["zones.transfer.allow"],
-        Some(crate::zones::META) => &["transfer.allow"],
-        _ => &[],
-    }
-}
-
 /// The limit of a range of `u32` of the checks of a file.
 pub(crate) const fn between((least, most): (u32, u32)) -> Limit {
     Limit::Range {
@@ -1169,10 +1156,8 @@ mod tests {
 
     /// An array of tables inside a table of a file, such as `[[zones.transfer.allow]]`, is named
     /// by `arrays_of` with its dotted name and the rules of its table, so the writer of blocks
-    /// writes it. Each name that the API still refuses, `deferred_arrays_of`, is one of them, so
-    /// the task that opens the routes cannot leave one out without a word (review AC-007).
-    /// `array_inside` gives it for the table that holds it, in any spelling of the key
-    /// (ZRP-P-003).
+    /// writes it. `array_inside` gives it for the table that holds it, in any spelling of the
+    /// key, so the API refuses that table and names the array (review AC-007, ZRP-P-003).
     #[test]
     fn each_array_inside_a_table_is_written_by_name() {
         // The tables inside a table of a file, by the dotted name of the inner table.
@@ -1192,10 +1177,6 @@ mod tests {
                 .filter(|rule| rule.limits.iter().any(|l| matches!(l, Limit::Tables(_))))
                 .map(|rule| format!("{table}.{}", rule.setting))
                 .collect();
-            let deferred: Vec<String> = deferred_arrays_of(Path::new(file))
-                .iter()
-                .map(ToString::to_string)
-                .collect();
             let inside: Vec<String> = array_inside(Path::new(file), table)
                 .map(|array| array.setting.to_string())
                 .into_iter()
@@ -1209,7 +1190,6 @@ mod tests {
                 })
                 .collect();
             assert_eq!(written, ruled, "{file}");
-            assert_eq!(deferred, ruled, "{file}");
             assert_eq!(inside, ruled, "{file}");
         }
         let server = Path::new("server.toml");
@@ -1249,7 +1229,6 @@ mod tests {
         }
         assert_eq!(named(server, "forward.suffix"), None);
         for file in ["node.toml", "blocking.toml", "clients.toml"] {
-            assert!(deferred_arrays_of(Path::new(file)).is_empty(), "{file}");
             for setting in ["transfer", "zones.transfer", "source", "client"] {
                 assert_eq!(held(Path::new(file), setting), None, "{file} {setting}");
             }

@@ -1191,6 +1191,7 @@ Role: `operator` or `admin`.
 | body | `zones.retry` | integer | no | How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by default. |
 | body | `zones.serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
 | body | `zones.soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
+| body | `zones.transfer.allow` | array of [`TransferAllow`](#schema-transferallow) | no | The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer the zone, where the `query_from` of the zone, and that of each zone of this server below it, hold the client too. No rule allows nobody. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -1328,6 +1329,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | body | `zones.retry` | integer | no | How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by default. |
 | body | `zones.serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
 | body | `zones.soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
+| body | `zones.transfer.allow` | array of [`TransferAllow`](#schema-transferallow) | no | The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer the zone, where the `query_from` of the zone, and that of each zone of this server below it, hold the client too. No rule allows nobody. |
 | body | `text/plain` | string | yes | The change, as its save takes it: the settings to change as JSON, as `PATCH /api/server` takes them, or the whole file as text, as `PUT /api/server` takes it. The content type picks one |
 
 | Answer | Body | Means |
@@ -1682,7 +1684,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `application/json` | object | yes | The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again |
+| body | `application/json` | object | yes | The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -5014,7 +5016,7 @@ answer has none.
 
 ### ServerPatch
 
-The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. The rules of `[[zones.transfer.allow]]` are not sent here yet: change them in the file.
+The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `zones.transfer.allow` takes the rules of zone transfers the same way, as `[[zones.transfer.allow]]` blocks after every other key of `[zones]`. The table `zones.transfer` is not sent by its own name.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -5073,6 +5075,7 @@ The body of `PATCH /api/server`: the settings of `server.toml` to change, with e
 | `zones.retry` | integer | no | How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by default. |
 | `zones.serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
 | `zones.soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
+| `zones.transfer.allow` | array of [`TransferAllow`](#schema-transferallow) | no | The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer the zone, where the `query_from` of the zone, and that of each zone of this server below it, hold the client too. No rule allows nobody. |
 
 <a id="schema-serving"></a>
 
@@ -5379,7 +5382,8 @@ One of `domains`, `clients`.
 
 ### TransferAllow
 
-One `[[transfer.allow]]`: the conditions that a client must all match.
+One rule of `allow`, a `[[zones.transfer.allow]]` block of `server.toml` or a
+`[[transfer.allow]]` block of `zone.toml`: the conditions that a client must all match.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -5514,4 +5518,4 @@ One of `off`, `stopped`, `at_files`, `unsettled`.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `allow` | array of [`TransferAllow`](#schema-transferallow) | no | The rules, one `[[transfer.allow]]` each, 16 at most. A client that one rule allows can transfer the zone, where the `query_from` of the zone, and that of each zone of this server below it, hold the client too. No rule allows nobody. |
+| `allow` | array of [`TransferAllow`](#schema-transferallow) | no | The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer the zone, where the `query_from` of the zone, and that of each zone of this server below it, hold the client too. No rule allows nobody. |
