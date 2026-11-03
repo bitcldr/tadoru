@@ -271,13 +271,21 @@ The writer stays the one writer, and nothing is written for a read.
 The read is the same code as the folding:
 
 - `bucket_of(connection, hour, reading) -> Bucket` computes every count of one hour from the rows:
-  the totals, the percentiles, the sources, the transports, `devices`, `failures`, `qtypes` and
-  `rcodes`. `reading` is one `Reading` of the privacy switches.
+  the totals, the percentiles, the sources, the transports, `devices` and `failures`. `reading` is
+  one `Reading` of the privacy switches.
   Task 2 lands `bucket_of` without `reading`, because the totals and percentiles do not follow a
   switch. It gains `reading` with migration 15, where `devices` does.
 - `top_of(connection, hour, which, reading) -> Vec<Ranked>` computes one top list of one hour, with
-  its remainder row, for names, clients and blocked names.
-- `fold_hours` calls both and writes what they give. So the folding of today becomes a call and a
+  its remainder row, for names and clients.
+- `tally_of(connection, hour, which) -> Vec<Tallied>` computes the types or the codes of one hour,
+  with the row under -1 for the rest. A value that names no type or code, such as a -1 that a
+  damaged file holds, is never listed and goes into that row, so the key is written once.
+- `blocked_of(connection, hour, reading) -> Vec<BlockedRanked>` computes the blocked names of one
+  hour, ranked by their blocked questions, with the row under `other` for the rest. It is a
+  function of its own, and not a third list of `top_of`: `stats_blocked` keeps no count of every
+  question of a name, so a `Ranked` would have a `queries` with nothing to hold. The plan pass of
+  migration 16 chose this.
+- `fold_hours` calls them and writes what they give. So the folding of today becomes a call and a
   write, and the read and the folding cannot drift.
 
 A live read runs inside one read transaction of the reader connection, as `between` does today. In
@@ -353,6 +361,12 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         `HourTransports`, with five integers. `impl From<Hourly> for Hour` maps the reader of
         `state` to the answer. The schema text of `failed` and `failures` says which is which. The
         live hours come with their task, so each field is tested from a folded hour alone.
+- [x] `tally_of` and `blocked_of`, read-only: the types, the codes and the blocked names of one hour
+      from its rows, with their remainder rows, and the tests of the sums.
+      - What it built, beyond the line. Only a value in 0 to 65535 is a type, and only one in 0 to
+        4095 is a code. Every other value goes into the row under -1. A name that reads `other`
+        joins the remainder before the `LIMIT`, so the list still holds 1000 names. Nothing calls
+        them yet but the tests; the fold of migration 16 does.
 - [ ] Migration 16: `stats_qtypes`, `stats_rcodes` and `stats_blocked`, folded with their remainder
       rows, cleared for an hour of updates alone, pruned, and dropped by a purge of `name` for
       `stats_blocked`.
