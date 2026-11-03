@@ -8,6 +8,14 @@ import type { OpenApiDocument } from "../lib/api/openapi.ts"
 
 export type Call = { url: string; init: RequestInit }
 
+// A word that a later server can send, outside the closed set of the
+// schema, such as a new origin of a revision, or a null where the schema has
+// none. The console shows such a word as it is, so a test gives it through
+// the type of the schema. A known word needs no helper: it has the type.
+export function laterWord<T extends string | null | undefined>(word: string | null): T {
+  return word as T
+}
+
 type Recorder = {
   calls: Call[]
   record: (input: RequestInfo | URL) => Promise<void>

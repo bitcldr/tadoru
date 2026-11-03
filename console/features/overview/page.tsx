@@ -12,10 +12,8 @@ import { TopTable } from "@/features/overview/top-table"
 import { WaitingPanel } from "@/features/overview/waiting-panel"
 import { PollBar } from "@/components/polling/poll-bar"
 import { RangeControl } from "@/components/polling/range-control"
-import { useApi } from "@/contexts/api"
 import { usePolling } from "@/hooks/use-polling"
 import { sourcesQuery } from "@/lib/api/blocklists"
-import { probeView } from "@/lib/api/capabilities"
 import { healthQuery } from "@/lib/api/health"
 import { infoQuery } from "@/lib/api/info"
 import { keys } from "@/lib/api/keys"
@@ -26,7 +24,6 @@ import { hourlyQuery, topQuery } from "@/features/overview/reads"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
 import { hourlySeries } from "@/features/overview/series"
 import { topRows } from "@/lib/top-rows"
-import { PANEL_PROBES } from "@/features/overview/waiting"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
 // The overview: the range control, the poll bar, the health line, the cards,
@@ -102,9 +99,6 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const topDevices = panelOf(devices)
   const retry: Retry = { onRetry: polling.readNow, busy: polling.reading }
   const { t } = useTranslation()
-  // The server cannot split "How answered" into its sources yet. The line
-  // that says so goes once the server has the field.
-  const partsWait = probeView(useApi(), PANEL_PROBES.answerParts) === "waiting"
 
   return (
     <>
@@ -127,7 +121,10 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
         <Donut
           title={t("overview.donut.answered")}
           panel={answered}
-          note={partsWait ? t("overview.donut.waitingParts") : undefined}
+          // The donut does not split "Answered" into its sources yet. The line
+          // that says so goes with the task that draws those parts, not with
+          // the field of the server.
+          note={t("overview.donut.waitingParts")}
           retry={retry}
         />
         <WaitingPanel title={t("overview.qtypes")} panel="recordTypes" />

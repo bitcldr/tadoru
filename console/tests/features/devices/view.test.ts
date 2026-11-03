@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import { deviceRows, groupRows, isUnnamed } from "../../../features/devices/view.ts"
+import { laterWord } from "../../helpers.ts"
 
 type Group = DevicePolicy["groups"][number]
 
@@ -114,7 +115,10 @@ test("groupRows gives the ids of named lists, and no lists for an empty list", (
 })
 
 test("groupRows gives the ids for a word of sources that it does not know", () => {
-  assert.deepEqual(onlyGroup({ sources: "some", resolved_sources: ["oisd"] }).lists, { label: null, ids: ["oisd"] })
+  assert.deepEqual(onlyGroup({ sources: laterWord("some"), resolved_sources: ["oisd"] }).lists, {
+    label: null,
+    ids: ["oisd"],
+  })
 })
 
 test("groupRows gives the own rules of a group, or none", () => {
@@ -132,11 +136,11 @@ test("groupRows gives the own rules of a group, or none", () => {
 test("groupRows gives default as the answer of a group with no mode", () => {
   const empty = { mode: { key: "devices.mode.default", values: {} }, addresses: [] }
   assert.deepEqual(onlyGroup({}).answer, empty)
-  assert.deepEqual(onlyGroup({ mode: null }).answer, empty)
+  assert.deepEqual(onlyGroup({ mode: laterWord(null) }).answer, empty)
 })
 
 test("groupRows gives the answer of each mode", () => {
-  for (const mode of ["zero", "nodata", "nxdomain"]) {
+  for (const mode of ["zero", "nodata", "nxdomain"] as const) {
     assert.deepEqual(onlyGroup({ mode, block_v4: "0.0.0.0" }).answer, {
       mode: { key: `devices.mode.${mode}`, values: {} },
       addresses: [],
@@ -156,7 +160,7 @@ test("groupRows gives the addresses of the address mode", () => {
 })
 
 test("groupRows gives the word of the server for a mode that it does not know", () => {
-  assert.deepEqual(onlyGroup({ mode: "refuse" }).answer, {
+  assert.deepEqual(onlyGroup({ mode: laterWord("refuse") }).answer, {
     mode: { key: "devices.mode.other", values: { mode: "refuse" } },
     addresses: [],
   })
@@ -164,7 +168,7 @@ test("groupRows gives the word of the server for a mode that it does not know", 
 
 test("groupRows names no extra part when the group sets none", () => {
   assert.deepEqual(onlyGroup({}).also, [])
-  assert.deepEqual(onlyGroup({ cname_blocking: null, canary: null, private_relay: null }).also, [])
+  assert.deepEqual(onlyGroup({ cname_blocking: null, canary: null, private_relay: laterWord(null) }).also, [])
 })
 
 test("groupRows names each extra part that the group sets, on and off", () => {
@@ -181,7 +185,7 @@ test("groupRows names each extra part that the group sets, on and off", () => {
 })
 
 test("groupRows gives the word of the server for a Private Relay value that it does not know", () => {
-  assert.deepEqual(onlyGroup({ private_relay: "ask" }).also, [
+  assert.deepEqual(onlyGroup({ private_relay: laterWord("ask") }).also, [
     { key: "devices.part.relayOther", values: { value: "ask" } },
   ])
 })

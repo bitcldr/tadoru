@@ -18,7 +18,7 @@ import {
   totalsOf,
   unreadParts,
 } from "../../../features/blocklists/view.ts"
-import { withZone } from "../../helpers.ts"
+import { laterWord, withZone } from "../../helpers.ts"
 
 type Unread = NonNullable<SourceReport["serving"]>["counts"]["unread"]
 type Counts = NonNullable<SourceReport["serving"]>["counts"]
@@ -75,7 +75,7 @@ test("stateOf gives the word and the color of each state", () => {
 })
 
 test("stateOf gives the word of the server for a state that it does not know", () => {
-  assert.deepEqual(stateOf(source({ state: "paused" })), {
+  assert.deepEqual(stateOf(source({ state: laterWord("paused") })), {
     key: "blocklists.stateOf.other",
     values: { state: "paused" },
     color: "ochre",
@@ -83,13 +83,13 @@ test("stateOf gives the word of the server for a state that it does not know", (
 })
 
 test("attemptOf gives the word of each state of the last pass", () => {
-  for (const state of ["read", "unchanged", "recompiled", "refused", "unreachable", "failed"]) {
+  for (const state of ["read", "unchanged", "recompiled", "refused", "unreachable", "failed"] as const) {
     assert.deepEqual(attemptOf({ state, at: AT }), { key: `blocklists.attempt.${state}`, values: {} })
   }
 })
 
 test("attemptOf gives the word of the server for a state that it does not know", () => {
-  assert.deepEqual(attemptOf({ state: "skipped", at: AT }), {
+  assert.deepEqual(attemptOf({ state: laterWord("skipped"), at: AT }), {
     key: "blocklists.attempt.other",
     values: { state: "skipped" },
   })
@@ -303,7 +303,7 @@ test("passPhrase of a done answer that serves nothing gives the info toast with 
 // host does not answer. The source still serves, but the refresh did not
 // work, so the toast is not the saved one.
 test("passPhrase of a serving source whose last pass did not work gives the info toast with the problem", () => {
-  for (const state of ["refused", "unreachable", "failed"]) {
+  for (const state of ["refused", "unreachable", "failed"] as const) {
     const report = source({
       id: "tiny",
       serving: serving(12, 40),
@@ -320,7 +320,7 @@ test("passPhrase of a serving source whose last pass did not work gives the info
 })
 
 test("passPhrase of a serving source whose last pass worked gives the saved toast", () => {
-  for (const state of ["read", "unchanged", "recompiled"]) {
+  for (const state of ["read", "unchanged", "recompiled"] as const) {
     const report = source({ id: "tiny", serving: serving(12, 40), last_attempt: { state, at: AT } })
     assert.equal(passPhrase("tiny", { kind: "done", source: report }).toast, "saved")
   }

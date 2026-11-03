@@ -9,7 +9,7 @@ import { test } from "node:test"
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import { deviceRows, groupRows } from "../../../features/devices/view.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { english, wordsTable } from "../../helpers.ts"
+import { english, laterWord, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/03-filter/03-devices.md"
 
@@ -60,8 +60,8 @@ test("each key that the helpers give has a text", () => {
       group({ name: "a", sources: "named", blocking: false, blocks: 2, allows: 1, mode: "zero" }),
       group({ name: "b", mode: "nodata", cname_blocking: true, canary: true, private_relay: "block" }),
       group({ name: "c", mode: "nxdomain", cname_blocking: false, canary: false, private_relay: "allow" }),
-      group({ name: "d", mode: "address", block_v4: "0.0.0.0", private_relay: "something-new" }),
-      group({ name: "e", mode: "something-new" }),
+      group({ name: "d", mode: "address", block_v4: "0.0.0.0", private_relay: laterWord("something-new") }),
+      group({ name: "e", mode: laterWord("something-new") }),
     ],
   }
   // The row of every other device has a fixed key, which tables.tsx gives.

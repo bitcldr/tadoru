@@ -13,7 +13,7 @@ import {
   timeOf,
   typeName,
 } from "../../lib/query-rows.ts"
-import { withZone } from "../helpers.ts"
+import { laterWord, withZone } from "../helpers.ts"
 
 function row(parts: Partial<Query> = {}): Query {
   return {
@@ -35,7 +35,7 @@ function row(parts: Partial<Query> = {}): Query {
 }
 
 test("each source gives its word and color", () => {
-  const cases: [string, string, string | null][] = [
+  const cases: [Query["source"], string, string | null][] = [
     ["blocked", "queries.result.blocked", "crimson"],
     ["stale", "queries.result.stale", "ochre"],
     ["cache", "queries.result.cached", "pine"],
@@ -101,7 +101,7 @@ test("an NXDOMAIN from upstream is an answer, not a failure", () => {
 })
 
 test("a source that the console does not know is an answer with no color", () => {
-  assert.deepEqual(resultOf(row({ source: "prefetched" })), {
+  assert.deepEqual(resultOf(row({ source: laterWord("prefetched") })), {
     key: "queries.result.answered",
     values: {},
     color: null,

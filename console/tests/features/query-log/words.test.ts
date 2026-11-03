@@ -6,9 +6,20 @@ import { test } from "node:test"
 
 import type { Query } from "../../../lib/api/queries.ts"
 import { pathOf, rcodeInfoKey, typeInfoKey } from "../../../features/query-log/path.ts"
-import { english, wordsTable } from "../../helpers.ts"
+import { english, laterWord, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/02-monitor/03-query-log.md"
+
+// The origins of a block, and one of a later server.
+const ORIGINS: Query["block_origin"][] = [
+  "source",
+  "baseline",
+  "group",
+  "regex",
+  "canary",
+  "private-relay",
+  laterWord("something-new"),
+]
 
 // The parts of the page that are built: the filters, the columns, the result
 // words, the lines above the table, the line of new rows, the path panel, and
@@ -102,14 +113,14 @@ test("each key of the path of one answer has a text", () => {
     logRow({ client: undefined, client_name: undefined }),
     logRow({ kind: "update" }),
     logRow({ kind: "update", client_name: undefined }),
-    logRow({ policy: "something-new", client_name: undefined }),
-    logRow({ source: "something-new" }),
-    ...["cache", "stale", "recursed", "local", "synthesized"].map((source) => logRow({ source })),
-    ...["applied", "bypassed", "disabled", "group-off"].flatMap((policy) => [
+    logRow({ policy: laterWord("something-new"), client_name: undefined }),
+    logRow({ source: laterWord("something-new") }),
+    ...(["cache", "stale", "recursed", "local", "synthesized"] as const).map((source) => logRow({ source })),
+    ...(["applied", "bypassed", "disabled", "group-off"] as const).flatMap((policy) => [
       logRow({ policy }),
       logRow({ policy, client_name: undefined }),
     ]),
-    ...["source", "baseline", "group", "regex", "canary", "private-relay", "something-new"].map((origin) =>
+    ...ORIGINS.map((origin) =>
       logRow({
         source: "blocked",
         block_group: "kids",

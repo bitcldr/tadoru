@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { Revision } from "../../../lib/api/revisions.ts"
 import { headerPhrase } from "../../../features/settings/header.ts"
-import { serverTag } from "../../helpers.ts"
+import { laterWord, serverTag } from "../../helpers.ts"
 
 // A row of the History, made by dana through the API, unless parts say
 // otherwise.
@@ -37,7 +37,7 @@ test("headerPhrase names who made the running revision for each origin", () => {
     key: "settings.header.byCluster",
     values: { revision: 43, summary },
   })
-  assert.deepEqual(headerPhrase(43, [revision({ revision: 43, origin: "replica", summary })]), {
+  assert.deepEqual(headerPhrase(43, [revision({ revision: 43, origin: laterWord("replica"), summary })]), {
     key: "settings.header.byOther",
     values: { revision: 43, origin: "replica", summary },
   })

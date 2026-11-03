@@ -11,7 +11,7 @@ import {
   savedPhrase,
   stillStoredPhrase,
 } from "../../../lib/drafts/form.ts"
-import { serverTag } from "../../helpers.ts"
+import { laterWord, serverTag } from "../../helpers.ts"
 
 const ANSWER = {
   resolution: "forward",
@@ -147,7 +147,7 @@ test("each entry of still_stored gives the words of its column, with a count or 
     key: "settings.stillStored.clientSome",
     values: {},
   })
-  assert.deepEqual(stillStoredPhrase({ column: "asn", rows: 9, clear_with: clear }), {
+  assert.deepEqual(stillStoredPhrase({ column: laterWord("asn"), rows: 9, clear_with: clear }), {
     key: "settings.stillStored.other",
     values: { column: "asn" },
   })

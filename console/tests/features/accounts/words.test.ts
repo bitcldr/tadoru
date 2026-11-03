@@ -16,7 +16,7 @@ import {
   rolePhrase,
 } from "../../../features/accounts/view.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { english, wordsTable } from "../../helpers.ts"
+import { english, laterWord, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/04-server/05-accounts.md"
 
@@ -221,7 +221,7 @@ test("each key that the helpers give has a text", () => {
     [
       account({ id: "1" }),
       account({ id: "2", name: "dana", role: "admin", can_log_in: false }),
-      account({ id: "3", name: "eve", role: "auditor" }),
+      account({ id: "3", name: "eve", role: laterWord("auditor") }),
     ],
     "2",
   )

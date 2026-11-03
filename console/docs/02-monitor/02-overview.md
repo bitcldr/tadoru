@@ -228,8 +228,9 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   parts, and one "Other" part for the rest.
 - The "How answered" donut has four parts today: Cached, Answered, Blocked and Failed. Each part
   has the key of its part of the chart, so it takes the words and the color of that part
-  (ADR-018). A line under it names the parts that wait. The line shows while the probe
-  `answerParts` waits, and goes once the server has the field.
+  (ADR-018). A line under it names the parts that wait. The line shows until the console draws
+  those parts. The probe `answerParts` does not decide it, because the server can have the field
+  before the console draws the parts.
 - The legend sits beside the ring when the panel is 21rem wide or more, and under the ring in a
   narrower panel. A container query decides, so the width of the panel counts, not of the
   window. Each row of the

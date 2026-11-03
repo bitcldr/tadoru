@@ -167,8 +167,8 @@ ring the same way. With the keyboard or a screen reader, read the list: it holds
 shows.
 
 Under the list, a line says "Authoritative, resolved and forwarded arrive with a later Tadoru
-release.". The server cannot yet tell these parts of "Answered" apart. The line goes away when the
-server can.
+release.". The console does not yet show these parts of "Answered". The line goes away when it
+does.
 
 ## Panels that arrive later
 

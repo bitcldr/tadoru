@@ -6151,14 +6151,29 @@
                 },
                 "example": [
                   {
+                    "authoritative": 40,
                     "blocked": 0,
                     "cached": 1201,
+                    "devices": 7,
                     "failed": 3,
+                    "failures": 6,
+                    "forwarded": 590,
                     "hour": 1789134000000,
+                    "local": 44,
                     "p50_us": 180,
                     "p95_us": 14200,
                     "p99_us": 31000,
-                    "queries": 1842
+                    "queries": 1842,
+                    "recursed": 0,
+                    "stale": 2,
+                    "synthesized": 5,
+                    "transports": {
+                      "https": 60,
+                      "quic": 0,
+                      "tcp": 12,
+                      "tls": 160,
+                      "udp": 1610
+                    }
                   }
                 ]
               }
@@ -8682,6 +8697,11 @@
           }
         }
       },
+      "AccountRole": {
+        "type": "string",
+        "description": "The role of an account.",
+        "enum": ["admin", "operator", "viewer"]
+      },
       "AccountRow": {
         "type": "object",
         "description": "One account, as a read answers it. Never a verifier.",
@@ -8709,7 +8729,7 @@
             "description": "What somebody types to log in: lower case letters, digits, and `-` `_` `.`."
           },
           "role": {
-            "type": "string",
+            "$ref": "#/components/schemas/AccountRole",
             "description": "`admin`, `operator` or `viewer`."
           },
           "updated_at": {
@@ -8854,6 +8874,11 @@
           }
         }
       },
+      "AttemptState": {
+        "type": "string",
+        "description": "What the last pass over one blocklist source ended as.",
+        "enum": ["read", "unchanged", "recompiled", "refused", "unreachable", "failed"]
+      },
       "BelowEntry": {
         "type": "object",
         "description": "One label below the name, and how many names at or below it hold something.",
@@ -8867,6 +8892,11 @@
             "minimum": 0
           }
         }
+      },
+      "BlockedMode": {
+        "type": "string",
+        "description": "The shape of a blocked answer, as `mode` writes it.",
+        "enum": ["zero", "nodata", "nxdomain", "address"]
       },
       "Blocking": {
         "type": "object",
@@ -9371,10 +9401,15 @@
             "minimum": 0
           },
           "state": {
-            "type": "string",
+            "$ref": "#/components/schemas/BlockingSwitch",
             "description": "`on` or `off`."
           }
         }
+      },
+      "BlockingSwitch": {
+        "type": "string",
+        "description": "Whether blocking is on.",
+        "enum": ["on", "off"]
       },
       "CacheEntry": {
         "type": "object",
@@ -9549,10 +9584,15 @@
             "description": "Why the last hourly read of the files was refused, or why the last ACME order failed. A\nrefusal of the authority names the step, the problem type and its detail. A failure on the\nway, such as an authority that does not answer, names that. The certificate before it keeps\nserving. Absent where the last attempt worked."
           },
           "state": {
-            "type": "string",
+            "$ref": "#/components/schemas/CertificateHealthState",
             "description": "`ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME;\n`reload_failed` where the last hourly read of the files was refused; `renewal_failing`\nwhere the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or\n`expired`. Where two hold, the word is the first of `expired`, `reload_failed` or\n`renewal_failing`, and `expires_soon`."
           }
         }
+      },
+      "CertificateHealthState": {
+        "type": "string",
+        "description": "Where a certificate that the encrypted listeners serve stands.",
+        "enum": ["ok", "expires_soon", "reload_failed", "renewal_failing", "waiting_for_acme", "expired"]
       },
       "Change": {
         "type": "string",
@@ -9634,6 +9674,16 @@
           }
         }
       },
+      "CheckpointResult": {
+        "type": "string",
+        "description": "Whether a checkpoint wrote a revision.",
+        "enum": ["made", "already"]
+      },
+      "CheckpointText": {
+        "type": "string",
+        "description": "What the new `records.zone` of a checkpoint is.",
+        "enum": ["kept", "export"]
+      },
       "Checkpointed": {
         "type": "object",
         "description": "What a checkpoint answers.",
@@ -9644,7 +9694,7 @@
             "description": "The command of the checkpoint, where it made one."
           },
           "result": {
-            "type": "string",
+            "$ref": "#/components/schemas/CheckpointResult",
             "description": "`made`, where the command of this request wrote a revision, or `already`, where the running\nrevision has the zone at its files and nothing was written."
           },
           "revision": {
@@ -9654,7 +9704,7 @@
             "minimum": 0
           },
           "text": {
-            "type": ["string", "null"],
+            "$ref": "#/components/schemas/CheckpointText",
             "description": "`kept`, where the new `records.zone` kept the comments and the layout of the file, or\n`export`, where it is the export of the zone, which has no comments. Absent where nothing\nwas made, or where a repeat of a key answers from the ledger, which does not keep it."
           },
           "zone": {
@@ -9699,7 +9749,7 @@
             "description": "Whether this group tests the names inside an answer as well as the name asked for.\n\nAbsent where the group names no answer, and then the `blocking.toml` answer applies. The\ngroup's own setting rather than the answer resolved out of the two files, the same as\n`mode`."
           },
           "mode": {
-            "type": ["string", "null"],
+            "$ref": "#/components/schemas/BlockedMode",
             "description": "What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`.\n\nAbsent where the group names no mode, and then the `blocking.toml` answer applies. This is\nthe group's own setting rather than the answer resolved out of the two files."
           },
           "name": {
@@ -9707,7 +9757,7 @@
             "description": "What the group is called, which is what a blocked row carries in `block_group`."
           },
           "private_relay": {
-            "type": ["string", "null"],
+            "$ref": "#/components/schemas/PrivateRelay",
             "description": "What this group does about the two names Apple Private Relay starts up through: `allow` or\n`block`.\n\nAbsent where the group names no answer, and then the `blocking.toml` answer applies."
           },
           "resolved_sources": {
@@ -9718,7 +9768,7 @@
             "description": "Which sources that is in this revision, in the order they are tried.\n\nBeside the word rather than instead of it. `all` follows a source added tomorrow and a\nlist does not, so an answer holding the resolved list alone cannot say whether the next\nrevision changes this group."
           },
           "sources": {
-            "type": "string",
+            "$ref": "#/components/schemas/GroupSources",
             "description": "What the file wrote: `all` for `sources = \"all\"`, or `named` for a list of ids."
           }
         }
@@ -10002,7 +10052,7 @@
             "minimum": 0
           },
           "state": {
-            "type": "string",
+            "$ref": "#/components/schemas/ClockHealthState",
             "description": "`wrong`, `unconfirmed`, `synchronized` or `assumed`. `wrong` is a clock earlier than this\nbuild. `unconfirmed` is a start with no time client yet, inside the grace window.\n`synchronized` is a time client that set the clock. `assumed` is a window that ended with\nno time client, where the clock is used as it reads."
           },
           "witnessed": {
@@ -10010,6 +10060,11 @@
             "description": "Whether the file that says a time client set the clock was seen. `true` beside `wrong` says\nthat a time client and this build disagree about the time."
           }
         }
+      },
+      "ClockHealthState": {
+        "type": "string",
+        "description": "How far the server trusts the wall clock.",
+        "enum": ["wrong", "unconfirmed", "synchronized", "assumed"]
       },
       "Created": {
         "type": "object",
@@ -10210,10 +10265,15 @@
             "type": "string"
           },
           "upgrade": {
-            "type": "string",
+            "$ref": "#/components/schemas/DiscoveryUpgradeKind",
             "description": "`verified`, `opportunistic` or `none`."
           }
         }
+      },
+      "DiscoveryUpgradeKind": {
+        "type": "string",
+        "description": "What a client that found this server by one plain address can do, by the certificate.",
+        "enum": ["verified", "opportunistic", "none"]
       },
       "DnssecHealth": {
         "type": "object",
@@ -10272,7 +10332,7 @@
             "description": "Why, in the words the log used. A gate's refusal with its numbers, or what could not be\nreached. Absent where the last pass worked, which is a source that holds nothing to serve."
           },
           "state": {
-            "type": ["string", "null"],
+            "$ref": "#/components/schemas/AttemptState",
             "description": "What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`,\n`unreachable` or `failed`. Absent where no pass has run under the settings this source names\nnow, which is a source somebody just added and one whose settings just changed."
           }
         }
@@ -10464,6 +10524,11 @@
           }
         }
       },
+      "GroupSources": {
+        "type": "string",
+        "description": "What the `sources` of a client group wrote: every enabled source, or a list of ids.",
+        "enum": ["all", "named"]
+      },
       "Health": {
         "type": "object",
         "description": "Whether the server is answering, and what it is answering with.",
@@ -10582,6 +10647,12 @@
         "description": "One hour of the aggregates.",
         "required": ["hour", "queries", "blocked", "cached", "failed", "p50_us", "p95_us", "p99_us"],
         "properties": {
+          "authoritative": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "How many this server answered from a zone that it holds: a `local` answer with the AA bit.\nAt most `local`. An alias of a zone that an upstream finished counts in `forwarded` or\n`recursed` alone. A question of an older build has no AA bit, so the count can be short in\nthe hour of an upgrade. Absent for an hour that an older build counted.",
+            "minimum": 0
+          },
           "blocked": {
             "type": "integer",
             "format": "int64",
@@ -10594,16 +10665,40 @@
             "description": "How many the cache answered without asking anybody.",
             "minimum": 0
           },
+          "devices": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "How many distinct devices asked. A client that `clients.toml` names counts once, whatever\naddresses it used. A client with no name counts once for each address, so a phone with\ntemporary IPv6 addresses can count more than once. Absent for an hour where no question\nnames a client, for an hour first counted with `store_clients` off, and for an hour that\nan older build counted.",
+            "minimum": 0
+          },
           "failed": {
             "type": "integer",
             "format": "int64",
-            "description": "How many failed: SERVFAIL, a timeout, or no upstream that answered.",
+            "description": "How many were answered with SERVFAIL, such as after a timeout or where no upstream\nanswered. `failures` counts every code of a failure.",
+            "minimum": 0
+          },
+          "failures": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "How many failed: not blocked, with a code other than NOERROR and NXDOMAIN. These are the\nrows that `failure=true` of `GET /api/queries` finds. `failed` counts SERVFAIL alone.\nAbsent for an hour that an older build counted.",
+            "minimum": 0
+          },
+          "forwarded": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "How many were asked upstream. Absent for an hour that an older build counted.",
             "minimum": 0
           },
           "hour": {
             "type": "integer",
             "format": "int64",
             "description": "The start of the hour, in milliseconds since the Unix epoch."
+          },
+          "local": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "How many answers this server wrote itself: those from a zone, and also a REFUSED or a\nSERVFAIL of its own. `local` less `authoritative` is the rest of them. Absent for an hour\nthat an older build counted.",
+            "minimum": 0
           },
           "p50_us": {
             "type": "integer",
@@ -10628,6 +10723,72 @@
             "format": "int64",
             "description": "How many queries arrived in that hour.",
             "minimum": 0
+          },
+          "recursed": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "How many were walked from the root, in the recursive mode. Absent for an hour that an\nolder build counted.",
+            "minimum": 0
+          },
+          "stale": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "How many the cache answered past the time to live, because no current answer came. Absent\nfor an hour that an older build counted.",
+            "minimum": 0
+          },
+          "synthesized": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "How many were made from denials that the server proved before, with no query upstream.\nAbsent for an hour that an older build counted.",
+            "minimum": 0
+          },
+          "transports": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HourTransports",
+                "description": "How many came over each transport. Absent for an hour that an older build counted."
+              }
+            ]
+          }
+        }
+      },
+      "HourTransports": {
+        "type": "object",
+        "description": "The questions of one hour by the transport that they came over.\n\nA question with no transport counts in none of them: a question of an older build, and a\nquestion written with `store_clients` off. So the sum can be less than `queries`.",
+        "required": ["udp", "tcp", "tls", "https", "quic"],
+        "properties": {
+          "https": {
+            "type": "integer",
+            "format": "int64",
+            "description": "DNS over HTTPS, `doh.sock` included.",
+            "minimum": 0
+          },
+          "quic": {
+            "type": "integer",
+            "format": "int64",
+            "description": "DNS over QUIC.",
+            "minimum": 0
+          },
+          "tcp": {
+            "type": "integer",
+            "format": "int64",
+            "description": "DNS over TCP.",
+            "minimum": 0
+          },
+          "tls": {
+            "type": "integer",
+            "format": "int64",
+            "description": "DNS over TLS.",
+            "minimum": 0
+          },
+          "udp": {
+            "type": "integer",
+            "format": "int64",
+            "description": "DNS over UDP.",
+            "minimum": 0
           }
         }
       },
@@ -10650,7 +10811,7 @@
             "description": "The account's immutable identifier, which is what a change to this account\nnames."
           },
           "role": {
-            "type": "string",
+            "$ref": "#/components/schemas/AccountRole",
             "description": "`admin`, `operator` or `viewer`."
           },
           "user": {
@@ -10729,7 +10890,7 @@
             "description": "Another source that held the same body in that pass.\n\nOne list under two names counts its names twice in every report. It is what that pass saw\nrather than a statement about now: two sources read in different passes are not compared."
           },
           "state": {
-            "type": "string",
+            "$ref": "#/components/schemas/AttemptState",
             "description": "What it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`."
           },
           "stored": {
@@ -10831,7 +10992,7 @@
             "description": "The reason the file gives. Absent where it gives none."
           },
           "state": {
-            "type": "string",
+            "$ref": "#/components/schemas/NegativeTrustAnchorState",
             "description": "`waiting`, `active`, `lifted` or `expired`. `active` is an entry that takes its suffix out\nof validation now. `waiting` is an entry before its `until` that no probe lifted, while the\nclock is not trusted, so it does not act yet. `lifted` is an entry that a probe ended before\nits `until`, because its names validate again. A lift stays while the clock is not trusted.\n`expired` is an entry past its `until`, which does nothing."
           },
           "suffix": {
@@ -10845,6 +11006,11 @@
             "minimum": 0
           }
         }
+      },
+      "NegativeTrustAnchorState": {
+        "type": "string",
+        "description": "Where an entry of `negative_trust_anchors.toml` stands.",
+        "enum": ["waiting", "active", "lifted", "expired"]
       },
       "NewAccount": {
         "type": "object",
@@ -11644,6 +11810,11 @@
         ],
         "description": "One entry of `exclude_ports`: a port, or a range written as `\"low-high\"`."
       },
+      "PrivateRelay": {
+        "type": "string",
+        "description": "What a client group does about the start-up names of Apple Private Relay.",
+        "enum": ["allow", "block"]
+      },
       "Problem": {
         "type": "object",
         "description": "One failure, as RFC 9457 describes it.\n\n`title` is the same for every failure of a kind, and `detail` is about this one. A\nclient matches on the first and shows the second.",
@@ -11757,6 +11928,10 @@
             "format": "int64",
             "description": "When the query arrived, in milliseconds since the Unix epoch."
           },
+          "authoritative": {
+            "type": ["boolean", "null"],
+            "description": "Whether the response that the client got has the AA bit. A zone of this server sets it,\nalso where an alias in the zone leads to a name outside it that an upstream answered:\nsuch a row is `forwarded` or `recursed` and still has the bit. `false` for an answer from\nthe cache or from upstream alone, for a failure or a refusal that this server wrote, and\nfor an update. Absent for a row an older build wrote. Neither privacy setting clears it."
+          },
           "block_group": {
             "type": ["string", "null"],
             "description": "Which group's policy applied to a blocked query, and `default` where no group claims\nthe client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a\ngroup of one machine is that machine's name (`06-client-groups.md`)."
@@ -11770,7 +11945,7 @@
             "description": "Which name matched, where that is not the name in the question. A query for one name can\ncome back as an alias chain that ends at a blocked name, and this says which name that was.\nAbsent for a query the question's own name blocked, and for a row written with `store_names`\noff."
           },
           "block_origin": {
-            "type": ["string", "null"],
+            "$ref": "#/components/schemas/QueryBlockOrigin",
             "description": "Which kind of rule blocked it: `source` for a list, `baseline` for a top-level entry of\n`blocking.toml`, `group` for an entry of the client's own group, `regex` for a pattern\nrule. Two more name no rule at all: `canary` for the Firefox canary domain and\n`private-relay` for a Private Relay start-up name. Both carry no list and no rule, because\nthis server answers those names itself.\nAbsent for a query nothing blocked, and for a row a build before this column wrote.\nNeither privacy setting clears it. The four rule words name a kind of rule rather than a\nmachine or a name. `canary` and `private-relay` do name their names, because each built-in\nrule has one. They stay anyway, because every Firefox and every Apple device asks those\nnames on every network it joins. A source id can be any name, so the word is its own column\nrather than a value in `block_list`."
           },
           "block_rule": {
@@ -11817,7 +11992,7 @@
             "description": "The identifier of the row. The server gives a larger one to each row it writes, and never\ngives one twice."
           },
           "kind": {
-            "type": "string",
+            "$ref": "#/components/schemas/QueryKind",
             "description": "What kind of request the row records: `query` for a question, `update` for a dynamic\nupdate. An update names the zone it changes in `name`, with `qtype` 6, and the code of its\nanswer. `source` is `local` for it, and `policy` means nothing for it. Every row a build\nbefore this field wrote is a `query`. Neither privacy setting clears it."
           },
           "name": {
@@ -11836,7 +12011,7 @@
             ]
           },
           "policy": {
-            "type": "string",
+            "$ref": "#/components/schemas/QueryPolicy",
             "description": "Whether the blocking policy ran for this query. `applied` covers a query it ran for,\nwhether or not a rule matched. `bypassed` is a client in `bypass`, which the policy\nskipped entirely. `disabled` is the switch that turns blocking off for a while.\n`group-off` is a group that tests nothing. `block_group`, `block_list` and `block_rule`\ncan be absent under `applied` too, from a query no rule matched, from an operator's own\nentry, or from a privacy setting. `block_origin` is absent only for a query no rule\nmatched, and for a row a build before this column wrote."
           },
           "qtype": {
@@ -11852,8 +12027,19 @@
             "minimum": 0
           },
           "source": {
-            "type": "string",
+            "$ref": "#/components/schemas/QuerySource",
             "description": "`cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`."
+          },
+          "transport": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/QueryTransport",
+                "description": "The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS),\n`https` (DNS over HTTPS, `doh.sock` included) or `quic` (DNS over QUIC). Absent for a row\nwritten with `store_clients` off, and for a row an older build wrote. It follows\n`store_clients`, because on a network with one client of DNS over HTTPS it names that\nmachine, and the redaction of `client` clears it."
+              }
+            ]
           },
           "upstream": {
             "type": ["string", "null"],
@@ -11864,6 +12050,21 @@
             "description": "The machine that relayed the query, where a load balancer or a proxy named the client in\n`client`. Absent for a query that came from its client, for a row written with\n`store_clients` off, and for a row an older build wrote."
           }
         }
+      },
+      "QueryBlockOrigin": {
+        "type": "string",
+        "description": "Which kind of rule blocked a query.",
+        "enum": ["source", "baseline", "group", "regex", "canary", "private-relay"]
+      },
+      "QueryColumn": {
+        "type": "string",
+        "description": "A column of the query log that a privacy setting covers.",
+        "enum": ["name", "client"]
+      },
+      "QueryKind": {
+        "type": "string",
+        "description": "What kind of request a row of the query log records.",
+        "enum": ["query", "update"]
       },
       "QueryLogHealth": {
         "type": "string",
@@ -11969,6 +12170,11 @@
         "description": "Why the server asked: `answer` for the question of the query, `lookup` for the address of a\nname server, `chain` for a question of the chain of trust, `probe` for the server's own check\nof an upstream at rest.",
         "enum": ["answer", "lookup", "chain", "probe"]
       },
+      "QueryTransport": {
+        "type": "string",
+        "description": "The transport that a query came over, as the `transport` of a row of the query log holds it.",
+        "enum": ["udp", "tcp", "tls", "https", "quic"]
+      },
       "Rank": {
         "type": "object",
         "description": "One name or client in a top list.",
@@ -12062,6 +12268,11 @@
           }
         }
       },
+      "RecordList": {
+        "type": "string",
+        "description": "The list of a change of records that holds a line, by the name of its member in the body.",
+        "enum": ["add", "remove", "turn_off", "turn_on", "set_ttl"]
+      },
       "RecordOutcomes": {
         "type": "object",
         "description": "The outcome of each line of each list, in the order sent.",
@@ -12122,7 +12333,7 @@
             "minimum": 0
           },
           "list": {
-            "type": ["string", "null"],
+            "$ref": "#/components/schemas/RecordList",
             "description": "The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or\n`set_ttl`."
           },
           "rule": {
@@ -12189,7 +12400,7 @@
             "minimum": 0
           },
           "list": {
-            "type": ["string", "null"],
+            "$ref": "#/components/schemas/RecordList",
             "description": "The list of the line that caused the refusal."
           },
           "rule": {
@@ -12279,7 +12490,7 @@
           },
           "purge": {
             "type": "boolean",
-            "description": "Also drop the aggregates built from that column. Off by default.\n\nA cleared row and a kept top list leave the value readable in the list. Somebody\nasking for a value to be gone means the list too (`13-stats.md`)."
+            "description": "Also drop the aggregates built from that column. Off by default.\n\nA cleared row and a kept top list leave the value readable in the list. Somebody\nasking for a value to be gone means the list too (`13-stats.md`).\n\nA redaction of `client`, with or without `purge`, keeps the `devices` and `transports`\ncounts of `GET /api/stats/hourly`. A count names no address, so the counts of an hour stay\nright. But on a network with one client of DNS over HTTPS, the `https` count of an hour\nstill says when that machine asked, and how much."
           }
         }
       },
@@ -12289,7 +12500,7 @@
         "required": ["column", "rows", "still_carried"],
         "properties": {
           "column": {
-            "type": "string",
+            "$ref": "#/components/schemas/QueryColumn",
             "description": "Which column was cleared: `name` or `client`."
           },
           "rows": {
@@ -12342,8 +12553,8 @@
             "description": "The command that asked for it. A client whose change timed out with no key to\nretry with looks for this (`09-http-api.md`)."
           },
           "origin": {
-            "type": "string",
-            "description": "Where it came from: `api`, `filesystem` or `cluster`."
+            "$ref": "#/components/schemas/RevisionOrigin",
+            "description": "Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme` or `witness`."
           },
           "problem": {
             "type": ["string", "null"],
@@ -12364,7 +12575,7 @@
             "description": "`true` on the row of the revision that runs, and `false` on every other row. A rollback\nsends the `tag` of this row in `If-Match`. Where the running row is not on the page, no\nrow of the page says `true`."
           },
           "state": {
-            "type": "string",
+            "$ref": "#/components/schemas/RevisionState",
             "description": "Where it got to: `activated` for a change that is running, `failed` for one\nthat was refused, and `staged` or `received` for one a crash interrupted."
           },
           "summary": {
@@ -12377,9 +12588,19 @@
           }
         }
       },
+      "RevisionOrigin": {
+        "type": "string",
+        "description": "Where a change of the configuration came from.",
+        "enum": ["api", "filesystem", "cluster", "dynamic-update", "acme", "witness"]
+      },
+      "RevisionState": {
+        "type": "string",
+        "description": "Where a change of the configuration got to.",
+        "enum": ["received", "staged", "activated", "failed"]
+      },
       "Search": {
         "type": "object",
-        "description": "What the blocking test does with the name for this client.\n\nThe search tests the rules alone. It does not resolve the name, so a block that a CNAME target\ncauses is not here: the query log row of such a query holds `block_name` and `chain`. It does\nnot apply the recursion access list, the refusal of `AXFR` and `IXFR`, or the answers the\nserver gives of its own before the rules, such as under `resolver.arpa`. An address does not\nread an `arrived_on` selector, which needs the listener that a query came to.",
+        "description": "What the blocking test does with the name for this client.\n\nThe search tests the rules alone. It does not resolve the name, so a block that a CNAME target\ncauses is not here: the query log row of such a query holds `block_name` and `chain`. It does\nnot apply the recursion access list, the decision of a zone transfer (`AXFR` and `IXFR`), or the\nanswers the server gives of its own before the rules, such as under `resolver.arpa`. An address does not\nread an `arrived_on` selector, which needs the listener that a query came to.",
         "required": ["name", "qtype", "client", "group", "bypass", "policy", "decision", "matches"],
         "properties": {
           "by": {
@@ -12827,7 +13048,7 @@
               },
               {
                 "$ref": "#/components/schemas/ZoneDefaults",
-                "description": "The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,\nthe SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.\nA `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted\nname, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each\ndynamic update and `query_from` on each query, and a later release acts on the rest."
+                "description": "The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,\nthe SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.\nA `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted\nname, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each\ndynamic update, `query_from` on each query, `transfer` on each zone transfer and `notify`\non each change of a serial, and a later release acts on the rest."
               }
             ]
           }
@@ -13146,7 +13367,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The secondaries that a zone notifies when its serial changes, for every zone that names no\nlist of its own. Up to 16 entries, each an address with a port after it or left out for\n53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. This release reads\nand checks the list, and sends no NOTIFY yet.",
+            "description": "The secondaries that a zone notifies when its serial changes, for every zone that names no\nlist of its own. Up to 16 entries, each an address with a port after it or left out for\n53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. A NOTIFY goes to\neach entry at a change of the serial and at each start, over UDP.",
             "maxItems": 16
           },
           "zones.query_from": {
@@ -13419,10 +13640,15 @@
             ]
           },
           "state": {
-            "type": "string",
+            "$ref": "#/components/schemas/SourceReportState",
             "description": "What this source is serving: `ok`, `refused` or `empty`.\n\n`ok` means a set of its rules is answering queries. `refused` means it is serving nothing and\na gate refused the body it read, which is the case an operator can decide about. `empty` is\nevery other way of serving nothing: a source nothing has read yet, one whose host did not\nanswer, and one whose body this build could not read. `last_attempt` says which."
           }
         }
+      },
+      "SourceReportState": {
+        "type": "string",
+        "description": "What one blocklist source is serving.",
+        "enum": ["ok", "refused", "empty"]
       },
       "SourceRun": {
         "type": "object",
@@ -13497,7 +13723,7 @@
             "description": "What to call to clear them. Keeping them is the default, and this is the\nother choice."
           },
           "column": {
-            "type": "string",
+            "$ref": "#/components/schemas/QueryColumn",
             "description": "`name` or `client`. `name` covers the name asked for, the rule and the name that matched,\nthe alias chain, the upstream that answered, and the path of the answer. `client` covers\nthe address, the client's name, the relay and the group."
           },
           "rows": {
@@ -13817,7 +14043,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The secondaries that a zone notifies when its serial changes, for every zone that names no\nlist of its own. Up to 16 entries, each an address with a port after it or left out for\n53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. This release reads\nand checks the list, and sends no NOTIFY yet.",
+            "description": "The secondaries that a zone notifies when its serial changes, for every zone that names no\nlist of its own. Up to 16 entries, each an address with a port after it or left out for\n53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. A NOTIFY goes to\neach entry at a change of the serial and at each start, over UDP.",
             "default": [],
             "maxItems": 16
           },
@@ -13872,7 +14098,7 @@
               },
               {
                 "$ref": "#/components/schemas/ZoneTransfer",
-                "description": "Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`\nrules, written after every other key of `[zones]`. No rule by default, so no address can\ntransfer a zone, loopback included. This release reads and checks the rules, and answers\nno transfer yet. A later release acts on them."
+                "description": "Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`\nrules, written after every other key of `[zones]`. No rule by default, so no address can\ntransfer a zone, loopback included. A client also needs to be inside `query_from`. A\ntransfer goes over plain TCP alone."
               }
             ]
           }

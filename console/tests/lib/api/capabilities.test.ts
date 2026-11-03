@@ -97,7 +97,7 @@ test("probeState answers waiting or ready for each kind of probe", () => {
   assert.equal(probeState(fixture, { kind: "route", method: "POST", path: "/api/session" }), "ready")
   assert.equal(probeState(fixture, { kind: "route", method: "GET", path: "/api/stats/top-blocked" }), "waiting")
   assert.equal(probeState(fixture, { kind: "field", schema: "Problem", field: "setting" }), "ready")
-  assert.equal(probeState(fixture, { kind: "field", schema: "Hour", field: "devices" }), "waiting")
+  assert.equal(probeState(fixture, { kind: "field", schema: "Hour", field: "qtypes" }), "waiting")
   assert.equal(probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "client" }), "ready")
   assert.equal(
     probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "nosuch" }),
@@ -105,7 +105,7 @@ test("probeState answers waiting or ready for each kind of probe", () => {
   )
 })
 
-const WAITING = { kind: "field", schema: "Hour", field: "devices" } as const
+const WAITING = { kind: "field", schema: "Hour", field: "qtypes" } as const
 const READY = { kind: "route", method: "POST", path: "/api/session" } as const
 
 test("probeView loads while the OpenAPI document loads", () => {

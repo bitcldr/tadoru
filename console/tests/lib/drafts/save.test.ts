@@ -56,7 +56,7 @@ const NETWORK: Result<Applied> = {
   problem: consoleProblem(NETWORK_PROBLEM_TYPE, "The operation was aborted"),
 }
 const STILL_WRITING = problem(503, "still-writing", { detail: "The change is still being written" })
-const STILL_STORED = [{ column: "name", rows: 4120, clear_with: "DELETE /api/queries" }]
+const STILL_STORED = [{ column: "name", rows: 4120, clear_with: "DELETE /api/queries" } as const]
 
 test("a 200 gives saved after one try, with the revision and still_stored", async () => {
   const { change, tries } = changes(ok({ revision: 42, command: "c1", still_stored: STILL_STORED }))

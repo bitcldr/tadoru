@@ -18,7 +18,7 @@ import {
   stalePhrase,
 } from "../../../features/history/view.ts"
 import { headerPhrase } from "../../../features/settings/header.ts"
-import { english, wordsTable } from "../../helpers.ts"
+import { english, laterWord, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/04-server/04-history.md"
 
@@ -97,10 +97,10 @@ function revision(parts: Partial<Revision>): Revision {
 
 test("each key that the helpers give has a text", () => {
   const rows = revisionRows([
-    revision({ revision: 47, state: "something-new" }),
+    revision({ revision: 47, state: laterWord("something-new") }),
     revision({ revision: 46, state: "received", origin: "cluster" }),
     revision({ revision: 45, state: "staged", origin: "filesystem" }),
-    revision({ revision: 44, state: "failed", origin: "replica" }),
+    revision({ revision: 44, state: "failed", origin: laterWord("replica") }),
     revision({ revision: 43, running: true }),
     revision({ revision: 42 }),
   ])
@@ -124,7 +124,7 @@ test("each key that the helpers give has a text", () => {
 // docs/04-server/01-forms.md, which tests/features/settings/words.test.ts holds.
 test("each header line of a form has a text", () => {
   const revisions = [
-    revision({ revision: 44, origin: "replica" }),
+    revision({ revision: 44, origin: laterWord("replica") }),
     revision({ revision: 43, origin: "cluster" }),
     revision({ revision: 42, origin: "filesystem" }),
     revision({ revision: 41 }),

@@ -137,7 +137,7 @@ two settings of the secondaries stand together.
 - While the field is `readOnly`, the two tests of `tests/lib/drafts/fields.test.ts` that hold each
   field to its schema read this field from the read schema: the member `allow` of `ZoneTransfer`,
   through `transfer` of `ZoneDefaults`. Every other field still reads `ServerPatch`. A third test
-  fails once `ServerPatch` gains `zones.transfer.allow`, so that task 3 turns the field editable in
+  fails once `ServerPatch` gains `zones.transfer.allow`, so that task 4 turns the field editable in
   the release that adds the route. The tests do not loosen the rule for the other fields.
 - With the route, a writer gets "Edit" and "Remove" on each rule, and "Add a rule" under the list.
   The entry form has one input, "Networks", one network on each line. "Done" puts the rule in the
@@ -405,8 +405,11 @@ said that the server does not send the notice yet.
 
 ## Tasks
 
-- [ ] Write the API types and `tests/fixtures/openapi.json` from the OpenAPI document of the server
-      on `main`. Add the section "Transfers and NOTIFY" to the Zones tab of the DNS page, with
+- [x] Write the API types and `tests/fixtures/openapi.json` from the OpenAPI document of the server
+      on `main`. Fix the code and the tests that the enums of the new schema refuse, and the tests
+      of the probes of the overview whose fields the schema now has. Route: `GET /api/openapi.json`,
+      on `main`. (about 160 lines by hand)
+- [ ] Add the section "Transfers and NOTIFY" to the Zones tab of the DNS page, with
       `zones.notify` and a read-only `zones.transfer.allow`: `flatten`, `TABLE_MEMBERS`,
       `entryName`, the row of a rule and the words. Make the fields tests read the field from the
       read schema, and add the test that fails once `ServerPatch` gains the key. Extend the tables
@@ -454,10 +457,10 @@ Two lines that this design found, and that it does not change:
       phase 12 from before server ADR-191. The TSIG keys are now 12.05, the secondary zones 12.07
       and 12.09, and the conversion 12.09.
 - [ ] The History page shows the words of the server for the origins `dynamic-update` and `acme`.
-      Give each a word, as task 2 does for `witness`.
+      Give each a word, as task 3 does for `witness`.
 
-The first two tasks need no new route. The tasks that need a route wait for it, in the order of
-this list. Task 8 can land before task 4 where its route comes first: it then adds the panel with
+The first three tasks need no new route. The tasks that need a route wait for it, in the order of
+this list. Task 9 can land before task 5 where its route comes first: it then adds the panel with
 the two serial rows alone.
 
 ## Testing
@@ -470,7 +473,7 @@ the two serial rows alone.
   `zones.notify`, and `zones` no longer holds `zones.notify`. While the field is `readOnly`, the
   test of the property and the test of the kind read it from `ZoneTransfer.allow`. `readOnly`
   holds for `api_listen`, `console_listen` and `zones.transfer.allow` alone. A test fails once
-  `ServerPatch` has `zones.transfer.allow`. After task 3, the field reads `ServerPatch`, is not
+  `ServerPatch` has `zones.transfer.allow`. After task 4, the field reads `ServerPatch`, is not
   `readOnly`, and `fieldOfProblem` of `zones.transfer.allow[1].from` gives the field.
 - `tests/lib/drafts/tables.test.ts`: `entryName` of a forward, of an anchor and of a rule with two
   networks.

@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import { setBlockingState } from "../../../lib/api/blocking.ts"
 import { CHOICES, changedPhrase, countdownOf, endPhrase, switchAt, switchOf } from "../../../lib/blocking/switch.ts"
-import { json, stubFetch, withZone } from "../../helpers.ts"
+import { json, laterWord, stubFetch, withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC.
 const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
@@ -30,7 +30,7 @@ test("switchOf gives on for an off with 0 seconds left", () => {
 })
 
 test("switchOf keeps a state that the console does not know", () => {
-  assert.deepEqual(switchOf({ state: "paused" }, NOW), { kind: "other", state: "paused" })
+  assert.deepEqual(switchOf({ state: laterWord("paused") }, NOW), { kind: "other", state: "paused" })
 })
 
 test("switchAt turns an off at or past its end into on", () => {
