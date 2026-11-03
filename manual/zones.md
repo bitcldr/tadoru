@@ -872,6 +872,52 @@ The answer lists every record of the zone, with the SOA record first and last, a
 such as `;; XFR size: 12 records (messages 1, bytes 412)`. A client that the rules refuse gets
 `; Transfer failed.` and no record.
 
+### NOTIFY
+
+A zone with a notify list tells each secondary of the list that it changed
+([RFC 1996](https://datatracker.ietf.org/doc/html/rfc1996)). The secondary asks for the SOA record
+of the zone at once, and transfers the zone where the serial is new, rather than at the refresh
+time of the zone. `notify` names the secondaries, in `zone.toml` or in `[zones]` of `server.toml`
+([Configuration](configuration.md)). With no list, the server sends no NOTIFY.
+
+A NOTIFY goes out:
+
+- at each change of the serial of a primary zone of yours that is on and serves. A change of the
+  times of records alone keeps the serial, and sends nothing;
+- at each start, to each secondary of each such zone, because the server keeps no record of what
+  it sent before;
+- when a revision adds a secondary to a list, turns a zone on, or lets a zone that the serial
+  witness stopped serve again.
+
+A zone that holds an ANAME sends none, because no transfer of it can follow.
+
+Each NOTIFY goes over UDP, after a random wait of up to a second. It goes again after 2, 4, 8, 16
+and 32 seconds where no answer comes, 6 copies at most in about 2 minutes. An answer must carry the
+question of the NOTIFY, and the RA bit must be clear. A secondary that does not answer gets no more
+copies of that change. It learns of it at its refresh time, and the next change notifies it again.
+
+The server spaces its NOTIFY near the limits of a transfer, so that a secondary does not ask for
+more transfers than it may start. One address gets at most 2 at once, then one each 15 seconds.
+One range gets one each 6 seconds. A NOTIFY never waits longer than the REFRESH of its zone. This
+spacing is best effort. The secondary can transfer from another address, or its own refresh can
+use a start, so a transfer can still get SERVFAIL at a limit. The secondary then asks again at the
+RETRY of the SOA record, 15 minutes by default.
+
+A secondary takes a NOTIFY only from an address that it knows as a primary of the zone. The source
+address follows `outbound_addresses` of `node.toml`:
+
+- an empty list lets the system pick the source address, as for every query of this server;
+- a list with addresses sends from the first of them in the family of the secondary;
+- a list with no address of that family sends nothing to that secondary, and a revision warns;
+- an address of the list that cannot be bound sends nothing. The server never falls back to
+  another address.
+
+A NOTIFY that is under way when a revision changes `outbound_addresses` keeps its source until it
+ends. For BIND, put the address of this server in `primaries` of the zone. The log says
+`notified a secondary` at the first answer of each secondary after a start, and
+[A secondary does not hear of a change](troubleshooting.md#a-secondary-does-not-hear-of-a-change)
+has each line that says it did not work.
+
 ## Changing the records of a zone through the API
 
 `POST /api/zones/{id}/records` changes the records of one zone with no update rule: an account
@@ -1091,8 +1137,8 @@ create` makes primary zones alone. [The API](api.md) has the request, and
 - No secondary zones. `kind` takes `primary` or `stub`. A zone of yours transfers out to a
   secondary, as [Zone transfers](#zone-transfers) says, and no zone transfers in.
 - No incremental transfer of the changes alone. An IXFR gets the whole zone.
-- No NOTIFY. A secondary learns of a change when it polls the SOA record, at the refresh time of
-  the zone.
+- No NOTIFY is taken in. A NOTIFY that this server gets is answered NOTIMP, since it has no
+  secondary zone. It sends NOTIFY to the secondaries of its own zones, as [NOTIFY](#notify) says.
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).
 - No aging of records. A record that an update added stays until another update removes it.

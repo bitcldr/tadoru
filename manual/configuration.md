@@ -1135,11 +1135,13 @@ The `[zones]` table holds the values that a zone of yours gets where nobody wrot
 table, so write it below every setting of the file: a setting written after `[zones]` belongs to
 the table.
 
-This release reads and checks every value of the table. Three of them act: `serial` moves the
+This release reads and checks every value of the table. Four of them act: `serial` moves the
 serial of a zone on each dynamic update and on `tadoru zone thaw --serial-bump`, `query_from`
-decides who gets answers from your zones, and `transfer` decides who can transfer them. A later
-release creates zones with the rest through the API. A value out of its range is refused now, so a
-file that this release accepts is one the later release reads.
+decides who gets answers from your zones, `transfer` decides who can transfer them, and `notify`
+names the secondaries that hear of each change. The API
+uses the rest when it creates a primary zone (`POST /api/zones`): `default_ttl`, `name_server`,
+`responsible`, `soa_ttl`, `refresh`, `retry`, `expire` and `minimum` give the SOA record and the NS
+record of the new zone. A value out of its range is refused.
 
 ```toml
 [zones]
@@ -1220,8 +1222,9 @@ does. A change counts from the next query, with no restart. [Zones](zones.md) sa
 does not hide.
 
 `notify` names the secondaries that a zone notifies when its serial changes. A secondary that gets
-a NOTIFY asks for the SOA record of the zone, and transfers the zone where the serial is new. This
-release reads and checks the list, and sends no NOTIFY yet. The list covers every zone of yours
+a NOTIFY asks for the SOA record of the zone, and transfers the zone where the serial is new. A
+NOTIFY goes to each entry at a change of the serial and at each start, over UDP, as
+[Zones](zones.md#notify) says. The list covers every zone of yours
 whose `zone.toml` names no list of its own. Nobody is notified by default.
 
 ```toml
@@ -2045,8 +2048,8 @@ with 400, whatever their value: a list of rules, an empty list or `null`. Change
 ### NOTIFY: `notify`
 
 A zone can name the secondaries that it notifies when its serial changes, in place of `notify` of
-`[zones]` in `server.toml` ([Defaults of a zone](#defaults-of-a-zone)). This release reads and
-checks the list, and sends no NOTIFY yet.
+`[zones]` in `server.toml` ([Defaults of a zone](#defaults-of-a-zone)). [Zones](zones.md#notify)
+says when a NOTIFY goes out, and from which address.
 
 ```toml
 # zones/example-com/zone.toml: this zone notifies one server, in place of the list of [zones]

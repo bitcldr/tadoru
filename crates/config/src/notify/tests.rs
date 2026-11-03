@@ -191,12 +191,15 @@ fn the_list_is_answered_as_it_reads() {
     );
 }
 
-/// Three files say that this release sends no NOTIFY, in the same words: the type of the
-/// setting, the default `server.toml` and the manual page. The lines of each are joined, so a
-/// wrap of the words does not hide them.
+/// NOTIFY goes out, and three files say so in the same words: the type of the setting, the
+/// default `server.toml` and the manual page. No file says any more that it does not: those
+/// three, the generated API page and the page of troubleshooting. The lines of each are joined, so
+/// a wrap of the words does not hide them, and none says that three values of `[zones]` act.
+/// Break: put back "sends no NOTIFY yet" in one of them.
 #[test]
-fn three_files_say_that_no_notify_goes_yet() {
-    const WORDS: &str = "This release reads and checks the list, and sends no NOTIFY yet.";
+fn the_files_say_that_notify_goes_out() {
+    const WORDS: &str = "A NOTIFY goes to each entry at a change of the serial and at each start";
+    const GONE: [&str; 2] = ["sends no NOTIFY yet", "Three of them act"];
     let joined = |text: &str| -> String {
         text.lines()
             .map(|line| {
@@ -209,16 +212,28 @@ fn three_files_say_that_no_notify_goes_yet() {
             .join(" ")
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manual = std::fs::read_to_string(root.join("../../manual/configuration.md")).unwrap();
-    for (file, text) in [
+    let page = |name: &str| {
+        joined(&std::fs::read_to_string(root.join("../../manual").join(name)).unwrap())
+    };
+    let saying = [
         ("raw.rs", joined(include_str!("../raw.rs"))),
         (
             "server.toml",
             joined(crate::ConfigFile::Server.default_text()),
         ),
-        ("manual/configuration.md", joined(&manual)),
-    ] {
+        ("manual/configuration.md", page("configuration.md")),
+    ];
+    for (file, text) in &saying {
         assert!(text.contains(WORDS), "{file} does not say {WORDS:?}");
+    }
+    let others = [
+        ("manual/api.md", page("api.md")),
+        ("manual/troubleshooting.md", page("troubleshooting.md")),
+    ];
+    for (file, text) in saying.iter().chain(&others) {
+        for gone in GONE {
+            assert!(!text.contains(gone), "{file} still says {gone:?}");
+        }
     }
 }
 

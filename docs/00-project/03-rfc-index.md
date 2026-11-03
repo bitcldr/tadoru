@@ -16,7 +16,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1928](https://datatracker.ietf.org/doc/html/rfc1928)                                              | SOCKS Protocol Version 5                               | 11         | planned |
 | [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                              | Serial Number Arithmetic                               | 07, 09, 12 | partial |
 | [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                              | Incremental Zone Transfer (IXFR)                       | 12         | partial |
-| [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                              | DNS NOTIFY                                             | 12         | planned |
+| [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                              | DNS NOTIFY                                             | 12         | partial |
 | [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                              | Dynamic Updates (DNS UPDATE)                           | 09, 12     | partial |
 | [2142](https://datatracker.ietf.org/doc/html/rfc2142)                                              | Mailbox Names for Common Services, Roles and Functions | 09         | partial |
 | [2181](https://datatracker.ietf.org/doc/html/rfc2181)                                              | Clarifications to the DNS Specification                | 01, 04, 05, 09 | partial |

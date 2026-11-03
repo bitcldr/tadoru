@@ -24,10 +24,6 @@
 //!
 //! [`task`] runs the plan: it reads the zones, sends the rounds, and logs and counts their ends.
 
-// The binary starts the task only once zone transfers open (ADR-313 point 8). Until then the plan
-// and the task run in tests alone.
-#![cfg_attr(not(test), allow(dead_code))]
-
 pub(crate) mod task;
 
 use std::collections::{HashMap, HashSet};

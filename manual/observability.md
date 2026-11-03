@@ -347,6 +347,9 @@ seconds.
 | `dns_transfers_total`            | counter   | `kind`, `outcome`     | Zone transfers, by `axfr` or `ixfr`, and by `sent` whole, `cut` before their last message, `busy` past a limit, or `failed` at a stopped zone |
 | `dns_transfers_in_flight`        | gauge     |                       | Zone transfers that stream now |
 | `dns_transfer_bytes_total`       | counter   |                       | The octets of every message of every zone transfer |
+| `dns_notify_rounds_total`        | counter   | `outcome`             | NOTIFY sent to a secondary that ended: `answered`, `notimp`, `refused`, `unanswered`, `unreachable`, `failed`, `dropped` past the refresh time of the zone, or `cancelled` where a revision took the zone or the secondary out |
+| `dns_notify_messages_total`      | counter   |                       | NOTIFY datagrams that went out, each copy counted |
+| `dns_notify_waiting`             | gauge     |                       | NOTIFY that wait for their turn or run now |
 | `dns_rate_limited_total`         | counter   | `limit`, `scope`      | Queries a rate limit dropped. Over UDP they get no answer, so this is the only record |
 | `dns_capacity_refused_total`     | counter   |                       | Queries answered SERVFAIL because the server already ran as many resolutions as it allows |
 | `dns_resolutions_in_flight`      | gauge     |                       | Resolutions that run now                                        |
@@ -365,6 +368,13 @@ refused](troubleshooting.md#a-transfer-that-stops-part-way) says what each reaso
 `dns_transfers_total` counts a transfer of a stopped zone as `failed`, and one past a limit as
 `busy`. The records of a cut and `dns_transfer_bytes_total` count each message as the transfer
 queues it, so a cut counts up to 10 messages that never reached the client.
+
+A NOTIFY to a secondary ([Zones](zones.md#notify)) logs `notified a secondary` at the level `info`
+at the first answer of that secondary after a start or after a failure, and at `debug` after that.
+A secondary that does not take it gets one warning while it stays in that state, so one that is
+down for a day writes one line. `dns_notify_rounds_total` counts every NOTIFY, also those the log
+names at `debug`, and a stop counts none of those that it cuts. `dns_notify_waiting` reads 0 once
+the sending of NOTIFY ends.
 
 ### The UDP workers
 
