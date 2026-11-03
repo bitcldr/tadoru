@@ -47,6 +47,9 @@ pub enum Upgrade {
 }
 
 impl Upgrade {
+    /// Every answer, for the test of the API that holds each word of its schema to this type.
+    pub const ALL: [Self; 3] = [Self::Verified, Self::Opportunistic, Self::None];
+
     /// The word of the health report.
     pub const fn word(self) -> &'static str {
         match self {

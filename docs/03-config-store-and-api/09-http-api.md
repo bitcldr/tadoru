@@ -499,12 +499,37 @@ history must not delay a configuration change.
       serves `[[forward]]` and `[[negative_trust_anchor]]` of `server.toml`. The arrays of
       `blocking.toml` and `clients.toml` take the same code with their rules and routes, in
       `10-web-console/05-blocking-and-clients.md`.
-- [ ] Every closed vocabulary in an answer is a schema enum rather than a `String` with
-      the words in a doc comment. Eight fields spell one that way today, including
-      `SourceReport::state`, `Revision::state` and `ClientGroup::sources`. A caller
-      generating a client from `/api/openapi.json` gets `string` for each of them. This is
-      one change across the crate, and part of it is a serde derive in `core`, which
-      carries no serde today. Raised by review of `GET /api/clients`.
+- [x] Every closed vocabulary in an answer of the health route, the routes of the blocklist
+      sources, the blocking switch and the history is a schema enum rather than a `String`
+      with the words in a doc comment. A caller generating a client from `/api/openapi.json`
+      got `string` for each of them. Raised by review of `GET /api/clients`, which counted
+      eight such fields; the crate now has 32, so the work is split by route. What it built:
+      nine enums in `api::routes::vocabulary`, for `DiscoveryUpgrade::upgrade`,
+      `CertificateHealth::state`, `ClockHealth::state`, `NegativeTrustAnchorHealth::state`,
+      `EmptySource::state`, `LastAttempt::state`, `SourceReport::state`,
+      `BlockingState::state`, `Revision::origin` and `Revision::state`. Each is built from the
+      type that decides the word, by an exhaustive `match`, and writes the word that the label
+      of that type gives, so every answer is the same JSON, byte for byte. `core` takes no
+      serde: the schema types live in `api`, as `ZoneHealthState` does. The doc of
+      `Revision::origin` named three of its six words, and now names `dynamic-update`, `acme`
+      and `witness` too. A test holds every word of each enum to a literal, to the label of
+      its type and to the list of the schema. A second test reads each word of the schema back
+      to its type, through `from_label` or `from_parts`, or through an `ALL` that `Upgrade`,
+      `CertificateState`, `NegativeAnchorState` and `blocklist::record::State` now carry.
+- [ ] The same for the account, client and query log answers: `AccountRow::role`,
+      `Identity::role`, `ClientGroup::sources`, `ClientGroup::mode`,
+      `ClientGroup::private_relay`, `Query::source`, `Query::policy`, `Query::block_origin`,
+      `Query::kind`, `Redacted::column` and `StillStored::column`.
+- [ ] The same for the zone answers: `Checkpointed::result`, `Checkpointed::text`,
+      `RecordProblem::list` and `RecordRefusal::list`.
+- [ ] The same for `GET /api/blocking/search`: `Search::policy`, `SearchRule::action`,
+      `SearchRule::origin`, `SearchMatch::action`, `SearchMatch::origin` and
+      `SearchMatch::effect` (`crates/api/src/search.rs`). They are typed in Rust and named as
+      `string` in the schema. The route is designed in
+      `10-web-console/05-blocking-and-clients.md`, so the change belongs with that file.
+- [ ] `AccountChangeRow::action` as a schema enum. `auth.sqlite` keeps the action as free
+      text, so the store has to read it into a closed type first, with an answer for a word
+      that this build does not know.
 
 ## Testing
 

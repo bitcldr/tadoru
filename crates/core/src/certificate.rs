@@ -61,6 +61,17 @@ pub enum CertificateState {
 }
 
 impl CertificateState {
+    /// Every state, worst first, for the test of the API that holds each word of its schema to
+    /// this type.
+    pub const ALL: [Self; 6] = [
+        Self::Expired,
+        Self::ReloadFailed,
+        Self::RenewalFailing,
+        Self::WaitingForAcme,
+        Self::ExpiresSoon,
+        Self::Ok,
+    ];
+
     /// The word of the health report.
     #[must_use]
     pub const fn label(self) -> &'static str {

@@ -3280,6 +3280,14 @@ What a change answers with.
 | `still_stored` | array of [`StillStored`](#schema-stillstored) | no | What the rows already written still carry. Present for a change that turned a privacy setting off. Turning `store_names` off stops new rows carrying the name. It does not erase the ones already there, so this field names what is left. |
 | `waits_for_restart` | array of string | no | The settings of `node.toml` whose change waits for a restart, as they stand when the answer is made, in the order of its rules. Absent while none waits. Another change can land between this one and the answer, so the list is of the revision that runs then, and not of this change alone. |
 
+<a id="schema-attemptstate"></a>
+
+### AttemptState
+
+What the last pass over one blocklist source ended as.
+
+One of `read`, `unchanged`, `recompiled`, `refused`, `unreachable`, `failed`.
+
 <a id="schema-belowentry"></a>
 
 ### BelowEntry
@@ -3437,7 +3445,15 @@ Not tagged with a revision: the switch is runtime state a restart forgets, not a
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `remaining_seconds` | integer | no | Seconds left on a timed disable. Absent for `on` and for an untimed one. |
-| `state` | string | yes | `on` or `off`. |
+| `state` | [`BlockingSwitch`](#schema-blockingswitch) | yes | `on` or `off`. |
+
+<a id="schema-blockingswitch"></a>
+
+### BlockingSwitch
+
+Whether blocking is on.
+
+One of `on`, `off`.
 
 <a id="schema-cacheentry"></a>
 
@@ -3517,7 +3533,15 @@ dashboard alerts on `ok` going false.
 | `file` | string | yes | The certificate file that `node.toml` names, or `pki/acme/current` for ACME. |
 | `ok` | boolean | yes | Whether `state` is `ok`. |
 | `problem` | string | no | Why the last hourly read of the files was refused, or why the last ACME order failed. A refusal of the authority names the step, the problem type and its detail. A failure on the way, such as an authority that does not answer, names that. The certificate before it keeps serving. Absent where the last attempt worked. |
-| `state` | string | yes | `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME; `reload_failed` where the last hourly read of the files was refused; `renewal_failing` where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or `renewal_failing`, and `expires_soon`. |
+| `state` | [`CertificateHealthState`](#schema-certificatehealthstate) | yes | `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME; `reload_failed` where the last hourly read of the files was refused; `renewal_failing` where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or `renewal_failing`, and `expires_soon`. |
+
+<a id="schema-certificatehealthstate"></a>
+
+### CertificateHealthState
+
+Where a certificate that the encrypted listeners serve stands.
+
+One of `ok`, `expires_soon`, `reload_failed`, `renewal_failing`, `waiting_for_acme`, `expired`.
 
 <a id="schema-change"></a>
 
@@ -3736,8 +3760,16 @@ the other signed names can fail on their times. This object says which of those 
 | `graced` | integer | yes | The answers a grace name got without validation, since the start. |
 | `now` | integer | yes | The clock this server reads, in seconds since the Unix epoch. |
 | `refused` | integer | yes | The SERVFAILs the clock caused, since the start. Under `assumed` this counts the answers whose signatures failed on their times, so a count that grows says the clock is wrong. |
-| `state` | string | yes | `wrong`, `unconfirmed`, `synchronized` or `assumed`. `wrong` is a clock earlier than this build. `unconfirmed` is a start with no time client yet, inside the grace window. `synchronized` is a time client that set the clock. `assumed` is a window that ended with no time client, where the clock is used as it reads. |
+| `state` | [`ClockHealthState`](#schema-clockhealthstate) | yes | `wrong`, `unconfirmed`, `synchronized` or `assumed`. `wrong` is a clock earlier than this build. `unconfirmed` is a start with no time client yet, inside the grace window. `synchronized` is a time client that set the clock. `assumed` is a window that ended with no time client, where the clock is used as it reads. |
 | `witnessed` | boolean | yes | Whether the file that says a time client set the clock was seen. `true` beside `wrong` says that a time client and this build disagree about the time. |
+
+<a id="schema-clockhealthstate"></a>
+
+### ClockHealthState
+
+How far the server trusts the wall clock.
+
+One of `wrong`, `unconfirmed`, `synchronized`, `assumed`.
 
 <a id="schema-created"></a>
 
@@ -3850,7 +3882,15 @@ One plain address, and what a client that found the server by it can do.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `address` | string | yes |  |
-| `upgrade` | string | yes | `verified`, `opportunistic` or `none`. |
+| `upgrade` | [`DiscoveryUpgradeKind`](#schema-discoveryupgradekind) | yes | `verified`, `opportunistic` or `none`. |
+
+<a id="schema-discoveryupgradekind"></a>
+
+### DiscoveryUpgradeKind
+
+What a client that found this server by one plain address can do, by the certificate.
+
+One of `verified`, `opportunistic`, `none`.
 
 <a id="schema-dnssechealth"></a>
 
@@ -3879,7 +3919,7 @@ One source that is serving nothing, and why.
 | --- | --- | --- | --- |
 | `id` | string | yes | The id the configuration gave it. |
 | `problem` | string | no | Why, in the words the log used. A gate's refusal with its numbers, or what could not be reached. Absent where the last pass worked, which is a source that holds nothing to serve. |
-| `state` | string | no | What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. Absent where no pass has run under the settings this source names now, which is a source somebody just added and one whose settings just changed. |
+| `state` | [`AttemptState`](#schema-attemptstate) | no | What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. Absent where no pass has run under the settings this source names now, which is a source somebody just added and one whose settings just changed. |
 
 <a id="schema-entrykind"></a>
 
@@ -4067,7 +4107,7 @@ What the last pass over one source did.
 | `problem` | string | no | Why that pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be reached. |
 | `refused` | string | no | The body that pass refused, hashed, where this server read the whole of it. What `POST /api/blocking/sources/{id}/accept` names. A read that stopped at the size limit has none, because half a body has no checksum. |
 | `same_body_as` | string | no | Another source that held the same body in that pass. One list under two names counts its names twice in every report. It is what that pass saw rather than a statement about now: two sources read in different passes are not compared. |
-| `state` | string | yes | What it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. |
+| `state` | [`AttemptState`](#schema-attemptstate) | yes | What it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. |
 | `stored` | boolean | no | Whether the content that pass made current also reached the disk. False is a full disk or a permission: the set is serving and a restart will not have it. |
 | `succeeded_at` | integer | no | When the source itself last answered, in seconds since the epoch. A 304 counts, because the origin answered. A recompile of the stored body does not: nothing was asked of the source, and counting it would report a host that has been down for a week as fresh. |
 
@@ -4138,9 +4178,17 @@ One negative trust anchor: a suffix taken out of DNSSEC validation until a time.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `note` | string | no | The reason the file gives. Absent where it gives none. |
-| `state` | string | yes | `waiting`, `active`, `lifted` or `expired`. `active` is an entry that takes its suffix out of validation now. `waiting` is an entry before its `until` that no probe lifted, while the clock is not trusted, so it does not act yet. `lifted` is an entry that a probe ended before its `until`, because its names validate again. A lift stays while the clock is not trusted. `expired` is an entry past its `until`, which does nothing. |
+| `state` | [`NegativeTrustAnchorState`](#schema-negativetrustanchorstate) | yes | `waiting`, `active`, `lifted` or `expired`. `active` is an entry that takes its suffix out of validation now. `waiting` is an entry before its `until` that no probe lifted, while the clock is not trusted, so it does not act yet. `lifted` is an entry that a probe ended before its `until`, because its names validate again. A lift stays while the clock is not trusted. `expired` is an entry past its `until`, which does nothing. |
 | `suffix` | string | yes | The suffix, as a name that ends in a dot. |
 | `until` | integer | yes | When the entry ends, in seconds since the Unix epoch. |
+
+<a id="schema-negativetrustanchorstate"></a>
+
+### NegativeTrustAnchorState
+
+Where an entry of `negative_trust_anchors.toml` stands.
+
+One of `waiting`, `active`, `lifted`, `expired`.
 
 <a id="schema-newaccount"></a>
 
@@ -4671,14 +4719,30 @@ One revision, as the history shows it.
 | `at` | integer | yes | When it was recorded, in seconds since the Unix epoch. |
 | `changed` | [`Changes`](#schema-changes) | no | The files that the revision changed, and the settings of each, by name and with no value. A refused change has it too: what it tried to change. Absent for a row recorded by a version before 10.04, for a change refused before it built a set of files (such as a stale `If-Match`), and where the server could not record it, which it logs as a warning. |
 | `command` | string | yes | The command that asked for it. A client whose change timed out with no key to retry with looks for this. |
-| `origin` | string | yes | Where it came from: `api`, `filesystem` or `cluster`. |
+| `origin` | [`RevisionOrigin`](#schema-revisionorigin) | yes | Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme` or `witness`. |
 | `problem` | string | no | Why it was refused. Absent for a change that was applied. |
 | `restorable` | boolean | yes | `true` where a rollback to this revision can find its content now: the row holds a record that names the revision, `generations/<revision>/` is on disk, the revision does not run, and the row does not say `failed`. A fact of the moment of the read, not a promise: a prune can delete the directory before the rollback, which then answers 422. |
 | `revision` | integer | yes | The number this change became. Numbers only ever go up, including for a rollback and for a change that was refused. |
 | `running` | boolean | yes | `true` on the row of the revision that runs, and `false` on every other row. A rollback sends the `tag` of this row in `If-Match`. Where the running row is not on the page, no row of the page says `true`. |
-| `state` | string | yes | Where it got to: `activated` for a change that is running, `failed` for one that was refused, and `staged` or `received` for one a crash interrupted. |
+| `state` | [`RevisionState`](#schema-revisionstate) | yes | Where it got to: `activated` for a change that is running, `failed` for one that was refused, and `staged` or `received` for one a crash interrupted. |
 | `summary` | string | yes | What the change was, in words. |
 | `tag` | string | no | The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the value that `If-Match` takes. Absent for a change that made no generation, such as a refused one, and where the record does not read. |
+
+<a id="schema-revisionorigin"></a>
+
+### RevisionOrigin
+
+Where a change of the configuration came from.
+
+One of `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`.
+
+<a id="schema-revisionstate"></a>
+
+### RevisionState
+
+Where a change of the configuration got to.
+
+One of `received`, `staged`, `activated`, `failed`.
 
 <a id="schema-search"></a>
 
@@ -4989,7 +5053,15 @@ them said "224,572 rules" beside "the publisher declares 480 minutes" for two di
 | `last_attempt` | [`LastAttempt`](#schema-lastattempt) | no | What the last pass over it did, where one has run under the settings it names now. Absent for a source somebody just added and for one whose settings just changed: the pass this server remembers was about the list as it used to be read. |
 | `origin` | string | yes | Where it reads from now: the URL, or the path inside the config root. |
 | `serving` | [`Serving`](#schema-serving) | no | What is answering queries for this source, where anything is. |
-| `state` | string | yes | What this source is serving: `ok`, `refused` or `empty`. `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and a gate refused the body it read, which is the case an operator can decide about. `empty` is every other way of serving nothing: a source nothing has read yet, one whose host did not answer, and one whose body this build could not read. `last_attempt` says which. |
+| `state` | [`SourceReportState`](#schema-sourcereportstate) | yes | What this source is serving: `ok`, `refused` or `empty`. `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and a gate refused the body it read, which is the case an operator can decide about. `empty` is every other way of serving nothing: a source nothing has read yet, one whose host did not answer, and one whose body this build could not read. `last_attempt` says which. |
+
+<a id="schema-sourcereportstate"></a>
+
+### SourceReportState
+
+What one blocklist source is serving.
+
+One of `ok`, `refused`, `empty`.
 
 <a id="schema-sourcerun"></a>
 
