@@ -8574,10 +8574,14 @@ mod tests {
             }))
             .await;
             let example = example_com().await;
-            let namespace = Namespace::new(
+            let mut namespace = Namespace::new(
                 &[(ip(1), &root), (ip(6), &broken), (ip(3), &example)],
                 Limits::default(),
             );
+            // No hedge. On a loaded machine the reply of `example` comes later than three times
+            // its average, a hedge then asks the broken server as the second address, and the
+            // count this test holds reads 2 for a reason that is not the order.
+            namespace.iteration = namespace.iteration.clone().with_hedge(false);
 
             for _ in 0..5 {
                 namespace
