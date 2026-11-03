@@ -3292,11 +3292,13 @@ sees. Its line says so with "(ADR-194)".
         run: a judgment past each of the three refusals. A copy of the ledger that the dry run
         cannot make, such as on a full staging directory, still reads as a refusal above; that is
         an open line of its own.
-- [ ] 17h. `config`: the comment above the call of `verified_base` in `next_files` (`command.rs`)
+- [x] 17h. `config`: the comment above the call of `verified_base` in `next_files` (`command.rs`)
       says that a start refuses a damaged generation and "serves the newest intact one instead". It
       does not: a start stops until a rollback or a restore (`ConfigManager::verified_current`,
       `a_damaged_running_generation_stops_the_start`). Correct the comment. Found by the review
       r-w17a3 (R-A3-004), older than task 17a3.
+      - Done: that comment and the one in the projection at a start, which said the same, now say
+        that the start stops until a rollback or a restore. Comments alone.
 - [ ] 17i. `state`: the duplicate check of an archive (`folded` in `backup.rs`) folds whole paths
       alone, so `generations/1/Zones/a.md` beside `generations/1/zones/b.md` passes it. On a
       staging volume that ignores case, such an archive fails after its files are written, with

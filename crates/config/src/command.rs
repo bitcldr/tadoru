@@ -2890,10 +2890,10 @@ impl ConfigManager {
         // the current one has to be what was recorded for it. Without this check, a
         // command on a server whose running generation was damaged copied the damage
         // forward under a manifest of its own, which makes the corruption part of the
-        // history. A start already refuses to serve such a generation and serves the
-        // newest intact one instead (`03-generations.md`). The way out is a rollback,
-        // whose content comes from a generation that verifies, so a rollback is not
-        // checked here. Found by review.
+        // history. A start already refuses to serve such a generation: it stops until a
+        // rollback or a restore ([`ConfigManager::verified_current`]). The way out is a
+        // rollback, whose content comes from a generation that verifies, so a rollback is
+        // not checked here. Found by review.
         if let Some(revision) = current {
             self.verified_base(revision)?;
         }
@@ -6048,9 +6048,9 @@ impl ConfigManager {
 
             // Nor out of a generation whose files do not match what was recorded for
             // it. The bytes written would be the damage, and the next pass over the
-            // config root would offer them back as somebody's edit. The start serves
-            // the newest intact generation instead (`03-generations.md`). Found by
-            // review.
+            // config root would offer them back as somebody's edit. The start then
+            // stops until a rollback or a restore ([`ConfigManager::verified_current`]).
+            // Found by review.
             if let Err(problem) = self.generations.verify(&generation) {
                 tracing::error!(
                     revision,
