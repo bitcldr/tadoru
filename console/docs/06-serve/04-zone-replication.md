@@ -349,7 +349,7 @@ serial into the files of a zone. `revisions.origin.witness` holds the word, and 
 | `settings.table.editTitle.zones.transfer.allow`        | Edit the rule from {{suffix}}                                                                                                                                                                                                              |
 | `settings.table.about.zones.transfer.allow`            | A secondary server at one of these networks can transfer the zones.                                                                                                                                                                        |
 | `settings.table.emptyOf.zones.transfer.allow`          | Nobody can transfer a zone.                                                                                                                                                                                                                |
-| `settings.table.ruleFrom`                              | From {{networks}}                                                                                                                                                                                                                          |
+| `settings.table.ruleFrom`                              | From <networks>{{networks}}</networks>                                                                                                                                                                                                     |
 | `settings.table.readOnly`                              | Change these rules on the server, in server.toml.                                                                                                                                                                                          |
 | `zones.transfers.title`                                | Transfers and NOTIFY                                                                                                                                                                                                                       |
 | `zones.transfers.titleOf`                              | Transfers and NOTIFY of {{name}}                                                                                                                                                                                                           |
@@ -409,7 +409,7 @@ said that the server does not send the notice yet.
       on `main`. Fix the code and the tests that the enums of the new schema refuse, and the tests
       of the probes of the overview whose fields the schema now has. Route: `GET /api/openapi.json`,
       on `main`. (about 160 lines by hand)
-- [ ] Add the section "Transfers and NOTIFY" to the Zones tab of the DNS page, with
+- [x] Add the section "Transfers and NOTIFY" to the Zones tab of the DNS page, with
       `zones.notify` and a read-only `zones.transfer.allow`: `flatten`, `TABLE_MEMBERS`,
       `entryName`, the row of a rule and the words. Make the fields tests read the field from the
       read schema, and add the test that fails once `ServerPatch` gains the key. Extend the tables

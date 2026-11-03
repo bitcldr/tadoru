@@ -25,7 +25,7 @@ const ZONES = {
   soa_ttl: 3600,
 }
 
-test("flatten turns zones into ten dotted keys and keeps the other keys", () => {
+test("flatten turns each member of zones into a dotted key and keeps the other keys", () => {
   const flat = flatten({ max_retries: 2, forwarders: ["1.1.1.1"], root_hints: null, zones: ZONES })
   const zoneKeys = Object.keys(flat).filter((key) => key.startsWith("zones."))
   assert.equal(zoneKeys.length, 10)
@@ -36,6 +36,27 @@ test("flatten turns zones into ten dotted keys and keeps the other keys", () => 
   assert.equal(flat.max_retries, 2)
   assert.deepEqual(flat.forwarders, ["1.1.1.1"])
   assert.equal(flat.root_hints, null)
+})
+
+test("flatten gives the rules of zones.transfer as zones.transfer.allow", () => {
+  const rules = [{ from: ["192.0.2.53", "2001:db8::53"] }, { from: ["198.51.100.0/28"] }]
+  const flat = flatten({ zones: { ...ZONES, transfer: { allow: rules } } })
+  assert.deepEqual(flat["zones.transfer.allow"], rules)
+  assert.equal("zones.transfer" in flat, false)
+})
+
+test("flatten gives an empty list of rules for a null transfer and a null list", () => {
+  for (const transfer of [null, { allow: null }]) {
+    const flat = flatten({ zones: { ...ZONES, transfer } })
+    assert.deepEqual(flat["zones.transfer.allow"], [], JSON.stringify(transfer))
+    assert.equal("zones.transfer" in flat, false)
+  }
+})
+
+test("flatten keeps a member of transfer that the console does not know, one level deeper", () => {
+  const flat = flatten({ zones: { ...ZONES, transfer: { allow: [], later: true } } })
+  assert.equal(flat["zones.transfer.later"], true)
+  assert.deepEqual(flat["zones.transfer.allow"], [])
 })
 
 test("flatten drops a null zones and keeps the rest", () => {

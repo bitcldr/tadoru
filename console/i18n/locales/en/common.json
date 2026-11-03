@@ -246,15 +246,21 @@
       "empty": "No entries.",
       "add": {
         "forward": "Add a forward",
-        "negative_trust_anchor": "Add a suffix"
+        "negative_trust_anchor": "Add a suffix",
+        "zones": { "transfer": { "allow": "Add a rule" } }
       },
       "editTitle": {
         "forward": "Edit the forward of {{suffix}}",
-        "negative_trust_anchor": "Edit the checks of {{suffix}}"
+        "negative_trust_anchor": "Edit the checks of {{suffix}}",
+        "zones": { "transfer": { "allow": "Edit the rule from {{suffix}}" } }
       },
       "about": {
         "forward": "The names under the suffix go to these servers instead of the forwarders.",
-        "negative_trust_anchor": "The server does not check the signatures of names under the suffix until the end time."
+        "negative_trust_anchor": "The server does not check the signatures of names under the suffix until the end time.",
+        "zones": { "transfer": { "allow": "A secondary server at one of these networks can transfer the zones." } }
+      },
+      "emptyOf": {
+        "zones": { "transfer": { "allow": "Nobody can transfer a zone." } }
       },
       "edit": "Edit",
       "remove": "Remove",
@@ -265,7 +271,9 @@
       "forwardTo": "To {{to}}",
       "forwardInsecure": "To {{to}}, not validated",
       "until": "No checks until {{time}}",
-      "untilUnknown": "No end time"
+      "untilUnknown": "No end time",
+      "ruleFrom": "From <networks>{{networks}}</networks>",
+      "readOnly": "Change these rules on the server, in server.toml."
     },
     "list": {
       "add": "Add {{entry}}",
@@ -287,7 +295,8 @@
       "rebinding": "Rebinding protection",
       "rateLimits": "Rate limits",
       "privacy": "Query log and privacy",
-      "zones": "Zone defaults"
+      "zones": "Zone defaults",
+      "transfers": "Transfers and NOTIFY"
     },
     "node": {
       "identity": "Name",
@@ -524,7 +533,7 @@
         },
         "notify": {
           "label": "Servers to notify",
-          "help": "The secondary servers that a zone tells when its serial number changes, one on each line, such as 192.0.2.53 or [2001:db8::53]:5300. Without a port, the server uses port 53. A zone that has its own list uses that list. Empty means nobody. This release checks the list, but it does not send the notice yet."
+          "help": "At each change of its serial, a zone tells these secondary servers. One on each line, such as 192.0.2.53 or [2001:db8::53]:5300. Without a port, the server uses port 53. A zone that has its own list uses that list. Empty means nobody."
         },
         "query_from": {
           "label": "Who can ask the zones",
@@ -549,6 +558,12 @@
         "soa_ttl": {
           "label": "Lifetime of the SOA record",
           "help": "The time to live of the SOA record of a new zone."
+        },
+        "transfer": {
+          "allow": {
+            "label": "Who can transfer the zones",
+            "help": "The zones that name no rules of their own use these rules. A rule lists the networks of a secondary server. No rule means nobody, this server included."
+          }
         }
       }
     },
@@ -1993,6 +2008,16 @@
       "probe": {
         "label": "Ask again",
         "help": "A later release asks the suffix again and ends the entry early once its answers validate. This release does nothing with it."
+      }
+    },
+    "zones": {
+      "transfer": {
+        "allow": {
+          "from": {
+            "label": "Networks",
+            "help": "The addresses or networks of a secondary, one on each line, such as 192.0.2.53 or 198.51.100.0/28."
+          }
+        }
       }
     }
   },

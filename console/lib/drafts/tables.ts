@@ -1,15 +1,17 @@
-// The two settings of server.toml that are lists of tables: the forwards of a
-// suffix, [[forward]], and the negative trust anchors,
-// [[negative_trust_anchor]]. A PATCH sends the whole list, and a read sent
+// The three settings of server.toml that are lists of tables: the forwards of
+// a suffix, [[forward]], the negative trust anchors,
+// [[negative_trust_anchor]], and the rules of who can transfer a zone,
+// [[zones.transfer.allow]]. A PATCH sends the whole list, and a read sent
 // back as it came is no change (C3). The form edits one entry at a time in a
-// dialog. A test holds the members to the schemas Forward and
-// NegativeTrustAnchor of tests/fixtures/openapi.json. The design is in
-// docs/04-server/02-dns.md, under "Lists of tables".
+// dialog. A test holds the members to the schemas Forward,
+// NegativeTrustAnchor and TransferAllow of tests/fixtures/openapi.json. The
+// design is in docs/04-server/02-dns.md, under "Lists of tables", and in
+// docs/06-serve/04-zone-replication.md, under "The DNS page".
 
 import { formatHourOfDate } from "../format.ts"
 import type { Phrase } from "../phrase.ts"
 
-export type TableKey = "forward" | "negative_trust_anchor"
+export type TableKey = "forward" | "negative_trust_anchor" | "zones.transfer.allow"
 
 // `time` is a date and a time of the browser, which the entry holds in UTC.
 export type MemberKind = "text" | "list" | "choice" | "switch" | "time"
@@ -38,6 +40,7 @@ export const TABLE_MEMBERS: Record<TableKey, readonly Member[]> = {
     { key: "note", kind: "text" },
     { key: "probe", kind: "switch", fallback: true },
   ],
+  "zones.transfer.allow": [{ key: "from", kind: "list", required: true }],
 }
 
 export function isTableKey(key: string): key is TableKey {
@@ -114,9 +117,19 @@ export function entryOf(table: TableKey, inputs: EntryInputs, before: Entry = {}
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, entry }
 }
 
-// One line that says what an entry does, under its suffix. A forward names
-// where its names go, and an anchor the time that it ends.
-export function entrySummary(table: TableKey, entry: Entry): Phrase {
+// The name of an entry, for its row, the title of its dialog, and the labels
+// of Edit and Remove: the suffix of a forward or of an anchor, and the
+// networks of a rule, joined with ", ".
+export function entryName(table: TableKey, entry: Entry): string {
+  if (table === "zones.transfer.allow") return Array.isArray(entry.from) ? entry.from.map(String).join(", ") : ""
+  return String(entry.suffix ?? "")
+}
+
+// One line that says what an entry does, under its name. A forward names
+// where its names go, and an anchor the time that it ends. A rule gives
+// null: its row is one line, "From" and its networks.
+export function entrySummary(table: TableKey, entry: Entry): Phrase | null {
+  if (table === "zones.transfer.allow") return null
   if (table === "forward") {
     const to = Array.isArray(entry.to) ? entry.to.map(String).join(", ") : ""
     const key = entry.dnssec === "insecure" ? "settings.table.forwardInsecure" : "settings.table.forwardTo"

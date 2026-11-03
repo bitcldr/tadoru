@@ -11,6 +11,8 @@ type Property = {
   type?: string | string[]
   items?: { type?: string; $ref?: string }
   description?: string
+  $ref?: string
+  oneOf?: { $ref?: string }[]
 }
 
 const fixture = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", import.meta.url), "utf8")) as {
@@ -35,10 +37,42 @@ const SCHEMAS: Record<SettingsFile, Record<string, Property>> = {
   ),
 }
 
+// The fields that the console reads and does not change yet, because PATCH
+// /api/server does not take them. ServerPatch has no property for them, so
+// the tests read each one from the read schema, by its path from Server:
+// the member allow of ZoneTransfer, through transfer of ZoneDefaults. A test
+// below fails once ServerPatch gains one, so its field turns editable in the
+// release that adds the key (docs/06-serve/04-zone-replication.md, task 4).
+const READ_ONLY_PATHS: Record<string, readonly string[]> = {
+  "zones.transfer.allow": ["zones", "transfer", "allow"],
+}
+
+const ALL_SCHEMAS = fixture.components.schemas as unknown as Record<string, { properties?: Record<string, Property> }>
+
+// The property at the end of a path from the schema Server. Each step but
+// the last goes to the schema that its property refers to.
+function readProperty(path: readonly string[]): Property | undefined {
+  let schema = "Server"
+  for (const [index, name] of path.entries()) {
+    const property = ALL_SCHEMAS[schema]?.properties?.[name]
+    if (property === undefined || index === path.length - 1) return property
+    const ref = property.$ref ?? property.oneOf?.find((part) => part.$ref !== undefined)?.$ref
+    if (ref === undefined) return undefined
+    schema = ref.replace("#/components/schemas/", "")
+  }
+  return undefined
+}
+
+// The property of a field in the schema, or undefined where it has none.
+function propertyIn(field: Field): Property | undefined {
+  const path = field.file === "server" ? READ_ONLY_PATHS[field.key] : undefined
+  return path === undefined ? SCHEMAS[field.file][field.key] : readProperty(path)
+}
+
 // The property of a field in the schema. A field with no property fails the
 // test that each entry names a property, so here it gives an empty one.
 function propertyOf(field: Field): Property {
-  return SCHEMAS[field.file][field.key] ?? {}
+  return propertyIn(field) ?? {}
 }
 
 const FILES: readonly SettingsFile[] = ["server", "node", "blocking"]
@@ -108,7 +142,6 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "zones.expire",
       "zones.minimum",
       "zones.name_server",
-      "zones.notify",
       "zones.query_from",
       "zones.refresh",
       "zones.responsible",
@@ -116,6 +149,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "zones.serial",
       "zones.soa_ttl",
     ],
+    transfers: ["zones.transfer.allow", "zones.notify"],
   },
   node: {
     identity: ["name"],
@@ -172,7 +206,9 @@ for (const file of FILES) {
   })
 
   test(`each ${file} entry names a property of the schema`, () => {
-    const unknown = keysOf(file).filter((key) => !(key in SCHEMAS[file]))
+    const unknown = fieldsOf(file)
+      .filter((field) => propertyIn(field) === undefined)
+      .map((field) => field.key)
     assert.deepEqual(unknown, [])
   })
 
@@ -237,9 +273,26 @@ test("blocking.toml has its 17 single settings, and no field for the four lists"
   )
 })
 
-test("readOnly is true only for api_listen and console_listen", () => {
+test("readOnly is true only for api_listen, console_listen and zones.transfer.allow", () => {
   const keys = FIELDS.filter((field) => field.readOnly).map((field) => field.key)
-  assert.deepEqual(keys.sort(), ["api_listen", "console_listen"])
+  assert.deepEqual(keys.sort(), ["api_listen", "console_listen", "zones.transfer.allow"])
+})
+
+test("each field read from the read schema is read-only, and has a property there", () => {
+  for (const key of Object.keys(READ_ONLY_PATHS)) {
+    const field = FIELDS.find((entry) => entry.key === key)
+    assert.equal(field?.readOnly, true, key)
+    assert.ok(propertyIn(field), key)
+  }
+})
+
+// This test fails once the server takes the rules in PATCH /api/server.
+// Then the field reads ServerPatch, is no longer read-only, and gets its
+// entry form (docs/06-serve/04-zone-replication.md, task 4).
+test("ServerPatch has no field that the console reads only from the read schema", () => {
+  for (const key of Object.keys(READ_ONLY_PATHS)) {
+    assert.equal(key in SCHEMAS.server, false, `ServerPatch now has ${key}: make the field editable`)
+  }
 })
 
 test("each table field is a list of tables of lib/drafts/tables.ts", () => {

@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs"
 // Holds the words of the settings forms to the tables "Words on the screen"
 // of docs/04-server/01-forms.md (the frame of the form) and
 // docs/04-server/02-dns.md (the DNS page) and docs/04-server/03-this-node.md
-// (the This node page). Each field of server.toml and node.toml in
+// (the This node page), and to the keys of the settings in the table of
+// docs/06-serve/04-zone-replication.md (the transfers of the DNS page). Each field of server.toml and node.toml in
 // lib/drafts/fields.ts has a label and a help in common.json. The tables
 // do not hold the label and the help, so the test checks them by key.
 import assert from "node:assert/strict"
@@ -16,6 +17,13 @@ const FORMS = "docs/04-server/01-forms.md"
 const DNS = "docs/04-server/02-dns.md"
 const NODE = "docs/04-server/03-this-node.md"
 const BLOCKING = "docs/03-filter/05-blocking-settings.md"
+const TRANSFERS = "docs/06-serve/04-zone-replication.md"
+
+// The rows of the table of zone replication that the settings forms use.
+// The other rows are the words of the page of a zone and of History.
+function transferRows(): [string, string][] {
+  return wordsTable(TRANSFERS).filter(([key]) => /^settings(Sections|Fields|TableMembers)?\./.test(key))
+}
 
 test("each key of the frame has the text of the table", () => {
   const rows = wordsTable(FORMS)
@@ -49,16 +57,45 @@ test("each key of the Blocking page has the text of the table", () => {
   }
 })
 
+test("each key of the transfers of the DNS page has the text of the table of zone replication", () => {
+  const rows = transferRows()
+  assert.ok(rows.length >= 12, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
+test("each list of tables has the words of its add button, its dialog title and its about line", () => {
+  for (const table of Object.keys(TABLE_MEMBERS)) {
+    for (const part of ["add", "editTitle", "about"]) {
+      const text = english(`settings.table.${part}.${table}`)
+      assert.equal(typeof text, "string", `${part}.${table}`)
+      assert.notEqual((text as string).trim(), "", `${part}.${table}`)
+    }
+  }
+})
+
+test("the rules of who can transfer a zone say what no rule means, and the other tables say No entries", () => {
+  assert.equal(english("settings.table.emptyOf.zones.transfer.allow"), "Nobody can transfer a zone.")
+  assert.equal(english("settings.table.emptyOf.forward"), undefined)
+  assert.equal(english("settings.table.emptyOf.negative_trust_anchor"), undefined)
+  assert.equal(english("settings.table.empty"), "No entries.")
+})
+
 test("no key of the tables is both a text and the parent of other keys", () => {
-  const keys = [...wordsTable(FORMS), ...wordsTable(DNS), ...wordsTable(NODE), ...wordsTable(BLOCKING)].map(
-    ([key]) => key,
-  )
+  const keys = [
+    ...wordsTable(FORMS),
+    ...wordsTable(DNS),
+    ...wordsTable(NODE),
+    ...wordsTable(BLOCKING),
+    ...transferRows(),
+  ].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 55, node: 44, blocking: 17 }
+const COUNTS: Record<SettingsFile, number> = { server: 56, node: 44, blocking: 17 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {

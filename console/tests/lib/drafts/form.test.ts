@@ -11,6 +11,7 @@ import {
   savedPhrase,
   stillStoredPhrase,
 } from "../../../lib/drafts/form.ts"
+import { flatten } from "../../../lib/drafts/values.ts"
 import { laterWord, serverTag } from "../../helpers.ts"
 
 const ANSWER = {
@@ -122,6 +123,11 @@ test("other settings are the keys of the answer that the table of the file does 
     { key: "listen", value: ["0.0.0.0:53"] },
   ])
   assert.deepEqual(otherSettings({ max_retries: 2 }, "server"), [])
+})
+
+test("the rules of who can transfer a zone are no other setting", () => {
+  const flat = flatten({ zones: { retry: 900, transfer: { allow: [{ from: ["192.0.2.53"] }] } } })
+  assert.deepEqual(otherSettings(flat, "server"), [])
 })
 
 test("the toast after a save names the revision and links to its row in History", () => {

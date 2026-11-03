@@ -33,7 +33,7 @@ test("the DNS page has the five tabs that the maintainer asked for", () => {
       ["cacheAndDnssec", ["cache", "dnssec", "subnet"]],
       ["safety", ["rebinding", "rateLimits"]],
       ["privacy", ["privacy"]],
-      ["zones", ["zones"]],
+      ["zones", ["zones", "transfers"]],
     ],
   )
 })
@@ -67,6 +67,7 @@ test("tabOf gives the tab of a setting, and null for a key that no field holds",
   assert.equal(tabOf("server", "rate_connections"), "safety")
   assert.equal(tabOf("server", "store_names"), "privacy")
   assert.equal(tabOf("server", "zones.retry"), "zones")
+  assert.equal(tabOf("server", "zones.transfer.allow"), "zones")
   assert.equal(tabOf("node", "http_path"), "listening")
   assert.equal(tabOf("node", "acme_names"), "encryption")
   assert.equal(tabOf("node", "metrics_listen"), "loggingAndClock")

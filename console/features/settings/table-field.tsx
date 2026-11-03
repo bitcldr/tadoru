@@ -1,5 +1,5 @@
 import { type FormEvent, useId, useState } from "react"
-import { useTranslation } from "react-i18next"
+import { Trans, useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -22,6 +22,7 @@ import {
   type EntryInputs,
   entriesOf,
   entryInputs,
+  entryName,
   entryOf,
   entrySummary,
   isTableKey,
@@ -45,9 +46,11 @@ type TableFieldProps = {
 }
 
 // A list of tables, such as the forwards of a suffix (C3). Each entry is a
-// row with its suffix in the mono face and one line that says what it does.
-// A writer edits an entry in a dialog, removes it, or adds one. The change
-// goes into the draft as the whole list, and "Review and save" sends it.
+// row with its name in the mono face and one line that says what it does. A
+// rule of who can transfer a zone is one line, "From" and its networks. A
+// writer edits an entry in a dialog, removes it, or adds one. The change
+// goes into the draft as the whole list, and "Review and save" sends it. A
+// read-only table says where to change it.
 export function TableField({ id, field, value, input, writer, onInput }: TableFieldProps) {
   const { t } = useTranslation()
   // The dialog: the index of the entry that it edits, or "new".
@@ -67,24 +70,36 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
       className="flex w-full max-w-xl flex-col items-start gap-3 outline-none @4xl:max-w-none"
     >
       {entries.length === 0 ? (
-        <p className="text-muted-foreground text-sm">{t("settings.table.empty")}</p>
+        // A table can say what no entry means, such as "Nobody can transfer
+        // a zone." Another table says "No entries."
+        <p className="text-muted-foreground text-sm">
+          {t([`settings.table.emptyOf.${table}`, "settings.table.empty"])}
+        </p>
       ) : (
         <ul className="w-full divide-y rounded-lg border">
           {entries.map((entry, index) => {
-            const suffix = String(entry.suffix ?? "")
+            const name = entryName(table, entry)
             const summary = entrySummary(table, entry)
             return (
-              <li key={`${suffix}-${index}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2">
+              <li key={`${name}-${index}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2">
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="font-mono text-sm break-all">{suffix}</span>
-                  <span className="text-muted-foreground text-sm break-words">{t(summary.key, summary.values)}</span>
+                  {summary === null ? (
+                    <RuleFrom networks={name} />
+                  ) : (
+                    <>
+                      <span className="font-mono text-sm break-all">{name}</span>
+                      <span className="text-muted-foreground text-sm break-words">
+                        {t(summary.key, summary.values)}
+                      </span>
+                    </>
+                  )}
                 </span>
                 {writer ? (
                   <span className="flex gap-1">
                     <Button
                       variant="ghost"
                       size="sm"
-                      aria-label={t("settings.table.editLabel", { suffix })}
+                      aria-label={t("settings.table.editLabel", { suffix: name })}
                       onClick={() => setOpen(index)}
                     >
                       {t("settings.table.edit")}
@@ -92,7 +107,7 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
                     <Button
                       variant="ghost"
                       size="sm"
-                      aria-label={t("settings.table.removeLabel", { suffix })}
+                      aria-label={t("settings.table.removeLabel", { suffix: name })}
                       onClick={() => put(entries.filter((_, other) => other !== index))}
                     >
                       {t("settings.table.remove")}
@@ -104,6 +119,7 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
           })}
         </ul>
       )}
+      {field.readOnly ? <p className="text-muted-foreground text-sm">{t("settings.table.readOnly")}</p> : null}
       {writer ? (
         <Button variant="outline" size="sm" onClick={() => setOpen("new")}>
           {t(`settings.table.add.${table}`)}
@@ -121,6 +137,19 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
         />
       ) : null}
     </div>
+  )
+}
+
+// "From 192.0.2.53, 2001:db8::53", with the networks in the mono face.
+function RuleFrom({ networks }: { networks: string }) {
+  return (
+    <span className="text-sm break-words">
+      <Trans
+        i18nKey="settings.table.ruleFrom"
+        values={{ networks }}
+        components={{ networks: <span className="font-mono break-all" /> }}
+      />
+    </span>
   )
 }
 
@@ -158,7 +187,7 @@ function EntryDialog({ table, entry, onClose, onDone }: EntryDialogProps) {
     else setErrors(built.errors)
   }
 
-  const suffix = String(entry?.suffix ?? "")
+  const suffix = entry ? entryName(table, entry) : ""
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent className="sm:max-w-lg">

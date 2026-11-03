@@ -22,19 +22,32 @@ export type Parsed = { ok: true; value: SettingValue } | { ok: false; problem: P
 const WHOLE = /^-?\d+$/
 const DIGITS = /^\d+$/
 
-// Turns the zones object of the answer into the ten zones.* keys, the names
-// of a PATCH body. A null zones gives no key, and the other keys stay as they
-// are.
+// Turns the zones object of the answer into the zones.* keys, the names of
+// a PATCH body. The object transfer goes one level deeper: its rules are
+// zones.transfer.allow, and a null transfer or a null list gives an empty
+// list, because no rule is the default. A null zones gives no key, and the
+// other keys stay as they are.
 export function flatten(answer: Answer): Record<string, unknown> {
   const flat: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(answer)) {
     if (key !== "zones") {
       flat[key] = value
     } else if (isObject(value)) {
-      for (const [name, inner] of Object.entries(value)) flat[`zones.${name}`] = inner
+      for (const [name, inner] of Object.entries(value)) {
+        if (name === "transfer") Object.assign(flat, transferKeys(inner))
+        else flat[`zones.${name}`] = inner
+      }
     }
   }
   return flat
+}
+
+function transferKeys(transfer: unknown): Record<string, unknown> {
+  const keys: Record<string, unknown> = isObject(transfer)
+    ? Object.fromEntries(Object.entries(transfer).map(([name, inner]) => [`zones.transfer.${name}`, inner]))
+    : {}
+  keys["zones.transfer.allow"] ??= []
+  return keys
 }
 
 // The input of a value. A list joins its entries with a line break. A null
