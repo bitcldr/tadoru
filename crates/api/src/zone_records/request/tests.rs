@@ -1,6 +1,7 @@
 use axum::http::{HeaderMap, HeaderValue};
 
 use super::*;
+use crate::zone_records::RecordList;
 
 fn headers(lines: &[(&str, &[u8])]) -> HeaderMap {
     let mut headers = HeaderMap::new();
@@ -133,12 +134,56 @@ fn a_long_detail_is_cut_on_a_character_boundary() {
     assert_eq!(RecordProblem::bad_request(short.clone()).detail, short);
 }
 
+/// The word that `list` writes in the JSON of a problem.
+fn word(list: Option<RecordList>) -> Option<String> {
+    list.map(|list| {
+        serde_json::to_value(list)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    })
+}
+
+/// Every list writes the word of the body that holds it, which `zone::EditList` names too.
+#[test]
+fn a_list_writes_the_word_of_its_body() {
+    let lists = [
+        (EditList::Add, "add"),
+        (EditList::Remove, "remove"),
+        (EditList::TurnOff, "turn_off"),
+        (EditList::TurnOn, "turn_on"),
+        (EditList::SetTtl, "set_ttl"),
+    ];
+    assert_eq!(lists.map(|(list, _)| list), EditList::ALL);
+    for (list, literal) in lists {
+        assert_eq!(word(Some(RecordList::from(list))).as_deref(), Some(literal));
+        assert_eq!(list.label(), literal);
+    }
+    // Each word that the schema lists reads back to the list whose label it is.
+    use utoipa::OpenApi as _;
+    let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+    let listed = document["components"]["schemas"]["RecordList"]["enum"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(listed.len(), EditList::ALL.len());
+    for written in listed {
+        let written = written.as_str().unwrap();
+        let list = EditList::ALL
+            .into_iter()
+            .find(|list| list.label() == written)
+            .unwrap_or_else(|| panic!("no list is {written}"));
+        assert_eq!(word(Some(RecordList::from(list))).as_deref(), Some(written));
+    }
+}
+
 /// A problem goes out as `application/problem+json` with its members and its `Retry-After`, and
 /// leaves out the members it has none of.
 #[test]
 fn a_problem_goes_out_with_its_members() {
     let problem = RecordProblem::unreadable("the line holds no record")
-        .with_line("remove", 2, String::from("x"))
+        .with_line(EditList::Remove, 2, String::from("x"))
         .with_rule();
     assert_eq!(problem.rule.as_deref(), Some("unreadable-body"));
     let answer = axum::response::IntoResponse::into_response(RecordProblem {
@@ -323,7 +368,7 @@ fn a_line_of_another_form_names_its_line() {
             (400, None),
             "{body}"
         );
-        assert_eq!(problem.list.as_deref(), Some(list), "{body}");
+        assert_eq!(word(problem.list).as_deref(), Some(list), "{body}");
         assert_eq!(problem.index, Some(index), "{body}");
         assert_eq!(problem.excerpt.as_deref(), Some(text), "{body}");
         assert!(problem.detail.contains(words), "{body}: {}", problem.detail);
@@ -439,7 +484,7 @@ fn a_line_that_no_change_takes_is_its_rule() {
             "{body}"
         );
         assert_eq!(
-            (problem.list.as_deref(), problem.index),
+            (word(problem.list).as_deref(), problem.index),
             (Some(list), Some(index)),
             "{body}"
         );
@@ -449,7 +494,7 @@ fn a_line_that_no_change_takes_is_its_rule() {
         r#"{"add": ["x.example.test. ANAME lb.example.net."], "set_ttl": [{"owner": "x", "type": "A", "ttl": 1}]}"#,
     );
     assert_eq!(
-        (first.status, first.list.as_deref()),
+        (first.status, word(first.list).as_deref()),
         (400, Some("set_ttl"))
     );
 }

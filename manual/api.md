@@ -3613,6 +3613,22 @@ What a dry run of a change answers: what the save of the same request would do.
 | `unchanged` | boolean | yes | Whether the save would make no new revision. Without an `Idempotency-Key`, that is a change that writes what already runs. With a key, that is a key that names a change already applied, and a save with a key makes a revision even where the change writes what runs. |
 | `waits_for_restart` | array of string | yes | The settings of `node.toml` whose change would wait for a restart, against what the process serves now, in the order of its rules. Empty where none would. |
 
+<a id="schema-checkpointresult"></a>
+
+### CheckpointResult
+
+Whether a checkpoint wrote a revision.
+
+One of `made`, `already`.
+
+<a id="schema-checkpointtext"></a>
+
+### CheckpointText
+
+What the new `records.zone` of a checkpoint is.
+
+One of `kept`, `export`.
+
 <a id="schema-checkpointed"></a>
 
 ### Checkpointed
@@ -3622,9 +3638,9 @@ What a checkpoint answers.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `command` | string | no | The command of the checkpoint, where it made one. |
-| `result` | string | yes | `made`, where the command of this request wrote a revision, or `already`, where the running revision has the zone at its files and nothing was written. |
+| `result` | [`CheckpointResult`](#schema-checkpointresult) | yes | `made`, where the command of this request wrote a revision, or `already`, where the running revision has the zone at its files and nothing was written. |
 | `revision` | integer | yes | The revision that holds the zone at its files: the one the command made, or the one that runs. |
-| `text` | string | no | `kept`, where the new `records.zone` kept the comments and the layout of the file, or `export`, where it is the export of the zone, which has no comments. Absent where nothing was made, or where a repeat of a key answers from the ledger, which does not keep it. |
+| `text` | [`CheckpointText`](#schema-checkpointtext) | no | `kept`, where the new `records.zone` kept the comments and the layout of the file, or `export`, where it is the export of the zone, which has no comments. Absent where nothing was made, or where a repeat of a key answers from the ledger, which does not keep it. |
 | `zone` | string | yes | The id of the zone. |
 
 <a id="schema-clientgroup"></a>
@@ -4647,6 +4663,14 @@ One record of a zone, as a line of the master file.
 | `off` | boolean | yes | Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it. |
 | `record` | string | yes | The record: owner, lifetime, class, type and data, with every name absolute. The data is in the text form where the reader of a zone file takes it, and in the generic form of RFC 3597 otherwise, so the line reads back into the same record. |
 
+<a id="schema-recordlist"></a>
+
+### RecordList
+
+The list of a change of records that holds a line, by the name of its member in the body.
+
+One of `add`, `remove`, `turn_off`, `turn_on`, `set_ttl`.
+
 <a id="schema-recordoutcomes"></a>
 
 ### RecordOutcomes
@@ -4676,7 +4700,7 @@ the route, the command where the answer names one, and the line where one line c
 | `detail` | string | yes | What went wrong with this request, cut at the last character boundary at or before octet 1,024. |
 | `excerpt` | string | no | The line, cut at the last character boundary at or before octet 200. |
 | `index` | integer | no | The index of that line in its list, in the order sent. |
-| `list` | string | no | The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or `set_ttl`. |
+| `list` | [`RecordList`](#schema-recordlist) | no | The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or `set_ttl`. |
 | `rule` | string | no | The rule that the request breaks, where the problem is a rule of the route. |
 | `status` | integer | yes | The HTTP status. |
 | `title` | string | yes | The same sentence for every failure of this kind. |
@@ -4696,7 +4720,7 @@ request with other lines (`key-reused`), and `first` holds the first answer of t
 | `excerpt` | string | no | The line, cut at the last character boundary at or before octet 200. |
 | `first` | object or string | no | For `key-reused`: the first answer of the key, as `{"status": <status>, "body": <its body>}`, or the string `pending` where it has not settled. |
 | `index` | integer | no | The index of that line in its list, in the order sent. |
-| `list` | string | no | The list of the line that caused the refusal. |
+| `list` | [`RecordList`](#schema-recordlist) | no | The list of the line that caused the refusal. |
 | `rule` | string | no | The rule that refuses the change. Absent for `key-reused`, where the key, and not the request, is at fault. |
 | `status` | integer | yes | The HTTP status, 422. |
 | `title` | string | yes | The same sentence for every failure of this kind. |

@@ -173,7 +173,7 @@ fn not_taken(rule: &str, list: EditList, index: usize, text: &str) -> RecordProb
         detail,
     )
     .with_rule()
-    .with_line(list.label(), index, excerpt(text))
+    .with_line(list, index, excerpt(text))
 }
 
 /// The lists of `sent` as the engine takes them. A line or an item of another form is a `400` with
@@ -200,11 +200,7 @@ fn lists_of(sent: RecordChange) -> Result<zone::Lists, RecordProblem> {
         let mut items = Vec::with_capacity(lines.len());
         for (index, text) in lines.into_iter().enumerate() {
             let refused = |error: zone::LineError| {
-                RecordProblem::unreadable(error.to_string()).with_line(
-                    list.label(),
-                    index,
-                    excerpt(&text),
-                )
+                RecordProblem::unreadable(error.to_string()).with_line(list, index, excerpt(&text))
             };
             match zone::read_line(&text).map_err(refused)? {
                 Line::Record {
@@ -239,7 +235,7 @@ fn lists_of(sent: RecordChange) -> Result<zone::Lists, RecordProblem> {
     for (index, item) in sent.set_ttl.0.into_iter().enumerate() {
         let text = format!("{} {} {}", item.owner, item.rtype, item.ttl);
         let refused = |detail: String| {
-            RecordProblem::unreadable(detail).with_line("set_ttl", index, excerpt(&text))
+            RecordProblem::unreadable(detail).with_line(EditList::SetTtl, index, excerpt(&text))
         };
         let owner = zone::read_owner(&item.owner).map_err(|error| refused(error.to_string()))?;
         if item.rtype.eq_ignore_ascii_case("ANAME") {
@@ -290,7 +286,7 @@ fn refusal_of(refused: RequestRefusal) -> RecordProblem {
         },
     };
     match (line, refused.excerpt) {
-        (Some(line), Some(text)) => problem.with_line(line.list().label(), line.index(), text),
+        (Some(line), Some(text)) => problem.with_line(line.list(), line.index(), text),
         _ => problem,
     }
 }

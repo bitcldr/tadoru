@@ -93,7 +93,8 @@ pub struct RecordRefusal {
     pub command: Option<String>,
     /// The list of the line that caused the refusal.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub list: Option<String>,
+    #[schema(nullable = false)]
+    pub list: Option<RecordList>,
     /// The index of that line in its list, in the order sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
@@ -145,6 +146,31 @@ pub enum ChangeResult {
 pub enum LineOutcome {
     Applied,
     InEffect,
+}
+
+/// The list of a change of records that holds a line, by the name of its member in the body.
+// Built from `zone::EditList`, whose label is the same word, so a problem names its list as the
+// body that caused it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordList {
+    Add,
+    Remove,
+    TurnOff,
+    TurnOn,
+    SetTtl,
+}
+
+impl From<zone::EditList> for RecordList {
+    fn from(list: zone::EditList) -> Self {
+        match list {
+            zone::EditList::Add => Self::Add,
+            zone::EditList::Remove => Self::Remove,
+            zone::EditList::TurnOff => Self::TurnOff,
+            zone::EditList::TurnOn => Self::TurnOn,
+            zone::EditList::SetTtl => Self::SetTtl,
+        }
+    }
 }
 
 /// The outcome of each line of each list, in the order sent.
@@ -421,7 +447,8 @@ pub struct RecordProblem {
     /// The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or
     /// `set_ttl`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub list: Option<String>,
+    #[schema(nullable = false)]
+    pub list: Option<RecordList>,
     /// The index of that line in its list, in the order sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
@@ -488,9 +515,9 @@ impl RecordProblem {
     }
 
     /// This problem, caused by line `index` of `list`, whose text was `excerpt`.
-    pub fn with_line(self, list: &str, index: usize, excerpt: String) -> Self {
+    pub fn with_line(self, list: zone::EditList, index: usize, excerpt: String) -> Self {
         Self {
-            list: Some(list.to_owned()),
+            list: Some(RecordList::from(list)),
             index: Some(index),
             excerpt: Some(excerpt),
             ..self
