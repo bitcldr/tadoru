@@ -2693,8 +2693,9 @@ of 35 seconds answers 503.
 
 ## The query log answers query-log-starting
 
-`GET /api/queries`, `POST /api/queries/redact`, `GET /api/stats/hourly` and `GET /api/stats/top`
-answer 503 `query-log-starting` while the query log opens its database. After an upgrade, the
+`GET /api/queries`, `POST /api/queries/redact`, `GET /api/stats/hourly`, `GET /api/stats/top` and
+`GET /api/stats/top-blocked` answer 503 `query-log-starting` while the query log opens its
+database. After an upgrade, the
 server brings that database up to date in the background, and that can take minutes for a large
 log. The server answers DNS meanwhile. The rows of those queries wait in memory until the log is
 open, 4096 of them at most. Past that, a row is lost, and `dns_querylog_dropped_total` counts it

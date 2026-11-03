@@ -303,6 +303,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/queries", Needs::Viewer, false),
     read("/api/stats/hourly", Needs::Viewer, false),
     read("/api/stats/top", Needs::Viewer, false),
+    read("/api/stats/top-blocked", Needs::Viewer, false),
     read("/api/info", Needs::Viewer, false),
     read("/api/session", Needs::Own, false),
     read("/api/tokens", Needs::Own, false),

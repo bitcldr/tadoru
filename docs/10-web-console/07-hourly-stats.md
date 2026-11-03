@@ -407,7 +407,12 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         one there, through a hook that only the tests build. `Hourly` gains the two lists and is
         no longer `Copy`. The API names a key with the names of `dns-proto`, and sums the
         remainder and every key that names nothing, such as a -1 of a damaged file, under `other`.
-- [ ] `GET /api/stats/top-blocked`, `TopBlocked` and `exact`. (#344)
+- [x] `GET /api/stats/top-blocked`, `TopBlocked` and `exact`. (#344)
+      - What it built, beyond the line. It reads the folded hours alone, so the live hours and
+        the `exact` of the current hour come with the live-read lines. `Reader::top_blocked`
+        reads the lists and the buckets in one snapshot. It groups by `lower(name)`, as `top`
+        does, and leaves out the `other` rows of the hours, building its own remainder from the
+        bucket totals. `limit` caps the named rows, and `other` comes after them.
 - [ ] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the
       rows, and `counting`, in `hourly`. An hour with rows and no bucket outside the two clock hours
       is absent.

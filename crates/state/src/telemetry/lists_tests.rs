@@ -915,3 +915,222 @@ fn the_buckets_and_their_lists_are_read_in_one_snapshot() {
         Some(vec![(0, 2), (3, 1), (5, 1)])
     );
 }
+
+/// Insert `many` distinct names, each blocked `each` times, in `hour`, with SQL.
+fn block_names(connection: &Connection, hour: i64, prefix: &str, many: usize, each: usize) {
+    connection
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?3 - 1)
+             INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source, name)
+             SELECT ?1 + 1, 1, 0, 0, 0, 'blocked', printf('%s%04d.example.', ?2, i % ?4)
+             FROM n",
+            params![
+                hour,
+                prefix,
+                i64::try_from(many * each).unwrap(),
+                i64::try_from(many).unwrap()
+            ],
+        )
+        .unwrap();
+}
+
+/// A range ranks the names across its hours, the most blocked first, and a limit leaves the rest
+/// in one `other` row, so the answer sums to the blocked questions of the range. The lists are
+/// whole, so it is exact. Breaks: sort ascending, and the order fails; drop the remainder, and the
+/// limited answer is short; drop `lower(name)` from the grouping and the sum of a name in two
+/// cases splits; leave the hour range out of the statement, and the one-hour range lists both hours.
+#[test]
+fn a_range_ranks_its_names_and_a_limit_leaves_the_rest_in_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    // The third hour holds a name of the first in capitals, as an older build wrote it.
+    let connection = beside(&telemetry);
+    let third = HOUR + 2 * HOUR_MS;
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO stats_hourly (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
+             VALUES ({third}, 4, 4, 0, 0, 1, 1, 1);
+             INSERT INTO stats_blocked (hour, name, blocked) VALUES ({third}, 'ADS.example.', 4);"
+        ))
+        .unwrap();
+    let reader = telemetry.store.reader().unwrap();
+    let all = reader.top_blocked(0, third, 10).unwrap();
+    let pairs: Vec<(&str, u64)> = all
+        .names
+        .iter()
+        .map(|ranked| (ranked.key.as_str(), ranked.blocked))
+        .collect();
+    assert_eq!(pairs, [("ads.example.", 6), ("mx.example.", 1)]);
+    assert!(all.exact);
+
+    let one = reader.top_blocked(0, third, 1).unwrap();
+    let pairs: Vec<(&str, u64)> = one
+        .names
+        .iter()
+        .map(|ranked| (ranked.key.as_str(), ranked.blocked))
+        .collect();
+    assert_eq!(pairs, [("ads.example.", 6), (OTHER, 1)]);
+    assert!(one.exact);
+
+    let first = reader.top_blocked(0, HOUR, 10).unwrap();
+    assert_eq!(first.names.len(), 1);
+    assert_eq!(first.names[0].blocked, 2);
+
+    // No folded hour: empty and exact.
+    let none = reader
+        .top_blocked(third + HOUR_MS, third + 2 * HOUR_MS, 10)
+        .unwrap();
+    assert!(none.names.is_empty() && none.exact);
+}
+
+/// A name blocked 50 times in an hour of 1100 busier names (51 questions each) is first of the
+/// blocked names of the range after the fold, and the names of `top` hold it in `other`. Break: rank `blocked_of` by
+/// every question of the name, and it is not first.
+#[test]
+fn a_blocked_name_outside_the_busiest_names_is_first_in_a_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    let connection = beside(&telemetry);
+    connection
+        .execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 56099)
+             INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source, name)
+             SELECT {HOUR} + 1, 1, 0, 0, 0, 'forwarded', printf('busy%04d.example.', i % 1100)
+             FROM n;"
+        ))
+        .unwrap();
+    insert(
+        &connection,
+        &times(
+            Row {
+                source: "blocked",
+                name: Some("tracker.example."),
+                ..Row::asked(1, 0)
+            },
+            50,
+        )
+        .collect::<Vec<_>>(),
+    );
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    let reader = telemetry.store.reader().unwrap();
+    let blocked = reader.top_blocked(0, HOUR + HOUR_MS, 10).unwrap();
+    assert_eq!(
+        blocked,
+        BlockedTop {
+            names: vec![BlockedRanked {
+                key: String::from("tracker.example."),
+                blocked: 50
+            }],
+            exact: true
+        }
+    );
+    // A limit past the 1100 busy names, so a name that is absent is in `other`.
+    let names = reader.top(Top::Domains, 0, HOUR + HOUR_MS, 2000).unwrap();
+    assert!(names.iter().all(|ranked| ranked.key != "tracker.example."));
+    let other = names.iter().find(|ranked| ranked.key == OTHER).unwrap();
+    // The 100 busy names past the 1000 of the hour, and the 50 blocked questions.
+    assert_eq!((other.queries, other.blocked), (100 * 51 + 50, 50));
+}
+
+/// `exact` names a list that can be wrong. 10 blocked names an hour over two hours are exact. An
+/// hour of 1200 blocked names is not, and its `other` row shows in the answer. An hour that an
+/// older build folded, an hour first folded with `store_names` off and an hour after a purge of
+/// `name`, each with blocks, are not exact either. Each of those is a range of its own hour.
+/// Breaks: test for an `other` row alone, and the last three read exact; test the sum alone, and
+/// the hour of 1200 names reads exact; answer `true` always, and the first range that is not
+/// exact fails.
+#[test]
+fn exact_says_whether_every_hour_of_the_range_holds_its_whole_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    let connection = beside(&telemetry);
+    let reader = || telemetry.store.reader().unwrap();
+    let hours = |count: i64| HOUR + count * HOUR_MS;
+
+    // Two hours of 10 names each.
+    block_names(&connection, hours(0), "a", 10, 2);
+    block_names(&connection, hours(1), "b", 10, 1);
+    // One hour of 1200 names, an older build's hour, a store_names-off hour come later.
+    block_names(&connection, hours(2), "c", 1200, 1);
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    let small = reader().top_blocked(hours(0), hours(1), 5).unwrap();
+    assert!(small.exact, "{small:?}");
+    assert_eq!(small.names.len(), 6, "five names and `other`");
+
+    let big = reader().top_blocked(hours(2), hours(2), 2000).unwrap();
+    assert!(!big.exact);
+    assert_eq!(big.names.len(), TOP_PER_HOUR + 1);
+    assert_eq!(
+        big.names
+            .last()
+            .map(|ranked| (ranked.key.as_str(), ranked.blocked)),
+        Some((OTHER, 200))
+    );
+    // One hour that is not exact makes a whole range that holds it not exact.
+    assert!(!reader().top_blocked(hours(0), hours(2), 5).unwrap().exact);
+
+    // An hour that an older build folded: a bucket with blocks and no list.
+    let old = hours(5);
+    connection
+        .execute(
+            "INSERT INTO stats_hourly
+                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
+             VALUES (?1, 4, 2, 0, 0, 1, 1, 1)",
+            [old],
+        )
+        .unwrap();
+    assert!(!reader().top_blocked(old, old, 5).unwrap().exact);
+
+    // An hour first folded with `store_names` off.
+    telemetry.store.reload(Retention::default(), false, true);
+    let off = hours(6);
+    telemetry
+        .log
+        .record(QueryRow::new(off + 1, 1, 0, Source::Blocked));
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    telemetry.store.reload(Retention::default(), true, true);
+    assert!(!reader().top_blocked(off, off, 5).unwrap().exact);
+
+    // Every hour after a purge of `name`.
+    assert!(reader().top_blocked(hours(0), hours(0), 5).unwrap().exact);
+    telemetry
+        .log
+        .redact(Column::Name, true, "test", 10)
+        .unwrap();
+    assert!(!reader().top_blocked(hours(0), hours(0), 5).unwrap().exact);
+}
+
+/// A fold that commits between the read of the names and the read of the bucket totals does not
+/// reach the answer: the `other` row is built from the totals of the same snapshot, so there is
+/// none, and the answer is still exact. The next read sees the fold. Break: read without the
+/// transaction, and the late block shows as an `other` row of 1.
+#[test]
+fn the_blocked_names_and_the_totals_are_read_in_one_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let (log, store) = (telemetry.log.clone(), telemetry.store.clone());
+    between_reads::set(move || {
+        log.record(question(HOUR + 7, 1, 0, Source::Blocked, "late.example."));
+        store.fold_now(&log).unwrap();
+    });
+    let reader = telemetry.store.reader().unwrap();
+    let before = reader.top_blocked(HOUR, HOUR, 10).unwrap();
+    between_reads::clear();
+    assert_eq!(
+        before,
+        BlockedTop {
+            names: vec![BlockedRanked {
+                key: String::from("ads.example."),
+                blocked: 2
+            }],
+            exact: true
+        }
+    );
+    let after = reader.top_blocked(HOUR, HOUR, 10).unwrap();
+    assert_eq!(
+        after.names.iter().map(|ranked| ranked.blocked).sum::<u64>(),
+        3
+    );
+}

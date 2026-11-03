@@ -2834,6 +2834,52 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+### GET /api/stats/top-blocked
+
+The names with the most blocked questions across a range.
+
+Ranked by the blocked questions, so a name that is blocked often and asked less than the
+busiest names is here, and in the `other` row of `GET /api/stats/top`. From the hours that
+the folding has counted. `exact` says whether the list is the whole truth.
+
+Role: any role.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `from` | integer | yes | From this moment, in milliseconds since the Unix epoch. Left out, it means every hour the buckets still hold. |
+| path | `to` | integer | yes | To this moment, in milliseconds since the Unix epoch. The default is now. |
+| path | `limit` | integer | yes | How many names at most, and a thousand at the very most. A hundred by default, and the blocked questions the list leaves out are summed into one `other` row. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`TopBlocked`](#schema-topblocked) as `application/json` | The most blocked first, and whether the list is exact |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range or a limit this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`) |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/stats/top-blocked
+```
+
+```json
+{
+  "exact": true,
+  "names": [
+    {
+      "blocked": 412,
+      "key": "ads.example."
+    },
+    {
+      "blocked": 18,
+      "key": "other"
+    }
+  ]
+}
+```
+
 ## Cache
 
 ### GET /api/cache
@@ -3348,6 +3394,17 @@ One label below the name, and how many names at or below it hold something.
 The shape of a blocked answer, as `mode` writes it.
 
 One of `zero`, `nodata`, `nxdomain`, `address`.
+
+<a id="schema-blockedrank"></a>
+
+### BlockedRank
+
+One blocked name in the list of the most blocked.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `blocked` | integer | yes | How many questions for that name were blocked in the range. |
+| `key` | string | yes | The name, or `other` for the blocked questions the list left out. |
 
 <a id="schema-blocking"></a>
 
@@ -5379,6 +5436,17 @@ A token, as the list shows it. Never the token itself.
 | `created_at` | integer | yes | When it was made, in seconds since the Unix epoch. |
 | `id` | string | yes | The public half of the token, which is what a log records and what revoking one names. Never the secret half. |
 | `label` | string | no | What it is for, in the words whoever made it used. |
+
+<a id="schema-topblocked"></a>
+
+### TopBlocked
+
+The names with the most blocked questions across a range.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `exact` | boolean | yes | Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a name that was 1001st in each of many hours can have the most blocks in the range and still be missing. It is `false` where any hour of the range holds a partial list or none: more than 1000 blocked names in an hour, an hour that an older build counted, an hour counted with `store_names` off, or an hour whose names a purge of `name` dropped. |
+| `names` | array of [`BlockedRank`](#schema-blockedrank) | yes | The most blocked first, then one `other` row for what the answer left out. |
 
 <a id="schema-topkind"></a>
 
