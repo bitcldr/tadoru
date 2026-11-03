@@ -51,8 +51,16 @@ maintainer decides where each request goes there. This file only tracks what the
 | The new settings of features 04 to 09 in the schema (11.04 to 11.09)       | none    | The settings forms                    |
 | A write of a secret setting: a PKCS #12 or a proxy password (11.07, 11.08) | none    | The This node page                    |
 | The newest release that the update check found (11.09)                     | none    | The health line                       |
-| TSIG keys, secondary and catalog zones, transfer and NOTIFY (12)           | none    | Phase 06                              |
-| A conversion of a zone to another kind, and the local root (12.08, 12.09)  | none    | Phase 06                              |
+| TSIG keys (12.05), and catalog and secondary zones (12.07, 12.09)          | none    | Phase 06                              |
+| `zones.transfer.allow` in `PATCH /api/server` (12.02)                      | none    | The DNS page, "Transfers and NOTIFY"  |
+| Transfer rules, `replication` of `GET /api/zones/{id}` (12.02)             | none    | The page of one zone, its transfers   |
+| Notify list, `replication` of `GET /api/zones/{id}` (12.04)                | none    | The page of one zone, its transfers   |
+| `transfer.allow` in `PATCH /api/zones/{id}` (12.02)                        | none    | The page of one zone, its transfers   |
+| `served_serial` and `first_serial` in `GET /api/zones/{id}` (12.01)        | none    | The page of one zone, its transfers   |
+| The warnings of a revision in the answers of a check and of a save         | none    | The reviews of the settings forms     |
+| A dry run of a change of `zone.toml`, as `POST /api/server/check` does     | none    | The review of the transfers of a zone |
+| A code for the cause of a witness stop in its own field, beside `reason`   | none    | The page of one zone, its state       |
+| A conversion of a zone to another kind, and the local root (12.09, 12.10)  | none    | Phase 06                              |
 | The signing of a zone and its keys (13.01, 13.03)                          | none    | Phase 06                              |
 | Start a cluster, and join, promote and remove a node (14.01)               | none    | Phase 05                              |
 | Groups, and permissions by section and by zone (16.01)                     | none    | The Accounts page                     |

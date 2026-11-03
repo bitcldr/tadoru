@@ -109,22 +109,22 @@ phase of their own, Access, after this one. Server phase 16 comes after phases 1
 order. A feature list here that waits for it keeps the exit criteria of this phase open for that
 whole time. The account functions also share one task, who can do what, so they fit one phase.
 
-| Function                                                                                       | Console phase and page                      | Waits for           |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------- |
-| TSIG keys, with a secret that the server makes or the user gives                               | 06, Serve, Shared keys (new)                | 12.04               |
-| Secondary, secondary forwarder, catalog and secondary catalog zones                            | 06, Zones, "Add zone"                       | 12.06, 12.08        |
-| Zone transfer and NOTIFY of one zone                                                           | 06, the zone page, Transfers tab            | 12.01, 12.03        |
-| The networks for transfer and NOTIFY, the least refresh and retry                              | 06, DNS, Zones tab                          | 12.01, 12.03, 12.08 |
-| A conversion of a zone to another kind                                                         | 06, the zone page, "Change kind"            | 12.08               |
-| A local copy of the root zone                                                                  | 06, Zones, "Add zone"                       | 12.09               |
-| The signing of a zone, its keys, and the DS (delegation signer) record for the parent          | 06, the zone page, Signing tab              | 13.01, 13.03        |
-| Start a cluster, and join, promote and remove a node                                           | 05, Settings, Cluster (new)                 | 14.01               |
-| The node selector                                                                              | 05, the top bar                             | 14.09               |
-| Groups, and permissions by section and by zone                                                 | Access, Accounts, Groups tab                | 16.01               |
-| The sessions of every account, and a token for another account                                 | Access, Accounts                            | 16.02               |
-| 2FA (two-factor login)                                                                         | Access, Your account and Log in             | 16.03               |
-| OIDC (OpenID Connect) and LDAP (a directory login), with their sign-up switches and group maps | Access, Settings, Sign-in (new), and Log in | 16.04, 16.07        |
-| The audit log                                                                                  | Access, Settings, History                   | 16.05               |
+| Function                                                                                       | Console phase and page                          | Waits for           |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------- |
+| TSIG keys, with a secret that the server makes or the user gives                               | 06, Serve, Shared keys (new)                    | 12.04               |
+| Secondary, secondary forwarder, catalog and secondary catalog zones                            | 06, Zones, "Add zone"                           | 12.06, 12.08        |
+| Zone transfer and NOTIFY of one zone                                                           | 06, the zone page, panel "Transfers and NOTIFY" | 12.02, 12.04        |
+| The networks for transfer and NOTIFY, the least refresh and retry                              | 06, DNS, Zones tab                              | 12.02, 12.04, 12.09 |
+| A conversion of a zone to another kind                                                         | 06, the zone page, "Change kind"                | 12.08               |
+| A local copy of the root zone                                                                  | 06, Zones, "Add zone"                           | 12.09               |
+| The signing of a zone, its keys, and the DS (delegation signer) record for the parent          | 06, the zone page, Signing tab                  | 13.01, 13.03        |
+| Start a cluster, and join, promote and remove a node                                           | 05, Settings, Cluster (new)                     | 14.01               |
+| The node selector                                                                              | 05, the top bar                                 | 14.09               |
+| Groups, and permissions by section and by zone                                                 | Access, Accounts, Groups tab                    | 16.01               |
+| The sessions of every account, and a token for another account                                 | Access, Accounts                                | 16.02               |
+| 2FA (two-factor login)                                                                         | Access, Your account and Log in                 | 16.03               |
+| OIDC (OpenID Connect) and LDAP (a directory login), with their sign-up switches and group maps | Access, Settings, Sign-in (new), and Log in     | 16.04, 16.07        |
+| The audit log                                                                                  | Access, Settings, History                       | 16.05               |
 
 ## Key design notes
 

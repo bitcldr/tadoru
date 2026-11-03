@@ -1433,3 +1433,31 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** The rule of what shows when is the pure function `pathView` of
   `features/query-log/path-view.ts`. Point 7 of ADR-049 stands for the rest: a form does not open
   another form.
+
+## ADR-051: The transfers of a zone change in a drawer with the rules in place, and a 409 keeps the inputs (extends ADR-049 and ADR-038.2)
+
+- **Context:** The page of one zone shows who can transfer the zone and which servers it notifies
+  (`docs/06-serve/04-zone-replication.md`). `PATCH /api/zones/{id}` changes both keys of
+  `zone.toml`. A zone holds up to 16 transfer rules, and each rule is an entry with its own list of
+  networks. The DNS page edits an entry of a list of tables in an entry form (ADR-033). In a form
+  drawer, a form does not open another form (ADR-049.7, ADR-050). The settings form shows a pick
+  of two values after a 409 (ADR-043). The drawer holds two settings only. Zeus decided this on
+  2026-11-03, while the maintainer was away, and the maintainer can change it.
+- **Decision:**
+  1. "Edit" in the panel "Transfers and NOTIFY" of the page of a zone opens a form drawer
+     (ADR-049). The drawer edits the rules in place: each rule has its own "Networks" and "Remove
+     rule", and "Add a rule" adds one. No entry form opens from the drawer.
+  2. The DNS page keeps the entry form of ADR-033 for the rules of `[zones]`.
+  3. After a 409 `stale-revision`, the drawer keeps the inputs over the new read, as the draft of
+     the records does (ADR-038.2). The review compares the inputs with the new read. The drawer
+     shows no pick of two values.
+- **Options rejected:**
+  - An entry form for one rule over the drawer. It is a form that opens another form.
+  - A Transfers tab on the page of a zone, with its own save bar. The page has no tabs, and a
+    second save bar beside the bar of the records confuses which change a save sends.
+  - The pick of two values of ADR-043. For two settings, the review shows the same facts.
+- **Consequences:**
+  - One kind of value, a list of transfer rules, has two editors: an entry form on the DNS page,
+    and rules in place in the drawer of a zone.
+  - A save after a 409 can write over a change of the same setting by another user. The review
+    shows that change as the old value before the save.
