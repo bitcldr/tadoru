@@ -37,6 +37,8 @@ mod filter;
 #[cfg(test)]
 mod hourly_tests;
 #[cfg(test)]
+mod lists_tests;
+#[cfg(test)]
 mod migration_tests;
 mod page;
 mod room;
@@ -6074,6 +6076,23 @@ pub const OTHER: &str = "other";
 /// How many keys a top list keeps per hour, before the rest becomes `other`.
 pub const TOP_PER_HOUR: usize = 1000;
 
+/// How many record types an hour keeps, before the rest goes into one row under [`REMAINDER`].
+/// A client chooses the type, out of 65 536 numbers, so the list has a bound
+/// (`10-web-console/07-hourly-stats.md`, "Three new tables").
+pub const TOP_TYPES_PER_HOUR: usize = 32;
+
+/// How many response codes an hour keeps, before the rest goes into one row under [`REMAINDER`].
+pub const TOP_CODES_PER_HOUR: usize = 16;
+
+/// The key of the row that holds the rest of the types or the codes of an hour. No type and no
+/// code is negative, so it cannot collide with one.
+pub const REMAINDER: i64 = -1;
+
+/// The largest record type, and the largest response code with the extended bits of EDNS
+/// (RFC 6891 section 6.1.3). A value past them, or below 0, names nothing.
+const LARGEST_TYPE: i64 = 65_535;
+const LARGEST_CODE: i64 = 4_095;
+
 /// How long a bucket is kept.
 ///
 /// 400 days rather than 365, so a year-on-year comparison has both ends. A bucket
@@ -6705,6 +6724,200 @@ pub(crate) fn top_of(
             key: OTHER.to_owned(),
             queries: rest.0,
             blocked: rest.1,
+        });
+    }
+    Ok(list)
+}
+
+/// What [`tally_of`] counts the questions of an hour by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the fold of migration 16 counts both, in the next commit"
+    )
+)]
+pub(crate) enum Tally {
+    /// The record type asked for, `qtype`.
+    Types,
+    /// The response code answered, `rcode`.
+    Codes,
+}
+
+/// One record type or one response code of an hour, and how many questions had it. The key is
+/// [`REMAINDER`] for the questions that the list leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tallied {
+    pub key: i64,
+    pub queries: u64,
+}
+
+/// One blocked name of an hour, and how many of its questions were blocked. The key is [`OTHER`]
+/// for the blocked questions that the list leaves out.
+///
+/// Its own type, and not [`Ranked`]: the list ranks by the blocked questions alone, and keeps no
+/// count of every question of the name, so a `queries` would have nothing to hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedRanked {
+    pub key: String,
+    pub blocked: u64,
+}
+
+/// The record types or the response codes of one hour, from the rows, the most frequent first.
+/// Read-only, as [`bucket_of`] is, so the folding and a read of the current hour share it.
+///
+/// Questions alone (`kind = 'query'`). The list holds at most [`TOP_TYPES_PER_HOUR`] types or
+/// [`TOP_CODES_PER_HOUR`] codes. Equal counts go by the number, so two folds give the same list.
+/// One row under [`REMAINDER`] holds the rest, where something is left out, so the rows sum to the
+/// questions of the hour. A value that names no type or code, such as a -1 that a damaged file
+/// holds, is never listed and goes into that row too. So [`REMAINDER`] is written once.
+///
+/// No privacy switch covers it. A type and a code are numbers of the protocol, and neither a
+/// machine nor a name.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the fold of migration 16 calls it, in the next commit"
+    )
+)]
+pub(crate) fn tally_of(
+    connection: &Connection,
+    hour: i64,
+    which: Tally,
+) -> Result<Vec<Tallied>, StoreError> {
+    let (column, largest, most) = match which {
+        Tally::Types => ("qtype", LARGEST_TYPE, TOP_TYPES_PER_HOUR),
+        Tally::Codes => ("rcode", LARGEST_CODE, TOP_CODES_PER_HOUR),
+    };
+    let ends = hour + HOUR_MS;
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT {column}, COUNT(*) FROM queries
+             WHERE at >= ?1 AND at < ?2 AND kind = 'query' AND {column} BETWEEN 0 AND ?3
+             GROUP BY {column}
+             ORDER BY COUNT(*) DESC, {column}
+             LIMIT ?4"
+        ))
+        .map_err(|error| StoreError::failed("reading the types or codes of an hour", &error))?;
+    let rows = statement
+        .query_map(
+            params![hour, ends, largest, i64::try_from(most).unwrap_or(i64::MAX)],
+            |row| {
+                Ok(Tallied {
+                    key: row.get(0)?,
+                    queries: row.get(1)?,
+                })
+            },
+        )
+        .map_err(|error| StoreError::failed("reading the types or codes of an hour", &error))?;
+    let mut list = Vec::new();
+    for row in rows {
+        list.push(row.map_err(|error| {
+            StoreError::failed("reading the types or codes of an hour", &error)
+        })?);
+    }
+
+    let questions: u64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
+            params![hour, ends],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading the questions of an hour", &error))?;
+    let listed = list
+        .iter()
+        .fold(0u64, |sum, tallied| sum.saturating_add(tallied.queries));
+    let rest = questions.saturating_sub(listed);
+    if rest > 0 {
+        list.push(Tallied {
+            key: REMAINDER,
+            queries: rest,
+        });
+    }
+    Ok(list)
+}
+
+/// The names of one hour with the most blocked questions, from the rows, the most first, with a
+/// row under [`OTHER`] for the rest. Read-only, as [`top_of`] is.
+///
+/// Ranked by the blocked questions, not by every question, so a name blocked 50 times in an hour
+/// of busier names is in this list and in the `other` of `stats_domains`. At most
+/// [`TOP_PER_HOUR`] names. The remainder holds every blocked question of the hour that the list
+/// leaves out, one with no name included, so the rows sum to `blocked` of the hour.
+///
+/// Empty where `store_names` is off in `reading`, as the list of names is.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the fold of migration 16 calls it, in the next commit"
+    )
+)]
+pub(crate) fn blocked_of(
+    connection: &Connection,
+    hour: i64,
+    reading: Reading,
+) -> Result<Vec<BlockedRanked>, StoreError> {
+    if !reading.names {
+        return Ok(Vec::new());
+    }
+    let ends = hour + HOUR_MS;
+    // A name that reads `other` is the key of the remainder, so it stays out of the list and
+    // joins the remainder. Left out here and not after the `LIMIT`, so the list still holds as
+    // many names as it may.
+    let mut statement = connection
+        .prepare(
+            "SELECT name, COUNT(*) FROM queries
+             WHERE at >= ?1 AND at < ?2 AND kind = 'query' AND source = 'blocked'
+               AND name IS NOT NULL AND name <> ?3
+             GROUP BY name
+             ORDER BY COUNT(*) DESC, name
+             LIMIT ?4",
+        )
+        .map_err(|error| StoreError::failed("reading the blocked names of an hour", &error))?;
+    let rows = statement
+        .query_map(
+            params![
+                hour,
+                ends,
+                OTHER,
+                i64::try_from(TOP_PER_HOUR).unwrap_or(i64::MAX)
+            ],
+            |row| {
+                Ok(BlockedRanked {
+                    key: row.get(0)?,
+                    blocked: row.get(1)?,
+                })
+            },
+        )
+        .map_err(|error| StoreError::failed("reading the blocked names of an hour", &error))?;
+    let mut list = Vec::new();
+    for row in rows {
+        list.push(
+            row.map_err(|error| {
+                StoreError::failed("reading the blocked names of an hour", &error)
+            })?,
+        );
+    }
+
+    let blocked: u64 = connection
+        .query_row(
+            "SELECT COALESCE(SUM(source = 'blocked'), 0)
+             FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
+            params![hour, ends],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading the blocked questions of an hour", &error))?;
+    let listed = list
+        .iter()
+        .fold(0u64, |sum, ranked| sum.saturating_add(ranked.blocked));
+    let rest = blocked.saturating_sub(listed);
+    if rest > 0 {
+        list.push(BlockedRanked {
+            key: OTHER.to_owned(),
+            blocked: rest,
         });
     }
     Ok(list)
