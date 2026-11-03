@@ -346,8 +346,13 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
       in `stats_hourly`, folded. `authoritative` counts `source = 'local'` with the AA bit, so the
       parts of "How answered" are disjoint by source, with the test of the sum. A mixed hour of
       questions and updates counts the questions alone.
-- [ ] The fields of `Hour` for migration 15: `devices`, `authoritative`, the five sources,
+- [x] The fields of `Hour` for migration 15: `devices`, `authoritative`, the five sources,
       `failures` and `transports`. (#345, #347, #348)
+      - What it built, beyond the line. `Hour` gains the nine fields of the table, each left out
+        where the bucket holds no count, never written as null or 0. `transports` is the schema
+        `HourTransports`, with five integers. `impl From<Hourly> for Hour` maps the reader of
+        `state` to the answer. The schema text of `failed` and `failures` says which is which. The
+        live hours come with their task, so each field is tested from a folded hour alone.
 - [ ] Migration 16: `stats_qtypes`, `stats_rcodes` and `stats_blocked`, folded with their remainder
       rows, cleared for an hour of updates alone, pruned, and dropped by a purge of `name` for
       `stats_blocked`.

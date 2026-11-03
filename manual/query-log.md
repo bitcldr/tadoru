@@ -280,6 +280,22 @@ The hourly buckets carry the counts and the latency at the middle and at the tai
 bucket is kept for 400 days after the hour it counts, so it outlives the rows it was
 folded from. A question about last month has an answer after those rows are gone.
 
+Each hour also says how the questions were answered and how they came:
+
+- `devices` counts the devices that asked. A client that `clients.toml` names counts once, whatever
+  addresses it used. A client with no name counts once for each address, so a phone with temporary
+  IPv6 addresses can count more than once. An hour has no `devices` where no question names a
+  client, or where the server first counted the hour with `store_clients` off. An hour that it
+  counted before you turned the setting off keeps its count.
+- `forwarded`, `recursed`, `local`, `stale` and `synthesized` count the answers of each source, as
+  the `source` of a row says. `authoritative` counts the `local` answers from a zone of this server,
+  so it is at most `local`.
+- `failures` counts the answers that `failure=true` finds. `failed` counts SERVFAIL alone.
+- `transports` counts the questions that came over `udp`, `tcp`, `tls`, `https` and `quic`. A row
+  written with `store_clients` off has no transport, so the sum can be less than `queries`.
+
+An hour that an earlier release counted has none of these fields.
+
 ### Sort by time taken
 
 The rows come newest first. `sort=duration` sorts them by the time that the answer took, and
@@ -343,6 +359,12 @@ curl -s -X POST --unix-socket $S -H "$A" \
 `purge` drops the aggregates built from that column too. A cleared row and a kept top list
 leave the value readable in the list. Somebody asking for a value to be gone means the list
 as well.
+
+A redaction of `client`, with or without `purge`, keeps the hourly counts of `devices` and of
+`transports`. A count names no address, so the statistics of the overview stay right after a
+redaction. But a count can still say something about one machine. On a network with one client
+of DNS over HTTPS, the `https` count of an hour says when that machine asked, and how much. The
+redaction does not clear that.
 
 The clearing is written down in the query log's own record: when, which column, how many
 rows, and who asked. Clearing a column is a thing somebody did, so it is a thing the record
