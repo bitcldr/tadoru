@@ -483,6 +483,63 @@ fn a_serve_never_goes_back_moves_its_first_serial_or_passes_the_bound() {
     assert_eq!(serials, [3, 100 + HALF - 1]);
 }
 
+/// The witness reads the one rule of RFC 1982 in the server, `dns_proto::is_ahead`
+/// (`02-axfr.md`). By hand at the edges: a serial equal to itself, one step across the wrap in
+/// each direction, the last distance that is ahead, and 2^31 apart in each direction, which is no
+/// order. Then a seeded sweep, with the edge distances from each seed, against the rule as RFC
+/// 1982 section 3.2 words it, and a serve across the wrap with a serve back as its control.
+/// Break: compare serials as plain numbers, and the serve across the wrap is refused; or take a
+/// distance of 2^31 as ahead, and the edges fail.
+#[test]
+fn the_witness_reads_the_order_of_rfc_1982() {
+    // RFC 1982 section 3.2: i1 < i2 where (i1 < i2 and i2 - i1 < 2^31) or (i1 > i2 and
+    // i1 - i2 > 2^31). Here i1 is `old` and i2 is `new`.
+    let rfc =
+        |new: u32, old: u32| (old < new && new - old < HALF) || (old > new && old - new > HALF);
+    let edges = [
+        (7, 7, false),
+        (0, u32::MAX, true),
+        (u32::MAX, 0, false),
+        (HALF - 1, 0, true),
+        (0, HALF - 1, false),
+        (HALF, 0, false),
+        (0, HALF, false),
+        (HALF, 1, true),
+        (1, HALF, false),
+        (u32::MAX, HALF, true),
+        (HALF, u32::MAX, false),
+    ];
+    for (new, old, ahead) in edges {
+        assert_eq!(is_ahead(new, old), ahead, "{new} after {old}");
+        assert_eq!(rfc(new, old), ahead, "{new} after {old}, by the words");
+    }
+    let mut seed: u32 = 0x2545_f491;
+    for _ in 0..20_000 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let old = seed;
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        for new in [seed, old, old.wrapping_add(1), old.wrapping_add(HALF - 1)]
+            .into_iter()
+            .chain([
+                old.wrapping_add(HALF),
+                old.wrapping_add(HALF + 1),
+                old.wrapping_sub(1),
+            ])
+        {
+            assert_eq!(is_ahead(new, old), rfc(new, old), "{new} after {old}");
+        }
+    }
+
+    let (_dir, store) = store();
+    let serve = |row: WitnessRow| store.record(&[WitnessWrite::Serve(row)]);
+    serve(served("wrap.test", u32::MAX - 1, u32::MAX - 1)).unwrap();
+    serve(served("wrap.test", u32::MAX - 1, u32::MAX)).unwrap();
+    serve(served("wrap.test", u32::MAX - 1, 0)).unwrap();
+    let problem = refusal(serve(served("wrap.test", u32::MAX - 1, u32::MAX)), "serve");
+    assert!(problem.contains("not ahead"), "{problem}");
+    assert_eq!(rows(&store), [served("wrap.test", u32::MAX - 1, 0)]);
+}
+
 /// At the serial served, a serve passes only with the same digest of the same version. The
 /// control: the same digest and version pass, and write nothing.
 #[test]

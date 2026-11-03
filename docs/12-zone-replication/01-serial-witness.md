@@ -477,8 +477,9 @@ Task 4 built the store, and settled these points, as its review left them:
 
 - `state` holds its own types, `WitnessRow`, `WitnessState`, `WitnessFile` and `WitnessWrite`. It
   does not name `zone`, because no edge of `01-architecture.md` lets `state` depend on a DNS crate.
-  So the store holds the rules of RFC 1982 and of the bound a second time, as the table of
-  transitions asks. `config` maps a `WitnessRow` to a `zone::Witnessed` and back. An apex is the
+  So the store held the rules of RFC 1982 and of the bound a second time, as the table of
+  transitions asks. Since then `state` reads `dns_proto::is_ahead` for the order, and keeps its
+  own copy of the bound alone (the `is_ahead` line of `02-axfr.md`). `config` maps a `WitnessRow` to a `zone::Witnessed` and back. An apex is the
   octets of the lowercased wire form, and a write of another form is refused.
 - The two tables are `STRICT`, with a check of the range of each serial, the digest version, the
   length of the digest and of the lineage, and the state. The bound is no check of the table. The
@@ -515,7 +516,8 @@ Task 4 built the store, and settled these points, as its review left them:
   that fails early leaves no seam for the next (RSA-009).
 - Each refusal is `StoreError::WitnessRefused`, with the apex, the kind and the reason. A batch past
   the limit is `StoreError::WitnessFull`. Neither writes any part of the batch.
-- `state` and `zone` each hold RFC 1982 order and the bound. A test of `config`,
+- `state` reads RFC 1982 order from `dns_proto::is_ahead`, and `state` and `zone` each hold the
+  bound. A test of `config`,
   `crates/config/tests/witness_rules.rs`, holds the two to one answer at the edges of the circle
   (RS-005).
 

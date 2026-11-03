@@ -1210,8 +1210,15 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         TCP it reads.
 - [x] `zone`: `is_ahead` becomes a re-export of `dns_proto::is_ahead` (needs the zone work of
       `01-serial-witness.md` landed).
-- [ ] `state`: the private `is_ahead` of `witness.rs` reads `dns_proto::is_ahead`, so one rule of
+- [x] `state`: the private `is_ahead` of `witness.rs` reads `dns_proto::is_ahead`, so one rule of
       RFC 1982 exists. Found by the plan of the `tadoru` task (D6), and left to the lane of `state`.
+      - `witness.rs` imports `dns_proto::is_ahead` in place of its own copy, whose text was the
+        same, so no answer changes. `is_inside_bound` stays in `state`, because `state` cannot read
+        `zone`.
+      - Test (`witness/tests.rs`): the order at its edges (equal, one step across the wrap each
+        way, the last distance that is ahead, and 2^31 apart each way), a seeded sweep against the
+        words of RFC 1982 section 3.2, and a serve across the wrap, with a serve back refused.
+        Breaks run: serials compared as plain numbers, and a distance of 2^31 taken as ahead.
 - [x] `dns-proto`: the fuzz target `transfer_pack`.
       - `transfer_pack`: each message reads as a message, holds the records in their order, and
         stays inside 65,535 octets. Each message is what `Message::write` writes for its parts.
