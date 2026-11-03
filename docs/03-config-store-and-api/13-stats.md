@@ -116,6 +116,9 @@ review.
 
 400 rather than 365, so a year-on-year comparison has both ends.
 
+One answer of `GET /api/stats/hourly` holds 744 hours at most, so a year is read in parts, each starting at the start of the hour after the hour of the last `to`
+(`10-web-console/07-hourly-stats.md`, "`GET /api/stats/hourly`, whole").
+
 ### The percentile is the nearest rank
 
 The 50th percentile of a bucket is the smallest value that at least half the queries
