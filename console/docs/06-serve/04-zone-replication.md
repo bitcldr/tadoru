@@ -1,7 +1,7 @@
 # Zone Transfers and NOTIFY
 
-> This design is a draft for the review of the maintainer. It waits for routes of server phase 12,
-> and each task names the route that it uses. "Decisions" at the end gives the answers to the
+> The maintainer approved this design on 2026-11-03. It waits for routes of server phase 12, and
+> each task names the route that it uses. "Decisions" at the end gives the answers to the
 > questions of the first draft, and ADR-051 records two of them.
 
 ## What
