@@ -1035,6 +1035,42 @@ const MIGRATIONS: &[Migration] = &[
         ) STRICT;
     ",
     },
+    Migration {
+        version: 16,
+        statements: "
+        -- Three lists of each hour (`10-web-console/07-hourly-stats.md`, \"Three new tables\"):
+        -- the record types, the response codes and the blocked names of the questions of the hour.
+        -- The fold rebuilds them with the bucket, in its transaction, and they go with it. The step
+        -- writes no row: an hour that a build before it folded has no list, and keeps none until a
+        -- new row lands in its hour. So the prepare of this step checks no room. Each read is by
+        -- hour or by a range of hours, the first column of each key, so no other index.
+        --
+        -- The 32 most frequent types of the hour, and one row with -1 for the rest, so the rows
+        -- sum to `queries` of the hour. A type is never negative, so -1 is no type.
+        CREATE TABLE stats_qtypes (
+            hour    INTEGER NOT NULL,
+            qtype   INTEGER NOT NULL,
+            queries INTEGER NOT NULL,
+            PRIMARY KEY (hour, qtype)
+        ) STRICT;
+        -- The 16 most frequent codes, and one row with -1 for the rest.
+        CREATE TABLE stats_rcodes (
+            hour    INTEGER NOT NULL,
+            rcode   INTEGER NOT NULL,
+            queries INTEGER NOT NULL,
+            PRIMARY KEY (hour, rcode)
+        ) STRICT;
+        -- The 1000 names with the most blocked questions, and one `other` row for the rest, so
+        -- the rows sum to `blocked` of the hour. It follows `store_names`, as `stats_domains`
+        -- does, and a purge of `name` drops it with that table.
+        CREATE TABLE stats_blocked (
+            hour    INTEGER NOT NULL,
+            name    TEXT    NOT NULL,
+            blocked INTEGER NOT NULL,
+            PRIMARY KEY (hour, name)
+        ) STRICT;
+    ",
+    },
 ];
 
 /// The query log's database.
@@ -2383,14 +2419,19 @@ fn redact_column(
     // The aggregates built from that column, when asked for. Clearing the rows and
     // leaving the top list would leave the value readable in the list. Found by
     // review: the flag was accepted and did nothing.
+    //
+    // A purge of `name` drops the blocked names too. The types and the codes name nothing, so no
+    // purge drops them.
     if purge {
-        let table = match column {
-            Column::Name => "stats_domains",
-            Column::Client => "stats_clients",
+        let tables: &[&str] = match column {
+            Column::Name => &["stats_domains", "stats_blocked"],
+            Column::Client => &["stats_clients"],
         };
-        if let Err(error) = connection.execute(&format!("DELETE FROM {table}"), []) {
-            let _ = connection.execute_batch("ROLLBACK");
-            return Err(StoreError::failed("dropping the aggregates", &error));
+        for table in tables {
+            if let Err(error) = connection.execute(&format!("DELETE FROM {table}"), []) {
+                let _ = connection.execute_batch("ROLLBACK");
+                return Err(StoreError::failed("dropping the aggregates", &error));
+            }
         }
     }
 
@@ -6731,13 +6772,6 @@ pub(crate) fn top_of(
 
 /// What [`tally_of`] counts the questions of an hour by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the fold of migration 16 counts both, in the next commit"
-    )
-)]
 pub(crate) enum Tally {
     /// The record type asked for, `qtype`.
     Types,
@@ -6775,13 +6809,6 @@ pub struct BlockedRanked {
 ///
 /// No privacy switch covers it. A type and a code are numbers of the protocol, and neither a
 /// machine nor a name.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the fold of migration 16 calls it, in the next commit"
-    )
-)]
 pub(crate) fn tally_of(
     connection: &Connection,
     hour: i64,
@@ -6848,13 +6875,6 @@ pub(crate) fn tally_of(
 /// leaves out, one with no name included, so the rows sum to `blocked` of the hour.
 ///
 /// Empty where `store_names` is off in `reading`, as the list of names is.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the fold of migration 16 calls it, in the next commit"
-    )
-)]
 pub(crate) fn blocked_of(
     connection: &Connection,
     hour: i64,
@@ -6946,6 +6966,9 @@ fn fold_hours(
                 "stats_domains",
                 "stats_clients",
                 "stats_kept",
+                "stats_qtypes",
+                "stats_rcodes",
+                "stats_blocked",
             ] {
                 connection
                     .execute(
@@ -7021,10 +7044,14 @@ fn fold_hours(
         // (`12-privacy-levels.md`), so a switch that is off leaves the list as it is.
         if reading.names {
             write_top(connection, hour, Top::Domains, reading)?;
+            write_blocked(connection, hour, reading)?;
         }
         if reading.clients {
             write_top(connection, hour, Top::Clients, reading)?;
         }
+        // The types and the codes follow no switch, so every fold rebuilds them.
+        write_tally(connection, hour, Tally::Types)?;
+        write_tally(connection, hour, Tally::Codes)?;
     }
 
     connection
@@ -7071,25 +7098,90 @@ fn write_top(
     Ok(())
 }
 
+/// Rebuild one hour's list of types or of codes from `tally_of`. Rebuilt, not added to, as a top
+/// list is, so folding an hour twice writes the same rows.
+fn write_tally(connection: &Connection, hour: i64, which: Tally) -> Result<(), StoreError> {
+    let (table, column) = match which {
+        Tally::Types => ("stats_qtypes", "qtype"),
+        Tally::Codes => ("stats_rcodes", "rcode"),
+    };
+    let list = tally_of(connection, hour, which)?;
+    connection
+        .execute(
+            &format!("DELETE FROM {table} WHERE hour = ?1"),
+            params![hour],
+        )
+        .map_err(|error| StoreError::failed("clearing the types or codes of an hour", &error))?;
+    let mut statement = connection
+        .prepare(&format!(
+            "INSERT INTO {table} (hour, {column}, queries) VALUES (?1, ?2, ?3)"
+        ))
+        .map_err(|error| StoreError::failed("writing the types or codes of an hour", &error))?;
+    for tallied in &list {
+        statement
+            .execute(params![hour, tallied.key, tallied.queries])
+            .map_err(|error| StoreError::failed("writing the types or codes of an hour", &error))?;
+    }
+    Ok(())
+}
+
+/// Rebuild one hour's list of blocked names from `blocked_of`, the same way.
+fn write_blocked(connection: &Connection, hour: i64, reading: Reading) -> Result<(), StoreError> {
+    let list = blocked_of(connection, hour, reading)?;
+    connection
+        .execute("DELETE FROM stats_blocked WHERE hour = ?1", params![hour])
+        .map_err(|error| StoreError::failed("clearing the blocked names of an hour", &error))?;
+    let mut statement = connection
+        .prepare("INSERT INTO stats_blocked (hour, name, blocked) VALUES (?1, ?2, ?3)")
+        .map_err(|error| StoreError::failed("writing the blocked names of an hour", &error))?;
+    for ranked in &list {
+        statement
+            .execute(params![hour, ranked.key, ranked.blocked])
+            .map_err(|error| StoreError::failed("writing the blocked names of an hour", &error))?;
+    }
+    Ok(())
+}
+
 /// Remove buckets past their own retention.
 ///
 /// Their own, because a bucket outlives the rows it came from: the rows go at 30
 /// days and the buckets at 400, which is what makes a question about last year
 /// answerable.
+///
+/// One transaction for every table, so a crash or an error never leaves the lists of an hour
+/// whose bucket went, or a bucket whose lists went. A read of the blocked names would otherwise
+/// answer the names of an hour that no longer counts (plan pass of migration 16).
 fn prune_buckets(connection: &Connection) -> Result<(), StoreError> {
-    let cutoff = now_millis().saturating_sub(BUCKET_DAYS.saturating_mul(24 * HOUR_MS));
+    prune_buckets_before(
+        connection,
+        now_millis().saturating_sub(BUCKET_DAYS.saturating_mul(24 * HOUR_MS)),
+    )
+}
+
+/// [`prune_buckets`] at a cutoff that the caller gives, so a test can choose it.
+fn prune_buckets_before(connection: &Connection, cutoff: i64) -> Result<(), StoreError> {
+    connection
+        .execute_batch("BEGIN IMMEDIATE")
+        .map_err(|error| StoreError::failed("starting the prune of the buckets", &error))?;
     for table in [
         "stats_hourly",
         "stats_clients",
         "stats_domains",
         "stats_kept",
+        "stats_qtypes",
+        "stats_rcodes",
+        "stats_blocked",
     ] {
-        connection
-            .execute(
-                &format!("DELETE FROM {table} WHERE hour < ?1"),
-                params![cutoff],
-            )
-            .map_err(|error| StoreError::failed("pruning the buckets", &error))?;
+        if let Err(error) = connection.execute(
+            &format!("DELETE FROM {table} WHERE hour < ?1"),
+            params![cutoff],
+        ) {
+            let _ = connection.execute_batch("ROLLBACK");
+            return Err(StoreError::failed("pruning the buckets", &error));
+        }
     }
-    Ok(())
+    connection.execute_batch("COMMIT").map_err(|error| {
+        let _ = connection.execute_batch("ROLLBACK");
+        StoreError::failed("finishing the prune of the buckets", &error)
+    })
 }

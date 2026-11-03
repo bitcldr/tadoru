@@ -194,11 +194,19 @@ three new tables too. `prune_buckets` prunes the three new tables at `BUCKET_DAY
 
 A list per hour cannot give an exact list across a range in every case. A name can be 1001st in each
 of many hours. Its total over the range can then be the largest, while every hour put it in `other`.
-So the answer says whether it is exact. It is exact where no hour of the range has a remainder: no
-`other` row in `stats_blocked` for a folded hour, and no remainder in the list that `top_of` gives
-for a live hour. Then every blocked name of the range is in the lists. A home network blocks tens or
+So the answer says whether it is exact. It is exact where every hour of the range holds its whole
+list. A folded hour holds it where the rows of the hour in `stats_blocked` sum to `blocked` of its
+bucket, and none of them is `other`. A live hour holds it where the list that `blocked_of` gives has
+no remainder. Then every blocked name of the range is in the lists. A home network blocks tens or
 hundreds of distinct names in an hour, so the lists hold all of them in the normal case. A list that
 keeps every name holds the rows of the query log again, which `13-stats.md` refuses.
+
+The sum is part of the rule because some hours hold no list, or part of one, and have no `other`
+row either: an hour that an older build folded, an hour first folded with `store_names` off, every
+hour after a purge of `name`, an hour whose list a fold with the switch off kept while its count
+moved, and an hour whose list the share of the lists pruned. The first design asked only for no
+`other` row, and called each of them exact. The plan pass of migration 16 found it, and a test of
+the state holds the rule against the first three.
 
 `GET /api/stats/top-blocked`, whole:
 
@@ -367,9 +375,15 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         4095 is a code. Every other value goes into the row under -1. A name that reads `other`
         joins the remainder before the `LIMIT`, so the list still holds 1000 names. Nothing calls
         them yet but the tests; the fold of migration 16 does.
-- [ ] Migration 16: `stats_qtypes`, `stats_rcodes` and `stats_blocked`, folded with their remainder
+- [x] Migration 16: `stats_qtypes`, `stats_rcodes` and `stats_blocked`, folded with their remainder
       rows, cleared for an hour of updates alone, pruned, and dropped by a purge of `name` for
       `stats_blocked`.
+      - What it built, beyond the line. The prune of the buckets is one transaction now, for every
+        table, so a list never outlives its bucket. A test makes the last `DELETE` fail, and every
+        table stays as it was. A fold and a purge that fail at their last statement change nothing
+        either. The tests make them fail with a trigger on the file, so no hook enters the code.
+        A fold with `store_names` off keeps the blocked names of an hour as they are, as it keeps
+        the names. The types and the codes follow no switch.
 - [ ] `qtypes` and `rcodes` of `Hour`. (#346)
 - [ ] `GET /api/stats/top-blocked`, `TopBlocked` and `exact`. (#344)
 - [ ] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the
@@ -406,7 +420,9 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
   times in one hour: `top-blocked` ranks it first, and `top?kind=domains` puts it in `other`.
 - **`exact` names a list that can be wrong.** A range that holds a folded hour with 1200 blocked
   names answers `exact: false`. So does the current hour with 1200 blocked names and no fold yet. A
-  range of hours with 10 blocked names each answers `exact: true`.
+  range of hours with 10 blocked names each answers `exact: true`. A range that holds an hour an
+  older build folded, an hour first folded with `store_names` off, or an hour after a purge of
+  `name`, each with blocks, answers `exact: false`.
 - **A purge reaches the live read at once.** Fill the live hour, read `top` and `top-blocked` so
   that `Live` holds them, purge `name`, and read again within `LIVE_EVERY`: no name of the purge is
   in the answer. The same for a purge of `client` and `top?kind=clients`.

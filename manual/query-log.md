@@ -19,9 +19,11 @@ its names written in lower case. The server checks the free space for that befor
 asks for at most about twice the size of the log. The upgrade also builds an index for the sort
 by time taken. It checks for free space of about 128 bytes for each row first, and the sort that
 builds the index needs temporary room too, which the server does not check. Then it adds the
-column of the path of an answer, the columns of the transport and of the AA bit, and the columns and
-the table of the new counts of each hour. These steps rewrite no row, so the server checks no free
-space before them. Until it ends, the routes of the log answer 503
+column of the path of an answer, the columns of the transport and of the AA bit, the columns and
+the table of the new counts of each hour, and three tables of the lists of each hour by record
+type, by response code and by blocked name. These steps rewrite no row, so the server checks no
+free space before them. An hour that the server counted before the upgrade has none of the three
+lists, until a new row of that hour comes. Until it ends, the routes of the log answer 503
 `query-log-starting`, and the rows of the queries wait in memory, 4096 of them at most. Past
 that, a row is lost and counted. A crash, or a stop that comes while the log still opens, loses
 the rows that wait. [When something is refused](troubleshooting.md) has more, under "The query
@@ -358,7 +360,9 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 `purge` drops the aggregates built from that column too. A cleared row and a kept top list
 leave the value readable in the list. Somebody asking for a value to be gone means the list
-as well.
+as well. A purge of `name` drops the lists of the busiest names and of the most blocked names.
+The counts of each hour by record type and by response code stay, because a type and a code
+name no machine and no name.
 
 A redaction of `client`, with or without `purge`, keeps the hourly counts of `devices` and of
 `transports`. A count names no address, so the statistics of the overview stay right after a
