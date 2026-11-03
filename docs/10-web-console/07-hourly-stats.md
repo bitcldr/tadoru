@@ -413,6 +413,8 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         reads the lists and the buckets in one snapshot. It groups by `lower(name)`, as `top`
         does, and leaves out the `other` rows of the hours, building its own remainder from the
         bucket totals. `limit` caps the named rows, and `other` comes after them.
+- [ ] `GET /api/stats/top` answers a bad `from`, `to` or `limit` with the 400 problem document that its
+      OpenAPI text names, not the plain text of the framework, as `top-blocked` does (Athena A-TB-001).
 - [ ] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the
       rows, and `counting`, in `hourly`. An hour with rows and no bucket outside the two clock hours
       is absent.
