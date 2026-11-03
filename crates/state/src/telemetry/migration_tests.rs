@@ -11,7 +11,8 @@
 //! the sort by time taken, the check of its room, and a crash inside it, from a file at version 11.
 //! Migration 13: the column `path`, with no check of room, and a crash inside it, from a file at
 //! version 12. Migration 14: the columns `transport` and `authoritative`, the same way from a file
-//! at version 13.
+//! at version 13. Migration 15: the counts of an hour in `stats_hourly`, the same way from a file
+//! at version 14, with a bucket that the older build folded.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -2269,4 +2270,177 @@ fn a_crash_inside_the_columns_of_the_transport_leaves_version_13() {
     assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
     assert!(has_column(&raw(dir.path()), "queries", "transport"));
     assert!(has_column(&raw(dir.path()), "queries", "authoritative"));
+}
+
+/// The columns that migration 15 adds to `stats_hourly`, in order.
+const COUNTS_OF_15: [&str; 13] = [
+    "devices",
+    "authoritative",
+    "forwarded",
+    "recursed",
+    "local",
+    "stale",
+    "synthesized",
+    "failures",
+    "udp",
+    "tcp",
+    "tls",
+    "https",
+    "quic",
+];
+
+/// A file at version 14 with three questions in `HOUR`, folded by that build: a bucket of three
+/// questions with none of the counts of migration 15, and the watermark past the rows.
+fn at_fourteen_folded(state_root: &Path) {
+    let connection = open(
+        &state_root.join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..14],
+    )
+    .unwrap();
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO queries (id, at, client, qtype, rcode, answers, elapsed_us, source)
+                 VALUES (1, {HOUR} + 1, '192.0.2.1', 1, 0, 1, 10, 'forwarded'),
+                        (2, {HOUR} + 2, '192.0.2.2', 1, 0, 1, 10, 'local'),
+                        (3, {HOUR} + 3, '192.0.2.3', 1, 2, 1, 10, 'recursed');
+             INSERT INTO stats_hourly
+                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
+                 VALUES ({HOUR}, 3, 0, 0, 1, 10, 10, 10);
+             INSERT INTO stats_watermark (id, folded_rowid) VALUES (1, 3);"
+        ))
+        .unwrap();
+}
+
+/// Migration 15 adds the counts of an hour, and the empty table of what a redaction keeps, to a log
+/// at version 14 with no free space at all: the step rewrites no row, so the prepare measures
+/// nothing. Each column is a nullable
+/// integer, and the bucket that the older build folded keeps NULL in each, with its `queries`,
+/// while no new row lands in its hour. A row of the next hour gives that hour every count, and a
+/// row of the old hour rebuilds it from its rows: the rows of the older build have no transport,
+/// so the transports sum to less than its questions. The control is a log at 11 with the same
+/// space, which the index of migration 12 refuses. Break: send version 15 to `index_room` in the
+/// prepare, and the open refuses with `NoRoom`. A second: fold every hour of the file again at the
+/// upgrade, and the old bucket reads counts.
+#[test]
+fn a_log_at_version_14_gains_the_counts_of_an_hour_with_no_room_to_spare() {
+    let dir = tempfile::tempdir().unwrap();
+    at_fourteen_folded(dir.path());
+    assert!(!has_column(&raw(dir.path()), "stats_hourly", "devices"));
+    {
+        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        let telemetry = opened(dir.path());
+        assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+        let hourly = |telemetry: &Telemetry| {
+            telemetry
+                .store
+                .reader()
+                .unwrap()
+                .hourly(0, i64::MAX)
+                .unwrap()
+        };
+        let old = hourly(&telemetry);
+        assert_eq!(old.len(), 1);
+        assert_eq!(
+            (old[0].queries, old[0].devices, old[0].breakdown),
+            (3, None, None)
+        );
+
+        telemetry.log.record(QueryRow {
+            client: Some(IpAddr::from([192, 0, 2, 9])),
+            transport: Some(Transport::Udp),
+            authoritative: Some(false),
+            ..QueryRow::new(HOUR + HOUR_MS + 1, 1, 0, Source::Forwarded)
+        });
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+        let both = hourly(&telemetry);
+        assert_eq!(both.len(), 2);
+        assert_eq!((both[0].devices, both[0].breakdown), (None, None));
+        assert_eq!(both[1].devices, Some(1));
+        assert_eq!(
+            both[1]
+                .breakdown
+                .map(|parts| (parts.forwarded, parts.transports.udp)),
+            Some((1, 1))
+        );
+
+        telemetry.log.record(QueryRow {
+            client: Some(IpAddr::from([192, 0, 2, 9])),
+            transport: Some(Transport::Tcp),
+            authoritative: Some(false),
+            ..QueryRow::new(HOUR + 4, 1, 0, Source::Forwarded)
+        });
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+        let rebuilt = hourly(&telemetry)[0];
+        assert_eq!((rebuilt.queries, rebuilt.devices), (4, Some(4)));
+        let parts = rebuilt.breakdown.unwrap();
+        assert_eq!(
+            (parts.forwarded, parts.local, parts.recursed, parts.failures),
+            (2, 1, 1, 1)
+        );
+        assert_eq!(parts.transports.tcp, 1);
+        assert_eq!(parts.transports.udp, 0);
+    }
+    let added: Vec<ColumnInfo> = columns(&raw(dir.path()), "stats_hourly")
+        .into_iter()
+        .skip(8)
+        .collect();
+    assert_eq!(
+        added
+            .iter()
+            .map(|column| column.0.as_str())
+            .collect::<Vec<_>>(),
+        COUNTS_OF_15
+    );
+    for column in &added {
+        assert_eq!(
+            (column.1.as_str(), column.2, &column.3, column.4),
+            ("INTEGER", false, &None, 0),
+            "{}",
+            column.0
+        );
+    }
+    assert!(has_table(&raw(dir.path()), "stats_kept"));
+
+    let eleven = tempfile::tempdir().unwrap();
+    at_eleven_with_rows(eleven.path(), 1..=50);
+    let _room = Room::report(eleven.path(), Reported::Free(0)).unwrap();
+    let refused = TelemetryStore::open(eleven.path(), Retention::default()).map(|_| ());
+    assert!(
+        matches!(refused, Err(StoreError::NoRoom { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(gate::version(eleven.path()).unwrap(), 11);
+}
+
+/// A process killed inside the transaction of migration 15 leaves the file at version 14 with
+/// none of the counts and no `stats_kept`, and its bucket as it was, and a later open adds them
+/// all. The statements are one step, so the file never holds some of them alone. Break: the gate
+/// after the `COMMIT` of the step, and the version reads 15 after the kill.
+#[test]
+#[cfg(debug_assertions)]
+fn a_crash_inside_the_counts_of_an_hour_leaves_version_14() {
+    let dir = tempfile::tempdir().unwrap();
+    at_fourteen_folded(dir.path());
+    killed_inside_a_step(dir.path());
+
+    assert_eq!(gate::version(dir.path()).unwrap(), 14);
+    let connection = raw(dir.path());
+    for column in COUNTS_OF_15 {
+        assert!(!has_column(&connection, "stats_hourly", column), "{column}");
+    }
+    assert!(!has_table(&connection, "stats_kept"));
+    let queries: i64 = connection
+        .query_row("SELECT queries FROM stats_hourly", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(queries, 3);
+    drop(connection);
+
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    let connection = raw(dir.path());
+    for column in COUNTS_OF_15 {
+        assert!(has_column(&connection, "stats_hourly", column), "{column}");
+    }
+    assert!(has_table(&connection, "stats_kept"));
 }

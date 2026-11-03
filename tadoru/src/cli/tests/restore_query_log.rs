@@ -1,4 +1,4 @@
-//! What a restore says of the query log of an archive from an older build, at versions 9 to 13
+//! What a restore says of the query log of an archive from an older build, at versions 9 to 14
 //! (`10-web-console/06-query-log.md`). The check runs on the staged copy, as the restore runs it.
 
 use state::telemetry::gate::{self, Reported, Room};
@@ -71,6 +71,20 @@ fn an_archive_at_13_upgrades_with_no_room() {
     let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
     assert_eq!(query_log_warning(dir.path()).unwrap(), None);
     assert!(gate::version(dir.path()).unwrap() > 13);
+    let log =
+        state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default()).unwrap();
+    assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
+}
+
+/// An archive at 14 upgrades with no room in the staging folder at all, and gives no note:
+/// migration 15 adds the counts of an hour and an empty table, and rewrites no row. The rows are there
+/// after it. Break: check the room of the index for version 15 too, and the note asks for room.
+#[test]
+fn an_archive_at_14_upgrades_with_no_room() {
+    let dir = staged_at(14);
+    let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+    assert_eq!(query_log_warning(dir.path()).unwrap(), None);
+    assert!(gate::version(dir.path()).unwrap() > 14);
     let log =
         state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default()).unwrap();
     assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
