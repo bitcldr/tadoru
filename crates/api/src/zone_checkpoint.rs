@@ -37,7 +37,7 @@ pub struct Checkpointed {
     pub zone: String,
     /// `made`, where the command of this request wrote a revision, or `already`, where the running
     /// revision has the zone at its files and nothing was written.
-    pub result: &'static str,
+    pub result: CheckpointResult,
     /// The revision that holds the zone at its files: the one the command made, or the one that
     /// runs.
     pub revision: u64,
@@ -48,7 +48,24 @@ pub struct Checkpointed {
     /// `export`, where it is the export of the zone, which has no comments. Absent where nothing
     /// was made, or where a repeat of a key answers from the ledger, which does not keep it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<&'static str>,
+    #[schema(nullable = false)]
+    pub text: Option<CheckpointText>,
+}
+
+/// Whether a checkpoint wrote a revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointResult {
+    Made,
+    Already,
+}
+
+/// What the new `records.zone` of a checkpoint is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointText {
+    Kept,
+    Export,
 }
 
 /// Checkpoint a zone: write the updates of its journal into `records.zone`, as a revision of its
@@ -189,20 +206,21 @@ pub async fn checkpoint(
 
 /// The answer of a checkpoint of zone `id` that did `done`.
 fn answer(id: &zone::ZoneId, done: &config::HandCheckpoint) -> Checkpointed {
-    let text = done
-        .layout_kept
-        .map(|kept| if kept { "kept" } else { "export" });
+    let text = done.layout_kept.map(|kept| match kept {
+        true => CheckpointText::Kept,
+        false => CheckpointText::Export,
+    });
     match &done.checkpointed {
         config::Checkpointed::Made(applied) => Checkpointed {
             zone: id.to_string(),
-            result: "made",
+            result: CheckpointResult::Made,
             revision: applied.revision,
             command: Some(applied.id.to_string()),
             text,
         },
         config::Checkpointed::Already { revision } => Checkpointed {
             zone: id.to_string(),
-            result: "already",
+            result: CheckpointResult::Already,
             revision: *revision,
             command: None,
             text: None,
@@ -236,6 +254,26 @@ mod tests {
     use tadoru_core::Role;
 
     use crate::zones::tests::{call, four_zones_state};
+
+    /// The words of a checkpoint, as the route wrote them when they were `&str`, by hand.
+    #[test]
+    fn a_checkpoint_writes_its_words() {
+        let word = |value: serde_json::Value| value.as_str().unwrap().to_owned();
+        let results = [
+            (super::CheckpointResult::Made, "made"),
+            (super::CheckpointResult::Already, "already"),
+        ];
+        for (result, literal) in results {
+            assert_eq!(word(serde_json::to_value(result).unwrap()), literal);
+        }
+        let texts = [
+            (super::CheckpointText::Kept, "kept"),
+            (super::CheckpointText::Export, "export"),
+        ];
+        for (text, literal) in texts {
+            assert_eq!(word(serde_json::to_value(text).unwrap()), literal);
+        }
+    }
 
     /// A POST of a checkpoint of `zone`, with `token` as its bearer where there is one.
     fn post(zone: &str, token: Option<&str>) -> Request<Body> {
