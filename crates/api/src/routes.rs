@@ -36,10 +36,16 @@ mod query_cursor;
 mod query_filter;
 #[path = "routes/query_path.rs"]
 mod query_path;
+#[path = "routes/vocabulary.rs"]
+mod vocabulary;
 
 pub use query_cursor::{QueryOrder, QuerySort};
 pub use query_filter::{QueryPolicy, QuerySource};
 pub use query_path::{QueryPath, QueryStep, QueryStepProtocol, QueryStepPurpose};
+pub use vocabulary::{
+    AttemptState, BlockingSwitch, CertificateHealthState, ClockHealthState, DiscoveryUpgradeKind,
+    NegativeTrustAnchorState, RevisionOrigin, RevisionState, SourceReportState,
+};
 
 /// Every route under `/api`.
 pub fn router() -> Router<ApiState> {
@@ -465,7 +471,7 @@ pub struct DiscoveryAnswered {
 pub struct DiscoveryUpgrade {
     pub address: String,
     /// `verified`, `opportunistic` or `none`.
-    pub upgrade: String,
+    pub upgrade: DiscoveryUpgradeKind,
 }
 
 /// One certificate that the encrypted listeners serve, or wait for.
@@ -482,7 +488,7 @@ pub struct CertificateHealth {
     /// where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or
     /// `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or
     /// `renewal_failing`, and `expires_soon`.
-    pub state: String,
+    pub state: CertificateHealthState,
     /// The certificate file that `node.toml` names, or `pki/acme/current` for ACME.
     pub file: String,
     /// When the certificate that serves now expires, in seconds since the Unix epoch. Absent
@@ -508,7 +514,7 @@ pub struct ClockHealth {
     /// build. `unconfirmed` is a start with no time client yet, inside the grace window.
     /// `synchronized` is a time client that set the clock. `assumed` is a window that ended with
     /// no time client, where the clock is used as it reads.
-    pub state: String,
+    pub state: ClockHealthState,
     /// Whether the grace names answer without validation, which is `wrong` and `unconfirmed`.
     pub grace: bool,
     /// Whether the file that says a time client set the clock was seen. `true` beside `wrong` says
@@ -618,7 +624,7 @@ pub struct NegativeTrustAnchorHealth {
     /// clock is not trusted, so it does not act yet. `lifted` is an entry that a probe ended before
     /// its `until`, because its names validate again. A lift stays while the clock is not trusted.
     /// `expired` is an entry past its `until`, which does nothing.
-    pub state: String,
+    pub state: NegativeTrustAnchorState,
     /// The reason the file gives. Absent where it gives none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -653,7 +659,8 @@ pub struct EmptySource {
     /// `unreachable` or `failed`. Absent where no pass has run under the settings this source names
     /// now, which is a source somebody just added and one whose settings just changed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub state: Option<String>,
+    #[schema(nullable = false)]
+    pub state: Option<AttemptState>,
     /// Why, in the words the log used. A gate's refusal with its numbers, or what could not be
     /// reached. Absent where the last pass worked, which is a source that holds nothing to serve.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -881,7 +888,7 @@ fn discovery_health(report: &tadoru_core::DiscoveryReport) -> Option<DiscoveryHe
                 .iter()
                 .map(|(address, upgrade)| DiscoveryUpgrade {
                     address: address.to_string(),
-                    upgrade: String::from(upgrade.word()),
+                    upgrade: DiscoveryUpgradeKind::from(*upgrade),
                 })
                 .collect(),
         }),
@@ -896,7 +903,7 @@ fn certificate_health(
     let state = report.state(now);
     CertificateHealth {
         ok: state == tadoru_core::CertificateState::Ok,
-        state: String::from(state.label()),
+        state: CertificateHealthState::from(state),
         file: report.file.display().to_string(),
         expires_at: report.validity.map(|validity| {
             validity
@@ -953,7 +960,7 @@ fn negative_health(
                 .until()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs()),
-            state: String::from(entry.state_at(now, clock, lifted).as_str()),
+            state: NegativeTrustAnchorState::from(entry.state_at(now, clock, lifted)),
             note: entry.note().map(String::from),
         })
         .collect()
@@ -969,7 +976,7 @@ fn clock_health(report: &tadoru_core::ClockReport) -> ClockHealth {
             .map_or(0, |since| since.as_secs())
     };
     ClockHealth {
-        state: String::from(report.clock.as_str()),
+        state: ClockHealthState::from(report.clock),
         grace: report.clock.grace(),
         witnessed: report.witnessed,
         now: seconds(report.wall),
@@ -1014,7 +1021,7 @@ fn blocking_health(blocking: &Blocking, sources: &[config::blocking::Source]) ->
             .filter(|attempt| attempt.inputs == Some(source.inputs()));
         empty.push(EmptySource {
             id: String::from(source.id().as_str()),
-            state: last.map(|attempt| String::from(attempt.state.label())),
+            state: last.map(|attempt| AttemptState::from(attempt.state)),
             problem: last.and_then(|attempt| {
                 attempt
                     .problem
@@ -1052,7 +1059,7 @@ pub struct SourceReport {
     /// a gate refused the body it read, which is the case an operator can decide about. `empty` is
     /// every other way of serving nothing: a source nothing has read yet, one whose host did not
     /// answer, and one whose body this build could not read. `last_attempt` says which.
-    pub state: String,
+    pub state: SourceReportState,
     /// What is answering queries for this source, where anything is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serving: Option<Serving>,
@@ -1098,7 +1105,7 @@ pub struct Serving {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct LastAttempt {
     /// What it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`.
-    pub state: String,
+    pub state: AttemptState,
     /// When that pass ran, in seconds since the epoch. A recompile of the stored body is a pass, and
     /// nothing was asked of the source in it.
     pub at: i64,
@@ -1271,16 +1278,16 @@ pub(crate) fn report_of(
         attempt.inputs == Some(source.inputs()) && attempt.origin.as_ref() == Some(&origin)
     });
     let state = match (serving.is_some(), last.map(|attempt| attempt.state)) {
-        (true, _) => "ok",
+        (true, _) => SourceReportState::Ok,
         // A gate refused the body, which is the one an operator can look at and accept. A host that
         // did not answer is not a refusal: nothing was read to refuse.
-        (false, Some(blocklist::record::State::Refused)) => "refused",
-        (false, _) => "empty",
+        (false, Some(blocklist::record::State::Refused)) => SourceReportState::Refused,
+        (false, _) => SourceReportState::Empty,
     };
     SourceReport {
         id: String::from(source.id().as_str()),
         origin,
-        state: String::from(state),
+        state,
         serving: serving.map(|compiled| Serving {
             rules: u32::try_from(compiled.rules.block_rules()).unwrap_or(u32::MAX),
             bytes: compiled.rules.bytes(),
@@ -1314,7 +1321,7 @@ pub(crate) fn report_of(
 /// source, so the two cannot drift about what a field means.
 pub(crate) fn last_attempt_of(attempt: &blocklist::record::Attempt) -> LastAttempt {
     LastAttempt {
-        state: String::from(attempt.state.label()),
+        state: AttemptState::from(attempt.state),
         at: attempt.checked_at,
         succeeded_at: attempt.succeeded_at,
         problem: attempt
@@ -1635,7 +1642,7 @@ async fn pass_over_one(
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BlockingState {
     /// `on` or `off`.
-    pub state: String,
+    pub state: BlockingSwitch,
     /// Seconds left on a timed disable. Absent for `on` and for an untimed one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_seconds: Option<u64>,
@@ -1654,11 +1661,11 @@ pub struct BlockingState {
 fn blocking_state_of(switch: tadoru_core::Switch, now: std::time::Instant) -> BlockingState {
     match switch.is_off(now) {
         false => BlockingState {
-            state: String::from("on"),
+            state: BlockingSwitch::On,
             remaining_seconds: None,
         },
         true => BlockingState {
-            state: String::from("off"),
+            state: BlockingSwitch::Off,
             remaining_seconds: switch.remaining(now).map(|left| left.as_secs()),
         },
     }
@@ -5570,14 +5577,14 @@ pub struct Revision {
     pub command: String,
     /// What the change was, in words.
     pub summary: String,
-    /// Where it came from: `api`, `filesystem` or `cluster`.
-    pub origin: String,
+    /// Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme` or `witness`.
+    pub origin: RevisionOrigin,
     /// Who or what inside that origin. Absent for an origin with nobody behind it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
     /// Where it got to: `activated` for a change that is running, `failed` for one
     /// that was refused, and `staged` or `received` for one a crash interrupted.
-    pub state: String,
+    pub state: RevisionState,
     /// Why it was refused. Absent for a change that was applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -5740,9 +5747,9 @@ async fn revisions(
                         revision,
                         command: row.id.to_string(),
                         summary: row.summary,
-                        origin: row.origin.label().to_string(),
+                        origin: RevisionOrigin::from(&row.origin),
                         actor: row.origin.actor().map(ToString::to_string),
-                        state: row.state.label().to_string(),
+                        state: RevisionState::from(row.state),
                         problem: row.problem,
                         at: row.received_at,
                         running: revision == running,
@@ -6935,6 +6942,15 @@ pub(crate) fn now_seconds() -> i64 {
         ZoneState,
         ZoneHealthState,
         QueryLogHealth,
+        DiscoveryUpgradeKind,
+        CertificateHealthState,
+        ClockHealthState,
+        NegativeTrustAnchorState,
+        AttemptState,
+        SourceReportState,
+        BlockingSwitch,
+        RevisionOrigin,
+        RevisionState,
     )),
     info(
         title = "Tadoru",
@@ -7548,10 +7564,15 @@ mod tests {
             ])
         );
         let untrusted = negative_health(&file, now, Clock::Unconfirmed, &lifted);
-        let states: Vec<&str> = untrusted.iter().map(|entry| entry.state.as_str()).collect();
+        let states: Vec<NegativeTrustAnchorState> =
+            untrusted.iter().map(|entry| entry.state).collect();
         assert_eq!(
             states,
-            ["waiting", "lifted", "expired"],
+            [
+                NegativeTrustAnchorState::Waiting,
+                NegativeTrustAnchorState::Lifted,
+                NegativeTrustAnchorState::Expired
+            ],
             "the lift and the end still apply on an untrusted clock"
         );
         assert!(
@@ -7596,19 +7617,19 @@ mod tests {
 
         let ended = started + Duration::from_secs(601);
         let assumed = clock_health(&gate.report(later, ended));
-        assert_eq!(assumed.state, "assumed");
+        assert_eq!(assumed.state, ClockHealthState::Assumed);
         assert!(!assumed.grace);
         assert_eq!(assumed.grace_left, None, "no window is left to count");
 
         gate.witness();
         let synchronized = clock_health(&gate.report(later, started));
-        assert_eq!(synchronized.state, "synchronized");
+        assert_eq!(synchronized.state, ClockHealthState::Synchronized);
         assert!(!synchronized.grace && synchronized.witnessed);
         assert_eq!(synchronized.grace_left, None);
 
         let before = floor - Duration::from_secs(60);
         let wrong = clock_health(&gate.report(before, started));
-        assert_eq!(wrong.state, "wrong");
+        assert_eq!(wrong.state, ClockHealthState::Wrong);
         assert!(wrong.grace, "the grace names answer under a wrong clock");
         assert!(wrong.witnessed, "the witness stays, so the conflict shows");
         assert_eq!(wrong.grace_left, None);
@@ -7698,7 +7719,7 @@ mod tests {
         assert_eq!(health.serving, 1);
         assert_eq!(health.empty.len(), 1);
         assert_eq!(health.empty[0].id, "refused");
-        assert_eq!(health.empty[0].state.as_deref(), Some("refused"));
+        assert_eq!(health.empty[0].state, Some(AttemptState::Refused));
         let problem = health.empty[0].problem.as_deref().expect("the numbers");
         assert!(problem.contains("100"), "{problem}");
 
@@ -7755,7 +7776,7 @@ mod tests {
             refresher: None,
         };
         let health = blocking_health(&blocking, changed.sources());
-        assert_eq!(health.empty[0].state.as_deref(), Some("refused"));
+        assert_eq!(health.empty[0].state, Some(AttemptState::Refused));
     }
 
     /// The whole row, from a state that has a source serving and a source refused.
