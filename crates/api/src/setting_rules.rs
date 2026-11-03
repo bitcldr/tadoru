@@ -143,6 +143,26 @@ fn patch_zone_rules() -> Vec<Rule> {
         .collect()
 }
 
+/// `property` with no `null`: out of a list of types, and out of the branches of a `oneOf`, the
+/// two forms of an `Option` that utoipa 5 writes.
+fn without_null(property: &mut Value) {
+    let types = property.get("type").and_then(Value::as_array).map(|types| {
+        types
+            .iter()
+            .filter(|named| *named != "null")
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    match types.as_deref() {
+        Some([only]) => property["type"] = only.clone(),
+        Some(many) => property["type"] = Value::Array(many.to_vec()),
+        None => {}
+    }
+    if let Some(branches) = property.get_mut("oneOf").and_then(Value::as_array_mut) {
+        branches.retain(|branch| branch["type"] != "null");
+    }
+}
+
 /// Fill the properties of the component `name` from `rules`, and answer how many took a rule.
 fn fill_component(
     components: &mut utoipa::openapi::Components,
@@ -199,10 +219,19 @@ fn fill_component(
             .entry("required")
             .or_insert_with(|| Value::Array(Vec::new()));
         if let Some(keys) = required.as_array_mut() {
-            for key in marked {
-                if !keys.contains(&key) {
-                    keys.push(key);
+            for key in &marked {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
                 }
+            }
+        }
+    }
+    // Such a key never reads as `null` either, so its schema takes no `null`, and a client
+    // generated from the document gets its plain kind (review A-ZR-002).
+    if let Some(properties) = written.get_mut("properties").and_then(Value::as_object_mut) {
+        for key in marked.iter().filter_map(Value::as_str) {
+            if let Some(property) = properties.get_mut(key) {
+                without_null(property);
             }
         }
     }
@@ -895,7 +924,8 @@ mod tests {
     }
 
     /// Each component requires what its derive requires and the keys that its rules mark, and
-    /// nothing else: so a component of `server.toml` or `node.toml` keeps the list it had.
+    /// nothing else: so a component of `server.toml` or `node.toml` keeps the list it had. No key
+    /// that it requires takes `null`. Break: leave out `without_null`.
     #[test]
     fn a_component_requires_what_its_rules_mark() {
         let document = document();
@@ -909,8 +939,17 @@ mod tests {
             );
             wanted.sort_unstable();
             wanted.dedup();
-            let held = required_of(&document["components"]["schemas"][component]);
+            let schema = &document["components"]["schemas"][component];
+            let held = required_of(schema);
             assert_eq!(held, wanted, "{component}");
+            // A key that the component requires never takes `null` (review A-ZR-002).
+            for key in &held {
+                let property = &schema["properties"][key.as_str()];
+                assert!(
+                    !crate::reference::nullable(property),
+                    "{component}.{key}: {property}"
+                );
+            }
         }
         let held = |component: &str| required_of(&document["components"]["schemas"][component]);
         assert_eq!(held("BlockingSource"), ["id"]);

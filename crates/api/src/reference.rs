@@ -518,15 +518,41 @@ fn field_rows(schema: &Value) -> Vec<[String; 5]> {
     properties
         .iter()
         .map(|(name, property)| {
+            let required = needed.contains(&name.as_str());
             [
                 String::from("body"),
                 format!("`{name}`"),
-                kind_of(Some(property)),
-                yes_or_no(needed.contains(&name.as_str())),
+                kind_of_field(property, required),
+                yes_or_no(required),
                 one_line(described(property)),
             ]
         })
         .collect()
+}
+
+/// The kind of a property of a schema. A required property that can be `null` says so, because
+/// the answer always holds it and `null` is one of its values. An optional one is its kind alone,
+/// because the required column already says that it can be left out (review A-ZR-002).
+fn kind_of_field(property: &Value, required: bool) -> String {
+    let kind = kind_of(Some(property));
+    match required && nullable(property) {
+        true => format!("{kind} or `null`"),
+        false => kind,
+    }
+}
+
+/// Whether `schema` takes `null`, in either form that utoipa 5 writes: a `type` list that holds
+/// `null`, or a `oneOf` with a branch of type `null`.
+pub(crate) fn nullable(schema: &Value) -> bool {
+    let typed = schema
+        .get("type")
+        .and_then(Value::as_array)
+        .is_some_and(|types| types.iter().any(|named| named == "null"));
+    let branch = schema
+        .get("oneOf")
+        .and_then(Value::as_array)
+        .is_some_and(|branches| branches.iter().any(|branch| branch["type"] == "null"));
+    typed || branch
 }
 
 /// The description of a property. Where the property is a `oneOf` of `null` and a reference, the
@@ -1148,6 +1174,24 @@ mod tests {
         assert_eq!(kind_of(Some(&two)), "object or string");
         let optional = serde_json::json!({"oneOf": [{"type": "null"}, {"type": "string"}]});
         assert_eq!(kind_of(Some(&optional)), "string");
+    }
+
+    /// A required property that can be `null` says so, in both forms of a nullable schema. An
+    /// optional one, and a required one that is never `null`, are their kind alone.
+    #[test]
+    fn a_required_field_that_can_be_null_says_so() {
+        let typed = serde_json::json!({"type": ["array", "null"], "items": {"type": "string"}});
+        assert_eq!(kind_of_field(&typed, true), "array of string or `null`");
+        let branch = serde_json::json!({"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/TransferRow"}]});
+        assert_eq!(
+            kind_of_field(&branch, true),
+            "[`TransferRow`](#schema-transferrow) or `null`"
+        );
+        let optional = serde_json::json!({"oneOf": [{"type": "null"}, {"type": "string"}]});
+        assert_eq!(kind_of_field(&optional, false), "string");
+        assert_eq!(kind_of_field(&typed, false), "array of string");
+        let plain = serde_json::json!({"type": "string"});
+        assert_eq!(kind_of_field(&plain, true), "string");
     }
 
     /// Every route in the schema has a section, and every section names a real route.
