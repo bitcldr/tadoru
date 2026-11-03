@@ -273,6 +273,34 @@ pub fn arrays_of(path: &std::path::Path) -> &'static [ArrayOfTables] {
     }
 }
 
+/// The array of tables that `setting` names in the file at `path`, if it names one. The setting is
+/// read as a TOML key path, as the applier reads it, so `"forward"` in quotes names `forward`, and
+/// `"zones".transfer.allow` names `zones.transfer.allow`. A setting that does not read names none.
+pub fn array_named(path: &std::path::Path, setting: &str) -> Option<&'static ArrayOfTables> {
+    let keys = toml_edit::Key::parse(setting).ok()?;
+    arrays_of(path).iter().find(|array| {
+        keys.iter()
+            .map(toml_edit::Key::get)
+            .eq(array.setting.split('.'))
+    })
+}
+
+/// The array of tables inside the table that `setting` names in the file at `path`, read as
+/// [`array_named`] reads it: `transfer` of `zone.toml` holds `transfer.allow`, and
+/// `zones.transfer` of `server.toml` holds `zones.transfer.allow`. A `PATCH` sends such an array
+/// by its own name, so the API refuses the table that holds it and names the array
+/// (`12-zone-replication/02-axfr.md`). `[zones]` itself holds no array of its own, so `zones`
+/// names none.
+pub fn array_inside(path: &std::path::Path, setting: &str) -> Option<&'static ArrayOfTables> {
+    let keys = toml_edit::Key::parse(setting).ok()?;
+    arrays_of(path).iter().find(|array| {
+        array
+            .setting
+            .rsplit_once('.')
+            .is_some_and(|(table, _)| keys.iter().map(toml_edit::Key::get).eq(table.split('.')))
+    })
+}
+
 /// The arrays of tables inside a table of the file at `path`, by their dotted names, which a
 /// `PATCH` does not take yet: `zones.transfer.allow` of `server.toml` and `transfer.allow` of
 /// `zone.toml` (`12-zone-replication/02-axfr.md`). [`arrays_of`] names them too, so the writer of
@@ -1143,6 +1171,8 @@ mod tests {
     /// by `arrays_of` with its dotted name and the rules of its table, so the writer of blocks
     /// writes it. Each name that the API still refuses, `deferred_arrays_of`, is one of them, so
     /// the task that opens the routes cannot leave one out without a word (review AC-007).
+    /// `array_inside` gives it for the table that holds it, in any spelling of the key
+    /// (ZRP-P-003).
     #[test]
     fn each_array_inside_a_table_is_written_by_name() {
         // The tables inside a table of a file, by the dotted name of the inner table.
@@ -1166,6 +1196,10 @@ mod tests {
                 .iter()
                 .map(ToString::to_string)
                 .collect();
+            let inside: Vec<String> = array_inside(Path::new(file), table)
+                .map(|array| array.setting.to_string())
+                .into_iter()
+                .collect();
             let written: Vec<String> = arrays_of(Path::new(file))
                 .iter()
                 .filter(|array| array.setting.contains('.'))
@@ -1176,9 +1210,49 @@ mod tests {
                 .collect();
             assert_eq!(written, ruled, "{file}");
             assert_eq!(deferred, ruled, "{file}");
+            assert_eq!(inside, ruled, "{file}");
         }
+        let server = Path::new("server.toml");
+        let zone = Path::new("zones/home/zone.toml");
+        let named = |path, setting| array_named(path, setting).map(|array| array.setting);
+        let held = |path, setting| array_inside(path, setting).map(|array| array.setting);
+        // Every spelling of a key path names the same array or table.
+        for setting in ["transfer", "\"transfer\"", "'transfer'", " transfer "] {
+            assert_eq!(held(zone, setting), Some("transfer.allow"), "{setting}");
+        }
+        for setting in ["transfer.allow", "\"transfer\".allow", "'transfer'.'allow'"] {
+            assert_eq!(named(zone, setting), Some("transfer.allow"), "{setting}");
+            assert_eq!(held(zone, setting), None, "{setting}");
+        }
+        for setting in ["zones.transfer", "\"zones\".'transfer'"] {
+            assert_eq!(
+                held(server, setting),
+                Some("zones.transfer.allow"),
+                "{setting}"
+            );
+        }
+        assert_eq!(
+            named(server, "'zones'.transfer.allow"),
+            Some("zones.transfer.allow")
+        );
+        // Controls: the table of another file, a sibling key, `[zones]` and the root hold none.
+        for (path, setting) in [
+            (server, "transfer"),
+            (zone, "zones.transfer"),
+            (server, "zones"),
+            (server, "zones.notify"),
+            (zone, "update"),
+            (server, "forward"),
+            (zone, "transfer.allow.from"),
+        ] {
+            assert_eq!(held(path, setting), None, "{setting}");
+        }
+        assert_eq!(named(server, "forward.suffix"), None);
         for file in ["node.toml", "blocking.toml", "clients.toml"] {
             assert!(deferred_arrays_of(Path::new(file)).is_empty(), "{file}");
+            for setting in ["transfer", "zones.transfer", "source", "client"] {
+                assert_eq!(held(Path::new(file), setting), None, "{file} {setting}");
+            }
         }
     }
 
