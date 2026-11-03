@@ -8,7 +8,10 @@ import { test } from "node:test"
 import type { Health } from "../../../lib/api/health.ts"
 import { healthProblems, lineProblems } from "../../../features/overview/health.ts"
 import { SERIES } from "../../../features/overview/series.ts"
-import { english, wordsTable } from "../../helpers.ts"
+import { english, laterWord, wordsTable } from "../../helpers.ts"
+
+type CertificateState = NonNullable<Health["certificates"]>[number]["state"]
+type BlockingState = NonNullable<Health["blocking_disabled"]>["state"]
 
 const FEATURE = "docs/02-monitor/02-overview.md"
 
@@ -40,14 +43,15 @@ test("each key of the built parts has the text of the table", () => {
 })
 
 test("each key that the helpers give has a text", () => {
-  const certificates = [
+  const states: CertificateState[] = [
     "expired",
     "expires_soon",
     "reload_failed",
     "renewal_failing",
     "waiting_for_acme",
-    "revoked",
-  ].map((state) => ({ file: "certs/dot.pem", ok: false, state, expires_at: 2_000_000_000 }))
+    laterWord("revoked"),
+  ]
+  const certificates = states.map((state) => ({ file: "certs/dot.pem", ok: false, state, expires_at: 2_000_000_000 }))
   const sick: Health = {
     live: true,
     revision: 1,
@@ -64,7 +68,7 @@ test("each key that the helpers give has a text", () => {
   }
   const keys = [
     ...healthProblems(sick, 0, null).map((problem) => problem.key),
-    ...["off", "paused"].flatMap((state) =>
+    ...(["off", laterWord<BlockingState>("paused")] as const).flatMap((state) =>
       [3600, null].flatMap((remaining_seconds) =>
         lineProblems({ health: { ...sick, blocking_disabled: { state, remaining_seconds } }, readAt: 0 }, 0, null).map(
           (problem) => problem.key,

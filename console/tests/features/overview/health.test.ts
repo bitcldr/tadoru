@@ -4,7 +4,7 @@ import { test } from "node:test"
 import type { Health } from "../../../lib/api/health.ts"
 import type { Switch } from "../../../lib/blocking/switch.ts"
 import { healthLevel, healthProblems, lineProblems, needsClock } from "../../../features/overview/health.ts"
-import { withZone } from "../../helpers.ts"
+import { laterWord, withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.
 const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
@@ -12,11 +12,14 @@ const DAY_SECONDS = 86_400
 
 const BASE: Health = { live: true, revision: 7, listen: ["0.0.0.0:53"], upstreams: 2, query_log: "ready" }
 
-function clock(state: string): NonNullable<Health["clock"]> {
+type ClockState = NonNullable<Health["clock"]>["state"]
+type CertificateState = NonNullable<Health["certificates"]>[number]["state"]
+
+function clock(state: ClockState): NonNullable<Health["clock"]> {
   return { state, floor: 0, grace: false, graced: 0, now: NOW / 1000, refused: 0, witnessed: true }
 }
 
-function certificate(state: string, expiresAt?: number): NonNullable<Health["certificates"]>[number] {
+function certificate(state: CertificateState, expiresAt?: number): NonNullable<Health["certificates"]>[number] {
   return { file: "certs/dot.pem", ok: state === "ok", state, expires_at: expiresAt }
 }
 
@@ -59,7 +62,7 @@ test("blocking off with a time gives the end time and no link", () => {
 
 test("blocking off with remaining_seconds null gives no time", () => {
   const problems = lineProblems(
-    { health: { ...BASE, blocking_disabled: { state: "off", remaining_seconds: null } }, readAt: NOW },
+    { health: { ...BASE, blocking_disabled: { state: "off" as const, remaining_seconds: null } }, readAt: NOW },
     NOW,
     null,
   )
@@ -94,7 +97,11 @@ test("a blocking disable that ends on another day gives the date with the time",
 // A newer server can send a state that the console does not know. It is not
 // "on", so blocking may not work, and the line names the state.
 test("a blocking state the console does not know is degraded and names the state", () => {
-  const problems = lineProblems({ health: { ...BASE, blocking_disabled: { state: "paused" } }, readAt: NOW }, NOW, null)
+  const problems = lineProblems(
+    { health: { ...BASE, blocking_disabled: { state: laterWord("paused") } }, readAt: NOW },
+    NOW,
+    null,
+  )
   assert.deepEqual(problems, [{ key: "overview.health.blockingState", level: "degraded", values: { state: "paused" } }])
 })
 
@@ -138,7 +145,10 @@ test("a Switch in a state the console does not know is degraded and names the st
 // The overview keeps the health answer with the time of its read, and builds
 // the problems at each render with the Switch of the provider.
 test("lineProblems takes the Switch of the provider in place of blocking_disabled", () => {
-  const read = { health: { ...BASE, blocking_disabled: { state: "off", remaining_seconds: null } }, readAt: NOW }
+  const read = {
+    health: { ...BASE, blocking_disabled: { state: "off" as const, remaining_seconds: null } },
+    readAt: NOW,
+  }
   assert.deepEqual(lineProblems(read, NOW, { kind: "on" }), [])
 })
 
@@ -152,7 +162,10 @@ test("lineProblems shows an off Switch at once, with no new read of the health",
 })
 
 test("lineProblems uses blocking_disabled while the provider has no Switch", () => {
-  const read = { health: { ...BASE, blocking_disabled: { state: "off", remaining_seconds: null } }, readAt: NOW }
+  const read = {
+    health: { ...BASE, blocking_disabled: { state: "off" as const, remaining_seconds: null } },
+    readAt: NOW,
+  }
   assert.deepEqual(lineProblems(read, NOW, null), [
     { key: "overview.health.blockingOff", level: "degraded", values: {} },
   ])
@@ -174,7 +187,10 @@ test("lineProblems drops a timed off once the clock passes its end", () => {
 // while the provider has no Switch.
 test("lineProblems drops the timed off of blocking_disabled at its end", () => {
   withZone("America/New_York", () => {
-    const read = { health: { ...BASE, blocking_disabled: { state: "off", remaining_seconds: 5 } }, readAt: NOW }
+    const read = {
+      health: { ...BASE, blocking_disabled: { state: "off" as const, remaining_seconds: 5 } },
+      readAt: NOW,
+    }
     assert.deepEqual(lineProblems(read, NOW + 4000, null), [
       { key: "overview.health.blockingTill", level: "degraded", values: { time: "17:00" } },
     ])
@@ -235,7 +251,7 @@ test("an expired certificate is failing and links to the node settings", () => {
   ])
 })
 
-for (const state of ["expires_soon", "reload_failed", "renewal_failing"]) {
+for (const state of ["expires_soon", "reload_failed", "renewal_failing"] as const) {
   test(`a certificate in state ${state} is degraded and gives the days left`, () => {
     const expiresAt = NOW / 1000 + 5 * DAY_SECONDS + 3600
     const problems = healthProblems({ ...BASE, certificates: [certificate(state, expiresAt)] }, NOW, null)
@@ -263,7 +279,7 @@ test("a certificate that waits for ACME is degraded and has no days left", () =>
 })
 
 test("a certificate in a state the console does not know is degraded and names the state", () => {
-  const problems = healthProblems({ ...BASE, certificates: [certificate("revoked")] }, NOW, null)
+  const problems = healthProblems({ ...BASE, certificates: [certificate(laterWord("revoked"))] }, NOW, null)
   assert.deepEqual(problems, [
     {
       key: "overview.health.certificate.other",

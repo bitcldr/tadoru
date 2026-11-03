@@ -47,7 +47,8 @@ function EditForm({ account, busy, setBusy, onClose }: EditFormProps) {
   const { mutateAsync: send } = useMutation(editChange())
   const [name, setName] = useState(account.name)
   const [display, setDisplay] = useState(account.display ?? "")
-  const [role, setRole] = useState(account.role)
+  // The role is text, because the list keeps a role of a later server.
+  const [role, setRole] = useState<string>(account.role)
   const [problem, setProblem] = useState<Problem | null>(null)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {

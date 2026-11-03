@@ -70,7 +70,7 @@ test("afterSave of saved shows the saved values and the new revision, with no ta
   const request = saveRequest(edited({ max_retries: "4" }), [], counter())
   assert.ok(request)
   const picked: Conflict = { key: "max_retries", mine: "4", revision: 43, pick: "mine" }
-  const stored = { column: "name", rows: 7, clear_with: "DELETE /api/queries" }
+  const stored = { column: "name", rows: 7, clear_with: "DELETE /api/queries" } as const
   const after = afterSave("server", state(request.draft, { conflicts: [picked], unknown: true }), request.pending, {
     kind: "saved",
     revision: 42,

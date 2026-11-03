@@ -62,6 +62,11 @@ export type AccountChangeRow = {
 };
 
 /**
+ * The role of an account.
+ */
+export type AccountRole = 'admin' | 'operator' | 'viewer';
+
+/**
  * One account, as a read answers it. Never a verifier.
  */
 export type AccountRow = {
@@ -90,7 +95,7 @@ export type AccountRow = {
     /**
      * `admin`, `operator` or `viewer`.
      */
-    role: string;
+    role: AccountRole;
     /**
      * When it last changed, in seconds since the Unix epoch.
      */
@@ -227,12 +232,22 @@ export type Applied = {
 };
 
 /**
+ * What the last pass over one blocklist source ended as.
+ */
+export type AttemptState = 'read' | 'unchanged' | 'recompiled' | 'refused' | 'unreachable' | 'failed';
+
+/**
  * One label below the name, and how many names at or below it hold something.
  */
 export type BelowEntry = {
     label: string;
     names: number;
 };
+
+/**
+ * The shape of a blocked answer, as `mode` writes it.
+ */
+export type BlockedMode = 'zero' | 'nodata' | 'nxdomain' | 'address';
 
 /**
  * `blocking.toml`: the lists this server blocks from, and the names an operator decided
@@ -632,8 +647,13 @@ export type BlockingState = {
     /**
      * `on` or `off`.
      */
-    state: string;
+    state: BlockingSwitch;
 };
+
+/**
+ * Whether blocking is on.
+ */
+export type BlockingSwitch = 'on' | 'off';
 
 /**
  * One value the cache holds at the name, for one type.
@@ -773,8 +793,13 @@ export type CertificateHealth = {
      * `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or
      * `renewal_failing`, and `expires_soon`.
      */
-    state: string;
+    state: CertificateHealthState;
 };
+
+/**
+ * Where a certificate that the encrypted listeners serve stands.
+ */
+export type CertificateHealthState = 'ok' | 'expires_soon' | 'reload_failed' | 'renewal_failing' | 'waiting_for_acme' | 'expired';
 
 /**
  * How a file changed.
@@ -858,6 +883,16 @@ export type CheckedChange = {
 };
 
 /**
+ * Whether a checkpoint wrote a revision.
+ */
+export type CheckpointResult = 'made' | 'already';
+
+/**
+ * What the new `records.zone` of a checkpoint is.
+ */
+export type CheckpointText = 'kept' | 'export';
+
+/**
  * What a checkpoint answers.
  */
 export type Checkpointed = {
@@ -869,7 +904,7 @@ export type Checkpointed = {
      * `made`, where the command of this request wrote a revision, or `already`, where the running
      * revision has the zone at its files and nothing was written.
      */
-    result: string;
+    result: CheckpointResult;
     /**
      * The revision that holds the zone at its files: the one the command made, or the one that
      * runs.
@@ -880,7 +915,7 @@ export type Checkpointed = {
      * `export`, where it is the export of the zone, which has no comments. Absent where nothing
      * was made, or where a repeat of a key answers from the ledger, which does not keep it.
      */
-    text?: string | null;
+    text?: CheckpointText;
     /**
      * The id of the zone.
      */
@@ -934,7 +969,7 @@ export type ClientGroup = {
      * Absent where the group names no mode, and then the `blocking.toml` answer applies. This is
      * the group's own setting rather than the answer resolved out of the two files.
      */
-    mode?: string | null;
+    mode?: BlockedMode;
     /**
      * What the group is called, which is what a blocked row carries in `block_group`.
      */
@@ -945,7 +980,7 @@ export type ClientGroup = {
      *
      * Absent where the group names no answer, and then the `blocking.toml` answer applies.
      */
-    private_relay?: string | null;
+    private_relay?: PrivateRelay;
     /**
      * Which sources that is in this revision, in the order they are tried.
      *
@@ -957,7 +992,7 @@ export type ClientGroup = {
     /**
      * What the file wrote: `all` for `sources = "all"`, or `named` for a list of ids.
      */
-    sources: string;
+    sources: GroupSources;
 };
 
 /**
@@ -1200,13 +1235,18 @@ export type ClockHealth = {
      * `synchronized` is a time client that set the clock. `assumed` is a window that ended with
      * no time client, where the clock is used as it reads.
      */
-    state: string;
+    state: ClockHealthState;
     /**
      * Whether the file that says a time client set the clock was seen. `true` beside `wrong` says
      * that a time client and this build disagree about the time.
      */
     witnessed: boolean;
 };
+
+/**
+ * How far the server trusts the wall clock.
+ */
+export type ClockHealthState = 'wrong' | 'unconfirmed' | 'synchronized' | 'assumed';
 
 /**
  * A new token, shown once.
@@ -1365,8 +1405,13 @@ export type DiscoveryUpgrade = {
     /**
      * `verified`, `opportunistic` or `none`.
      */
-    upgrade: string;
+    upgrade: DiscoveryUpgradeKind;
 };
+
+/**
+ * What a client that found this server by one plain address can do, by the certificate.
+ */
+export type DiscoveryUpgradeKind = 'verified' | 'opportunistic' | 'none';
 
 /**
  * What DNSSEC validation is doing.
@@ -1417,7 +1462,7 @@ export type EmptySource = {
      * `unreachable` or `failed`. Absent where no pass has run under the settings this source names
      * now, which is a source somebody just added and one whose settings just changed.
      */
-    state?: string | null;
+    state?: AttemptState;
 };
 
 /**
@@ -1605,6 +1650,11 @@ export type Frozen = {
 };
 
 /**
+ * What the `sources` of a client group wrote: every enabled source, or a list of ids.
+ */
+export type GroupSources = 'all' | 'named';
+
+/**
  * Whether the server is answering, and what it is answering with.
  */
 export type Health = {
@@ -1660,6 +1710,13 @@ export type Health = {
  */
 export type Hour = {
     /**
+     * How many this server answered from a zone that it holds: a `local` answer with the AA bit.
+     * At most `local`. An alias of a zone that an upstream finished counts in `forwarded` or
+     * `recursed` alone. A question of an older build has no AA bit, so the count can be short in
+     * the hour of an upgrade. Absent for an hour that an older build counted.
+     */
+    authoritative?: number | null;
+    /**
      * How many of them a blocklist answered.
      */
     blocked: number;
@@ -1668,13 +1725,38 @@ export type Hour = {
      */
     cached: number;
     /**
-     * How many failed: SERVFAIL, a timeout, or no upstream that answered.
+     * How many distinct devices asked. A client that `clients.toml` names counts once, whatever
+     * addresses it used. A client with no name counts once for each address, so a phone with
+     * temporary IPv6 addresses can count more than once. Absent for an hour where no question
+     * names a client, for an hour first counted with `store_clients` off, and for an hour that
+     * an older build counted.
+     */
+    devices?: number | null;
+    /**
+     * How many were answered with SERVFAIL, such as after a timeout or where no upstream
+     * answered. `failures` counts every code of a failure.
      */
     failed: number;
+    /**
+     * How many failed: not blocked, with a code other than NOERROR and NXDOMAIN. These are the
+     * rows that `failure=true` of `GET /api/queries` finds. `failed` counts SERVFAIL alone.
+     * Absent for an hour that an older build counted.
+     */
+    failures?: number | null;
+    /**
+     * How many were asked upstream. Absent for an hour that an older build counted.
+     */
+    forwarded?: number | null;
     /**
      * The start of the hour, in milliseconds since the Unix epoch.
      */
     hour: number;
+    /**
+     * How many answers this server wrote itself: those from a zone, and also a REFUSED or a
+     * SERVFAIL of its own. `local` less `authoritative` is the rest of them. Absent for an hour
+     * that an older build counted.
+     */
+    local?: number | null;
     /**
      * How long an answer took, in microseconds, at the middle and the tail. Not an
      * average: a small number of very slow answers is what a person notices, and it
@@ -1693,6 +1775,51 @@ export type Hour = {
      * How many queries arrived in that hour.
      */
     queries: number;
+    /**
+     * How many were walked from the root, in the recursive mode. Absent for an hour that an
+     * older build counted.
+     */
+    recursed?: number | null;
+    /**
+     * How many the cache answered past the time to live, because no current answer came. Absent
+     * for an hour that an older build counted.
+     */
+    stale?: number | null;
+    /**
+     * How many were made from denials that the server proved before, with no query upstream.
+     * Absent for an hour that an older build counted.
+     */
+    synthesized?: number | null;
+    transports?: null | HourTransports;
+};
+
+/**
+ * The questions of one hour by the transport that they came over.
+ *
+ * A question with no transport counts in none of them: a question of an older build, and a
+ * question written with `store_clients` off. So the sum can be less than `queries`.
+ */
+export type HourTransports = {
+    /**
+     * DNS over HTTPS, `doh.sock` included.
+     */
+    https: number;
+    /**
+     * DNS over QUIC.
+     */
+    quic: number;
+    /**
+     * DNS over TCP.
+     */
+    tcp: number;
+    /**
+     * DNS over TLS.
+     */
+    tls: number;
+    /**
+     * DNS over UDP.
+     */
+    udp: number;
 };
 
 /**
@@ -1717,7 +1844,7 @@ export type Identity = {
     /**
      * `admin`, `operator` or `viewer`.
      */
-    role: string;
+    role: AccountRole;
     /**
      * The name that account logs in with.
      */
@@ -1796,7 +1923,7 @@ export type LastAttempt = {
     /**
      * What it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`.
      */
-    state: string;
+    state: AttemptState;
     /**
      * Whether the content that pass made current also reached the disk.
      *
@@ -1904,7 +2031,7 @@ export type NegativeTrustAnchorHealth = {
      * its `until`, because its names validate again. A lift stays while the clock is not trusted.
      * `expired` is an entry past its `until`, which does nothing.
      */
-    state: string;
+    state: NegativeTrustAnchorState;
     /**
      * The suffix, as a name that ends in a dot.
      */
@@ -1914,6 +2041,11 @@ export type NegativeTrustAnchorHealth = {
      */
     until: number;
 };
+
+/**
+ * Where an entry of `negative_trust_anchors.toml` stands.
+ */
+export type NegativeTrustAnchorState = 'waiting' | 'active' | 'lifted' | 'expired';
 
 /**
  * An account to make.
@@ -2620,6 +2752,11 @@ export type PendingKeyHealth = {
 export type PortEntry = number | string;
 
 /**
+ * What a client group does about the start-up names of Apple Private Relay.
+ */
+export type PrivateRelay = 'allow' | 'block';
+
+/**
  * One failure, as RFC 9457 describes it.
  *
  * `title` is the same for every failure of a kind, and `detail` is about this one. A
@@ -2732,6 +2869,14 @@ export type Query = {
      */
     at: number;
     /**
+     * Whether the response that the client got has the AA bit. A zone of this server sets it,
+     * also where an alias in the zone leads to a name outside it that an upstream answered:
+     * such a row is `forwarded` or `recursed` and still has the bit. `false` for an answer from
+     * the cache or from upstream alone, for a failure or a refusal that this server wrote, and
+     * for an update. Absent for a row an older build wrote. Neither privacy setting clears it.
+     */
+    authoritative?: boolean | null;
+    /**
      * Which group's policy applied to a blocked query, and `default` where no group claims
      * the client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a
      * group of one machine is that machine's name (`06-client-groups.md`).
@@ -2762,7 +2907,7 @@ export type Query = {
      * names on every network it joins. A source id can be any name, so the word is its own column
      * rather than a value in `block_list`.
      */
-    block_origin?: string | null;
+    block_origin?: QueryBlockOrigin;
     /**
      * The rule as this server compiled it, which is `name` or `*.name`, or the pattern where a
      * pattern rule blocked it. A rule is a name, so it is absent for a row written with
@@ -2815,7 +2960,7 @@ export type Query = {
      * answer. `source` is `local` for it, and `policy` means nothing for it. Every row a build
      * before this field wrote is a `query`. Neither privacy setting clears it.
      */
-    kind: string;
+    kind: QueryKind;
     /**
      * The name asked for, or for an update the zone, in lower case: the letters A to Z are
      * folded, and a byte outside ASCII stays as its escape, such as `\195`. A row of this build
@@ -2832,7 +2977,7 @@ export type Query = {
      * entry, or from a privacy setting. `block_origin` is absent only for a query no rule
      * matched, and for a row a build before this column wrote.
      */
-    policy: string;
+    policy: QueryPolicy;
     /**
      * The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX.
      */
@@ -2844,7 +2989,8 @@ export type Query = {
     /**
      * `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`.
      */
-    source: string;
+    source: QuerySource;
+    transport?: null | QueryTransport;
     /**
      * Which upstream answered a forwarded or a recursed query: the address and port of the server
      * whose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed
@@ -2863,6 +3009,21 @@ export type Query = {
      */
     via?: string | null;
 };
+
+/**
+ * Which kind of rule blocked a query.
+ */
+export type QueryBlockOrigin = 'source' | 'baseline' | 'group' | 'regex' | 'canary' | 'private-relay';
+
+/**
+ * A column of the query log that a privacy setting covers.
+ */
+export type QueryColumn = 'name' | 'client';
+
+/**
+ * What kind of request a row of the query log records.
+ */
+export type QueryKind = 'query' | 'update';
 
 /**
  * Where the query log is, as the health report says it.
@@ -2966,6 +3127,11 @@ export type QueryStepProtocol = 'udp' | 'tcp' | 'tls' | 'https' | 'quic';
 export type QueryStepPurpose = 'answer' | 'lookup' | 'chain' | 'probe';
 
 /**
+ * The transport that a query came over, as the `transport` of a row of the query log holds it.
+ */
+export type QueryTransport = 'udp' | 'tcp' | 'tls' | 'https' | 'quic';
+
+/**
  * One name or client in a top list.
  */
 export type Rank = {
@@ -3031,6 +3197,11 @@ export type RecordLine = {
 };
 
 /**
+ * The list of a change of records that holds a line, by the name of its member in the body.
+ */
+export type RecordList = 'add' | 'remove' | 'turn_off' | 'turn_on' | 'set_ttl';
+
+/**
  * The outcome of each line of each list, in the order sent.
  */
 export type RecordOutcomes = {
@@ -3069,7 +3240,7 @@ export type RecordProblem = {
      * The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or
      * `set_ttl`.
      */
-    list?: string | null;
+    list?: RecordList;
     /**
      * The rule that the request breaks, where the problem is a rule of the route.
      */
@@ -3122,7 +3293,7 @@ export type RecordRefusal = {
     /**
      * The list of the line that caused the refusal.
      */
-    list?: string | null;
+    list?: RecordList;
     /**
      * The rule that refuses the change. Absent for `key-reused`, where the key, and not the
      * request, is at fault.
@@ -3210,6 +3381,11 @@ export type Redact = {
      *
      * A cleared row and a kept top list leave the value readable in the list. Somebody
      * asking for a value to be gone means the list too (`13-stats.md`).
+     *
+     * A redaction of `client`, with or without `purge`, keeps the `devices` and `transports`
+     * counts of `GET /api/stats/hourly`. A count names no address, so the counts of an hour stay
+     * right. But on a network with one client of DNS over HTTPS, the `https` count of an hour
+     * still says when that machine asked, and how much.
      */
     purge?: boolean;
 };
@@ -3221,7 +3397,7 @@ export type Redacted = {
     /**
      * Which column was cleared: `name` or `client`.
      */
-    column: string;
+    column: QueryColumn;
     /**
      * How many rows changed.
      */
@@ -3270,9 +3446,9 @@ export type Revision = {
      */
     command: string;
     /**
-     * Where it came from: `api`, `filesystem` or `cluster`.
+     * Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme` or `witness`.
      */
-    origin: string;
+    origin: RevisionOrigin;
     /**
      * Why it was refused. Absent for a change that was applied.
      */
@@ -3299,7 +3475,7 @@ export type Revision = {
      * Where it got to: `activated` for a change that is running, `failed` for one
      * that was refused, and `staged` or `received` for one a crash interrupted.
      */
-    state: string;
+    state: RevisionState;
     /**
      * What the change was, in words.
      */
@@ -3313,12 +3489,22 @@ export type Revision = {
 };
 
 /**
+ * Where a change of the configuration came from.
+ */
+export type RevisionOrigin = 'api' | 'filesystem' | 'cluster' | 'dynamic-update' | 'acme' | 'witness';
+
+/**
+ * Where a change of the configuration got to.
+ */
+export type RevisionState = 'received' | 'staged' | 'activated' | 'failed';
+
+/**
  * What the blocking test does with the name for this client.
  *
  * The search tests the rules alone. It does not resolve the name, so a block that a CNAME target
  * causes is not here: the query log row of such a query holds `block_name` and `chain`. It does
- * not apply the recursion access list, the refusal of `AXFR` and `IXFR`, or the answers the
- * server gives of its own before the rules, such as under `resolver.arpa`. An address does not
+ * not apply the recursion access list, the decision of a zone transfer (`AXFR` and `IXFR`), or the
+ * answers the server gives of its own before the rules, such as under `resolver.arpa`. An address does not
  * read an `arrived_on` selector, which needs the listener that a query came to.
  */
 export type Search = {
@@ -4021,8 +4207,8 @@ export type ServerPatch = {
     /**
      * The secondaries that a zone notifies when its serial changes, for every zone that names no
      * list of its own. Up to 16 entries, each an address with a port after it or left out for
-     * 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. This release reads
-     * and checks the list, and sends no NOTIFY yet.
+     * 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. A NOTIFY goes to
+     * each entry at a change of the serial and at each start, over UDP.
      */
     'zones.notify'?: Array<string> | null;
     /**
@@ -4272,8 +4458,13 @@ export type SourceReport = {
      * every other way of serving nothing: a source nothing has read yet, one whose host did not
      * answer, and one whose body this build could not read. `last_attempt` says which.
      */
-    state: string;
+    state: SourceReportState;
 };
+
+/**
+ * What one blocklist source is serving.
+ */
+export type SourceReportState = 'ok' | 'refused' | 'empty';
 
 /**
  * What the run did with one source.
@@ -4330,7 +4521,7 @@ export type StillStored = {
      * the alias chain, the upstream that answered, and the path of the answer. `client` covers
      * the address, the client's name, the relay and the group.
      */
-    column: string;
+    column: QueryColumn;
     /**
      * How many rows still carry it. Absent where the count is not known: the query log is
      * still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with
@@ -4597,8 +4788,8 @@ export type ZoneDefaults = {
     /**
      * The secondaries that a zone notifies when its serial changes, for every zone that names no
      * list of its own. Up to 16 entries, each an address with a port after it or left out for
-     * 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. This release reads
-     * and checks the list, and sends no NOTIFY yet.
+     * 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. A NOTIFY goes to
+     * each entry at a change of the serial and at each start, over UDP.
      */
     notify?: Array<string> | null;
     /**

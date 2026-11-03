@@ -16,7 +16,7 @@ import {
   rolePhrase,
   tokenRows,
 } from "../../../features/accounts/view.ts"
-import { withZone } from "../../helpers.ts"
+import { laterWord, withZone } from "../../helpers.ts"
 
 // 2026-10-19 01:40:12 UTC, which is 10-18 21:40:12 in New York.
 const AT = Date.UTC(2026, 9, 19, 1, 40, 12) / 1000
@@ -94,7 +94,7 @@ test("accountRows says None for an account with no password and no shown name", 
 })
 
 test("accountRows gives the word of the server for an unknown role", () => {
-  const [row] = accountRows([account({ role: "auditor" })], DANA)
+  const [row] = accountRows([account({ role: laterWord("auditor") })], DANA)
   assert.ok(row)
   assert.deepEqual(row.role, { key: "accounts.roleOther", values: { role: "auditor" } })
 })

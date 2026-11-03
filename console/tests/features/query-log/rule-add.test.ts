@@ -48,14 +48,14 @@ test("a blocked row offers to allow its name, and the name that matched in a cha
 })
 
 test("an answered or failed row offers to block its name", () => {
-  for (const source of ["forwarded", "cache", "stale", "recursed", "local"]) {
+  for (const source of ["forwarded", "cache", "stale", "recursed", "local"] as const) {
     assert.deepEqual(offer(row({ source })), { list: "block", name: "ads.example.com" }, source)
   }
   assert.deepEqual(offer(row({ rcode: 2 })), { list: "block", name: "ads.example.com" })
 })
 
 test("a block of each kind of rule offers to allow the name", () => {
-  for (const origin of ["source", "baseline", "group", "regex"]) {
+  for (const origin of ["source", "baseline", "group", "regex"] as const) {
     assert.deepEqual(
       offer(row({ source: "blocked", block_origin: origin })),
       { list: "allow", name: "ads.example.com" },
@@ -76,7 +76,7 @@ test("the root name offers no rule", () => {
 })
 
 test("a query that blocking did not test offers no block", () => {
-  for (const policy of ["bypassed", "disabled", "group-off"]) {
+  for (const policy of ["bypassed", "disabled", "group-off"] as const) {
     assert.equal(offer(row({ policy })), null, policy)
   }
 })
@@ -85,7 +85,7 @@ test("an update, a cleared name and a built-in answer offer no rule", () => {
   assert.equal(offer(row({ kind: "update" })), null)
   assert.equal(offer(row({ name: null })), null)
   assert.equal(offer(row({ name: "" })), null)
-  for (const origin of ["canary", "private-relay"]) {
+  for (const origin of ["canary", "private-relay"] as const) {
     assert.equal(offer(row({ source: "blocked", block_origin: origin })), null, origin)
   }
 })

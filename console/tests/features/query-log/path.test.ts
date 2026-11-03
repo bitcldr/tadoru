@@ -15,6 +15,7 @@ import {
   splitMarks,
   typeInfoKey,
 } from "../../../features/query-log/path.ts"
+import { laterWord } from "../../helpers.ts"
 
 function row(parts: Partial<Query> = {}): Query {
   return {
@@ -91,18 +92,18 @@ test("a blocked row leaves out each part that the log does not hold", () => {
 })
 
 test("each built-in origin has its own key, and an unknown origin gives its word", () => {
-  for (const origin of ["source", "baseline", "group", "regex", "canary", "private-relay"]) {
+  for (const origin of ["source", "baseline", "group", "regex", "canary", "private-relay"] as const) {
     const path = pathOf(row({ source: "blocked", block_origin: origin }), devices, "en")
     assert.deepEqual(path.decision.details, [{ key: `queries.path.origin.${origin}`, values: {} }], origin)
   }
-  const later = pathOf(row({ source: "blocked", block_origin: "feed" }), devices, "en")
+  const later = pathOf(row({ source: "blocked", block_origin: laterWord("feed") }), devices, "en")
   assert.deepEqual(later.decision.details, [{ key: "queries.path.origin.other", values: { origin: "feed" } }])
   const old = pathOf(row({ source: "blocked" }), devices, "en")
   assert.deepEqual(old.decision, { key: "queries.path.decision.blocked", values: {}, details: [] })
 })
 
 test("a cached, a stale, a forwarded, a recursed and a local row each give their decision", () => {
-  const cases: [string, string][] = [
+  const cases: [Query["source"], string][] = [
     ["cache", "queries.path.decision.cache"],
     ["stale", "queries.path.decision.stale"],
     ["forwarded", "queries.path.decision.forwarded"],
@@ -123,7 +124,7 @@ test("a recursed row ends at resolved, with no stop after the decision but the a
 })
 
 test("a source that a later server adds gives its word", () => {
-  assert.deepEqual(pathOf(row({ source: "prefetched" }), devices, "en").decision, {
+  assert.deepEqual(pathOf(row({ source: laterWord("prefetched") }), devices, "en").decision, {
     key: "queries.path.decision.other",
     values: { source: "prefetched" },
     details: [],
@@ -172,15 +173,15 @@ test("a group that the console cannot find gives the policy alone", () => {
 })
 
 test("each policy gives its key, and an unknown policy gives its word", () => {
-  for (const policy of ["applied", "bypassed", "disabled", "group-off"]) {
+  for (const policy of ["applied", "bypassed", "disabled", "group-off"] as const) {
     assert.equal(pathOf(row({ policy }), devices, "en").group.key, `queries.path.group.${policy}`)
   }
-  assert.deepEqual(pathOf(row({ policy: "paused" }), devices, "en").group, {
+  assert.deepEqual(pathOf(row({ policy: laterWord("paused") }), devices, "en").group, {
     key: "queries.path.group.other",
     values: { group: "family", policy: "paused" },
     details: [],
   })
-  assert.deepEqual(pathOf(row({ policy: "paused" }), null, "en").group, {
+  assert.deepEqual(pathOf(row({ policy: laterWord("paused") }), null, "en").group, {
     key: "queries.path.groupUnknown.other",
     values: { policy: "paused" },
     details: [],
@@ -269,7 +270,7 @@ test("an answer with an extended error of a filter names the upstream filter", (
 test("NOERROR with no record says that the name has no record of this type", () => {
   assert.deepEqual(answerMeaning(row({ rcode: 0, answers: 0 })), { key: "queries.path.meaning.noRecords", values: {} })
   assert.deepEqual(answerMeaning(row({ rcode: 0, answers: 2 })), { key: "queries.path.rcodeInfo.NOERROR", values: {} })
-  for (const source of ["cache", "stale", "recursed", "local"]) {
+  for (const source of ["cache", "stale", "recursed", "local"] as const) {
     assert.deepEqual(answerMeaning(row({ source, rcode: 0, answers: 0 })), {
       key: "queries.path.meaning.noRecords",
       values: {},
@@ -286,7 +287,7 @@ test("NOERROR with no record says that the name has no record of this type", () 
     null,
   )
   assert.equal(answerMeaning(row({ source: "synthesized", rcode: 0, answers: 0 })), null)
-  assert.equal(answerMeaning(row({ source: "prefetched", rcode: 0, answers: 0 })), null)
+  assert.equal(answerMeaning(row({ source: laterWord("prefetched"), rcode: 0, answers: 0 })), null)
   // An update has no records to answer.
   assert.deepEqual(answerMeaning(row({ kind: "update", rcode: 0, answers: 0 })), {
     key: "queries.path.rcodeInfo.NOERROR",

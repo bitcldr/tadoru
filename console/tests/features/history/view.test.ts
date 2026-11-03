@@ -15,7 +15,7 @@ import {
   runningRevision,
   stalePhrase,
 } from "../../../features/history/view.ts"
-import { serverTag, withZone } from "../../helpers.ts"
+import { laterWord, serverTag, withZone } from "../../helpers.ts"
 
 // 2026-10-19 01:40:12 UTC, which is 10-18 21:40:12 in New York.
 const AT = Date.UTC(2026, 9, 19, 1, 40, 12) / 1000
@@ -85,7 +85,10 @@ test("revisionRows names the origin of a row from the file and from the cluster"
 })
 
 test("revisionRows gives the word of the server for an unknown origin", () => {
-  assert.deepEqual(onlyRow({ origin: "replica" }).who, { key: "revisions.origin.other", values: { origin: "replica" } })
+  assert.deepEqual(onlyRow({ origin: laterWord("replica") }).who, {
+    key: "revisions.origin.other",
+    values: { origin: "replica" },
+  })
 })
 
 test("revisionRows gives the word and the color of each state", () => {
@@ -95,7 +98,7 @@ test("revisionRows gives the word and the color of each state", () => {
     revision({ revision: 44, state: "failed", problem: "The configuration would not be valid" }),
     revision({ revision: 43, state: "activated", running: true }),
     revision({ revision: 42, state: "activated" }),
-    revision({ revision: 41, state: "settling" }),
+    revision({ revision: 41, state: laterWord("settling") }),
   ])
   assert.deepEqual(
     rows.map((row) => row.state),
@@ -325,7 +328,7 @@ test("a rollback whose outcome is known takes a new key the next time", () => {
 
 test("afterRollBack gives the toasts of each outcome", () => {
   const sent = { key: "k-38", body: 38 }
-  const stored = { column: "client", rows: 3, clear_with: "DELETE /api/queries" }
+  const stored = { column: "client", rows: 3, clear_with: "DELETE /api/queries" } as const
   assert.deepEqual(afterRollBack(sent, { kind: "saved", revision: 44, stillStored: [stored] }).notices, [
     { kind: "saved", phrase: rolledBackPhrase(38, 44), revision: 44 },
     { kind: "info", phrase: { key: "settings.stillStored.client", values: { count: 3 } } },
