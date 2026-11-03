@@ -60,7 +60,8 @@ pub use record_times::{
 };
 pub use telemetry::{
     Answered, Breakdown, Cursor, Filter, Folded, Hourly, Logged, NameFilter, Page, Position,
-    QueryLog, QueryRow, Ranked, Retention, Source, TelemetryStore, Top, Transports, Values,
+    QueryLog, QueryRow, Ranked, Retention, Source, Tallied, TelemetryStore, Top, Transports,
+    Values,
 };
 pub use witness::{
     APPLIED_KEEP_SECONDS, AppliedCommand, AppliedEntry, AppliedState, AuditState, FreezeHead,

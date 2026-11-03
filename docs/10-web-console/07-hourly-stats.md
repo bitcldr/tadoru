@@ -401,7 +401,12 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         `window`, so `GET /api/stats/top` keeps its ranges. `MAX_HOURLY_HOURS` holds the bound, and
         `hours_in` counts the starts of an hour of a range.
         The test of the stats of the fixture names its hour of 1970 now.
-- [ ] `qtypes` and `rcodes` of `Hour`. (#346)
+- [x] `qtypes` and `rcodes` of `Hour`. (#346)
+      - What it built, beyond the line. `Reader::hourly` reads the buckets and the two lists in one
+        snapshot, so a fold that commits between them does not reach the answer. A test commits
+        one there, through a hook that only the tests build. `Hourly` gains the two lists and is
+        no longer `Copy`. The API names a key with the names of `dns-proto`, and sums the
+        remainder and every key that names nothing, such as a -1 of a damaged file, under `other`.
 - [ ] `GET /api/stats/top-blocked`, `TopBlocked` and `exact`. (#344)
 - [ ] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the
       rows, and `counting`, in `hourly`. An hour with rows and no bucket outside the two clock hours
