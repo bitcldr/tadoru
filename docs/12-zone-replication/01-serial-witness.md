@@ -2965,7 +2965,7 @@ sees. Its line says so with "(ADR-194)".
         is no store, empty, overwritten, or past its size is refused and names another archive. The
         preview against a scratch store gives the rows of the merge into a store made for a node with
         no witness, with a store of the same lineage as the control.
-- [ ] 17a3. `state` or `config`: two names in one generation that alias each other on a volume
+- [x] 17a3. `state` or `config`: two names in one generation that alias each other on a volume
       that folds Unicode case and normalization, such as APFS, land on one file at a restore, and
       the content of that file depends on the order of the entries. The duplicate check of a
       manifest folds ASCII alone (decision 89). Fold Unicode for that check, or refuse such a name
@@ -2973,6 +2973,84 @@ sees. Its line says so with "(ADR-194)".
       where a restore treats no name in a special way.
       - Test: `generations/1/ſ.md` beside `generations/1/s.md` is refused, with the control of two
         names that no volume aliases.
+      - What it built. The maintainer chose to refuse new names (decision 106), and the plan pass of
+        Codex (W17A3-P-001 to P-004) set the rule over the whole set. `config::check_set_names`
+        (`command/set_names.rs`) runs in the write path after the payload changes the set of the
+        running revision, so after the record of the command and the read of its base, and before
+        the stage: a refusal is a failed row with its revision spent, the pointer where it was and
+        no generation written. A path is taken where each of its parts outside ASCII names, at the
+        same place, a file (the last part) or a directory (any other part) that the running
+        revision holds. So a change beside a held name, its edit and its delete, and a new file
+        below a held directory such as `notes-é/new.md` land, and a rename to another spelling
+        outside ASCII is refused. With no revision running, at a first boot, no path is held, so a
+        name outside ASCII is refused, and the start stops until the file has a name in ASCII.
+        Two entries of the set that differ in ASCII case alone are refused too, files or the
+        directories on the way to them, such as `Notes/a.md` beside `notes/b.md`, or a file
+        `notes` beside `NOTES/a.md`, and the refusal names the new spelling (R-A3-001). One
+        spelling as a file and a directory at once is not a matter of case, and the stage refuses
+        it. A group of such entries that the running revision holds whole, each spelling with its
+        kind, stays as it is or smaller, so a pair of an older build refuses no change beside it.
+        A group that gains a spelling, or a held file taken as a directory, is refused (R-A3-002).
+        So a rename of a path in ASCII that changes the case alone, a delete and a create, lands.
+        A path outside ASCII has no such rename, since the new spelling is not held (R-A3-003).
+        The pass of the config root carries the removal and the addition of a rename in ASCII case
+        alone as one command (`watcher::grouped`), so a rename by hand lands in one pass. A rename
+        is known by the first entry whose spelling changes, so a directory renamed with its files
+        is one command, and a rename below it joins it. Two renames that share no such entry are
+        two commands, so a refused one holds up no other (R-A3B-001). A rename with one side in a
+        zone, such as `zones/` renamed to `Zones/`, goes in the command of the zones, so the zones
+        are never removed without the other side, and the write path refuses the whole command
+        (A-A3-003). A
+        rollback and the revision of a restore put back a set that a build recorded, and are not
+        held to the rule. The refusal is a `ConfigError` of the setting `payload`, which the API
+        answers `422` `/problems/invalid-configuration`. `config::check_file_name`, the check of
+        `tadoru config apply` and `edit` before a revision is spent, does not take the rule: it has
+        no running revision.
+      - One alias stays open by the choice of the maintainer: a held `ſ.md` beside a new ASCII
+        `s.md`. Telling them apart needs the Unicode tables that the rule does without. The manual
+        says so.
+      - What happens to a pair that an older build wrote, as the code reads, not run on a volume
+        that folds (W17A3-P-002). The check of a generation walks its directory and needs each
+        entry of its manifest to be met, so one file for two entries fails it, with the same
+        content too. On the node, a stage that collapses fails its check before the rename, so the
+        command is refused and no generation is written. A running revision that collapses, such
+        as after a move of the state root to such a volume, fails the check of a start, which
+        stops until a rollback or a restore (`ConfigManager::verified_current`), and a rollback to
+        it is refused (R-A3-004). At a restore, a
+        staging directory that folds fails the checksums of the stage where the two contents
+        differ, before the mark; with the same content the stage passes, and the revision of the
+        restore fails its check after the files, with the mark standing. A state root that folds
+        under a staging directory that does not fails after the files the same way. The duplicate
+        check of a manifest still folds ASCII alone (decision 89).
+      - Tests (`command/set_names/tests.rs`): the rule alone, with `ſ.md`, the Kelvin sign, a
+        decomposed `é` and `notes/ſ.md` beside `s.md` refused and `t.md` as the control, which is
+        the test of this line; the held names, a new file below a held directory, the gap named as
+        such, a rename to another spelling and a held file taken as a directory; two paths that
+        differ in case alone, with the case-only rename as the control and the case-only rename of
+        a path outside ASCII refused; a directory or a file beside a directory in another case,
+        with one spelling as the control; a held pair of files and of directories that stays, a
+        group that gains a spelling and a held file taken as a directory. Through the write path:
+        the refusal with its failed row, its spent revision, the pointer and the generations as
+        they were; a revision of an older build with names outside ASCII, beside which a change,
+        an edit, a delete, a new file below the held directory, the gap and a rollback land; a
+        hand edit refused at the pass of a start and after it, with `t.md` as the control; a held
+        pair of files and of directories in another case beside which a change, deletes and a new
+        file in a held spelling land, while a new spelling is refused; one spelling as a file and
+        a directory, refused by the stage and not as a case; a rename by hand that changes the
+        case alone, its reverse and a directory renamed with two files, each in one pass; a first
+        boot; a refused rename by hand beside a rename of a file and of a directory that land in
+        the same pass; and a generation whose two names land on one file, made by the delete of
+        one, which fails its check with the same content. In `watcher.rs`, the commands of a pass:
+        a rename in case alone of a file, of a directory with a rename below it, two renames that
+        share no entry, a rename across `zones/`, and the changes beside them. The API holds the
+        refusal to `422`. Not run here:
+        the restore and the start on a volume that folds. Breaks run: the first part alone held to
+        ASCII, the rule for a command of the API alone, every path held to ASCII, no ASCII fold,
+        the config root of a first boot taken as held, whole paths folded alone, every group of two
+        spellings refused, the kind left out of a held group, one spelling as a file and a
+        directory taken for two spellings, a part outside ASCII held by its ASCII fold, one
+        command per file in the pass, one command for every rename of the pass, and a rename
+        across `zones/` left out of the command of the zones.
 - [x] 17b. `config`: the preflight and the merge of a restore, the order of the settles, the mark, and
       the way out of each refusal.
       - Each refusal of the merge comes in the preflight and names its way out:
@@ -3214,6 +3292,16 @@ sees. Its line says so with "(ADR-194)".
         run: a judgment past each of the three refusals. A copy of the ledger that the dry run
         cannot make, such as on a full staging directory, still reads as a refusal above; that is
         an open line of its own.
+- [ ] 17h. `config`: the comment above the call of `verified_base` in `next_files` (`command.rs`)
+      says that a start refuses a damaged generation and "serves the newest intact one instead". It
+      does not: a start stops until a rollback or a restore (`ConfigManager::verified_current`,
+      `a_damaged_running_generation_stops_the_start`). Correct the comment. Found by the review
+      r-w17a3 (R-A3-004), older than task 17a3.
+- [ ] 17i. `state`: the duplicate check of an archive (`folded` in `backup.rs`) folds whole paths
+      alone, so `generations/1/Zones/a.md` beside `generations/1/zones/b.md` passes it. On a
+      staging volume that ignores case, such an archive fails after its files are written, with
+      the mark of the restore standing. Fold each part of the path with its kind, as task 17a3
+      does for the configuration. Found by the review of task 17a3 (A-A3, older).
 - [x] 18. The preflight of a restore for frozen journals (ADR-194). It reads the merged W of the
       preflight of 17b (W17P-004). Its check lands before the call (18a), and its call in the
       restore in the commit of the call (18b, decision 91).

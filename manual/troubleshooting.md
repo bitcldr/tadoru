@@ -80,6 +80,29 @@ before this check with words of its own, which say that the path leaves the dire
 `.` component. A delete of such a path is refused this way too, with the same `422`, rather than
 as a file that is not there.
 
+## A file name outside ASCII, or in another case
+
+A volume that folds Unicode case or normalization takes two such names for one file, so a change
+that adds one is refused, and the last good configuration keeps serving:
+
+```
+tadoru config: ./data/config/notes/ſ.md, setting payload: has a name outside ASCII that the running revision does not hold, and a volume that folds Unicode case or normalization can take it for another file of the configuration. Choose a name in ASCII
+```
+
+| The refusal says                                                 | What to do                                                                             |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| has a name outside ASCII that the running revision does not hold | Choose a name in ASCII. A name that the running revision holds stays                   |
+| differs from `other` in case alone                               | Keep one of the two names. A rename of an ASCII name that changes the case alone lands |
+
+The server checks the whole set that the change leaves, so the change is a revision of its own,
+which says `failed`, and through the API the refusal is a `422` whose `type` is
+`/problems/invalid-configuration`, with the `file` and the `setting` `payload`. A hand edit that
+adds such a name is refused the same way, at a start too. `tadoru config apply` and
+`tadoru config edit` do not check it before they send, so the revision number is spent. At a
+first start, a name outside ASCII stops the start: rename the file to ASCII and start again. A new
+ASCII name beside an older name outside ASCII that a volume folds to it, such as `s.md` beside
+`ſ.md`, is not caught: rename the older one.
+
 ## A blocklist this server will not take
 
 `blocking.toml` holds entries rather than settings. So a refusal names the source or the
