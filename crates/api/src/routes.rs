@@ -6122,8 +6122,9 @@ impl utoipa::PartialSchema for ServerPatch {
                  `negative_trust_anchor` take the whole list and replace every block of it: the \
                  comment lines above each block stay by place, and those inside a block are \
                  lost. A list equal to the one that runs changes nothing, and an empty list or \
-                 `null` takes every block out. The rules of `[[zones.transfer.allow]]` are not \
-                 sent here yet: change them in the file.",
+                 `null` takes every block out. `zones.transfer.allow` takes the rules of zone \
+                 transfers the same way, as `[[zones.transfer.allow]]` blocks after every other \
+                 key of `[zones]`. The table `zones.transfer` is not sent by its own name.",
             ));
             object.properties.remove("zones");
             if let RefOr::T(Schema::Object(zones)) =
@@ -6131,9 +6132,19 @@ impl utoipa::PartialSchema for ServerPatch {
             {
                 for (key, value) in zones.properties {
                     let setting = format!("zones.{key}");
-                    // A table that holds a list of tables that no PATCH writes yet, such as
-                    // `zones.transfer`, stays out: this body takes no table.
-                    if crate::setting_rules::holds_deferred(&setting) {
+                    // A table that holds a list of tables, `zones.transfer`, goes by the list, as
+                    // a body sends it: this body takes no table.
+                    let path = std::path::Path::new(config::server::FILE);
+                    if let Some(array) = config::rules::array_inside(path, &setting) {
+                        let inner = array.setting.rsplit('.').next().unwrap_or(array.setting);
+                        if let RefOr::T(Schema::Object(table)) =
+                            <config::raw::ZoneTransfer as utoipa::PartialSchema>::schema()
+                            && let Some(list) = table.properties.get(inner)
+                        {
+                            object
+                                .properties
+                                .insert(array.setting.to_string(), list.clone());
+                        }
                         continue;
                     }
                     object.properties.insert(setting, value);
@@ -6214,8 +6225,8 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
 
     let mut members = Vec::with_capacity(object.len());
     for (setting, value) in object {
-        // Before the value is read, so an empty list and `null` are refused as a list of rules is.
-        if let Some(problem) = deferred_refusal(file, setting) {
+        // Before the value is read, so `null` and an object are refused as a list is.
+        if let Some(problem) = held_table_refusal(file, setting) {
             return Err(problem);
         }
         // `null` takes the setting out of the file, so its default applies (RFC 7396 section 2).
@@ -6287,33 +6298,19 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
     })
 }
 
-/// The refusal of `setting` of `file` where it is a list of tables that no `PATCH` writes yet, a key
-/// under one, or the table that holds one (`config::rules::deferred_arrays_of`), whatever its
-/// value. A list of rules, an empty list and `null` would each change the rules, and the last two
-/// write `allow = []` or take the blocks out with their comments (review R-AC-001). The setting is
-/// read as a TOML key path, as the applier reads it, so `"zones".transfer.allow` is refused too. A
-/// key that does not read is the applier's to refuse.
-fn deferred_refusal(file: &str, setting: &str) -> Option<Problem> {
-    let keys = toml_edit::Key::parse(setting).ok()?;
-    let keys: Vec<&str> = keys.iter().map(toml_edit::Key::get).collect();
-    let path = std::path::Path::new(file);
-    let deferred = config::rules::deferred_arrays_of(path)
-        .iter()
-        .find(|name| {
-            let name: Vec<&str> = name.split('.').collect();
-            keys.starts_with(&name) || name.split_last().is_some_and(|(_, table)| keys == table)
-        })?;
-    let file_name = path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or(file);
-    let elsewhere = match file_name {
-        config::server::FILE => "with `tadoru config edit`, or with PUT /api/server",
-        _ => "or with `tadoru config edit`",
-    };
+/// The refusal of `setting` of `file` where it names the table that holds a list of tables, such as
+/// `transfer` of `zone.toml` (`config::rules::array_inside`), whatever its value. A body sends the
+/// list by its own name: a list of objects, an empty list or `null`, which the table alone cannot
+/// say. Without this, `null` would reach the applier as the unset of a table, which it refuses
+/// with no word of the list. The setting is read as a TOML key path, as the applier reads it, so
+/// `"transfer"` and `'transfer'` are refused too (review ZRP-P-003). A key that does not read is
+/// the applier's to refuse.
+fn held_table_refusal(file: &str, setting: &str) -> Option<Problem> {
+    let array = config::rules::array_inside(std::path::Path::new(file), setting)?;
+    let list = array.setting;
     Some(Problem::bad_request(format!(
-        "{setting} holds the rules of zone transfers, {deferred}, which a PATCH does not change \
-         yet. Change them in {file_name}, {elsewhere}"
+        "{setting} is the table that holds {list}, and a body changes the list by its own name. \
+         Send {list} as a list of objects, [] or null"
     )))
 }
 
@@ -6326,9 +6323,9 @@ fn tables_as_toml(
     setting: &str,
     items: &[serde_json::Value],
 ) -> Result<String, Problem> {
-    let takes_tables = config::rules::arrays_of(std::path::Path::new(file))
-        .iter()
-        .any(|array| array.setting == setting);
+    // By the key path, as the applier reads it, so a quoted spelling of the name takes its tables
+    // as an empty list and `null` of it reach the writer (review ZRP-P-003).
+    let takes_tables = config::rules::array_named(std::path::Path::new(file), setting).is_some();
     if !takes_tables {
         return Err(Problem::bad_request(match own_lists(file) {
             Some(lists) => format!(

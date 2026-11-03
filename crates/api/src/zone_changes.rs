@@ -673,7 +673,7 @@ fn unlisted(why: &str) -> axum::response::Response {
     ),
     request_body(
         content = Object,
-        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again",
+        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name",
         example = json!({"enabled": false, "default_ttl": 600}),
     ),
     responses(
@@ -825,6 +825,11 @@ fn keep_name_and_kind(id: &zone::ZoneId, payload: &config::Payload) -> Result<()
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_changes/transfer_tests.rs"]
+mod transfer_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use axum::Router;
     use axum::body::Body;
@@ -834,7 +839,12 @@ mod tests {
     use crate::zones::tests::{call, four_zones_as, get};
 
     /// A request with the token of the test server, and these headers.
-    fn send(method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Request<Body> {
+    pub(super) fn send(
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Request<Body> {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
@@ -1448,7 +1458,10 @@ mod tests {
 
     /// The files of the zone `id` under the configuration root: `zone.toml`, and `records.zone`
     /// where there is one.
-    fn files_of(manager: &config::ConfigManager, id: &str) -> (Option<String>, Option<String>) {
+    pub(super) fn files_of(
+        manager: &config::ConfigManager,
+        id: &str,
+    ) -> (Option<String>, Option<String>) {
         let directory = manager.roots().config.path.join("zones").join(id);
         let read = |name: &str| std::fs::read_to_string(directory.join(name)).ok();
         (read("zone.toml"), read("records.zone"))
@@ -1886,7 +1899,7 @@ mod tests {
         );
     }
 
-    fn patch(zone: &str, body: &str, headers: &[(&str, &str)]) -> Request<Body> {
+    pub(super) fn patch(zone: &str, body: &str, headers: &[(&str, &str)]) -> Request<Body> {
         let mut all = vec![("content-type", "application/json")];
         all.extend_from_slice(headers);
         send("PATCH", &format!("/api/zones/{zone}"), &all, body)
@@ -1899,7 +1912,7 @@ mod tests {
     }
 
     /// Submit `path` with `content` as a change of the configuration, as a person who edits the file.
-    fn written(manager: &config::ConfigManager, id: &str, path: &str, content: &str) {
+    pub(super) fn written(manager: &config::ConfigManager, id: &str, path: &str, content: &str) {
         manager
             .submit(
                 config::Command {
@@ -1916,88 +1929,6 @@ mod tests {
                 400,
             )
             .unwrap();
-    }
-
-    /// `PATCH /api/server` refuses the rules of transfers and their table with 400, whatever the
-    /// value, and the blocks of the file stay byte for byte with their comments (review R-AC-001).
-    /// A key of `[zones]` beside them is the control: it is written, and the blocks stay too.
-    #[tokio::test]
-    async fn a_patch_of_the_server_leaves_the_rules_of_transfers_alone() {
-        let (_dir, router, manager) = four_zones_as(Role::Operator);
-        let rules =
-            "# the secondary in the rack\n[[zones.transfer.allow]]\nfrom = [\"192.0.2.53\"]\n";
-        let text = format!("[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n\n{rules}");
-        written(&manager, "rules", "server.toml", &text);
-        let file = manager.roots().config.path.join("server.toml");
-        let before = manager.generations().current().unwrap();
-        let server = |body: &str| {
-            send(
-                "PATCH",
-                "/api/server",
-                &[("content-type", "application/json")],
-                body,
-            )
-        };
-        for body in [
-            r#"{"zones.transfer.allow": []}"#,
-            r#"{"zones.transfer.allow": null}"#,
-            r#"{"zones.transfer.allow": [{"from": ["198.51.100.1"]}]}"#,
-            r#"{"zones.transfer": null}"#,
-            r#"{"\"zones\".transfer.allow": []}"#,
-            r#"{"zones.transfer.allow": [], "max_retries": 4}"#,
-        ] {
-            let (status, _, answer) = call(&router, server(body)).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
-            assert!(
-                answer.contains("which a PATCH does not change yet"),
-                "{answer}"
-            );
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "{body}");
-        }
-        assert_eq!(manager.generations().current().unwrap(), before);
-        let (status, _, answer) =
-            call(&router, server(r#"{"zones.query_from": ["0.0.0.0/0"]}"#)).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        let after = std::fs::read_to_string(&file).unwrap();
-        assert_ne!(after, text, "the control is written");
-        assert!(after.ends_with(&format!("\n{rules}")), "{after}");
-    }
-
-    /// `PATCH /api/zones/{id}` refuses the rules of transfers and their table with 400, whatever
-    /// the value, and `zone.toml` stays byte for byte (review R-ACA-001). `enabled` is the control.
-    #[tokio::test]
-    async fn a_patch_of_a_zone_leaves_its_rules_of_transfers_alone() {
-        let (_dir, router, manager) = four_zones_as(Role::Operator);
-        let text = "name = \"static.test\"\nkind = \"primary\"\n\n# the secondary\n\
-                    [[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n";
-        written(&manager, "zone-rules", "zones/static-zone/zone.toml", text);
-        let before = manager.generations().current().unwrap();
-        for body in [
-            r#"{"transfer.allow": []}"#,
-            r#"{"transfer.allow": null}"#,
-            r#"{"transfer.allow": [{"from": ["198.51.100.1"]}]}"#,
-            r#"{"transfer": null}"#,
-            r#"{"'transfer'.allow": []}"#,
-        ] {
-            let (status, _, answer) = call(&router, patch("static-zone", body, &[])).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
-            assert!(answer.contains("Change them in zone.toml"), "{answer}");
-            assert_eq!(
-                files_of(&manager, "static-zone").0.as_deref(),
-                Some(text),
-                "{body}"
-            );
-        }
-        assert_eq!(manager.generations().current().unwrap(), before);
-        let (status, _, answer) =
-            call(&router, patch("static-zone", r#"{"enabled": false}"#, &[])).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        let after = files_of(&manager, "static-zone").0.unwrap();
-        assert!(after.contains("enabled = false"), "{after}");
-        assert!(
-            after.contains("# the secondary\n[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n"),
-            "{after}"
-        );
     }
 
     /// `PATCH /api/server` writes `zones.notify` as one key: a list, `[]` and `null`, each read back

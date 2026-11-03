@@ -955,14 +955,17 @@ it. `manual/query-log.md` says so.
 there is no rule. The schema of the read holds it, from the types of `config::raw`, so
 `manual/api.md` is generated again and nothing is written by hand. No route is new.
 
-A `PATCH` does not write the rules yet. The writer of blocks (ADR-092) reads an array of tables
-inside a table, by its dotted name: `config::rules::arrays_of` names `zones.transfer.allow` of
-`server.toml` and `transfer.allow` of `zone.toml`, and the blocks go after every key of `[zones]`,
-at the end of the file where the file holds none. But `config::rules::deferred_arrays_of` still
-names both, so the body of `PATCH /api/server` leaves out `zones.transfer`, and a list of rules sent
-to either route is refused with 400. The task that opens the routes takes that list out. Until it
-lands, an operator changes the rules in the file or with `tadoru config edit`, and
-`PUT /api/server` takes the whole of `server.toml`.
+`PATCH /api/server` takes `zones.transfer.allow`, and `PATCH /api/zones/{id}` takes
+`transfer.allow`, each as a list of objects that the writer of blocks (ADR-092) writes as
+`[[...]]` blocks. `config::rules::arrays_of` names both lists, and the blocks go after every key of
+`[zones]`, at the end of the file where the file holds none. `config::rules::array_named` and
+`config::rules::array_inside` read the name of a list, and of the table that holds it, as a TOML
+key path. The applier reads a key the same way, so `'transfer'.allow` is the list too (review
+ZRP-P-003). The table by its own name, `zones.transfer` or `transfer`, is refused with 400 whatever
+its value, with a message that names the list. Without that refusal, `null` of the table reaches
+the applier as the unset of a table. The applier refuses it with no word of the list (Q1 of the
+plan pass). The body schema of `PATCH /api/server` holds `zones.transfer.allow`, with at most 16
+rules.
 
 The rules of a zone say three things: rules of its own, a `[transfer]` table with no rule, which
 closes the zone, and no `[transfer]` table, which gives it the rules of `[zones]`. A `PATCH` says
@@ -979,7 +982,11 @@ them with a list of rules, an empty list and `null` (ADR-310, decided on 2026-11
 
 Where the file holds no block, new blocks go at the end of the file, below any table that follows
 `[transfer]`. A stub zone takes no rules: an empty list writes `[transfer]`, which the check of the
-revision refuses with the message of a key of a primary zone, and `null` changes nothing.
+revision refuses with the message of a key of a primary zone, and `null` changes nothing. That row
+holds for the writer. `PATCH /api/zones/{id}` does not serve a stub yet, and answers each of the
+three with the 404 that names the stub. The check of an edit of a zone reads the running zone with
+its records, and a stub has none. So the route cannot take a stub until that check passes one over
+(review ZRP-P-001, an open task below).
 
 In `server.toml` an empty list and `null` both take the blocks out, as ADR-092 point 5, because no
 rule is the default there. An equal list keeps the text, compared on the checked rules, so no table
@@ -1366,7 +1373,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         it shipped, and the rules and both values read back. Four more files, each held to its
         whole text: a banner above the blocks, a key and a comment above them, a commented header
         with a comment after it, and a file of CRLF.
-- [ ] `config` and `api`: `PATCH /api/server` takes `zones.transfer.allow`, and `PATCH
+- [x] `config` and `api`: `PATCH /api/server` takes `zones.transfer.allow`, and `PATCH
       /api/zones/{id}` takes `transfer.allow`, as `[[...]]` blocks (ADR-092, ADR-310). Split in
       four on 2026-11-03: the two `config` tasks above, this one, and the tests of the bounds and
       the headers below (review R-ZRP-001).
@@ -1375,6 +1382,26 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - `manual/configuration.md`, `manual/troubleshooting.md`, `manual/api.md`.
       - Tests: a `PATCH` of each route with rules, `[]` and `null`, read back, and
         `POST /api/server/check` beside the save. The fuzz target `settings_body`.
+      - What it built. `settings_payload` refuses the table that holds a list by its own name
+        with 400, in any spelling, and takes the list. `tables_as_toml` finds the list with
+        `array_named`. `patch_zone_rules` gives the body schema the rule of
+        `zones.transfer.allow`. The texts of `allow` and of a rule name the blocks of both files
+        (review A-ZRP-003). The fuzz model names the two held tables by hand (`HELD_TABLES`), and
+        it reads a list of tables by its key path (ZRP-P-004). `POST /api/server/check` takes the
+        body of the `PATCH`, so it takes the list too.
+      - Tests (`zone_changes/transfer_tests.rs`). Each reads the change back from the file and
+        from the revision, not from a read of the API (ZRP-P-002).
+        - The server with a list, `[]` and `null`, and one text for the last two.
+        - Each route by a quoted name. A key of no tables is the control.
+        - The held table in four spellings. A sibling key is the control.
+        - Each of the four states of `[transfer]` with a list, `[]` and `null`.
+        - `POST /api/server/check` beside the save, with a list, an equal list, `[]`, `null`, 17
+          rules and the held table. The check records nothing: no row of the audit, and no new
+          revision (review R-ZRP-002, R-ZRP2-002).
+        - The rules, then `zones.default_ttl`, on the file as it ships (review A-ZRP-001).
+        - The schema of `PATCH /api/server` holds the list, with 16 rules at most, and not its
+          table.
+        - Seeds of `settings_body` for both lists, the quoted table and two sibling controls.
 - [ ] `api`: the tests of the bounds and the headers of a `PATCH` of the rules of transfers. 17
       rules, a rule with no `from`, a rule with an unknown key and 65 networks get 422 on each
       route. A stub zone keeps the 404 that names it (see the open task below). An equal list with

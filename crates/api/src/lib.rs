@@ -1636,16 +1636,22 @@ mod tests {
     }
 
     /// The read of `server.toml` holds the rules of transfers, `zones.transfer.allow`, with the
-    /// bounds of their check. The body of `PATCH /api/server` holds neither the table nor its
-    /// rules, because no PATCH writes them yet (`12-zone-replication/02-axfr.md`).
+    /// bounds of their check. The body of `PATCH /api/server` holds the rules by the name of their
+    /// list, with the limit of the list, and not the table that holds it, which a body does not
+    /// send by its own name (`12-zone-replication/02-axfr.md`).
     #[test]
-    fn the_schema_holds_the_rules_of_transfers_and_the_patch_body_does_not() {
+    fn the_schema_holds_the_rules_of_transfers_and_the_patch_body_holds_their_list() {
         use utoipa::OpenApi as _;
         let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
         let schemas = &document["components"]["schemas"];
         let patch = schemas["ServerPatch"]["properties"].as_object().unwrap();
         assert!(!patch.contains_key("zones.transfer"), "{patch:?}");
-        assert!(!patch.contains_key("zones.transfer.allow"), "{patch:?}");
+        let rules = &patch["zones.transfer.allow"];
+        assert_eq!(rules["maxItems"], 16, "{rules}");
+        assert_eq!(
+            rules["items"],
+            serde_json::json!({"$ref": "#/components/schemas/TransferAllow"})
+        );
         // The control: the read holds the table, and the table its rules.
         let zones = schemas["ZoneDefaults"]["properties"].as_object().unwrap();
         assert!(zones.contains_key("transfer"), "{zones:?}");
