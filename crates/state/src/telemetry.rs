@@ -160,7 +160,7 @@ pub struct Privacy {
 /// Two fields rather than a call per column, because every column of one row must
 /// answer the same reading (`12-privacy-levels.md`).
 #[derive(Debug, Clone, Copy)]
-struct Reading {
+pub(crate) struct Reading {
     /// Whether the question's name, and everything else that is a name, is written.
     names: bool,
     /// Whether who asked is written: the address, and the client name with it.
@@ -206,15 +206,6 @@ impl Privacy {
             switches |= CLIENTS;
         }
         self.switches.store(switches, Ordering::Relaxed);
-    }
-
-    /// Whether a column may be written.
-    fn allows(&self, column: Column) -> bool {
-        let reading = self.reading();
-        match column {
-            Column::Name => reading.names,
-            Column::Client => reading.clients,
-        }
     }
 
     /// Both switches from one read.
@@ -5276,6 +5267,172 @@ mod tests {
         assert_eq!(reader.hourly(0, i64::MAX).unwrap(), before);
     }
 
+    /// The two functions give the literal lists of the fixture, and the folding stores them.
+    #[test]
+    fn bucket_of_and_top_of_give_the_lists_of_the_fixture() {
+        let (_dir, telemetry) = folded();
+        let reader = telemetry.store.reader().unwrap();
+        let hour = 400 * 24 * HOUR_MS;
+        let both = Reading {
+            names: true,
+            clients: true,
+        };
+        let list = |which, at, reading| -> Vec<(String, u64, u64)> {
+            top_of(&reader.connection, at, which, reading)
+                .unwrap()
+                .into_iter()
+                .map(|ranked| (ranked.key, ranked.queries, ranked.blocked))
+                .collect()
+        };
+        let named = |rows: &[(&str, u64, u64)]| -> Vec<(String, u64, u64)> {
+            rows.iter()
+                .map(|(key, queries, blocked)| (key.to_string(), *queries, *blocked))
+                .collect()
+        };
+        assert_eq!(
+            list(Top::Domains, hour, both),
+            named(&[
+                ("one.example.", 2, 0),
+                ("three.example.", 1, 0),
+                ("two.example.", 1, 1)
+            ])
+        );
+        assert_eq!(
+            list(Top::Domains, hour + HOUR_MS, both),
+            named(&[("four.example.", 1, 0)])
+        );
+        assert_eq!(
+            list(Top::Clients, hour, both),
+            named(&[("192.0.2.1", 4, 1)])
+        );
+        assert_eq!(
+            list(Top::Clients, hour + HOUR_MS, both),
+            named(&[("192.0.2.2", 1, 0)])
+        );
+        // Names off: no list of names, but the clients stay.
+        let names_off = Reading {
+            names: false,
+            clients: true,
+        };
+        assert!(list(Top::Domains, hour, names_off).is_empty());
+        assert!(!list(Top::Clients, hour, names_off).is_empty());
+
+        assert_eq!(
+            bucket_of(&reader.connection, hour).unwrap(),
+            Bucket {
+                queries: 4,
+                blocked: 1,
+                cached: 1,
+                failed: 1,
+                p50_us: 10,
+                p95_us: 50_000,
+                p99_us: 50_000,
+            }
+        );
+        assert_eq!(bucket_of(&reader.connection, 0).unwrap(), Bucket::default());
+
+        // What the folding stored is the same list.
+        let stored: Vec<(String, i64, i64)> = reader
+            .connection
+            .prepare(
+                "SELECT name, queries, blocked FROM stats_domains WHERE hour = ?1 ORDER BY name",
+            )
+            .unwrap()
+            .query_map([hour], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                ("one.example.".to_string(), 2, 0),
+                ("three.example.".to_string(), 1, 0),
+                ("two.example.".to_string(), 1, 1)
+            ]
+        );
+    }
+
+    /// An hour past the cut, with questions of no name and a name that reads `other`: the
+    /// remainder joins the key, the fold goes on, and the list sums to the bucket.
+    #[test]
+    fn the_remainder_counts_blocked_and_joins_a_key_named_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        let hour = 400 * 24 * HOUR_MS;
+        let mut at = hour;
+        let mut ask = |name: Option<String>, source: Source| {
+            at += 1;
+            telemetry.log.record(QueryRow {
+                client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
+                name,
+                ..QueryRow::new(at, 1, 0, source)
+            });
+        };
+        // `other` has three questions, so it sits inside the list, one of them blocked.
+        for source in [Source::Blocked, Source::Forwarded, Source::Forwarded] {
+            ask(Some(OTHER.to_string()), source);
+        }
+        // 1005 names of one question each. n0000 is blocked and inside the list. The last six
+        // fall outside it, and two of them are blocked.
+        for number in 0..1005 {
+            let blocked = matches!(number, 0 | 1000 | 1003);
+            ask(
+                Some(format!("n{number:04}")),
+                if blocked {
+                    Source::Blocked
+                } else {
+                    Source::Forwarded
+                },
+            );
+        }
+        // Two questions of no name, one blocked.
+        ask(None, Source::Blocked);
+        ask(None, Source::Forwarded);
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+
+        let reader = telemetry.store.reader().unwrap();
+        let rows: Vec<(String, i64, i64)> = reader
+            .connection
+            .prepare("SELECT name, queries, blocked FROM stats_domains WHERE hour = ?1")
+            .unwrap()
+            .query_map([hour], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), TOP_PER_HOUR, "999 names and the remainder");
+        let other = rows.iter().find(|row| row.0 == OTHER).expect("a remainder");
+        // other (3, 1 blocked) + six names (2 blocked) + two of no name (1 blocked).
+        assert_eq!((other.1, other.2), (11, 4));
+        assert_eq!(
+            rows.iter().find(|row| row.0 == "n0000").map(|row| row.2),
+            Some(1)
+        );
+        let bucket = reader.hourly(0, i64::MAX).unwrap()[0];
+        assert_eq!(bucket.queries, 1010);
+        assert_eq!(rows.iter().map(|row| row.1).sum::<i64>(), 1010);
+        assert_eq!(
+            rows.iter().map(|row| row.2).sum::<i64>(),
+            i64::try_from(bucket.blocked).unwrap(),
+            "the blocked of the list and of the bucket disagree"
+        );
+        assert_eq!(bucket.blocked, 5);
+        // The cut holds 999 real names, the first by key among the ties, and no name past it.
+        let names: Vec<&str> = rows
+            .iter()
+            .map(|row| row.0.as_str())
+            .filter(|key| *key != OTHER)
+            .collect();
+        assert_eq!(names.len(), 999);
+        assert!(names.contains(&"n0998") && !names.contains(&"n0999"));
+        let watermark: i64 = reader
+            .connection
+            .query_row("SELECT folded_rowid FROM stats_watermark", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(watermark > 0, "the fold did not finish");
+    }
+
     /// A restart resumes from the watermark rather than rebuilding.
     #[test]
     fn a_restart_resumes_from_the_watermark() {
@@ -6055,40 +6212,193 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
     }
 }
 
+/// Every count of one hour, as the rows give it.
+///
+/// Counts of questions alone: an update row is not a question (`kind = 'query'`). The folding
+/// writes it as a bucket, and a read of the current hour uses it in place of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Bucket {
+    pub queries: i64,
+    pub blocked: i64,
+    pub cached: i64,
+    pub failed: i64,
+    pub p50_us: i64,
+    pub p95_us: i64,
+    pub p99_us: i64,
+}
+
+/// Count one hour from its rows. Read-only, so a read of the current hour and the folding
+/// share it and cannot drift.
+///
+/// An hour with no question gives the default bucket, all zeros, and no percentile is read.
+///
+/// A caller that reads this and `top_of` for one answer runs them inside one transaction or
+/// snapshot, so they see the same rows.
+pub(crate) fn bucket_of(connection: &Connection, hour: i64) -> Result<Bucket, StoreError> {
+    let ends = hour + HOUR_MS;
+    let (queries, blocked, cached, failed) = connection
+        .query_row(
+            "SELECT COUNT(*),
+                    SUM(source = 'blocked'),
+                    SUM(source = 'cache'),
+                    SUM(rcode = 2)
+             FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
+            params![hour, ends],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                    row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                ))
+            },
+        )
+        .map_err(|error| StoreError::failed("counting an hour", &error))?;
+    if queries == 0 {
+        return Ok(Bucket::default());
+    }
+
+    let percentile = |share: i64| -> Result<i64, StoreError> {
+        // The nearest-rank percentile: the smallest value that at least this
+        // share of the queries are at or below. Four queries make the second
+        // one the median, which is what the convention says. The first version
+        // took the position one place further along, so two queries reported the
+        // slower one as the median. Found by review.
+        //
+        // One query makes every percentile that query, which is what a bucket of
+        // one means.
+        let rank = queries
+            .saturating_mul(share)
+            .saturating_add(99)
+            .saturating_div(100)
+            .max(1)
+            .min(queries);
+        let offset = rank - 1;
+        connection
+            .query_row(
+                "SELECT elapsed_us FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'
+                 ORDER BY elapsed_us LIMIT 1 OFFSET ?3",
+                params![hour, ends, offset],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("reading a percentile", &error))
+    };
+
+    Ok(Bucket {
+        queries,
+        blocked,
+        cached,
+        failed,
+        p50_us: percentile(50)?,
+        p95_us: percentile(95)?,
+        p99_us: percentile(99)?,
+    })
+}
+
+/// One top list of one hour, with a row carrying the remainder, from the rows. Read-only.
+///
+/// A caller that reads this and `bucket_of` for one answer runs them inside one transaction or
+/// snapshot, so they see the same rows.
+///
+/// Empty where the switch for the column is off in `reading`: a list built from older rows
+/// after the setting was turned off would put back what the setting removed
+/// (`12-privacy-levels.md`). The remainder is there only where something is left out of the
+/// list, so the list sums to the bucket of the hour. Without it every percentage drawn from
+/// the list is wrong.
+pub(crate) fn top_of(
+    connection: &Connection,
+    hour: i64,
+    which: Top,
+    reading: Reading,
+) -> Result<Vec<Ranked>, StoreError> {
+    let (column, allowed) = match which {
+        Top::Domains => ("name", reading.names),
+        Top::Clients => ("client", reading.clients),
+    };
+    if !allowed {
+        return Ok(Vec::new());
+    }
+    let ends = hour + HOUR_MS;
+
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT {column}, COUNT(*), COALESCE(SUM(source = 'blocked'), 0)
+             FROM queries
+             WHERE at >= ?1 AND at < ?2 AND kind = 'query' AND {column} IS NOT NULL
+             GROUP BY {column}
+             ORDER BY COUNT(*) DESC, {column}
+             LIMIT ?3"
+        ))
+        .map_err(|error| StoreError::failed("reading a top list", &error))?;
+    let rows = statement
+        .query_map(
+            params![hour, ends, i64::try_from(TOP_PER_HOUR).unwrap_or(i64::MAX)],
+            |row| {
+                Ok(Ranked {
+                    key: row.get(0)?,
+                    queries: row.get(1)?,
+                    blocked: row.get(2)?,
+                })
+            },
+        )
+        .map_err(|error| StoreError::failed("reading a top list", &error))?;
+    let mut list = Vec::new();
+    for row in rows {
+        list.push(row.map_err(|error| StoreError::failed("reading a top list", &error))?);
+    }
+
+    // A key that reads `other` is the remainder's key, so it joins the remainder rather than
+    // standing beside it: the old fold wrote the remainder over such a row, and the key is the
+    // primary key of the table.
+    list.retain(|ranked| ranked.key != OTHER);
+
+    // Everything the list left out, in one row: the questions of the hour less the listed ones.
+    let (queries, blocked) = connection
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(source = 'blocked'), 0)
+             FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
+            params![hour, ends],
+            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)),
+        )
+        .map_err(|error| StoreError::failed("reading the remainder of a top list", &error))?;
+    let listed = list.iter().fold((0u64, 0u64), |sum, ranked| {
+        (
+            sum.0.saturating_add(ranked.queries),
+            sum.1.saturating_add(ranked.blocked),
+        )
+    });
+    let rest = (
+        queries.saturating_sub(listed.0),
+        blocked.saturating_sub(listed.1),
+    );
+    if rest.0 > 0 {
+        list.push(Ranked {
+            key: OTHER.to_owned(),
+            queries: rest.0,
+            blocked: rest.1,
+        });
+    }
+    Ok(list)
+}
+
 /// Rebuild each hour's buckets, and move the watermark. Inside a transaction.
+///
+/// One `Reading` for the whole pass, so every hour of it follows the same switches.
 fn fold_hours(
     connection: &Connection,
     hours: &[i64],
     newest: i64,
     privacy: &Privacy,
 ) -> Result<(), StoreError> {
+    let reading = privacy.reading();
     for &hour in hours {
-        let ends = hour + HOUR_MS;
-        let totals = connection
-            .query_row(
-                "SELECT COUNT(*),
-                        SUM(source = 'blocked'),
-                        SUM(source = 'cache'),
-                        SUM(rcode = 2)
-                 FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
-                params![hour, ends],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, Option<i64>>(1)?.unwrap_or(0),
-                        row.get::<_, Option<i64>>(2)?.unwrap_or(0),
-                        row.get::<_, Option<i64>>(3)?.unwrap_or(0),
-                    ))
-                },
-            )
-            .map_err(|error| StoreError::failed("counting an hour", &error))?;
-        let (queries, blocked, cached, failed) = totals;
+        let bucket = bucket_of(connection, hour)?;
 
         // An hour with no question, only dynamic updates, has no bucket: a bucket of no queries
         // would draw an hour of 0 µs on the latency chart. One that is there goes, and so do the top
         // lists of the hour, so a bucket always stands for the questions of its hour. The hour is
         // still in the list, so the watermark below moves past its updates.
-        if queries == 0 {
+        if bucket.queries == 0 {
             for table in ["stats_hourly", "stats_domains", "stats_clients"] {
                 connection
                     .execute(
@@ -6099,37 +6409,6 @@ fn fold_hours(
             }
             continue;
         }
-
-        let percentile = |share: i64| -> Result<i64, StoreError> {
-            if queries == 0 {
-                return Ok(0);
-            }
-            // The value at that position of the sorted list. One query makes every
-            // percentile that query, which is what a bucket of one means.
-            // The nearest-rank percentile: the smallest value that at least this
-            // share of the queries are at or below. Four queries make the second
-            // one the median, which is what the convention says. The first version
-            // took the position one place further along, so two queries reported the
-            // slower one as the median. Found by review.
-            //
-            // One query makes every percentile that query, which is what a bucket of
-            // one means.
-            let rank = queries
-                .saturating_mul(share)
-                .saturating_add(99)
-                .saturating_div(100)
-                .max(1)
-                .min(queries);
-            let offset = rank - 1;
-            connection
-                .query_row(
-                    "SELECT elapsed_us FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'
-                     ORDER BY elapsed_us LIMIT 1 OFFSET ?3",
-                    params![hour, ends, offset],
-                    |row| row.get(0),
-                )
-                .map_err(|error| StoreError::failed("reading a percentile", &error))
-        };
 
         connection
             .execute(
@@ -6146,25 +6425,25 @@ fn fold_hours(
                      p99_us = excluded.p99_us",
                 params![
                     hour,
-                    queries,
-                    blocked,
-                    cached,
-                    failed,
-                    percentile(50)?,
-                    percentile(95)?,
-                    percentile(99)?,
+                    bucket.queries,
+                    bucket.blocked,
+                    bucket.cached,
+                    bucket.failed,
+                    bucket.p50_us,
+                    bucket.p95_us,
+                    bucket.p99_us,
                 ],
             )
             .map_err(|error| StoreError::failed("writing an hourly bucket", &error))?;
 
         // The top lists, and only for what is stored. A list built from older rows
         // after the setting was turned off would put back what the setting removed
-        // (`12-privacy-levels.md`).
-        if privacy.allows(Column::Name) {
-            fold_top(connection, hour, ends, Top::Domains)?;
+        // (`12-privacy-levels.md`), so a switch that is off leaves the list as it is.
+        if reading.names {
+            write_top(connection, hour, Top::Domains, reading)?;
         }
-        if privacy.allows(Column::Client) {
-            fold_top(connection, hour, ends, Top::Clients)?;
+        if reading.clients {
+            write_top(connection, hour, Top::Clients, reading)?;
         }
     }
 
@@ -6178,12 +6457,18 @@ fn fold_hours(
     Ok(())
 }
 
-/// Rebuild one hour's top list, with a row carrying the remainder.
-fn fold_top(connection: &Connection, hour: i64, ends: i64, which: Top) -> Result<(), StoreError> {
+/// Rebuild one hour's top list from `top_of`.
+fn write_top(
+    connection: &Connection,
+    hour: i64,
+    which: Top,
+    reading: Reading,
+) -> Result<(), StoreError> {
     let (table, column) = match which {
         Top::Domains => ("stats_domains", "name"),
         Top::Clients => ("stats_clients", "client"),
     };
+    let list = top_of(connection, hour, which, reading)?;
 
     // Rebuilt, not added to, so folding an hour twice writes the same rows. A key
     // that has left the top list has to go, or it stays for ever at its old count.
@@ -6193,49 +6478,16 @@ fn fold_top(connection: &Connection, hour: i64, ends: i64, which: Top) -> Result
             params![hour],
         )
         .map_err(|error| StoreError::failed("clearing a top list", &error))?;
-
-    connection
-        .execute(
-            &format!(
-                "INSERT INTO {table} (hour, {column}, queries, blocked)
-                 SELECT ?1, {column}, COUNT(*), COALESCE(SUM(source = 'blocked'), 0)
-                 FROM queries
-                 WHERE at >= ?2 AND at < ?3 AND kind = 'query' AND {column} IS NOT NULL
-                 GROUP BY {column}
-                 ORDER BY COUNT(*) DESC, {column}
-                 LIMIT ?4"
-            ),
-            params![
-                hour,
-                hour,
-                ends,
-                i64::try_from(TOP_PER_HOUR).unwrap_or(i64::MAX)
-            ],
-        )
+    let mut statement = connection
+        .prepare(&format!(
+            "INSERT INTO {table} (hour, {column}, queries, blocked) VALUES (?1, ?2, ?3, ?4)"
+        ))
         .map_err(|error| StoreError::failed("writing a top list", &error))?;
-
-    // Everything the list left out, in one row. Without it the list sums to less
-    // than the bucket and every percentage drawn from it is wrong.
-    connection
-        .execute(
-            &format!(
-                "INSERT INTO {table} (hour, {column}, queries, blocked)
-                 SELECT ?1, ?2, rest.queries, rest.blocked FROM (
-                     SELECT COUNT(*) AS queries, COALESCE(SUM(source = 'blocked'), 0) AS blocked
-                     FROM queries
-                     WHERE at >= ?3 AND at < ?4 AND kind = 'query'
-                       AND ({column} IS NULL OR {column} NOT IN (
-                           SELECT {column} FROM {table} WHERE hour = ?1 AND {column} <> ?2
-                       ))
-                 ) AS rest
-                 WHERE rest.queries > 0
-                 ON CONFLICT (hour, {column}) DO UPDATE SET
-                     queries = excluded.queries,
-                     blocked = excluded.blocked"
-            ),
-            params![hour, OTHER, hour, ends],
-        )
-        .map_err(|error| StoreError::failed("writing the remainder of a top list", &error))?;
+    for ranked in &list {
+        statement
+            .execute(params![hour, ranked.key, ranked.queries, ranked.blocked])
+            .map_err(|error| StoreError::failed("writing a top list", &error))?;
+    }
     Ok(())
 }
 
