@@ -1402,10 +1402,21 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         - The schema of `PATCH /api/server` holds the list, with 16 rules at most, and not its
           table.
         - Seeds of `settings_body` for both lists, the quoted table and two sibling controls.
-- [ ] `api`: the tests of the bounds and the headers of a `PATCH` of the rules of transfers. 17
+- [x] `api`: the tests of the bounds and the headers of a `PATCH` of the rules of transfers. 17
       rules, a rule with no `from`, a rule with an unknown key and 65 networks get 422 on each
       route. A stub zone keeps the 404 that names it (see the open task below). An equal list with
       no key spends no revision on each route (review ZRP-P-005).
+      - Tests (`zone_changes/transfer_tests.rs`):
+        - 17 rules and 65 networks get 422 on each route, with nothing written. 16 rules and 64
+          networks pass. An empty `from`, no `from` and an unknown key each get 422 with their own
+          setting and words (review R-ZRP-003).
+        - A stub zone gets the 404 that names it for each body, and a missing id gets the plain
+          404.
+        - The matrix of ZRP-P-005. A keyless equal list spends no revision, on each route (review
+          A-ZRP-004). A keyed one spends one, and a repeat answers the same. A stale `If-Match`
+          is 409 though the list is equal. A frozen zone is 409 for a change, and takes a `null`
+          that changes nothing.
+        - A zone with an ANAME takes rules, and its revision warns. A viewer gets 403.
 - [ ] `api` and `config`: `PATCH /api/zones/{id}` takes a stub zone, so a list and `[]` of
       `transfer.allow` meet the check of the revision (422) and `null` changes nothing (review
       ZRP-P-001). Today the route answers 404 for a stub. The check of an edit of a zone

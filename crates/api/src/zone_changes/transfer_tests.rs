@@ -397,3 +397,259 @@ async fn the_rules_then_a_key_of_zones_keep_the_shipped_file_in_order() {
     let snapshot = manager.live().unwrap().snapshot();
     assert_eq!(snapshot.server.zone_defaults().default_ttl(), 600);
 }
+
+/// The check bounds the rules: 17 rules, a rule with an empty `from`, a rule with no `from`, a rule
+/// with an unknown key, and a rule of 65 networks are each 422 on both routes, with nothing
+/// written. Each rule case names its own setting under the list and its own detail, so a refusal
+/// of one kind cannot stand in for another (review R-ZRP-003). Control: 16 rules, and 64
+/// networks, are written. Breaks: `TransferRules::MAX_RULES` of 17, a rule with no `from` let
+/// through, and no check of the keys of a block, which the check of the file then refuses with
+/// other words.
+#[tokio::test]
+async fn the_check_bounds_the_rules_of_a_patch() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    let rules = |count: usize| {
+        let rules: Vec<String> = (0..count)
+            .map(|at| format!(r#"{{"from": ["198.51.100.{at}"]}}"#))
+            .collect();
+        format!("[{}]", rules.join(", "))
+    };
+    let networks = |count: usize| {
+        let networks: Vec<String> = (0..count)
+            .map(|at| format!(r#""10.0.{at}.0/24""#))
+            .collect();
+        format!(r#"[{{"from": [{}]}}]"#, networks.join(", "))
+    };
+    let no_network = "names no network. A rule names the networks that can transfer the zone, \
+                      one at least";
+    let unknown = "is not a key of a [[{list}]] block, which takes from";
+    // The list, the status, and for a rule case the setting under the list and the detail. In a
+    // detail, `{list}` is the name of the list of the route.
+    let cases = [
+        (rules(17), StatusCode::UNPROCESSABLE_ENTITY, None),
+        (
+            r#"[{"from": []}]"#.to_owned(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(("[0].from", no_network)),
+        ),
+        (
+            r#"[{}]"#.to_owned(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(("[0].from", no_network)),
+        ),
+        (
+            r#"[{"from": ["192.0.2.53"], "note": "x"}]"#.to_owned(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(("[0].note", unknown)),
+        ),
+        (networks(65), StatusCode::UNPROCESSABLE_ENTITY, None),
+        (rules(16), StatusCode::OK, None),
+        (networks(64), StatusCode::OK, None),
+    ];
+    for (list, wanted, named) in cases {
+        for (route, name) in [
+            ("server", "zones.transfer.allow"),
+            ("zone", "transfer.allow"),
+        ] {
+            let before = revision(&manager);
+            let body = format!(r#"{{"{name}": {list}}}"#);
+            let request = match route {
+                "server" => server(&body),
+                _ => patch("static-zone", &body, &[]),
+            };
+            let (status, _, answer) = call(&router, request).await;
+            assert_eq!(status, wanted, "{route} {list}: {answer}");
+            let moved = revision(&manager) != before;
+            assert_eq!(moved, wanted == StatusCode::OK, "{route} {list}");
+            if let Some((under, detail)) = named {
+                let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                assert_eq!(problem["setting"], format!("{name}{under}"), "{answer}");
+                assert_eq!(
+                    problem["detail"],
+                    detail.replace("{list}", name),
+                    "{answer}"
+                );
+            }
+        }
+    }
+}
+
+/// A stub zone takes no rules, and this route does not serve a stub: a list, `[]` and `null` are
+/// each the 404 that names the stub, and nothing is written. Review ZRP-P-001 asked that a list and
+/// `[]` meet the check of the revision, a 422, and that `null` change nothing. That waits: the check
+/// of an edit of a zone reads the running zone with its records, and a stub has none, so every
+/// change of a stub through this route would be refused with the words of a damaged revision (an
+/// open task line). Control: an id that no zone holds is the plain 404.
+#[tokio::test]
+async fn a_stub_zone_is_not_served_for_its_rules() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    let stub = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
+    manager
+        .submit(
+            config::Command {
+                id: config::CommandId::new("stub").unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::CreateFile {
+                    path: std::path::PathBuf::from("zones/corp-stub/zone.toml"),
+                    content: stub.to_owned(),
+                },
+            },
+            200,
+        )
+        .unwrap();
+    let before = revision(&manager);
+    for value in [ONE, "[]", "null"] {
+        let body = format!(r#"{{"transfer.allow": {value}}}"#);
+        let (status, _, answer) = call(&router, patch("corp-stub", &body, &[])).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}: {answer}");
+        assert!(answer.contains("is a stub zone"), "{answer}");
+    }
+    assert_eq!(files_of(&manager, "corp-stub").0.as_deref(), Some(stub));
+    assert_eq!(revision(&manager), before);
+    let (status, _, answer) = call(
+        &router,
+        patch("no-such-zone", r#"{"transfer.allow": []}"#, &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    assert!(!answer.contains("is a stub zone"), "{answer}");
+}
+
+/// The rules of the file sent again, in another spelling, spend no revision without a key, on the
+/// server and on a zone. With a key they spend one, recorded, and a repeat of the key answers the
+/// same. A stale `If-Match` is 409 though the list is equal. A frozen zone refuses a list that
+/// changes its rules with 409, and takes a `null` that changes nothing with no revision (review
+/// ZRP-P-005). Breaks: a compare of the rules of `[zones]`, and one of the rules of a zone, that
+/// never holds them equal; a check of the frozen zone before the compare. Control: a list that
+/// differs spends one revision, on each route.
+#[tokio::test]
+async fn an_equal_list_and_the_headers_of_a_change() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    // The server first: the rules of `server.toml` in another spelling spend no revision and
+    // keep the bytes, and a list that differs spends one (review A-ZRP-004).
+    let rules = "[zones]\n\n[[zones.transfer.allow]]\nfrom = [\"192.0.2.53\"]\n";
+    written(&manager, "server-rules", "server.toml", rules);
+    let file = manager.roots().config.path.join("server.toml");
+    let before = revision(&manager);
+    let equal = r#"{"zones.transfer.allow": [{"from": ["192.0.2.53/32"]}]}"#;
+    let (status, _, answer) = call(&router, server(equal)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        revision(&manager),
+        before,
+        "keyless equal spends none on the server"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), rules);
+    let (status, _, answer) = call(
+        &router,
+        server(&format!(r#"{{"zones.transfer.allow": {ONE}}}"#)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        revision(&manager),
+        before + 1,
+        "a list that differs spends one"
+    );
+    assert_eq!(default_rules(&manager), [vec!["198.51.100.0/28"]]);
+
+    let text = "name = \"static.test\"\nkind = \"primary\"\n\n[[transfer.allow]]\n\
+                from = [\"192.0.2.53\"]\n";
+    written(&manager, "rules", "zones/static-zone/zone.toml", text);
+    let equal = r#"{"transfer.allow": [{"from": ["192.0.2.53/32"]}]}"#;
+    let before = revision(&manager);
+    let (status, _, answer) = call(&router, patch("static-zone", equal, &[])).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(revision(&manager), before, "keyless equal spends none");
+    assert_eq!(files_of(&manager, "static-zone").0.as_deref(), Some(text));
+
+    let keyed = [("idempotency-key", "equal-rules")];
+    let (status, _, first) = call(&router, patch("static-zone", equal, &keyed)).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(revision(&manager), before + 1, "keyed equal spends one");
+    let (status, _, again) = call(&router, patch("static-zone", equal, &keyed)).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(first, again, "a repeat answers the first");
+    assert_eq!(revision(&manager), before + 1);
+    assert_eq!(files_of(&manager, "static-zone").0.as_deref(), Some(text));
+
+    let stale = crate::entity_tag::tag_of_for_tests(&manager, before);
+    let (status, _, answer) = call(
+        &router,
+        patch("static-zone", equal, &[("if-match", &stale)]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(files_of(&manager, "static-zone").0.as_deref(), Some(text));
+    assert_eq!(
+        zone_rules(&manager, "static.test"),
+        Some(vec![vec!["192.0.2.53".to_owned()]])
+    );
+
+    // The refusal of a stale tag is recorded under a number of its own, so the change after it
+    // runs as the revision that its answer names, past that number.
+    let base = revision(&manager);
+    let changed = format!(r#"{{"transfer.allow": {ONE}}}"#);
+    let (status, _, answer) = call(&router, patch("static-zone", &changed, &[])).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    assert!(applied["revision"].as_u64() > Some(base), "{answer}");
+    assert_eq!(Some(revision(&manager)), applied["revision"].as_u64());
+    assert_eq!(
+        zone_rules(&manager, "static.test"),
+        Some(vec![vec!["198.51.100.0/28".to_owned()]]),
+        "a list that differs is written"
+    );
+
+    let frozen = revision(&manager);
+    let (status, _, answer) = call(&router, patch("frozen-zone", &changed, &[])).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert!(answer.contains("/problems/zone-frozen"), "{answer}");
+    let (status, _, answer) = call(
+        &router,
+        patch("frozen-zone", r#"{"transfer.allow": null}"#, &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(revision(&manager), frozen);
+    assert_eq!(zone_rules(&manager, "frozen.test"), None);
+}
+
+/// A zone with an ANAME takes rules, and the revision that holds them warns that no transfer
+/// carries the zone, as the check of a hand edit does. A viewer is refused with 403 and nothing is
+/// written. Control: the operator's change of the same zone.
+#[tokio::test]
+async fn an_aname_zone_takes_rules_with_its_warning_and_a_viewer_does_not() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    written(
+        &manager,
+        "aname",
+        "zones/static-zone/records.zone",
+        "$TTL 300\n@ IN SOA ns admin ( 7 3600 600 604800 300 )\n@ IN NS ns\n\
+         ns IN A 192.0.2.1\n@ IN ANAME ns.dynamic.test.\n",
+    );
+    let warned = |manager: &config::ConfigManager| {
+        let snapshot = manager.live().unwrap().snapshot();
+        config::transfer::warnings(snapshot.server.zone_defaults(), &snapshot.zones)
+            .into_iter()
+            .any(|(_, warning)| {
+                matches!(warning, config::transfer::TransferWarning::Aname { id }
+                    if id.as_str() == "static-zone")
+            })
+    };
+    assert!(!warned(&manager), "no rule, no warning");
+    let (_viewer_dir, viewer, viewer_manager) = four_zones_as(Role::Viewer);
+    let body = format!(r#"{{"transfer.allow": {ONE}}}"#);
+    let before = revision(&viewer_manager);
+    let (status, _, answer) = call(&viewer, patch("static-zone", &body, &[])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(revision(&viewer_manager), before);
+    let (status, _, answer) = call(&router, patch("static-zone", &body, &[])).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        zone_rules(&manager, "static.test"),
+        Some(vec![vec!["198.51.100.0/28".to_owned()]])
+    );
+    assert!(warned(&manager), "the rule warns of the ANAME");
+}
