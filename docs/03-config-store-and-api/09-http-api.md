@@ -528,8 +528,13 @@ history must not delay a configuration change.
       `from_label`, which `state::telemetry::Origin` and `Kind` now offer outside their
       crate. `Blocked` carries its addresses, so one value of each shape stands in for an
       `ALL`.
-- [ ] The same for the zone answers: `Checkpointed::result`, `Checkpointed::text`,
-      `RecordProblem::list` and `RecordRefusal::list`.
+- [x] The same for the zone answers: `Checkpointed::result`, `Checkpointed::text`,
+      `RecordProblem::list` and `RecordRefusal::list`. What it built: `CheckpointResult` and
+      `CheckpointText` beside `Checkpointed`, and `RecordList` beside `RecordProblem`, built
+      from `zone::EditList`, so `RecordProblem::with_line` takes the list rather than its
+      word. Tests hold each word to a literal, and each list to `EditList::label` and
+      `EditList::ALL`. `QueryStep::answer` stays a `string`: it names any response code, such
+      as `SERVFAIL`.
 - [ ] The same for `GET /api/blocking/search`: `Search::policy`, `SearchRule::action`,
       `SearchRule::origin`, `SearchMatch::action`, `SearchMatch::origin` and
       `SearchMatch::effect` (`crates/api/src/search.rs`). They are typed in Rust and named as
