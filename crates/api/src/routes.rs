@@ -4729,6 +4729,11 @@ pub struct Redact {
     ///
     /// A cleared row and a kept top list leave the value readable in the list. Somebody
     /// asking for a value to be gone means the list too (`13-stats.md`).
+    ///
+    /// A redaction of `client`, with or without `purge`, keeps the `devices` and `transports`
+    /// counts of `GET /api/stats/hourly`. A count names no address, so the counts of an hour stay
+    /// right. But on a network with one client of DNS over HTTPS, the `https` count of an hour
+    /// still says when that machine asked, and how much.
     #[serde(default)]
     pub purge: bool,
 }
@@ -4867,7 +4872,8 @@ pub struct Hour {
     pub blocked: u64,
     /// How many the cache answered without asking anybody.
     pub cached: u64,
-    /// How many failed: SERVFAIL, a timeout, or no upstream that answered.
+    /// How many were answered with SERVFAIL, such as after a timeout or where no upstream
+    /// answered. `failures` counts every code of a failure.
     pub failed: u64,
     /// How long an answer took, in microseconds, at the middle and the tail. Not an
     /// average: a small number of very slow answers is what a person notices, and it
@@ -4877,6 +4883,96 @@ pub struct Hour {
     pub p95_us: u64,
     /// The same for 99 out of 100, which is where a person notices.
     pub p99_us: u64,
+    /// How many distinct devices asked. A client that `clients.toml` names counts once, whatever
+    /// addresses it used. A client with no name counts once for each address, so a phone with
+    /// temporary IPv6 addresses can count more than once. Absent for an hour where no question
+    /// names a client, for an hour first counted with `store_clients` off, and for an hour that
+    /// an older build counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub devices: Option<u64>,
+    /// How many this server answered from a zone that it holds: a `local` answer with the AA bit.
+    /// At most `local`. An alias of a zone that an upstream finished counts in `forwarded` or
+    /// `recursed` alone. A question of an older build has no AA bit, so the count can be short in
+    /// the hour of an upgrade. Absent for an hour that an older build counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authoritative: Option<u64>,
+    /// How many were asked upstream. Absent for an hour that an older build counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwarded: Option<u64>,
+    /// How many were walked from the root, in the recursive mode. Absent for an hour that an
+    /// older build counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recursed: Option<u64>,
+    /// How many answers this server wrote itself: those from a zone, and also a REFUSED or a
+    /// SERVFAIL of its own. `local` less `authoritative` is the rest of them. Absent for an hour
+    /// that an older build counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<u64>,
+    /// How many the cache answered past the time to live, because no current answer came. Absent
+    /// for an hour that an older build counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<u64>,
+    /// How many were made from denials that the server proved before, with no query upstream.
+    /// Absent for an hour that an older build counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synthesized: Option<u64>,
+    /// How many failed: not blocked, with a code other than NOERROR and NXDOMAIN. These are the
+    /// rows that `failure=true` of `GET /api/queries` finds. `failed` counts SERVFAIL alone.
+    /// Absent for an hour that an older build counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failures: Option<u64>,
+    /// How many came over each transport. Absent for an hour that an older build counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transports: Option<HourTransports>,
+}
+
+/// The questions of one hour by the transport that they came over.
+///
+/// A question with no transport counts in none of them: a question of an older build, and a
+/// question written with `store_clients` off. So the sum can be less than `queries`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct HourTransports {
+    /// DNS over UDP.
+    pub udp: u64,
+    /// DNS over TCP.
+    pub tcp: u64,
+    /// DNS over TLS.
+    pub tls: u64,
+    /// DNS over HTTPS, `doh.sock` included.
+    pub https: u64,
+    /// DNS over QUIC.
+    pub quic: u64,
+}
+
+impl From<state::telemetry::Hourly> for Hour {
+    fn from(hour: state::telemetry::Hourly) -> Self {
+        let parts = hour.breakdown;
+        Self {
+            hour: hour.hour,
+            queries: hour.queries,
+            blocked: hour.blocked,
+            cached: hour.cached,
+            failed: hour.failed,
+            p50_us: hour.p50_us,
+            p95_us: hour.p95_us,
+            p99_us: hour.p99_us,
+            devices: hour.devices,
+            authoritative: parts.map(|parts| parts.authoritative),
+            forwarded: parts.map(|parts| parts.forwarded),
+            recursed: parts.map(|parts| parts.recursed),
+            local: parts.map(|parts| parts.local),
+            stale: parts.map(|parts| parts.stale),
+            synthesized: parts.map(|parts| parts.synthesized),
+            failures: parts.map(|parts| parts.failures),
+            transports: parts.map(|parts| HourTransports {
+                udp: parts.transports.udp,
+                tcp: parts.transports.tcp,
+                tls: parts.transports.tls,
+                https: parts.transports.https,
+                quic: parts.transports.quic,
+            }),
+        }
+    }
 }
 
 /// What a range of hours asks for.
@@ -4955,7 +5051,7 @@ pub const MAX_RANKED: usize = 1000;
     tag = "statistics",
     params(Hours),
     responses(
-        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000}])),
+        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 60, "quic": 0}}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -4982,22 +5078,9 @@ async fn hourly(
 
     let read = tokio::task::spawn_blocking(move || store.reader()?.hourly(from, to)).await;
     match read {
-        Ok(Ok(hours)) => Json(
-            hours
-                .into_iter()
-                .map(|hour| Hour {
-                    hour: hour.hour,
-                    queries: hour.queries,
-                    blocked: hour.blocked,
-                    cached: hour.cached,
-                    failed: hour.failed,
-                    p50_us: hour.p50_us,
-                    p95_us: hour.p95_us,
-                    p99_us: hour.p99_us,
-                })
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
+        Ok(Ok(hours)) => {
+            Json(hours.into_iter().map(Hour::from).collect::<Vec<_>>()).into_response()
+        }
         Ok(Err(error)) => Problem::query_log(
             "The buckets could not be read",
             NOTHING_TO_AGGREGATE,
@@ -14232,6 +14315,181 @@ mod tests {
         let (status, body) = call(&router, get("/api/stats/hourly?from=2000&to=1000")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         drop(writer);
+    }
+
+    /// Each count of an hour that migration 15 added reaches the answer under its own name, from a
+    /// folded hour. No two counts of the hour are the same number, the transports and the old
+    /// counts included, so an answer that swaps two fields, or reads one column for another,
+    /// fails.
+    #[tokio::test]
+    async fn an_hour_answers_its_devices_sources_failures_and_transports() {
+        use state::telemetry::Source;
+        use tadoru_core::Transport;
+
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        let store = state.queries.clone().expect("a query log");
+        let log = state.query_log.clone().expect("a writer");
+        let router = crate::testing::router(state, crate::Door::Socket);
+
+        // An hour of its own, away from the two rows of the fixture.
+        let hour = 5 * 3_600_000_i64;
+        // (source, AA bit, code, how many). A REFUSED that the server wrote is `local` without
+        // the AA bit and a failure. Seven SERVFAILs fail, so the failures are those and the one
+        // REFUSED. A blocked REFUSED is not a failure, and an NXDOMAIN is not either.
+        let kinds = [
+            (Source::Local, true, 0, 1),
+            (Source::Local, false, 5, 1),
+            (Source::Forwarded, false, 0, 3),
+            (Source::Recursed, false, 0, 4),
+            (Source::Stale, false, 2, 5),
+            (Source::Synthesized, false, 2, 2),
+            (Source::Synthesized, false, 3, 4),
+            (Source::Cache, false, 0, 39),
+            (Source::Blocked, false, 5, 16),
+        ];
+        // 10 to 14 of the five, and 15 questions with no transport, so the sum of the transports
+        // is less than the questions.
+        let transports = [
+            (Some(Transport::Udp), 10),
+            (Some(Transport::Tcp), 11),
+            (Some(Transport::Tls), 12),
+            (Some(Transport::Https), 13),
+            (Some(Transport::Quic), 14),
+            (None, 15),
+        ]
+        .into_iter()
+        .flat_map(|(transport, many)| std::iter::repeat_n(transport, many));
+        let rows = kinds
+            .into_iter()
+            .flat_map(|(source, aa, rcode, many)| std::iter::repeat_n((source, aa, rcode), many));
+        let mut written = 0;
+        for (at, ((source, aa, rcode), transport)) in (0..).zip(rows.zip(transports)) {
+            // Ten questions of one named client from three addresses, which is one device, and
+            // the rest of no name from eight addresses, which are eight.
+            let (client_name, client) = if at < 10 {
+                (Some(String::from("phone")), [192, 0, 2, 1 + at % 3])
+            } else {
+                (None, [198, 51, 100, 1 + at % 8])
+            };
+            log.record(state::QueryRow {
+                client: Some(std::net::IpAddr::from(client)),
+                client_name,
+                name: Some(String::from("example.com.")),
+                transport,
+                authoritative: Some(aa),
+                ..state::QueryRow::new(hour + i64::from(at), 1, rcode, source)
+            });
+            written += 1;
+        }
+        assert_eq!(written, 75);
+        tokio::task::spawn_blocking(move || store.fold_now(&log))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (status, body) = call(
+            &router,
+            get(&format!("/api/stats/hourly?from={hour}&to={hour}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let hours: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let hours = hours.as_array().expect("hours");
+        assert_eq!(hours.len(), 1, "{body}");
+        let counted = &hours[0];
+        let wanted = [
+            ("queries", 75),
+            ("devices", 9),
+            ("authoritative", 1),
+            ("local", 2),
+            ("forwarded", 3),
+            ("recursed", 4),
+            ("stale", 5),
+            ("synthesized", 6),
+            ("failures", 8),
+            // SERVFAIL alone, as before.
+            ("failed", 7),
+            ("cached", 39),
+            ("blocked", 16),
+        ];
+        let transported = [
+            ("udp", 10),
+            ("tcp", 11),
+            ("tls", 12),
+            ("https", 13),
+            ("quic", 14),
+        ];
+        // The fixture holds to what it claims: two fields that share a number hide a read of one
+        // for the other.
+        let mut numbers: Vec<u64> = wanted
+            .iter()
+            .chain(&transported)
+            .map(|(_, want)| *want)
+            .collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(numbers.len(), wanted.len() + transported.len());
+        for (field, want) in wanted {
+            assert_eq!(counted[field], want, "{field}: {body}");
+        }
+        for (field, want) in transported {
+            assert_eq!(
+                counted["transports"][field], want,
+                "transports.{field}: {body}"
+            );
+        }
+        assert_eq!(
+            counted["transports"].as_object().map(serde_json::Map::len),
+            Some(5),
+            "{body}"
+        );
+        drop(writer);
+    }
+
+    /// An hour that an older build counted has none of the counts of migration 15, and the answer
+    /// leaves each of them out rather than writing a null or a 0, which a chart reads as nobody
+    /// asking.
+    #[test]
+    fn an_hour_of_an_older_build_leaves_out_what_it_did_not_count() {
+        let old = state::telemetry::Hourly {
+            hour: 3_600_000,
+            queries: 4,
+            blocked: 1,
+            cached: 2,
+            failed: 0,
+            p50_us: 10,
+            p95_us: 20,
+            p99_us: 30,
+            devices: None,
+            breakdown: None,
+        };
+        let answered = serde_json::to_value(Hour::from(old)).unwrap();
+        let mut fields: Vec<&str> = answered
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            [
+                "blocked", "cached", "failed", "hour", "p50_us", "p95_us", "p99_us", "queries"
+            ],
+            "{answered}"
+        );
+        assert_eq!(answered["queries"], 4);
+
+        // A count of 0 is a count, and is written: only a count that nobody made is left out.
+        let zero = state::telemetry::Hourly {
+            devices: Some(0),
+            breakdown: Some(state::telemetry::Breakdown::default()),
+            ..old
+        };
+        let answered = serde_json::to_value(Hour::from(zero)).unwrap();
+        assert_eq!(answered["devices"], 0, "{answered}");
+        assert_eq!(answered["forwarded"], 0, "{answered}");
+        assert_eq!(answered["transports"]["quic"], 0, "{answered}");
     }
 
     /// A viewer reads the stats, a stranger does not, and a server with no query log
