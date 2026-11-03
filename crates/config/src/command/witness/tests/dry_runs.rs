@@ -883,3 +883,65 @@ fn a_dry_run_with_no_place_for_its_merge_is_scratch() {
         }
     }
 }
+
+/// Task 19c (A-19-001). A write on the scratch copies of the dry run that finds no room, at the
+/// open of the copy of `control.sqlite`, the settle and the two prunes, is `Scratch`, by the words
+/// of the system (os error 28) and of SQLite ("database or disk is full"): the run with `--yes`
+/// writes on no copy. The control: an error of the disk that is not a lack of room keeps its kind,
+/// `Store` or `Settle` by the step, and so does no room at the settle of the preflight of the run,
+/// which writes on the stores of the node. Break: map no write after the copies, and each case of
+/// no room keeps its kind.
+#[test]
+fn a_write_on_the_copies_with_no_room_is_scratch() {
+    use super::super::restore::{FAULT_AT, Fault, Step};
+    let (_other, copy) = copy_of(&served_node());
+    for step in [
+        Step::Open,
+        Step::Settle,
+        Step::PruneApplied,
+        Step::PruneQuarantine,
+    ] {
+        for fault in [Fault::NoSpace, Fault::SqliteFull, Fault::Other] {
+            let dir = served_node();
+            let (staged_dir, _staged) = ledger();
+            FAULT_AT.with(|at| at.set(Some((step, fault))));
+            let refused = dry(&dir, staged_dir.path(), &copy).unwrap_err();
+            assert_eq!(
+                FAULT_AT.with(std::cell::Cell::get),
+                None,
+                "{step:?} {fault:?}"
+            );
+            let case = format!("{step:?} {fault:?}: {:?}", refused.error);
+            match (fault, step, &refused.error) {
+                (Fault::NoSpace | Fault::SqliteFull, _, WitnessRestoreError::Scratch(error)) => {
+                    let words = match fault {
+                        Fault::NoSpace => "(os error 28)",
+                        _ => "database or disk is full",
+                    };
+                    assert!(error.to_string().contains(words), "{case}");
+                }
+                (Fault::Other, Step::Settle, WitnessRestoreError::Settle(_))
+                | (Fault::Other, _, WitnessRestoreError::Store(_)) => {}
+                _ => panic!("{case}"),
+            }
+        }
+    }
+    // The run writes on the stores of the node, so no room there keeps its kind.
+    let dir = served_node();
+    let root = state_root(&dir);
+    let control = ControlStore::open(&root).unwrap();
+    FAULT_AT.with(|at| at.set(Some((Step::Settle, Fault::NoSpace))));
+    let refused = WitnessRestore {
+        state_root: &root,
+        ledger: &control,
+        copy: Some(&copy),
+        now: NOW + 10,
+    }
+    .preflight(&control, false, tempfile::tempdir().unwrap().path())
+    .unwrap_err();
+    assert!(
+        matches!(refused.error, WitnessRestoreError::Settle(_)),
+        "{:?}",
+        refused.error
+    );
+}
