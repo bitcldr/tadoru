@@ -1349,8 +1349,19 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
       serves its doors goes to the select of `run`, as for a running server. By then NOTIFY can
       run, and the server can serve a waiting API client. Add a second check just
       before the doors serve, with a test that can fail. The third round of review found it.
-- [ ] `tadoru`: `api::setup::ensure` still returns at a failure with no bounded stop, as the start
+- [x] `tadoru`: `api::setup::ensure` still returns at a failure with no bounded stop, as the start
       did before this task. Route it through the stop too.
+      - What it built: `Stops` listens before the setup token now, right after the snapshots and
+        the watcher start. The error of the token goes to the stop as the error of the API bind
+        does, so the snapshot, the writers and the bounded stop of the runtime run, and a second
+        signal ends the process. No other `?` stands between `Stops::listen` and `run`. A start
+        that does not go on starts neither the applier of updates nor the timer of the
+        checkpoints, as before for the token, so the test of the ledger stamp still sees no timer.
+        `manual/install.md` says so. The test `a_failed_start_stops` runs both failures: a SIGTERM
+        in the debug hold of the stop ends the process within 5 seconds, and the control ends
+        with the error of its step and a snapshot of the cache on disk. Breaks: the error
+        returned past the stop, the snapshot not stopped, and the signals dropped before the
+        stop each fail it.
 - [x] The differential test, `differential/run.sh --secondary`, with NOTIFY (needs the task above
       and the differential task of `02-axfr.md`).
       - BIND runs as a secondary of a zone of the fixture with a refresh of one day. An update moves

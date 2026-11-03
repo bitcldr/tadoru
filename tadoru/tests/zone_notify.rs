@@ -552,47 +552,93 @@ fn a_signal_during_the_start_sends_no_notify_and_runs_no_change() {
 }
 
 /// A start that cannot bind `api.sock` takes the stop of a running server, and a signal still
-/// ends that stop (review R-NTB2-002). The debug hold keeps the stop at its start, as a writer with
-/// no bound would. With the hold in place, SIGTERM ends the process within 5 seconds, with the
-/// warning of a second request to stop. Control: with no signal, the process waits on the hold for
-/// 2 seconds, and once the hold goes it ends within 15 seconds with the error of the API. Breaks:
-/// return the error of the bind past the stop, and the hold is never reached; drop the listener of
-/// the signals before the stop, and SIGTERM leaves the process held.
+/// ends that stop (review R-NTB2-002). See [`a_failed_start_stops`].
 #[test]
 fn a_start_that_cannot_bind_the_api_stops_and_a_signal_ends_it() {
+    a_failed_start_stops(Failing::ApiSocket);
+}
+
+/// A start whose setup token cannot be written takes the stop of a running server too, and a
+/// signal still ends that stop. Before, the error of `api::setup::ensure` returned past the stop.
+/// See [`a_failed_start_stops`].
+#[test]
+fn a_start_whose_setup_token_fails_stops_and_a_signal_ends_it() {
+    a_failed_start_stops(Failing::SetupToken);
+}
+
+/// The step of a start that fails, after the snapshots and the watcher run.
+#[derive(Clone, Copy, Debug)]
+enum Failing {
+    /// Another program holds `api.sock`.
+    ApiSocket,
+    /// A directory stands where the setup token goes, as in `a_start_that_fails_sends_no_notify`.
+    SetupToken,
+}
+
+/// A start that fails at `failing` takes the stop of a running server. The debug hold keeps the
+/// stop at its start, as a writer with no bound would. With the hold in place, SIGTERM ends the
+/// process within 5 seconds, with the warning of a second request to stop. Control: with no
+/// signal, the process waits on the hold for 2 seconds, and once the hold goes it ends within 15
+/// seconds with the error of the step. The stop wrote the snapshot of the cache, so it ran to its
+/// end. Breaks: return the error of the step past the stop, and the hold is never reached; drop
+/// the listener of the signals before the stop, and SIGTERM leaves the process held.
+fn a_failed_start_stops(failing: Failing) {
     for signal in [true, false] {
         let dir = data_dir();
         a_zone_in(dir.path(), "lab-test", "lab.test", "", 1);
         node_of(dir.path(), "");
-        let _held = std::os::unix::net::UnixListener::bind(dir.path().join("run/api.sock"))
-            .expect("the test holds the socket of the API");
+        let (_held, refusal) = match failing {
+            Failing::ApiSocket => (
+                Some(
+                    std::os::unix::net::UnixListener::bind(dir.path().join("run/api.sock"))
+                        .expect("the test holds the socket of the API"),
+                ),
+                "the management API failed",
+            ),
+            Failing::SetupToken => {
+                std::fs::create_dir_all(dir.path().join("state/setup-token"))
+                    .expect("a directory where the token goes");
+                (None, "the setup token file could not be written")
+            }
+        };
+        let snapshot = dir.path().join("state/cache/snapshot.bin");
         let hold = dir.path().join("hold-stop");
         let mut process = spawned(dir.path(), 1, &[("TADORU_TEST_HOLD_IN_STOP", &hold)]);
         assert!(
             appears(&hold),
-            "the stop was not reached: {}",
+            "{failing:?}: the stop was not reached: {}",
             logged(dir.path(), 1)
         );
         if signal {
             terminated(&process);
             let status = ended(&mut process, Duration::from_secs(5));
             let text = plain(dir.path(), 1);
-            assert!(status.is_some_and(|status| !status.success()), "{text}");
+            assert!(
+                status.is_some_and(|status| !status.success()),
+                "{failing:?}: {text}"
+            );
             assert!(
                 text.contains("asked again to stop, so the stop ends here"),
-                "{text}"
+                "{failing:?}: {text}"
             );
         } else {
             std::thread::sleep(Duration::from_secs(2));
             assert!(
                 process.try_wait().expect("a status").is_none(),
-                "it ended while held"
+                "{failing:?}: it ended while held"
             );
             std::fs::remove_file(&hold).expect("the hold goes");
             let status = ended(&mut process, Duration::from_secs(15));
             let text = plain(dir.path(), 1);
-            assert!(status.is_some_and(|status| !status.success()), "{text}");
-            assert!(text.contains("the management API failed"), "{text}");
+            assert!(
+                status.is_some_and(|status| !status.success()),
+                "{failing:?}: {text}"
+            );
+            assert!(text.contains(refusal), "{failing:?}: {text}");
+            assert!(
+                snapshot.exists(),
+                "{failing:?}: the stop wrote no snapshot of the cache: {text}"
+            );
         }
         let _ = process.kill();
         let _ = process.wait();
