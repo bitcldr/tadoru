@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use tadoru_core::Transport;
+use tadoru_core::{ClientName, Transport};
 
 use crate::error::StoreError;
 #[cfg(test)]
@@ -35,13 +35,15 @@ pub mod gate;
 
 mod filter;
 #[cfg(test)]
+mod hourly_tests;
+#[cfg(test)]
 mod migration_tests;
 mod page;
 mod room;
 #[cfg(test)]
 mod start_tests;
 
-/// Writes a query log of an older build under `state_root`: the schema of `version` (9 to 13)
+/// Writes a query log of an older build under `state_root`: the schema of `version` (9 to 14)
 /// and `rows` rows with a name in mixed case. For the tests of what a restore says of an
 /// archive's query log, which cannot reach the migrations.
 #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -974,6 +976,59 @@ const MIGRATIONS: &[Migration] = &[
         -- no row, so the prepare of this step checks no room.
         ALTER TABLE queries ADD COLUMN transport TEXT;
         ALTER TABLE queries ADD COLUMN authoritative INTEGER;
+    ",
+    },
+    Migration {
+        version: 15,
+        statements: "
+        -- The counts of an hour that the console draws (`10-web-console/07-hourly-stats.md`, \"The
+        -- new counts of an hour\"). Each counts the questions of the hour (`kind = 'query'`), and
+        -- an update in none. Nullable: a bucket that a build before this migration folded keeps
+        -- NULL until a new row lands in its hour and the fold rebuilds it. The step rewrites no
+        -- row, and its table starts empty, so the prepare of this step checks no room.
+        --
+        -- The distinct devices that asked: a name of `clients.toml` once, and an address with no
+        -- name once. NULL where no row of the hour carries either, and for an hour first folded
+        -- with `store_clients` off. A fold with the switch off keeps the count it finds, and a
+        -- redaction of `client` keeps it in `stats_kept`.
+        ALTER TABLE stats_hourly ADD COLUMN devices INTEGER;
+        -- Answered by this server from a zone it holds: `source = 'local'` with the AA bit. An
+        -- alias of a zone that an upstream finished counts in `forwarded` or `recursed` alone, so
+        -- the parts of \"How answered\" never count one question twice.
+        ALTER TABLE stats_hourly ADD COLUMN authoritative INTEGER;
+        -- One count for each source of the rows past `cache` and `blocked`, which `cached` and
+        -- `blocked` hold. `local` is any answer that the server wrote, a REFUSED included.
+        ALTER TABLE stats_hourly ADD COLUMN forwarded INTEGER;
+        ALTER TABLE stats_hourly ADD COLUMN recursed INTEGER;
+        ALTER TABLE stats_hourly ADD COLUMN local INTEGER;
+        ALTER TABLE stats_hourly ADD COLUMN stale INTEGER;
+        ALTER TABLE stats_hourly ADD COLUMN synthesized INTEGER;
+        -- Not blocked, with a code other than NOERROR and NXDOMAIN: the rows of `failure=true`.
+        -- `failed` keeps SERVFAIL alone.
+        ALTER TABLE stats_hourly ADD COLUMN failures INTEGER;
+        -- The questions by the transport of their row. The transport of a row follows
+        -- `store_clients`, so a question asked with the switch off counts in none, and their sum
+        -- can be less than `queries` in any hour, and in the hour of the upgrade too. A redaction
+        -- of `client` keeps them in `stats_kept`.
+        ALTER TABLE stats_hourly ADD COLUMN udp INTEGER;
+        ALTER TABLE stats_hourly ADD COLUMN tcp INTEGER;
+        ALTER TABLE stats_hourly ADD COLUMN tls INTEGER;
+        ALTER TABLE stats_hourly ADD COLUMN https INTEGER;
+        ALTER TABLE stats_hourly ADD COLUMN quic INTEGER;
+
+        -- The device and transport counts of an hour as they stood when a redaction of `client`
+        -- cleared its rows. A later fold of the hour adds them to the counts of its rows, so a
+        -- rebuild after the redaction does not lower them: the rows no longer carry what the
+        -- redaction cleared, and the counts name no machine.
+        CREATE TABLE stats_kept (
+            hour    INTEGER PRIMARY KEY,
+            devices INTEGER,
+            udp     INTEGER NOT NULL,
+            tcp     INTEGER NOT NULL,
+            tls     INTEGER NOT NULL,
+            https   INTEGER NOT NULL,
+            quic    INTEGER NOT NULL
+        ) STRICT;
     ",
     },
 ];
@@ -2240,7 +2295,7 @@ fn do_work(connection: &Connection, work: Work, privacy: &Privacy) {
         } => (column, purge, who, at, done),
         Work::Row(_) => return,
     };
-    let answer = redact_column(connection, column, purge, &who, at);
+    let answer = redact_column(connection, column, purge, &who, at, privacy);
     match &answer {
         Ok(rows) => tracing::warn!(
             column = column.label(),
@@ -2262,6 +2317,7 @@ fn redact_column(
     purge: bool,
     who: &str,
     at: i64,
+    privacy: &Privacy,
 ) -> Result<usize, StoreError> {
     // One transaction, so the rows and the record of the redaction cannot disagree
     // about whether it happened.
@@ -2307,6 +2363,12 @@ fn redact_column(
     connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| StoreError::failed("starting a redaction", &error))?;
+    if column == Column::Client
+        && let Err(error) = keep_counts(connection, privacy)
+    {
+        let _ = connection.execute_batch("ROLLBACK");
+        return Err(error);
+    }
     let cleared = match connection.execute(statement, []) {
         Ok(cleared) => cleared,
         Err(error) => {
@@ -2343,6 +2405,35 @@ fn redact_column(
         return Err(StoreError::failed("finishing a redaction", &error));
     }
     Ok(cleared)
+}
+
+/// Keep the device and transport counts of each hour whose rows a redaction of `client` is about
+/// to clear, inside its transaction. The rows that wait are folded first, so the counts hold every
+/// row that the redaction clears. A fold after it adds them to what the rows carry then, and so
+/// never lowers them (`10-web-console/07-hourly-stats.md`). The maintainer chose to keep them,
+/// because they name no machine.
+fn keep_counts(connection: &Connection, privacy: &Privacy) -> Result<(), StoreError> {
+    fold_pending(connection, privacy)?;
+    connection
+        .execute(
+            "INSERT INTO stats_kept (hour, devices, udp, tcp, tls, https, quic)
+             SELECT hour, devices, udp, tcp, tls, https, quic FROM stats_hourly
+              WHERE udp IS NOT NULL
+                AND hour IN (SELECT at / ?1 * ?1 FROM queries
+                              WHERE kind = 'query'
+                                AND (client IS NOT NULL OR client_name IS NOT NULL
+                                     OR transport IS NOT NULL))
+             ON CONFLICT (hour) DO UPDATE SET
+                 devices = excluded.devices,
+                 udp = excluded.udp,
+                 tcp = excluded.tcp,
+                 tls = excluded.tls,
+                 https = excluded.https,
+                 quic = excluded.quic",
+            params![HOUR_MS],
+        )
+        .map_err(|error| StoreError::failed("keeping the counts of a redaction", &error))?;
+    Ok(())
 }
 
 /// Write what is on the queue now, and stop when it is empty.
@@ -5318,7 +5409,7 @@ mod tests {
         assert!(!list(Top::Clients, hour, names_off).is_empty());
 
         assert_eq!(
-            bucket_of(&reader.connection, hour).unwrap(),
+            bucket_of(&reader.connection, hour, both).unwrap(),
             Bucket {
                 queries: 4,
                 blocked: 1,
@@ -5327,9 +5418,19 @@ mod tests {
                 p50_us: 10,
                 p95_us: 50_000,
                 p99_us: 50_000,
+                // One address asked the four questions. The update from another counts not.
+                devices: Some(1),
+                breakdown: Breakdown {
+                    forwarded: 2,
+                    failures: 1,
+                    ..Breakdown::default()
+                },
             }
         );
-        assert_eq!(bucket_of(&reader.connection, 0).unwrap(), Bucket::default());
+        assert_eq!(
+            bucket_of(&reader.connection, 0, both).unwrap(),
+            Bucket::default()
+        );
 
         // What the folding stored is the same list.
         let stored: Vec<(String, i64, i64)> = reader
@@ -5879,6 +5980,41 @@ pub struct Hourly {
     pub p50_us: u64,
     pub p95_us: u64,
     pub p99_us: u64,
+    /// The distinct devices that asked: a name of `clients.toml` once, and an address with no name
+    /// once. `None` where no question of the hour names a client, for an hour first folded with
+    /// `store_clients` off, and for a bucket from before migration 15. A fold with the switch off
+    /// keeps the count, and so does a redaction of `client`.
+    pub devices: Option<u64>,
+    /// How the questions of the hour were answered and how they came. `None` for a bucket from
+    /// before migration 15 that no new row has reached.
+    pub breakdown: Option<Breakdown>,
+}
+
+/// How the questions of one hour were answered, and the transports they came over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Breakdown {
+    /// Answered from a zone of this server: `local`, with the AA bit.
+    pub authoritative: u64,
+    pub forwarded: u64,
+    pub recursed: u64,
+    /// Any answer that the server wrote, a REFUSED included.
+    pub local: u64,
+    pub stale: u64,
+    pub synthesized: u64,
+    /// Not blocked, with a code other than NOERROR and NXDOMAIN, as `failure=true` finds them.
+    pub failures: u64,
+    pub transports: Transports,
+}
+
+/// The questions of an hour by transport. A row written with `store_clients` off has none, so
+/// the sum can be less than the questions of the hour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Transports {
+    pub udp: u64,
+    pub tcp: u64,
+    pub tls: u64,
+    pub https: u64,
+    pub quic: u64,
 }
 
 /// One name or one client in a top list.
@@ -5964,12 +6100,55 @@ impl Reader {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us
+                "SELECT hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
+                        authoritative, forwarded, recursed, local, stale, synthesized, failures,
+                        udp, tcp, tls, https, quic
                  FROM stats_hourly WHERE hour >= ?1 AND hour <= ?2 ORDER BY hour",
             )
             .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;
         let found = statement
             .query_map(params![from, to], |row| {
+                let count = |at: usize| -> rusqlite::Result<Option<u64>> {
+                    Ok(row.get::<_, Option<i64>>(at)?.map(i64::unsigned_abs))
+                };
+                // Every column of migration 15 or none: a bucket that an older build folded
+                // holds none, and the fold writes all of them together.
+                let mut parts = [Some(0u64); 12];
+                for (place, part) in parts.iter_mut().enumerate() {
+                    *part = count(9 + place)?;
+                }
+                let breakdown = match parts {
+                    [
+                        Some(authoritative),
+                        Some(forwarded),
+                        Some(recursed),
+                        Some(local),
+                        Some(stale),
+                        Some(synthesized),
+                        Some(failures),
+                        Some(udp),
+                        Some(tcp),
+                        Some(tls),
+                        Some(https),
+                        Some(quic),
+                    ] => Some(Breakdown {
+                        authoritative,
+                        forwarded,
+                        recursed,
+                        local,
+                        stale,
+                        synthesized,
+                        failures,
+                        transports: Transports {
+                            udp,
+                            tcp,
+                            tls,
+                            https,
+                            quic,
+                        },
+                    }),
+                    _ => None,
+                };
                 Ok(Hourly {
                     hour: row.get(0)?,
                     queries: row.get::<_, i64>(1)?.unsigned_abs(),
@@ -5979,6 +6158,8 @@ impl Reader {
                     p50_us: row.get::<_, i64>(5)?.unsigned_abs(),
                     p95_us: row.get::<_, i64>(6)?.unsigned_abs(),
                     p99_us: row.get::<_, i64>(7)?.unsigned_abs(),
+                    devices: count(8)?,
+                    breakdown,
                 })
             })
             .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;
@@ -6112,6 +6293,43 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
         });
     }
 
+    let (hours, newest, more) = pending(connection)?;
+    if hours.is_empty() {
+        return Ok(Folded {
+            hours: 0,
+            folded_to: newest,
+            more: false,
+        });
+    }
+
+    // One transaction for the whole pass, so a reader never sees half a bucket and
+    // the watermark can never be ahead of the buckets it stands for.
+    connection
+        .execute_batch("BEGIN IMMEDIATE")
+        .map_err(|error| StoreError::failed("starting a folding pass", &error))?;
+    let folded = fold_hours(connection, &hours, newest, privacy);
+    match folded {
+        Ok(()) => {
+            connection.execute_batch("COMMIT").map_err(|error| {
+                let _ = connection.execute_batch("ROLLBACK");
+                StoreError::failed("finishing a folding pass", &error)
+            })?;
+            Ok(Folded {
+                hours: hours.len(),
+                folded_to: newest,
+                more,
+            })
+        }
+        Err(error) => {
+            let _ = connection.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+/// The hours of the next pass, the last row that it folds, and whether rows wait past it. No
+/// hour where nothing is past the watermark, and then the row is the watermark.
+fn pending(connection: &Connection) -> Result<(Vec<i64>, i64, bool), StoreError> {
     // `folded_rowid` keeps the name it had before migration 10, and it names an `id` of
     // `queries`: the identifier that no row gets twice (`10-web-console/06-query-log.md`).
     let watermark: i64 = connection
@@ -6169,11 +6387,7 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
         }
     }
     if hours.is_empty() {
-        return Ok(Folded {
-            hours: 0,
-            folded_to: watermark,
-            more: false,
-        });
+        return Ok((hours, watermark, false));
     }
     // The last row of the run: every row past the watermark, or every row before the first
     // row of the hour that ended it.
@@ -6185,29 +6399,26 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
         )
         .map_err(|error| StoreError::failed("looking for the end of a pass", &error))?
         .unwrap_or(watermark);
+    // A pass that a 25th hour ended has rows behind it.
+    Ok((hours, newest, stop.is_some()))
+}
 
-    // One transaction for the whole pass, so a reader never sees half a bucket and
-    // the watermark can never be ahead of the buckets it stands for.
-    connection
-        .execute_batch("BEGIN IMMEDIATE")
-        .map_err(|error| StoreError::failed("starting a folding pass", &error))?;
-    let folded = fold_hours(connection, &hours, newest, privacy);
-    match folded {
-        Ok(()) => {
-            connection.execute_batch("COMMIT").map_err(|error| {
-                let _ = connection.execute_batch("ROLLBACK");
-                StoreError::failed("finishing a folding pass", &error)
-            })?;
-            Ok(Folded {
-                hours: hours.len(),
-                folded_to: newest,
-                // A pass that a 25th hour ended has rows behind it.
-                more: stop.is_some(),
-            })
+/// Fold every hour past the watermark, pass after pass, inside the transaction of the caller.
+///
+/// For a redaction of `client`, which folds what waits before it clears the rows, so the counts
+/// that it keeps hold every row that it clears.
+fn fold_pending(connection: &Connection, privacy: &Privacy) -> Result<(), StoreError> {
+    if !privacy.known() {
+        return Ok(());
+    }
+    loop {
+        let (hours, newest, more) = pending(connection)?;
+        if hours.is_empty() {
+            return Ok(());
         }
-        Err(error) => {
-            let _ = connection.execute_batch("ROLLBACK");
-            Err(error)
+        fold_hours(connection, &hours, newest, privacy)?;
+        if !more {
+            return Ok(());
         }
     }
 }
@@ -6225,6 +6436,10 @@ pub(crate) struct Bucket {
     pub p50_us: i64,
     pub p95_us: i64,
     pub p99_us: i64,
+    /// `None` where no question of the hour names a client, and where the `Reading` has
+    /// `store_clients` off.
+    pub devices: Option<i64>,
+    pub breakdown: Breakdown,
 }
 
 /// Count one hour from its rows. Read-only, so a read of the current hour and the folding
@@ -6232,24 +6447,67 @@ pub(crate) struct Bucket {
 ///
 /// An hour with no question gives the default bucket, all zeros, and no percentile is read.
 ///
+/// `devices` follows `store_clients` in `reading`, as a list of clients does: a count from older
+/// rows after the switch went off would read the addresses that the switch turned off.
+///
 /// A caller that reads this and `top_of` for one answer runs them inside one transaction or
 /// snapshot, so they see the same rows.
-pub(crate) fn bucket_of(connection: &Connection, hour: i64) -> Result<Bucket, StoreError> {
+pub(crate) fn bucket_of(
+    connection: &Connection,
+    hour: i64,
+    reading: Reading,
+) -> Result<Bucket, StoreError> {
     let ends = hour + HOUR_MS;
-    let (queries, blocked, cached, failed) = connection
+    // The parts of "How answered" are disjoint by source: `authoritative` is `local` with the AA
+    // bit, so an alias of a zone that an upstream finished counts in `forwarded` or `recursed`
+    // alone. `failures` is the predicate of `failure=true` in the filters of a page.
+    let [udp, tcp, tls, https, quic] = TRANSPORTS.map(Transport::label);
+    let (queries, blocked, cached, failed, breakdown) = connection
         .query_row(
             "SELECT COUNT(*),
                     SUM(source = 'blocked'),
                     SUM(source = 'cache'),
-                    SUM(rcode = 2)
+                    SUM(rcode = 2),
+                    SUM(source = 'local' AND authoritative = 1),
+                    SUM(source = 'forwarded'),
+                    SUM(source = 'recursed'),
+                    SUM(source = 'local'),
+                    SUM(source = 'stale'),
+                    SUM(source = 'synthesized'),
+                    SUM(source <> 'blocked' AND rcode NOT IN (0, 3)),
+                    SUM(transport = ?3),
+                    SUM(transport = ?4),
+                    SUM(transport = ?5),
+                    SUM(transport = ?6),
+                    SUM(transport = ?7)
              FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
-            params![hour, ends],
+            params![hour, ends, udp, tcp, tls, https, quic],
             |row| {
+                let sum = |at: usize| -> rusqlite::Result<i64> {
+                    Ok(row.get::<_, Option<i64>>(at)?.unwrap_or(0))
+                };
+                let part = |at: usize| -> rusqlite::Result<u64> { Ok(sum(at)?.unsigned_abs()) };
                 Ok((
                     row.get::<_, i64>(0)?,
-                    row.get::<_, Option<i64>>(1)?.unwrap_or(0),
-                    row.get::<_, Option<i64>>(2)?.unwrap_or(0),
-                    row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    sum(1)?,
+                    sum(2)?,
+                    sum(3)?,
+                    Breakdown {
+                        authoritative: part(4)?,
+                        forwarded: part(5)?,
+                        recursed: part(6)?,
+                        local: part(7)?,
+                        stale: part(8)?,
+                        synthesized: part(9)?,
+                        failures: part(10)?,
+                        transports: Transports {
+                            udp: part(11)?,
+                            tcp: part(12)?,
+                            tls: part(13)?,
+                            https: part(14)?,
+                            quic: part(15)?,
+                        },
+                    },
                 ))
             },
         )
@@ -6257,6 +6515,73 @@ pub(crate) fn bucket_of(connection: &Connection, hour: i64) -> Result<Bucket, St
     if queries == 0 {
         return Ok(Bucket::default());
     }
+
+    // A device is a name of `clients.toml`, or an address with no name. The two carry a prefix
+    // each, so a client named `192.0.2.7` and the unnamed address 192.0.2.7 are two devices. A
+    // count of 0 means that no question named a client, which is no count at all.
+    let devices = match reading.clients {
+        false => None,
+        true => connection
+            .query_row(
+                "SELECT COUNT(DISTINCT CASE
+                     WHEN client_name IS NOT NULL AND client_name <> ?3
+                         THEN 'n:' || client_name
+                     WHEN client IS NOT NULL THEN 'a:' || client
+                 END)
+                 FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
+                params![hour, ends, ClientName::FALLBACK],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|error| StoreError::failed("counting the devices of an hour", &error))
+            .map(|devices| (devices > 0).then_some(devices))?,
+    };
+
+    // What a redaction of `client` kept of the hour, added to what its rows carry now. The rows
+    // that it cleared carry no transport and no client, so each question counts once. A device
+    // that asked on both sides of the redaction counts twice in that hour.
+    let kept = connection
+        .query_row(
+            "SELECT devices, udp, tcp, tls, https, quic FROM stats_kept WHERE hour = ?1",
+            params![hour],
+            |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    Transports {
+                        udp: row.get(1)?,
+                        tcp: row.get(2)?,
+                        tls: row.get(3)?,
+                        https: row.get(4)?,
+                        quic: row.get(5)?,
+                    },
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("reading what a redaction kept", &error))?;
+    let (devices, breakdown) = match kept {
+        None => (devices, breakdown),
+        Some((kept_devices, kept)) => {
+            let rows = breakdown.transports;
+            let devices = match (reading.clients, devices, kept_devices) {
+                (false, ..) | (true, None, None) => None,
+                (true, now, before) => Some(now.unwrap_or(0) + before.unwrap_or(0)),
+            };
+            let transports = Transports {
+                udp: rows.udp + kept.udp,
+                tcp: rows.tcp + kept.tcp,
+                tls: rows.tls + kept.tls,
+                https: rows.https + kept.https,
+                quic: rows.quic + kept.quic,
+            };
+            (
+                devices,
+                Breakdown {
+                    transports,
+                    ..breakdown
+                },
+            )
+        }
+    };
 
     let percentile = |share: i64| -> Result<i64, StoreError> {
         // The nearest-rank percentile: the smallest value that at least this
@@ -6292,6 +6617,8 @@ pub(crate) fn bucket_of(connection: &Connection, hour: i64) -> Result<Bucket, St
         p50_us: percentile(50)?,
         p95_us: percentile(95)?,
         p99_us: percentile(99)?,
+        devices,
+        breakdown,
     })
 }
 
@@ -6392,14 +6719,19 @@ fn fold_hours(
 ) -> Result<(), StoreError> {
     let reading = privacy.reading();
     for &hour in hours {
-        let bucket = bucket_of(connection, hour)?;
+        let bucket = bucket_of(connection, hour, reading)?;
 
         // An hour with no question, only dynamic updates, has no bucket: a bucket of no queries
         // would draw an hour of 0 µs on the latency chart. One that is there goes, and so do the top
         // lists of the hour, so a bucket always stands for the questions of its hour. The hour is
         // still in the list, so the watermark below moves past its updates.
         if bucket.queries == 0 {
-            for table in ["stats_hourly", "stats_domains", "stats_clients"] {
+            for table in [
+                "stats_hourly",
+                "stats_domains",
+                "stats_clients",
+                "stats_kept",
+            ] {
                 connection
                     .execute(
                         &format!("DELETE FROM {table} WHERE hour = ?1"),
@@ -6410,11 +6742,17 @@ fn fold_hours(
             continue;
         }
 
+        // `devices` with `store_clients` off keeps what the bucket holds, as a list of clients
+        // does: the rows of the hour may name clients that the switch has turned off since.
+        let parts = bucket.breakdown;
         connection
             .execute(
                 "INSERT INTO stats_hourly
-                     (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
+                      authoritative, forwarded, recursed, local, stale, synthesized, failures,
+                      udp, tcp, tls, https, quic)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                         ?17, ?18, ?19, ?20, ?21)
                  ON CONFLICT (hour) DO UPDATE SET
                      queries = excluded.queries,
                      blocked = excluded.blocked,
@@ -6422,7 +6760,20 @@ fn fold_hours(
                      failed = excluded.failed,
                      p50_us = excluded.p50_us,
                      p95_us = excluded.p95_us,
-                     p99_us = excluded.p99_us",
+                     p99_us = excluded.p99_us,
+                     devices = CASE WHEN ?22 THEN excluded.devices ELSE devices END,
+                     authoritative = excluded.authoritative,
+                     forwarded = excluded.forwarded,
+                     recursed = excluded.recursed,
+                     local = excluded.local,
+                     stale = excluded.stale,
+                     synthesized = excluded.synthesized,
+                     failures = excluded.failures,
+                     udp = excluded.udp,
+                     tcp = excluded.tcp,
+                     tls = excluded.tls,
+                     https = excluded.https,
+                     quic = excluded.quic",
                 params![
                     hour,
                     bucket.queries,
@@ -6432,6 +6783,20 @@ fn fold_hours(
                     bucket.p50_us,
                     bucket.p95_us,
                     bucket.p99_us,
+                    bucket.devices,
+                    parts.authoritative,
+                    parts.forwarded,
+                    parts.recursed,
+                    parts.local,
+                    parts.stale,
+                    parts.synthesized,
+                    parts.failures,
+                    parts.transports.udp,
+                    parts.transports.tcp,
+                    parts.transports.tls,
+                    parts.transports.https,
+                    parts.transports.quic,
+                    reading.clients,
                 ],
             )
             .map_err(|error| StoreError::failed("writing an hourly bucket", &error))?;
@@ -6498,7 +6863,12 @@ fn write_top(
 /// answerable.
 fn prune_buckets(connection: &Connection) -> Result<(), StoreError> {
     let cutoff = now_millis().saturating_sub(BUCKET_DAYS.saturating_mul(24 * HOUR_MS));
-    for table in ["stats_hourly", "stats_clients", "stats_domains"] {
+    for table in [
+        "stats_hourly",
+        "stats_clients",
+        "stats_domains",
+        "stats_kept",
+    ] {
         connection
             .execute(
                 &format!("DELETE FROM {table} WHERE hour < ?1"),

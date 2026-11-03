@@ -19,7 +19,9 @@ its names written in lower case. The server checks the free space for that befor
 asks for at most about twice the size of the log. The upgrade also builds an index for the sort
 by time taken. It checks for free space of about 128 bytes for each row first, and the sort that
 builds the index needs temporary room too, which the server does not check. Then it adds the
-column of the path of an answer, and the columns of the transport and of the AA bit, which change no row and need no free space. Until it ends, the routes of the log answer 503
+column of the path of an answer, the columns of the transport and of the AA bit, and the columns and
+the table of the new counts of each hour. These steps rewrite no row, so the server checks no free
+space before them. Until it ends, the routes of the log answer 503
 `query-log-starting`, and the rows of the queries wait in memory, 4096 of them at most. Past
 that, a row is lost and counted. A crash, or a stop that comes while the log still opens, loses
 the rows that wait. [When something is refused](troubleshooting.md) has more, under "The query

@@ -83,8 +83,11 @@ Migration 14 adds two columns to `queries`:
 - `authoritative INTEGER`: 1 where the response that the client got has the AA bit, and 0 where it
   has not. `row_for` reads it from the response it is given. An update writes 0.
 
-Both name a protocol fact, and neither a machine nor a name. So neither privacy switch covers them.
-A row of an older build has neither. `Query` of `GET /api/queries` gains `transport` and
+The AA bit names a protocol fact, and neither a machine nor a name, so neither privacy switch covers
+it. The transport follows `store_clients`, as the address does: on a network with one client of DNS
+over HTTPS, `https` names that machine. So a row written with the switch off has no transport, and a
+redaction of `client` clears it. The maintainer chose this on 2026-11-02. A row of an older build
+has neither. `Query` of `GET /api/queries` gains `transport` and
 `authoritative`, absent for such a row.
 
 ### The new counts of an hour
@@ -94,7 +97,7 @@ Migration 15 adds these columns to `stats_hourly`, each nullable:
 | Column                               | Counts the questions of the hour                     |
 | ------------------------------------ | ---------------------------------------------------- |
 | `devices`                            | The distinct devices that asked                      |
-| `authoritative`                      | `authoritative = 1`, not blocked                     |
+| `authoritative`                      | `source = 'local'` and `authoritative = 1`           |
 | `forwarded`                          | `source = 'forwarded'`                               |
 | `recursed`                           | `source = 'recursed'`                                |
 | `local`                              | `source = 'local'`: any answer that the server wrote |
@@ -104,22 +107,41 @@ Migration 15 adds these columns to `stats_hourly`, each nullable:
 | `udp`, `tcp`, `tls`, `https`, `quic` | `transport` of each kind                             |
 
 `authoritative`, `recursed` and `forwarded` are the three parts of "How answered" that the console
-names: authoritative, resolved and forwarded. `local` stays, because it is a source of the log.
+names: authoritative, resolved and forwarded. `local` stays, because it is a source of the log, and
+it counts every answer that the server wrote, those from a zone included. The parts are disjoint by
+source: an alias in a zone of this server to a name outside it has the AA bit, and an upstream
+finished it, so it counts in `forwarded` or `recursed` alone. So `authoritative` is at most `local`,
+and `local - authoritative` is the rest of the answers that the server wrote. The maintainer chose
+this on 2026-11-02. The row keeps the real AA bit.
 
 `failures` is the predicate of `failure=true` in `06-query-log.md`, so the count of an hour and the
 rows that the filter finds agree. `failed` keeps its meaning of today, SERVFAIL alone, so a caller
 of today reads what it read before. The schema text of each says which is which.
 
-`devices` counts `COALESCE(NULLIF(client_name, 'default'), client)`, distinct, over the rows of the
-hour that carry either. A device that `clients.toml` names counts once, whatever addresses it used
-in the hour. A device that it does not name counts once for each address. A phone with temporary
+`devices` counts the distinct devices over the questions of the hour that carry a client name or an
+address: `'n:' || client_name` where the name is not `default`, and `'a:' || client` where it is or
+there is none. The two prefixes keep a client named `192.0.2.7` and the unnamed address 192.0.2.7
+apart. A device that `clients.toml` names counts once, whatever addresses it used in the hour. A
+device that it does not name counts once for each address. One address under two names in one hour
+is two devices, and a client renamed in the hour counts twice. A phone with temporary
 IPv6 addresses ([RFC 8981](https://datatracker.ietf.org/doc/html/rfc8981)) can then count more than
-once, and the manual says so. Where no row of the hour carries either column, which is an hour of
-`store_clients = false`, `devices` is NULL. A count of 0 there says that nobody asked, which is not
-true.
+once, and the manual says so. Where no question of the hour carries either column, `devices` is
+NULL. A count of 0 there says that nobody asked, which is not true.
 
-The count names no machine, so it follows neither switch, and a purge of `client` keeps it. It
-reads only columns that the switch covers, so an hour with the switch off has no count to keep.
+`devices` follows `store_clients`. `bucket_of` gives no count with the switch off, and an hour first
+folded so has NULL. A fold with the switch off keeps the count that the bucket holds, as a top list
+of clients does, because its rows can still name clients that the switch has turned off since. A
+fold with the switch on counts the rows again, so a device of a row written while the switch was on
+counts then.
+
+A redaction of `client` keeps the counts of `devices` and of the five transports, which name no
+machine. The maintainer chose this on 2026-11-02. Inside its transaction, the redaction first folds
+every row that waits past the watermark. Then it copies `devices` and the transports of each hour
+whose questions it clears into `stats_kept`, keyed by the hour, and then it clears the rows. A later
+fold of such an hour adds the kept counts to what the rows carry then, so it never lowers them, and
+the questions after the redaction add to them. A device that asked on both sides of the redaction
+counts twice in that hour. The prune and the clear of an hour of updates alone drop `stats_kept`
+with the buckets.
 
 Every count is of questions alone (`kind = 'query'`), as every bucket is today.
 
@@ -211,7 +233,7 @@ keeps `kind` about one thing.
 
 | Field           | Type                                   | Absent where                  |
 | --------------- | -------------------------------------- | ----------------------------- |
-| `devices`       | integer                                | Old, or no row names a client |
+| `devices`       | integer                                | Old, no question names a client, or first folded with `store_clients` off |
 | `authoritative` | integer                                | Old                           |
 | `forwarded`     | integer                                | Old                           |
 | `recursed`      | integer                                | Old                           |
@@ -233,8 +255,10 @@ of it from the rows that are left lowers counts that are right today.
 `forwarded` (`lib/overview/waiting.ts` in the console repository). This file takes the four names
 as they are. `authoritative`, `recursed`, `rcodes` and `failures` have no probe.
 
-A row of an older build has no transport, so the sum of `transports` can be less than `queries` in
-the hour of the upgrade. The same holds for `authoritative`. The schema text says so.
+A question with no transport counts in none of `transports`: a row of an older build, and a row
+written with `store_clients` off. So the sum of `transports` can be less than `queries` in any hour.
+A row of an older build has no AA bit either, so `authoritative` can be short in the hour of the
+upgrade. The schema text says so.
 
 `GET /api/stats/top` keeps its shape, and gains the live hours below and the 503
 `query-log-starting`.
@@ -318,7 +342,7 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
       `Query` gains both.
 - [x] `bucket_of` and `top_of`, read-only, and `fold_hours` rebuilt on them. The tests of
       `13-stats.md` pass unchanged, which is the proof that the folding did not move.
-- [ ] Migration 15: `devices`, `authoritative`, the five sources, `failures` and the five transports
+- [x] Migration 15: `devices`, `authoritative`, the five sources, `failures` and the five transports
       in `stats_hourly`, folded. `authoritative` counts `source = 'local'` with the AA bit, so the
       parts of "How answered" are disjoint by source, with the test of the sum. A mixed hour of
       questions and updates counts the questions alone.
