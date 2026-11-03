@@ -1797,6 +1797,15 @@ The order is the build order. Each line is one commit.
       read as an exit, and the client subnet scope lost on some paths. The plan, the reports and
       the ledger were in `/tmp/tadoru-review/chainread/` and `/tmp/tadoru-review/r-cr/`. A new start
       plans a smaller step: the walk stop alone, with no cached partial chain.
+- [ ] A chase that misses the chain store can join the single flight of its chain question after
+      another chase stored the link and left. It then leads a new flight and asks the upstream
+      again: one more DS or DNSKEY question, and the verdict is still right. The flight of the
+      answer cache has the same window between the look and the join. Two ways: (a) on
+      `Joined::Leader`, look in the chain store once more before asking (high risk), or (b) make
+      the test arrange the overlap so that it holds, and narrow the sentence above to chases
+      that join while the leader is in flight. Until then the pipeline test
+      `a_chain_question_is_a_step_of_the_chase_that_asked_it` stays flaky: it fails where the
+      second chase joins after the first left. Found by the work on flaky tests, 2026-11-03.
 
 ## Testing
 

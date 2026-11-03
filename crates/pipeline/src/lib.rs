@@ -28514,14 +28514,37 @@ mod tests {
             })
         };
         // The send, or the end of the first query. A first query that ends or panics before its
-        // leader sends fails here at once, rather than waiting for a hook that never runs.
+        // leader sends fails here at once, rather than waiting for a hook that never runs. The
+        // first query also ends once it reads the answer from the channel that the leader filled,
+        // in two orders. Most often the hook says it sent, `block_in_place` hands the first query
+        // to another thread, that query ends, and both are ready when this looks: an unbiased
+        // select took the end half of the time, and `biased` takes the send first. More rarely the
+        // first query ends before the hook runs. Its flight is still in the map then, because the
+        // leader leaves after the hook. So an end with the flight there waits on for the send, and
+        // an end with no flight left fails.
+        let mut at_the_send = at_the_send;
+        let mut ended_first = None;
         let sent = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::select! {
-                sent = at_the_send => sent.is_ok(),
-                ended = &mut leading => panic!(
-                    "the first query ended before its leader sent: {:?}",
-                    ended.map(|out| Message::parse(&out).map(|reply| reply.rcode()))
-                ),
+                biased;
+                sent = &mut at_the_send => return sent.is_ok(),
+                ended = &mut leading => ended_first = Some(ended),
+            }
+            loop {
+                tokio::select! {
+                    biased;
+                    sent = &mut at_the_send => return sent.is_ok(),
+                    () = tokio::task::yield_now() => {
+                        if flights.is_empty() {
+                            panic!(
+                                "the first query ended before its leader sent: {:?}",
+                                ended_first.as_ref().map(|ended| ended
+                                    .as_ref()
+                                    .map(|out| Message::parse(out).map(|reply| reply.rcode())))
+                            );
+                        }
+                    }
+                }
             }
         })
         .await;
@@ -28543,7 +28566,10 @@ mod tests {
             joined.is_ok(),
             "the second query waited for an answer already sent"
         );
-        let first = leading.await.unwrap();
+        let first = match ended_first {
+            Some(ended) => ended.unwrap(),
+            None => leading.await.unwrap(),
+        };
         // The first client has its answer, and the leader may not have left yet: it leaves after
         // the hook returns, on its own task. A query asked now could still join the flight and
         // read the answer it kept, which is the very thing the caller means to rule out. So wait
