@@ -437,7 +437,8 @@ pub struct Server {
     /// the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.
     /// A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted
     /// name, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each
-    /// dynamic update and `query_from` on each query, and a later release acts on the rest.
+    /// dynamic update, `query_from` on each query, `transfer` on each zone transfer and `notify`
+    /// on each change of a serial, and a later release acts on the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zones: Option<ZoneDefaults>,
 }
@@ -484,8 +485,8 @@ pub struct ZoneDefaults {
     pub query_from: Option<Vec<String>>,
     /// The secondaries that a zone notifies when its serial changes, for every zone that names no
     /// list of its own. Up to 16 entries, each an address with a port after it or left out for
-    /// 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. This release reads
-    /// and checks the list, and sends no NOTIFY yet.
+    /// 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. A NOTIFY goes to
+    /// each entry at a change of the serial and at each start, over UDP.
     pub notify: Option<Vec<String>>,
     /// Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`
     /// rules, written after every other key of `[zones]`. No rule by default, so no address can
@@ -969,8 +970,8 @@ pub struct Zone {
     pub query_from: Option<Vec<String>>,
     /// The secondaries that this zone notifies when its serial changes, in place of `notify` of
     /// `[zones]` whole. Up to 16 entries, in the forms of `notify` of `[zones]`. `[]` notifies
-    /// nobody. On a primary alone. This release reads and checks the list, and sends no NOTIFY
-    /// yet.
+    /// nobody. On a primary alone. A NOTIFY goes to each entry at a change of the serial and at
+    /// each start, over UDP.
     pub notify: Option<Vec<String>>,
     /// Who can transfer this zone, as `[[transfer.allow]]` rules, in place of those of `[zones]`
     /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary

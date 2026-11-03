@@ -1237,6 +1237,56 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         api::setup::Setup::NotNeeded => {}
     }
 
+    // The signals that mean "stop", listened for before the socket of the API is bound. A
+    // supervisor reads that socket as the sign that the server is up, and a SIGTERM before a
+    // listener exists would end the process where it stands, with no snapshot of the cache and no
+    // drain of the query log. Found by the test of the cache snapshot once the socket moved here.
+    let mut stops = {
+        let _runtime = runtime.enter();
+        Stops::listen()
+    };
+    // The socket of the API, bound here and served by `run`, so that a socket that another server
+    // holds fails the start before the task of NOTIFY below sends anything (review R-NTB-001).
+    let api_socket = runtime
+        .block_on(api::listening_on(&roots.runtime.path))
+        .map_err(|error| format!("the management API failed: {error}"));
+    held_for_tests("TADORU_TEST_HOLD_AFTER_BIND");
+    // Whether the start goes on. A socket that cannot be bound, and a signal that came during the
+    // start, both go to the stop below, as a stop of a running server does: no NOTIFY goes out,
+    // and the API serves no client that waits on its socket (review R-NTB2-001 and R-NTB2-002).
+    let going_on = match api_socket {
+        Err(error) => Err(error),
+        Ok(api_socket) => match runtime.block_on(stops.pending()) {
+            Some(signal) => {
+                tracing::info!(%signal, "stopping before the start ends");
+                Ok(None)
+            }
+            None => Ok(Some(api_socket)),
+        },
+    };
+
+    // The task of NOTIFY, after the last step of the start that can fail, so a start that fails
+    // sends no datagram (`12-zone-replication/04-notify.md`, ADR-313 point 8). The witness moved
+    // its serials and the prune ran, so its first read names the serials that the start serves,
+    // and plain TCP already streams the transfer that a NOTIFY leads to. Its client is the one of
+    // the walk, with the source addresses of `node.toml` and the sockets of the run. Every publish
+    // after this call wakes it, the updates below included.
+    let notifying = matches!(going_on, Ok(Some(_))).then(|| {
+        let (marks, sockets) = {
+            let walking = reload
+                .walking
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (Arc::clone(&walking.case_marks), walking.sockets.clone())
+        };
+        let _runtime = runtime.enter();
+        notify::task::start(
+            service.clone(),
+            &live,
+            notify::task::clients(sockets, marks),
+        )
+    });
+
     // The command applier's end of the channel of updates. After `replay_and_publish` above, so no
     // update applies before the zones it reads hold their journals. Updates that arrived since the
     // listeners started wait in the channel with their deadlines, and one whose deadline passed is
@@ -1267,32 +1317,47 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let (search_control, search_asks) = api::search::SearchControl::channel();
     runtime.spawn(search_route::answer(service.clone(), search_asks));
 
-    let outcome = runtime.block_on(run(
-        Parts {
-            live: &live,
-            manager: &manager,
-            auth: &auth,
-            queries: queries.clone(),
-            query_log: Some(telemetry.log.clone()),
-            compiled: &compiled,
-            switch: &switch,
-            loaded,
-            cache: cache_control,
-            search: search_control,
-            signatures: &signatures,
-            clock: &clock,
-            lifted: &lifted,
-            anchors: &anchor_report,
-            certificates: listeners.certificate_report(),
-            discovery: listeners.discovery_report(),
-            listeners: &listeners,
-            zones: zone_handles(&service, aname_read),
-            started,
-            serving: Arc::clone(&reload.serving),
-        },
-        &roots.runtime.path,
-        stopping,
-    ));
+    let outcome = match going_on {
+        Err(error) => Err(error.into()),
+        Ok(None) => Ok(()),
+        Ok(Some(api_socket)) => runtime.block_on(run(
+            Parts {
+                live: &live,
+                manager: &manager,
+                auth: &auth,
+                queries: queries.clone(),
+                query_log: Some(telemetry.log.clone()),
+                compiled: &compiled,
+                switch: &switch,
+                loaded,
+                cache: cache_control,
+                search: search_control,
+                signatures: &signatures,
+                clock: &clock,
+                lifted: &lifted,
+                anchors: &anchor_report,
+                certificates: listeners.certificate_report(),
+                discovery: listeners.discovery_report(),
+                listeners: &listeners,
+                zones: zone_handles(&service, aname_read),
+                started,
+                serving: Arc::clone(&reload.serving),
+            },
+            api_socket,
+            &mut stops,
+            stopping,
+        )),
+    };
+    // A second SIGTERM or SIGINT ends the stop where it stands, so a stop that waits on a writer
+    // with no bound can still be ended without SIGKILL (review R-NTB2-002).
+    runtime.spawn(stops.again());
+    held_for_tests("TADORU_TEST_HOLD_IN_STOP");
+    // NOTIFY first, and joined: a change that commits during the stop would else send a NOTIFY
+    // while the listeners go, and the transfer that it asks for would fail. The stop cuts each
+    // round in flight and waits for its socket to close, and the next start notifies again.
+    if let Some(notifying) = notifying {
+        runtime.block_on(notifying.stop());
+    }
     // The state of the API holds the applier, and the listener set that keeps it for the doors is
     // a hook of the applier. Forgetting it breaks that loop, so the applier and its database close
     // when the stop drops them. Found by the test of `zone export` after a stop.
@@ -2566,7 +2631,8 @@ fn aname_handles() -> (
 
 async fn run(
     parts: Parts<'_>,
-    runtime_dir: &std::path::Path,
+    api_socket: api::Listening,
+    stops: &mut Stops,
     mut stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Parts {
@@ -2696,8 +2762,7 @@ async fn run(
     // The doors of `api_listen` and `console_listen` serve the same state as the socket. The first
     // commit ran before the API existed, so a door it bound starts serving here.
     listeners.serve_doors(api.clone());
-    let socket_dir = runtime_dir.to_path_buf();
-    let serving_api = tokio::spawn(async move { api::serve(&socket_dir, api).await });
+    let serving_api = tokio::spawn(api_socket.serve(api));
 
     {
         {
@@ -2742,7 +2807,7 @@ async fn run(
             Ok(Err(error)) => format!("the management API failed: {error}"),
             Err(error) => format!("the management API panicked: {error}"),
         }),
-        signal = asked_to_stop() => {
+        signal = stops.asked() => {
             tracing::info!(%signal, "stopping");
             Ok(())
         }
@@ -2750,47 +2815,113 @@ async fn run(
     stopped.map_err(Into::into)
 }
 
-/// Wait for the signal that means "stop", and say which one it was.
+/// The signals that mean "stop": `SIGTERM`, which a supervisor sends, and `SIGINT`, which a
+/// terminal sends.
 ///
-/// `SIGTERM` is what a supervisor sends and `SIGINT` is what a terminal sends. A
-/// signal this cannot listen for leaves the future pending, so the server keeps
-/// running rather than stopping for a reason nobody gave.
-async fn asked_to_stop() -> String {
+/// Each is listened for from [`Stops::listen`] on, so a signal that comes while the start still
+/// runs waits for [`Stops::asked`]. A signal that this cannot listen for leaves its half pending,
+/// so the server keeps running rather than stopping for a reason nobody gave.
+struct Stops {
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
+    terminate: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    interrupt: Option<tokio::signal::unix::Signal>,
+}
 
-        let mut terminate = match signal(SignalKind::terminate()) {
-            Ok(terminate) => terminate,
-            Err(error) => {
-                tracing::warn!(%error, "cannot listen for SIGTERM, so a stop will be abrupt");
-                std::future::pending::<()>().await;
-                unreachable!("pending never finishes");
+impl Stops {
+    /// Listen for both signals from now on. Needs the runtime to be entered.
+    fn listen() -> Self {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+
+            let terminate = signal(SignalKind::terminate())
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "cannot listen for SIGTERM, so a stop will be abrupt");
+                })
+                .ok();
+            let interrupt = signal(SignalKind::interrupt())
+                .inspect_err(|error| tracing::warn!(%error, "cannot listen for SIGINT"))
+                .ok();
+            Self {
+                terminate,
+                interrupt,
             }
-        };
-        tokio::select! {
-            _ = terminate.recv() => String::from("SIGTERM"),
-            outcome = tokio::signal::ctrl_c() => match outcome {
-                Ok(()) => String::from("SIGINT"),
-                Err(error) => {
-                    tracing::warn!(%error, "cannot listen for SIGINT");
-                    std::future::pending::<()>().await;
-                    unreachable!("pending never finishes");
-                }
-            },
+        }
+        #[cfg(not(unix))]
+        {
+            Self {}
         }
     }
-    #[cfg(not(unix))]
-    {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => String::from("an interrupt"),
-            Err(_) => {
-                std::future::pending::<()>().await;
-                unreachable!("pending never finishes")
+
+    /// Wait for the signal that means "stop", and say which one it was.
+    async fn asked(&mut self) -> String {
+        #[cfg(unix)]
+        {
+            async fn received(signal: &mut Option<tokio::signal::unix::Signal>) {
+                match signal {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending().await,
+                }
+            }
+            tokio::select! {
+                () = received(&mut self.terminate) => String::from("SIGTERM"),
+                () = received(&mut self.interrupt) => String::from("SIGINT"),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            match tokio::signal::ctrl_c().await {
+                Ok(()) => String::from("an interrupt"),
+                Err(_) => {
+                    std::future::pending::<()>().await;
+                    unreachable!("pending never finishes")
+                }
             }
         }
     }
 }
+
+impl Stops {
+    /// The signal that came since [`Stops::listen`] and that nobody took yet, where one did.
+    async fn pending(&mut self) -> Option<String> {
+        tokio::select! {
+            biased;
+            signal = self.asked() => Some(signal),
+            () = std::future::ready(()) => None,
+        }
+    }
+
+    /// The signal that comes during the stop: it ends the process at once, with a warning. The
+    /// writer that the stop waits for is cut off, which the operator asked for by asking twice.
+    async fn again(mut self) {
+        let signal = self.asked().await;
+        tracing::warn!(%signal, "asked again to stop, so the stop ends here");
+        std::process::exit(1);
+    }
+}
+
+/// A hold of the start or of the stop for a test of the built binary, in a debug build alone.
+/// Where the variable `variable` names a path, this writes a file there and waits until the test
+/// removes it, a minute at most. A release build has no such hold.
+#[cfg(debug_assertions)]
+fn held_for_tests(variable: &str) {
+    let Some(path) = std::env::var_os(variable).map(std::path::PathBuf::from) else {
+        return;
+    };
+    if std::fs::write(&path, b"held").is_err() {
+        return;
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while path.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn held_for_tests(_variable: &str) {}
 
 /// A revision as a gauge value.
 ///

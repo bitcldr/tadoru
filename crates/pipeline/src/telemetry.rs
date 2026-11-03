@@ -97,6 +97,18 @@ pub const TRANSFERS_IN_FLIGHT: &str = "dns_transfers_in_flight";
 /// The octets of every message of every zone transfer.
 pub const TRANSFER_BYTES: &str = "dns_transfer_bytes_total";
 
+/// NOTIFY rounds that ended, by `outcome`: `answered`, `notimp`, `refused`, `unanswered`,
+/// `unreachable`, `failed`, `dropped` past the REFRESH of the zone, or `cancelled` where the zone
+/// or the target left (`12-zone-replication/04-notify.md`). The binary records it, in its task of
+/// NOTIFY.
+pub const NOTIFY_ROUNDS: &str = "dns_notify_rounds_total";
+
+/// Each NOTIFY datagram that went out, the retransmissions included.
+pub const NOTIFY_MESSAGES: &str = "dns_notify_messages_total";
+
+/// The NOTIFY rounds that wait or run now. A gauge, which reads 0 once the task ends.
+pub const NOTIFY_WAITING: &str = "dns_notify_waiting";
+
 /// The reason label of [`REFUSED`] for an answer that leads a client into this network.
 ///
 /// Two shapes of the same protection, under one label. An answer that points at a private address,
@@ -414,6 +426,12 @@ mod tests {
         UDP_DROPPED,
         UDP_KERNEL_DROPS,
         REFUSED,
+        TRANSFERS,
+        TRANSFERS_IN_FLIGHT,
+        TRANSFER_BYTES,
+        NOTIFY_ROUNDS,
+        NOTIFY_MESSAGES,
+        NOTIFY_WAITING,
         FORWARD_FAILURES,
         RUNNING_REVISION,
         BLOCKING_DISABLED,
@@ -467,6 +485,10 @@ mod tests {
         UDP_DROPPED,
         UDP_KERNEL_DROPS,
         REFUSED,
+        TRANSFERS,
+        TRANSFER_BYTES,
+        NOTIFY_ROUNDS,
+        NOTIFY_MESSAGES,
         FORWARD_FAILURES,
         DNSSEC_VALIDATIONS,
         DNSSEC_BOGUS,
@@ -514,6 +536,8 @@ mod tests {
         assert!(!ANAME_SETS.ends_with("_total"));
         assert!(!JOURNAL_TRANSACTIONS.ends_with("_total"));
         assert!(!LEDGER_PRUNE_START_HOLD.ends_with("_total"));
+        assert!(!TRANSFERS_IN_FLIGHT.ends_with("_total"));
+        assert!(!NOTIFY_WAITING.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }

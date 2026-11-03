@@ -15,19 +15,16 @@ use std::time::Duration;
 
 use dns_proto::{Rcode, Record, RecordType};
 use metrics::{counter, gauge};
+use pipeline::telemetry::{
+    NOTIFY_MESSAGES as MESSAGES, NOTIFY_ROUNDS as ROUNDS, NOTIFY_WAITING as WAITING,
+};
 use resolver::{NotifyExchange, NotifyOutcome, UpstreamClient};
-use tokio::task::{AbortHandle, JoinError, JoinSet};
+use tokio::sync::oneshot;
+use tokio::task::{AbortHandle, JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 use zone::{Found, Origin};
 
 use super::{Aim, End, Left, NOTIFY_JITTER, NOTIFY_WAITS, RoundId, Rounds, Sender};
-
-/// Each round that ended, by `outcome`.
-pub(crate) const ROUNDS: &str = "dns_notify_rounds_total";
-/// Each datagram of NOTIFY that went out, the retransmissions included.
-pub(crate) const MESSAGES: &str = "dns_notify_messages_total";
-/// The rounds that wait or run now.
-pub(crate) const WAITING: &str = "dns_notify_waiting";
 
 /// The zones of `snapshot` that send ("Which zones send"): an operator's zone that is on, not
 /// stopped, holds no ANAME, and has a target. A stub zone is not in the zones of a snapshot, and a
@@ -333,23 +330,111 @@ fn dropped_line(aim: &Aim, serial: u32) {
     counter!(ROUNDS, "outcome" => "dropped").increment(1);
 }
 
-/// Start the task of NOTIFY over the zones of `live`. `service` gives the places that transfers
-/// hold, and `client_of` the client of each revision. The binary does not start it until zone
-/// transfers open (ADR-313 point 8).
+/// The task of NOTIFY of the binary: the way to stop it, and the guard that joins it.
+#[derive(Debug)]
+pub(crate) struct Notifier {
+    stop: oneshot::Sender<()>,
+    ended: JoinHandle<()>,
+}
+
+impl Notifier {
+    /// Stop the task, and wait until it and every round of it have ended, so no NOTIFY goes out
+    /// after the return. A round in flight is cut, and the next start notifies again.
+    pub(crate) async fn stop(self) {
+        let _ = self.stop.send(());
+        let _ = self.ended.await;
+    }
+}
+
+/// Start the task of NOTIFY over the zones of `live`, as the binary does once the start can no
+/// longer fail and zone transfers are open (ADR-313 point 8). `service` gives the places that
+/// transfers hold, and `client_of` the client of each revision, which [`clients`] makes. Dropping
+/// the [`Notifier`] stops the task too, without the wait of [`Notifier::stop`].
+pub(crate) fn start(
+    service: pipeline::DnsService,
+    live: &Arc<config::Live>,
+    client_of: impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static,
+) -> Notifier {
+    let (stop, stopped) = oneshot::channel();
+    let task = spawned(Task::default(), service, live, client_of, Some(stopped));
+    guarded(task, stop)
+}
+
+/// The guard of `task`: it joins the task, sets [`WAITING`] to 0 however the task ended, since no
+/// round waits or runs after it, and logs a panic. A task that nobody joins can panic without a
+/// word, and an operator must be able to find "no NOTIFY goes out" in the log.
+fn guarded(task: JoinHandle<()>, stop: oneshot::Sender<()>) -> Notifier {
+    let ended = tokio::spawn(async move {
+        let joined = task.await;
+        gauge!(WAITING).set(0.0);
+        if let Err(error) = joined
+            && error.is_panic()
+        {
+            tracing::error!(%error, "the task of NOTIFY stopped, and no NOTIFY goes out until a restart");
+        }
+    });
+    Notifier { stop, ended }
+}
+
+/// The client of each revision for the task of the binary: the one of the walk, with the source
+/// addresses and the excluded ports of the `node.toml` of the revision, and the socket budget of
+/// the run, `sockets`, which every revision shares.
+pub(crate) fn clients(
+    sockets: resolver::SocketBudget,
+    marks: Arc<resolver::CaseMarks>,
+) -> impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static {
+    move |snapshot| crate::outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
+}
+
+/// The task of NOTIFY over the zones of `live`, with no stop: it ends where the `Live` goes.
 ///
 /// The task holds `live` weakly, so the signal of the zones closes when the last owner drops it.
 /// The task then ends, and the rounds in flight go with it, because the end drops their set.
+#[cfg(test)]
 pub(crate) fn watch(
     service: pipeline::DnsService,
     live: &Arc<config::Live>,
     client_of: impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static,
-) -> tokio::task::JoinHandle<()> {
+) -> JoinHandle<()> {
+    spawned(Task::default(), service, live, client_of, None)
+}
+
+/// Whether `stop` is said: the stop came, or its sender went. `None` never stops.
+fn said(stop: &mut Option<oneshot::Receiver<()>>) -> bool {
+    stop.as_mut()
+        .is_some_and(|stop| !matches!(stop.try_recv(), Err(oneshot::error::TryRecvError::Empty)))
+}
+
+/// The moment `stop` is said. `None` never stops.
+async fn saying(stop: &mut Option<oneshot::Receiver<()>>) {
+    match stop {
+        Some(stop) => {
+            let _ = stop.await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// `task` over the zones of `live`, which ends at `stop` after every round of it has ended.
+///
+/// The stop wins over every other wake (review R-NTB-002). Each turn looks at it first, so a
+/// turn, and the rounds that it starts, never runs once the stop is said, and the select takes
+/// it before a wake of the plan, the end of a round or a change of the zones that came with it.
+fn spawned(
+    mut task: Task,
+    service: pipeline::DnsService,
+    live: &Arc<config::Live>,
+    client_of: impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static,
+    mut stop: Option<oneshot::Receiver<()>>,
+) -> JoinHandle<()> {
     let mut changes = live.zones_changed();
     let live = Arc::downgrade(live);
     tokio::spawn(async move {
-        let mut task = Task::default();
         let mut client: Option<(u64, UpstreamClient)> = None;
         loop {
+            if said(&mut stop) {
+                break;
+            }
             // Marked seen before the read, so a publish after the read wakes the select below.
             changes.borrow_and_update();
             let Some(snapshot) = live.upgrade().map(|live| live.snapshot()) else {
@@ -369,6 +454,8 @@ pub(crate) fn watch(
                 }
             };
             tokio::select! {
+                biased;
+                () = saying(&mut stop) => break,
                 () = sleep => {}
                 Some(joined) = task.running.join_next_with_id(), if !task.running.is_empty() => {
                     task.ended(joined);
@@ -381,6 +468,8 @@ pub(crate) fn watch(
                 }
             }
         }
+        // Each round is aborted and awaited, so its socket is closed when the stop returns.
+        task.running.shutdown().await;
     })
 }
 

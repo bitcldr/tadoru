@@ -424,6 +424,15 @@ one warning, and then waits on with no bound:
 - `the stop waits for the watcher to finish a pass`
 - `the stop waits for a change of the configuration to finish`
 
+A second `SIGTERM` or `SIGINT` during the stop ends the process at once, with the warning `asked
+again to stop, so the stop ends here`. The writer that the stop waited for is cut off then, so send
+it only to a stop that does not end.
+
+A signal that comes while the server starts stops it before the management API serves anybody and
+before any NOTIFY goes out, with the line `stopping before the start ends`. A request that waited
+on `api.sock` during the start gets no answer, and changes nothing. A start that cannot bind
+`api.sock` takes the same stop, and then ends with the error `the management API failed`.
+
 A writer cut off half way is what the stop exists to avoid. The queries in flight then get up to
 five seconds, and the stop abandons them after that. A stop that never finishes is worse than one
 that loses the last answer. [When something is refused](troubleshooting.md) has the answers a
