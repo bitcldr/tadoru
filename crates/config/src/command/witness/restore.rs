@@ -324,9 +324,12 @@ impl WitnessRestore<'_> {
         let scratch_store;
         let target = match &here {
             WitnessHere::Store { store, rows } => {
+                fault(Step::Settle).map_err(WitnessRestoreError::Settle)?;
                 state::settle_witness_commands_into(self.ledger, store, self.now, settled)
                     .map_err(WitnessRestoreError::Settle)?;
+                fault(Step::PruneApplied).map_err(&store_error)?;
                 store.prune_applied(self.now).map_err(&store_error)?;
+                fault(Step::PruneQuarantine).map_err(&store_error)?;
                 store.prune_quarantine(self.now).map_err(&store_error)?;
                 let lost = store.file().map_err(&store_error)?.history_lost.is_some();
                 preflight.here = WitnessHereKind::Own { lost };
@@ -434,13 +437,16 @@ impl WitnessRestore<'_> {
             error: error.shown_at(&places),
             dry_run: true,
         };
-        let store_error = |error: StoreError| refused(WitnessRestoreError::Store(error));
+        // A write on a copy that finds no room is the dry run's alone (task 19c).
+        let store_error = |error: StoreError| refused(on_copies(WitnessRestoreError::Store(error)));
         SerialWitness::check_names(state_root)
             .map_err(|error| refused(WitnessRestoreError::at(stage)(error)))?;
         copy_store(state_root, state::control::FILE, &here)
             .and_then(|()| copy_store(state_root, state::witness::FILE, &here))
             .map_err(refused)?;
-        let ledger = ControlStore::open(&here).map_err(store_error)?;
+        let ledger = ControlStore::open(&here)
+            .and_then(|ledger| fault(Step::Open).map(|()| ledger))
+            .map_err(store_error)?;
         let staged_copy = match staged == state_root {
             true => None,
             false => {
@@ -468,7 +474,7 @@ impl WitnessRestore<'_> {
             }
             Err(error) => Err(WitnessRestoreRefused {
                 settled: error.settled,
-                ..refused(error.error)
+                ..refused(on_copies(error.error))
             }),
         }
     }
@@ -583,6 +589,103 @@ fn copy_store(from: &Path, name: &str, to: &Path) -> Result<(), WitnessRestoreEr
             CopyFailed::Write(error) => scratch(&error),
         })?;
     }
+    Ok(())
+}
+
+/// `error` of a write on the scratch copies of the dry run, as [`WitnessRestoreError::Scratch`]
+/// where it found no room: the run with `--yes` writes on no copy (task 19c). The cause of a
+/// [`StoreError`] is held as text, so no room is the words of SQLite, "database or disk is full"
+/// (`SQLITE_FULL`), or of the system, "No space left on device (os error 28)". Every other error
+/// keeps its kind, since the run can meet it too.
+fn on_copies(error: WitnessRestoreError) -> WitnessRestoreError {
+    match error {
+        WitnessRestoreError::Store(error)
+        | WitnessRestoreError::Settle(error)
+        | WitnessRestoreError::Merge(error)
+            if no_room(&error) =>
+        {
+            WitnessRestoreError::Scratch(error)
+        }
+        other => other,
+    }
+}
+
+/// Whether `error` says that a write found no room on its disk.
+pub(super) fn no_room(error: &StoreError) -> bool {
+    let text = error.to_string();
+    ["database or disk is full", "(os error 28)"]
+        .iter()
+        .any(|words| text.contains(words))
+}
+
+/// A step of the preflight that writes on the stores, where a test can make the next write fail
+/// (task 19c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    /// The open of the copy of `control.sqlite`, which can make its `-shm` or migrate it.
+    Open,
+    /// The settle of the audit rows of this node.
+    Settle,
+    /// The prune of the applied entries of the witness.
+    PruneApplied,
+    /// The prune of the quarantine of the witness.
+    PruneQuarantine,
+}
+
+/// How the write of a step fails, each with a real error: a write to `/dev/full`, a database of
+/// one page that cannot grow, and an error of the disk that is not a lack of room.
+#[cfg(all(test, debug_assertions))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fault {
+    NoSpace,
+    SqliteFull,
+    Other,
+}
+
+#[cfg(all(test, debug_assertions))]
+thread_local! {
+    /// Set by a test to make the next write of a step fail as the fault says.
+    pub(super) static FAULT_AT: std::cell::Cell<Option<(Step, Fault)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The fault that a test set for `step`, as the error of its write. Outside tests, nothing.
+#[cfg(all(test, debug_assertions))]
+fn fault(step: Step) -> Result<(), StoreError> {
+    use std::io::Write as _;
+    let Some((at, how)) = FAULT_AT.with(std::cell::Cell::get) else {
+        return Ok(());
+    };
+    if at != step {
+        return Ok(());
+    }
+    FAULT_AT.with(|fault| fault.set(None));
+    let problem = match how {
+        Fault::NoSpace => std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .and_then(|mut full| full.write_all(b"x").and_then(|()| full.flush()))
+            .err()
+            .map(|error| error.to_string()),
+        Fault::SqliteFull => rusqlite::Connection::open_in_memory()
+            .and_then(|connection| {
+                connection.execute_batch(
+                    "PRAGMA max_page_count = 1; CREATE TABLE a (b); CREATE TABLE c (d);",
+                )
+            })
+            .err()
+            .map(|error| error.to_string()),
+        Fault::Other => Some(std::io::Error::from_raw_os_error(5).to_string()),
+    };
+    Err(StoreError::Failed {
+        operation: "a write of the tests",
+        problem: problem.unwrap_or_default(),
+    })
+}
+
+#[cfg(not(all(test, debug_assertions)))]
+#[allow(clippy::unnecessary_wraps)]
+fn fault(_: Step) -> Result<(), StoreError> {
     Ok(())
 }
 
