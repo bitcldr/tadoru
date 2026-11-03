@@ -404,3 +404,427 @@ fn every_list_of_an_hour_sums_to_its_total() {
         assert!(list.iter().all(|ranked| ranked.blocked > 0));
     }
 }
+
+/// A log with its writer, that may write everything, the way a running server's first commit
+/// leaves it.
+fn served(state_root: &Path) -> Telemetry {
+    let telemetry = TelemetryStore::open(state_root, Retention::default()).unwrap();
+    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+}
+
+/// A connection of the test's own to the file of `telemetry`, beside its writer.
+fn beside(telemetry: &Telemetry) -> Connection {
+    open(telemetry.store.path(), Durability::Relaxed, MIGRATIONS).unwrap()
+}
+
+/// A question of `hour` with this type, code, source and name.
+fn question(at: i64, qtype: u16, rcode: u16, source: Source, name: &str) -> QueryRow {
+    QueryRow {
+        client: Some(IpAddr::from([192, 0, 2, 1])),
+        name: Some(name.to_owned()),
+        ..QueryRow::new(at, qtype, rcode, source)
+    }
+}
+
+/// Every row of the tables that a fold writes, the watermark, the rows of `queries` and the
+/// records of the redactions, as text, in a fixed order. Two equal snapshots are one state.
+fn snapshot(connection: &Connection) -> Vec<String> {
+    let mut found = Vec::new();
+    for (table, order) in [
+        ("stats_hourly", "hour"),
+        ("stats_domains", "hour, name"),
+        ("stats_clients", "hour, client"),
+        ("stats_kept", "hour"),
+        ("stats_qtypes", "hour, qtype"),
+        ("stats_rcodes", "hour, rcode"),
+        ("stats_blocked", "hour, name"),
+        ("stats_watermark", "id"),
+        ("queries", "id"),
+        ("redactions", "at"),
+    ] {
+        let mut statement = connection
+            .prepare(&format!("SELECT * FROM {table} ORDER BY {order}"))
+            .unwrap();
+        let width = statement.column_count();
+        let rows = statement
+            .query_map([], |row| {
+                let mut text = String::from(table);
+                for at in 0..width {
+                    let value: rusqlite::types::Value = row.get(at)?;
+                    text.push_str(&format!(" {value:?}"));
+                }
+                Ok(text)
+            })
+            .unwrap();
+        found.extend(rows.map(Result::unwrap));
+    }
+    found
+}
+
+/// The rows of one list of `hour`, as (key, count) in the order of the key.
+fn list_of(connection: &Connection, table: &str, hour: i64) -> Vec<(String, i64)> {
+    let (key, count) = match table {
+        "stats_qtypes" => ("qtype", "queries"),
+        "stats_rcodes" => ("rcode", "queries"),
+        _ => ("name", "blocked"),
+    };
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT CAST({key} AS TEXT), {count} FROM {table} WHERE hour = ?1 ORDER BY {key}"
+        ))
+        .unwrap();
+    statement
+        .query_map([hour], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn keyed(rows: &[(&str, i64)]) -> Vec<(String, i64)> {
+    rows.iter()
+        .map(|(key, count)| ((*key).to_owned(), *count))
+        .collect()
+}
+
+/// Two hours of questions, and an update in the first, folded.
+fn two_hours(telemetry: &Telemetry) {
+    for row in [
+        question(HOUR + 1, 1, 0, Source::Forwarded, "a.example."),
+        question(HOUR + 2, 28, 3, Source::Blocked, "ads.example."),
+        question(HOUR + 3, 28, 0, Source::Blocked, "ads.example."),
+        question(HOUR + HOUR_MS + 1, 15, 2, Source::Blocked, "mx.example."),
+    ] {
+        telemetry.log.record(row);
+    }
+    telemetry.log.record(QueryRow {
+        kind: Kind::Update,
+        ..question(HOUR + 4, 6, 5, Source::Local, "zone.example.")
+    });
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+}
+
+/// The fold writes the three lists of each hour from its rows, and the update of a mixed hour
+/// counts in none of them. Folding every hour again from the start writes the same rows. Breaks:
+/// leave out the `DELETE` of `write_tally`, and the second fold fails on the key; drop
+/// `kind = 'query'` from `tally_of`, and the SOA (6) and the REFUSED (5) of the update appear.
+#[test]
+fn the_fold_writes_the_lists_and_a_second_fold_the_same_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let connection = beside(&telemetry);
+    assert_eq!(
+        list_of(&connection, "stats_qtypes", HOUR),
+        keyed(&[("1", 1), ("28", 2)])
+    );
+    assert_eq!(
+        list_of(&connection, "stats_rcodes", HOUR),
+        keyed(&[("0", 2), ("3", 1)])
+    );
+    assert_eq!(
+        list_of(&connection, "stats_blocked", HOUR),
+        keyed(&[("ads.example.", 2)])
+    );
+    assert_eq!(
+        list_of(&connection, "stats_blocked", HOUR + HOUR_MS),
+        keyed(&[("mx.example.", 1)])
+    );
+
+    let before = snapshot(&connection);
+    connection
+        .execute("UPDATE stats_watermark SET folded_rowid = 0", [])
+        .unwrap();
+    assert_eq!(telemetry.store.fold_now(&telemetry.log).unwrap().hours, 2);
+    assert_eq!(snapshot(&connection), before);
+}
+
+/// An hour whose questions went, with an update left, keeps no row in the three lists, as it
+/// keeps no bucket. Break: leave `stats_blocked` out of the clear of an empty hour.
+#[test]
+fn an_hour_of_updates_alone_keeps_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let connection = beside(&telemetry);
+    connection
+        .execute(
+            "DELETE FROM queries WHERE kind = 'query' AND at < ?1",
+            [HOUR + HOUR_MS],
+        )
+        .unwrap();
+    telemetry.log.record(QueryRow {
+        kind: Kind::Update,
+        ..question(HOUR + 9, 6, 0, Source::Local, "zone.example.")
+    });
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    for table in ["stats_qtypes", "stats_rcodes", "stats_blocked"] {
+        assert!(list_of(&connection, table, HOUR).is_empty(), "{table}");
+        assert!(
+            !list_of(&connection, table, HOUR + HOUR_MS).is_empty(),
+            "{table}"
+        );
+    }
+}
+
+/// The prune takes the lists of the hours past the cutoff with their buckets, and leaves the
+/// later hours. Break: leave `stats_qtypes` out of the prune.
+#[test]
+fn the_prune_takes_the_lists_with_the_buckets() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let connection = beside(&telemetry);
+    prune_buckets_before(&connection, HOUR + HOUR_MS).unwrap();
+    for table in [
+        "stats_hourly",
+        "stats_qtypes",
+        "stats_rcodes",
+        "stats_blocked",
+    ] {
+        let hours: Vec<i64> = connection
+            .prepare(&format!("SELECT DISTINCT hour FROM {table}"))
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(hours, [HOUR + HOUR_MS], "{table}");
+    }
+}
+
+/// The prune is one transaction: a failure at its last table leaves every table as it was.
+/// The failure is a trigger on the file, so the real statements run up to it. Break: run each
+/// `DELETE` on its own, with no `BEGIN`, and the bucket of the first hour is gone.
+#[test]
+fn a_prune_that_fails_changes_no_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let connection = beside(&telemetry);
+    let before = snapshot(&connection);
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE DELETE ON stats_blocked
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    prune_buckets_before(&connection, HOUR + HOUR_MS).unwrap_err();
+    assert_eq!(snapshot(&connection), before);
+    connection.execute_batch("DROP TRIGGER fail").unwrap();
+    prune_buckets_before(&connection, HOUR + HOUR_MS).unwrap();
+    assert!(list_of(&connection, "stats_blocked", HOUR).is_empty());
+}
+
+/// A fold that fails after it rewrote the bucket, the names, the blocked names and the types of
+/// an hour leaves all of them, the watermark and the rows as they were, and the next fold counts
+/// the new rows. Break: `COMMIT` in place of the `ROLLBACK` of a failed pass, and the bucket holds
+/// the new question.
+#[test]
+fn a_fold_that_fails_changes_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let connection = beside(&telemetry);
+    let before = snapshot(&connection);
+    // The codes are the last list that a fold writes.
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON stats_rcodes
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    telemetry
+        .log
+        .record(question(HOUR + 5, 65, 2, Source::Blocked, "new.example."));
+    telemetry.store.fold_now(&telemetry.log).unwrap_err();
+    let after: Vec<String> = snapshot(&connection)
+        .into_iter()
+        .filter(|row| !row.contains("new.example."))
+        .collect();
+    assert_eq!(after, before);
+
+    connection.execute_batch("DROP TRIGGER fail").unwrap();
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    assert_eq!(
+        list_of(&connection, "stats_qtypes", HOUR),
+        keyed(&[("1", 1), ("28", 2), ("65", 1)])
+    );
+    assert_eq!(
+        list_of(&connection, "stats_blocked", HOUR),
+        keyed(&[("ads.example.", 2), ("new.example.", 1)])
+    );
+}
+
+/// A purge of `name` drops the blocked names with the names, and keeps the types and the codes. A
+/// redaction of `name` alone keeps the list, as it keeps the list of names, and a purge of
+/// `client` keeps it too. Break: leave `stats_blocked` out of the purge of `name`.
+#[test]
+fn a_purge_of_name_drops_the_blocked_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let connection = beside(&telemetry);
+    let count = |table: &str| -> i64 {
+        connection
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    telemetry
+        .log
+        .redact(Column::Client, true, "test", 10)
+        .unwrap();
+    telemetry
+        .log
+        .redact(Column::Name, false, "test", 11)
+        .unwrap();
+    assert_eq!(count("stats_blocked"), 2);
+    telemetry
+        .log
+        .redact(Column::Name, true, "test", 12)
+        .unwrap();
+    assert_eq!((count("stats_blocked"), count("stats_domains")), (0, 0));
+    assert_eq!((count("stats_qtypes"), count("stats_rcodes")), (3, 3));
+}
+
+/// A purge that fails at its last statement, after it cleared the rows and dropped the names,
+/// leaves the rows, every list and the record of the redactions as they were. The writer is out of
+/// the failed transaction then: the same purge, sent again once the failure is gone, clears the
+/// names, drops both lists and records itself, and a row written after it is kept. Breaks: leave
+/// out the `ROLLBACK` of a failed `DELETE`, and the second purge fails at its `BEGIN`; `COMMIT`
+/// after the `DELETE` of `stats_domains`, and the names are gone after the first.
+#[test]
+fn a_purge_that_fails_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let connection = beside(&telemetry);
+    let before = snapshot(&connection);
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE DELETE ON stats_blocked
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    telemetry
+        .log
+        .redact(Column::Name, true, "test", 10)
+        .unwrap_err();
+    assert_eq!(snapshot(&connection), before);
+
+    connection.execute_batch("DROP TRIGGER fail").unwrap();
+    telemetry
+        .log
+        .redact(Column::Name, true, "test", 11)
+        .unwrap();
+    let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM queries WHERE name IS NOT NULL"),
+        0
+    );
+    assert_eq!(count("SELECT COUNT(*) FROM stats_blocked"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM stats_domains"), 0);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM redactions WHERE column_name = 'name' AND at = 11"),
+        1
+    );
+    telemetry
+        .log
+        .record(QueryRow::new(HOUR + 8, 1, 0, Source::Forwarded));
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    assert_eq!(count("SELECT COUNT(*) FROM queries"), 6);
+}
+
+/// With `store_names` off, a fold keeps the blocked names of an hour that a fold with the switch
+/// on listed, lists none for an hour it folds first, and still writes the types and the codes of
+/// both. Break: write the blocked names whatever the switch, and the first hour loses its list.
+#[test]
+fn names_off_keeps_the_blocked_names_that_are_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    telemetry.store.reload(Retention::default(), false, true);
+    let third = HOUR + 2 * HOUR_MS;
+    for row in [
+        QueryRow::new(HOUR + 6, 33, 0, Source::Blocked),
+        QueryRow::new(third + 1, 33, 0, Source::Blocked),
+    ] {
+        telemetry.log.record(row);
+    }
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    let connection = beside(&telemetry);
+    assert_eq!(
+        list_of(&connection, "stats_blocked", HOUR),
+        keyed(&[("ads.example.", 2)])
+    );
+    assert!(list_of(&connection, "stats_blocked", third).is_empty());
+    assert_eq!(
+        list_of(&connection, "stats_qtypes", HOUR),
+        keyed(&[("1", 1), ("28", 2), ("33", 1)])
+    );
+    assert_eq!(
+        list_of(&connection, "stats_qtypes", third),
+        keyed(&[("33", 1)])
+    );
+}
+
+/// The rule of an exact list of blocked names for one folded hour (`07-hourly-stats.md`, "Top
+/// blocked names"): the rows of the hour sum to `blocked` of its bucket, and none is `other`. The
+/// rule of the first design, no `other` row alone, called three kinds of hour exact that hold no
+/// list of their blocks: one that an older build folded, one first folded with `store_names` off,
+/// and one after a purge of `name`. The full list of an hour is exact under both rules, the
+/// control. The route of the blocked names reads the rule with its task.
+#[test]
+fn an_hour_is_exact_only_where_its_list_sums_to_its_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = served(dir.path());
+    two_hours(&telemetry);
+    let connection = beside(&telemetry);
+    let exact = |hour: i64| -> (bool, bool) {
+        let (blocked, listed, other): (i64, i64, i64) = connection
+            .query_row(
+                "SELECT h.blocked,
+                        (SELECT COALESCE(SUM(blocked), 0) FROM stats_blocked WHERE hour = ?1),
+                        (SELECT COUNT(*) FROM stats_blocked WHERE hour = ?1 AND name = ?2)
+                 FROM stats_hourly AS h WHERE h.hour = ?1",
+                params![hour, OTHER],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        (listed == blocked && other == 0, other == 0)
+    };
+    // The control: both hours have their full lists.
+    assert_eq!(exact(HOUR), (true, true));
+    assert_eq!(exact(HOUR + HOUR_MS), (true, true));
+
+    // An hour that an older build folded: a bucket with blocks, and no list.
+    let old = HOUR + 5 * HOUR_MS;
+    connection
+        .execute(
+            "INSERT INTO stats_hourly
+                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
+             VALUES (?1, 4, 2, 0, 0, 1, 1, 1)",
+            [old],
+        )
+        .unwrap();
+    assert_eq!(exact(old), (false, true));
+
+    // An hour first folded with `store_names` off.
+    telemetry.store.reload(Retention::default(), false, true);
+    let off = HOUR + 6 * HOUR_MS;
+    telemetry
+        .log
+        .record(QueryRow::new(off + 1, 1, 0, Source::Blocked));
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    assert_eq!(exact(off), (false, true));
+    telemetry.store.reload(Retention::default(), true, true);
+
+    // Every hour after a purge of `name`.
+    telemetry
+        .log
+        .redact(Column::Name, true, "test", 10)
+        .unwrap();
+    assert_eq!(exact(HOUR), (false, true));
+}
