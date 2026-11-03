@@ -237,6 +237,16 @@ keeps `kind` about one thing.
 
 - **Role, request and failures:** as today: `reader`, `from` and `to`, 400, 401, 429, 500, and 503
   with `query-log-starting` added.
+- **The bound of a range:** one answer holds 744 hours (31 days) at most. The bound counts the
+  starts of an hour in `from..=to`, the buckets that the read can find, and not the time between
+  the ends: both ends are inside, so exactly 744 hours from the start of an hour holds 745. A range
+  that holds more is a 400 with the type `/problems/range-too-long`, whose `detail` names the limit
+  and names the first part and where the next part starts: the start of the hour after the hour of the
+  `to` of the part before, which is not one hour after a `to` that is off the hour. With no `from`, the range is the 744 hours that end with the
+  hour of `to`, where it was every hour that the buckets hold. The review of migration 16 found the
+  745th hour. The plan pass of migration 16 found that the lists of an hour make an unbounded answer
+  large: at five years of buckets, about two million keys of `qtypes` and `rcodes`. The console
+  asks for 24 hours, 7 days or 30 days, which fit. The maintainer chose the bound on 2026-11-03.
 - **200, `application/json`:** `Vec<Hour>`, oldest first, no `ETag`. `Hour` gains:
 
 | Field           | Type                                   | Absent where                  |
@@ -384,6 +394,13 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         either. The tests make them fail with a trigger on the file, so no hook enters the code.
         A fold with `store_names` off keeps the blocked names of an hour as they are, as it keeps
         the names. The types and the codes follow no switch.
+- [x] The bound of `GET /api/stats/hourly`: 31 days (744 hours) at most, the 400
+      `range-too-long`, and the last 31 days where `from` is left out (the maintainer, 2026-11-03).
+      `manual/api.md`, `manual/query-log.md` and `manual/troubleshooting.md`.
+      - What it built, beyond the line. `hourly_window` checks the range of this route alone, after
+        `window`, so `GET /api/stats/top` keeps its ranges. `MAX_HOURLY_HOURS` holds the bound, and
+        `hours_in` counts the starts of an hour of a range.
+        The test of the stats of the fixture names its hour of 1970 now.
 - [ ] `qtypes` and `rcodes` of `Hour`. (#346)
 - [ ] `GET /api/stats/top-blocked`, `TopBlocked` and `exact`. (#344)
 - [ ] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the

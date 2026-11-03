@@ -4978,11 +4978,14 @@ impl From<state::telemetry::Hourly> for Hour {
 /// What a range of hours asks for.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 pub struct Hours {
-    /// From this moment, in milliseconds since the Unix epoch. Left out, it means every
-    /// hour the buckets still hold.
+    /// From this moment, in milliseconds since the Unix epoch. Left out, it means the 744 hours
+    /// (31 days) that end with the hour of `to`. A range that holds more than 744 hours is
+    /// refused.
     #[param(example = 1789134000000_i64)]
     pub from: Option<i64>,
-    /// To this moment, in milliseconds since the Unix epoch. The default is now.
+    /// To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are
+    /// inside, so the hour that starts at `to`, or holds it, is in the answer. The next part of a
+    /// long range starts at the start of the hour after the hour of the last `to`.
     #[param(example = 1789137600000_i64)]
     pub to: Option<i64>,
 }
@@ -5044,6 +5047,10 @@ pub const MAX_RANKED: usize = 1000;
 /// From the buckets and never from the rows. A bucket is kept for 400 days after the
 /// hour it counts, so it outlives the rows it was folded from (`13-stats.md`).
 ///
+/// One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
+/// range in parts, and start each part at the start of the hour after the hour of the `to` of
+/// the part before.
+///
 /// Role: any role.
 #[utoipa::path(
     get,
@@ -5052,7 +5059,7 @@ pub const MAX_RANKED: usize = 1000;
     params(Hours),
     responses(
         (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 60, "quic": 0}}])),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read, or one that holds more than 744 hours (`range-too-long`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
@@ -5071,7 +5078,7 @@ async fn hourly(
     let Some(store) = state.queries.clone() else {
         return no_stats().into_response();
     };
-    let (from, to) = match window(asked.from, asked.to) {
+    let (from, to) = match hourly_window(asked.from, asked.to) {
         Ok(window) => window,
         Err(problem) => return problem.into_response(),
     };
@@ -5166,6 +5173,66 @@ fn window(from: Option<i64>, to: Option<i64>) -> Result<(i64, i64), Problem> {
         return Err(Problem::bad_request(format!(
             "{from} is after {to}, so that range holds nothing"
         )));
+    }
+    Ok((from, to))
+}
+
+/// The most hours that one answer of `GET /api/stats/hourly` holds: 744, which is 31 days.
+///
+/// Each hour of the answer carries its counts and its lists, so an answer over every hour that the
+/// buckets hold has no bound on its size. The console asks for 24 hours, 7 days or 30 days, 720
+/// hours at most, and 744 holds the longest of them with a day to spare. The maintainer chose
+/// this on 2026-11-03.
+///
+/// The bound counts the hours that the answer can hold, and not the time between the ends. Both
+/// ends are inside, so a range of exactly 744 hours from the start of an hour holds 745 starts of
+/// an hour, which is one too many. Review found it.
+pub const MAX_HOURLY_HOURS: i64 = 744;
+
+/// One hour, in milliseconds.
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// The first start of an hour at or after `from`, in milliseconds.
+fn first_start(from: i64) -> i64 {
+    let hours = from.div_euclid(HOUR_MS) + i64::from(from.rem_euclid(HOUR_MS) != 0);
+    hours.saturating_mul(HOUR_MS)
+}
+
+/// How many starts of an hour lie in `from..=to`: the buckets that a read of the range can find.
+fn hours_in(from: i64, to: i64) -> i64 {
+    let first = first_start(from) / HOUR_MS;
+    let last = to.div_euclid(HOUR_MS);
+    last.saturating_sub(first).saturating_add(1)
+}
+
+/// The range of `GET /api/stats/hourly`, checked: [`window`], with `from` at the start of the
+/// hour 743 hours before the hour of `to` where it is left out, so the default holds 744 hours,
+/// and a range that holds more than [`MAX_HOURLY_HOURS`] refused.
+fn hourly_window(from: Option<i64>, to: Option<i64>) -> Result<(i64, i64), Problem> {
+    let to = to.unwrap_or_else(|| now_seconds().saturating_mul(1000));
+    let from = from.unwrap_or_else(|| {
+        to.div_euclid(HOUR_MS)
+            .saturating_sub(MAX_HOURLY_HOURS - 1)
+            .saturating_mul(HOUR_MS)
+    });
+    let (from, to) = window(Some(from), Some(to))?;
+    let hours = hours_in(from, to);
+    if hours > MAX_HOURLY_HOURS {
+        // The first part ends at the start of its last hour. The next part starts at the start of
+        // the hour after the hour of that `to`, whether or not that `to` is on the hour.
+        let first = first_start(from);
+        let part_to = first.saturating_add((MAX_HOURLY_HOURS - 1).saturating_mul(HOUR_MS));
+        let next = part_to.saturating_add(HOUR_MS);
+        return Err(Problem::new(
+            StatusCode::BAD_REQUEST,
+            "range-too-long",
+            "The range is too long",
+            format!(
+                "a range of hourly counts holds 744 hours (31 days) at most, and {from} to {to} \
+                 holds {hours}. Both ends are inside. Ask for {from} to {part_to} first, and start \
+                 the next part at {next}, the start of the hour after the hour of that to"
+            ),
+        ));
     }
     Ok((from, to))
 }
@@ -14288,7 +14355,8 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let (status, body) = call(&router, get("/api/stats/hourly")).await;
+        // The rows of the fixture are of the first hour of 1970, so the range names it.
+        let (status, body) = call(&router, get("/api/stats/hourly?from=0&to=3600000")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let hours: serde_json::Value = serde_json::from_str(&body).unwrap();
         let hours = hours.as_array().expect("hours");
@@ -14490,6 +14558,198 @@ mod tests {
         assert_eq!(answered["devices"], 0, "{answered}");
         assert_eq!(answered["forwarded"], 0, "{answered}");
         assert_eq!(answered["transports"]["quic"], 0, "{answered}");
+    }
+
+    /// One answer of `GET /api/stats/hourly` covers 744 hours at most. Both ends are inside, so
+    /// the bound counts the starts of an hour that the range holds: from the start of an hour to
+    /// 743 hours later is 744 buckets and is read whole, and to 744 hours later is 745 and is
+    /// refused with `range-too-long` and words that name the limit. A start one millisecond after
+    /// the hour holds 744 starts up to 744 hours later, and is read. Breaks: bound the time
+    /// between the ends, as the first version did, and 745 buckets come; leave out the `+ 1` of
+    /// the count, and the same.
+    #[tokio::test]
+    async fn an_hourly_range_holds_744_hours_at_most() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        let store = state.queries.clone().expect("a query log");
+        let log = state.query_log.clone().expect("a writer");
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let hour = 3_600_000_i64;
+        // Hours of the future, which no prune of the rows reaches, one row in each of 745.
+        let start = (now_seconds().saturating_mul(1000) / hour + 1000) * hour;
+        for at in 0..=744 {
+            log.record(state::QueryRow::new(
+                start + at * hour,
+                1,
+                0,
+                state::telemetry::Source::Forwarded,
+            ));
+        }
+        tokio::task::spawn_blocking(move || while store.fold_now(&log).unwrap().more {})
+            .await
+            .unwrap();
+
+        let read = |from: i64, to: i64| {
+            let router = router.clone();
+            async move {
+                let (status, body) = call(
+                    &router,
+                    get(&format!("/api/stats/hourly?from={from}&to={to}")),
+                )
+                .await;
+                let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                (status, value, body)
+            }
+        };
+        let (status, hours, body) = read(start, start + 743 * hour).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(hours.as_array().map(Vec::len), Some(744));
+
+        let (status, problem, body) = read(start, start + 744 * hour).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(problem["type"], "/problems/range-too-long", "{body}");
+        let detail = problem["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("744 hours (31 days) at most"), "{body}");
+        assert!(detail.contains("holds 745"), "{body}");
+
+        let (status, hours, body) = read(start + 1, start + 744 * hour).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(hours.as_array().map(Vec::len), Some(744));
+        drop(writer);
+    }
+
+    /// A long range is read in parts. The 400 of `range-too-long` names where the next part
+    /// starts: the start of the hour after the hour of the `to` of the part before. The test
+    /// gives a `to` that is off the hour (the first part ends 30 minutes into hour 743), asks for
+    /// the second part where the detail says, and finds every hour from 0 to 800 once: none
+    /// omitted, none twice. Breaks: a next part named an hour and a half after the start of hour 743
+    /// (one hour after the `to`) leaves out hour 744; a next part named at the start of hour 743
+    /// repeats it. Both fail.
+    #[tokio::test]
+    async fn the_parts_of_a_long_hourly_range_meet_without_a_gap_or_a_repeat() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        let store = state.queries.clone().expect("a query log");
+        let log = state.query_log.clone().expect("a writer");
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let hour = 3_600_000_i64;
+        let half = hour / 2;
+        let start = (now_seconds().saturating_mul(1000) / hour + 1000) * hour;
+        for at in 0..=800 {
+            log.record(state::QueryRow::new(
+                start + at * hour,
+                1,
+                0,
+                state::telemetry::Source::Forwarded,
+            ));
+        }
+        tokio::task::spawn_blocking(move || while store.fold_now(&log).unwrap().more {})
+            .await
+            .unwrap();
+        let starts = |body: &str| -> Vec<i64> {
+            let hours: serde_json::Value = serde_json::from_str(body).unwrap();
+            hours
+                .as_array()
+                .expect("hours")
+                .iter()
+                .filter_map(|hour| hour["hour"].as_i64())
+                .collect()
+        };
+
+        // The whole range ends off the hour, and is too long.
+        let last = start + 800 * hour + half;
+        let (status, body) = call(
+            &router,
+            get(&format!("/api/stats/hourly?from={start}&to={last}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let detail = problem["detail"].as_str().unwrap_or_default();
+        let first_to = start + 743 * hour + half;
+        let next = start + 744 * hour;
+        assert!(detail.contains("holds 801"), "{body}");
+        assert!(
+            detail.contains(&format!("start the next part at {next},")),
+            "{body}"
+        );
+        // The first part, with a `to` that is off the hour, as a caller may choose it.
+        let (status, body) = call(
+            &router,
+            get(&format!("/api/stats/hourly?from={start}&to={first_to}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mut seen = starts(&body);
+        assert_eq!(seen.len(), 744, "{body}");
+        let (status, body) = call(
+            &router,
+            get(&format!("/api/stats/hourly?from={next}&to={last}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        seen.extend(starts(&body));
+        let every: Vec<i64> = (0..=800).map(|at| start + at * hour).collect();
+        assert_eq!(seen, every);
+        drop(writer);
+    }
+
+    /// With no `from`, `GET /api/stats/hourly` answers the 744 hours that end with the hour of
+    /// `to`: the hour 743 hours before it is in the answer, and the hours 744 and 746 hours before
+    /// it are not, though their buckets are there. The test gives a fixed `to` that is not on the
+    /// hour, so the clock crossing an hour cannot change the answer. Break: `from` 0 where it is
+    /// left out, as before, and the read is refused for its length.
+    #[tokio::test]
+    async fn an_hourly_read_with_no_start_answers_the_last_31_days() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        let store = state.queries.clone().expect("a query log");
+        let log = state.query_log.clone().expect("a writer");
+        let router = crate::testing::router(state, crate::Door::Socket);
+        // Rows older than the 30 days that rows are kept by default, so the prune keeps them.
+        store.reload(
+            state::telemetry::Retention {
+                max_age: std::time::Duration::from_secs(400 * 24 * 60 * 60),
+                ..state::telemetry::Retention::default()
+            },
+            true,
+            true,
+        );
+        let hour = 3_600_000_i64;
+        // A fixed `to` half an hour into an hour in the past, so the clock cannot move it.
+        let now = now_seconds().saturating_mul(1000);
+        let to = now - now.rem_euclid(hour) - 10 * hour + hour / 2;
+        for (back, qtype) in [(1, 1), (743, 28), (744, 2), (746, 15)] {
+            log.record(state::QueryRow::new(
+                to - back * hour,
+                qtype,
+                0,
+                state::telemetry::Source::Forwarded,
+            ));
+        }
+        tokio::task::spawn_blocking(move || store.fold_now(&log))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let floor = |at: i64| at - at.rem_euclid(hour);
+        let (status, body) = call(&router, get(&format!("/api/stats/hourly?to={to}"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let hours: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let starts: Vec<i64> = hours
+            .as_array()
+            .expect("hours")
+            .iter()
+            .filter_map(|hour| hour["hour"].as_i64())
+            .collect();
+        assert_eq!(starts, [floor(to - 743 * hour), floor(to - hour)], "{body}");
+
+        let old = floor(to - 746 * hour);
+        let (status, body) = call(
+            &router,
+            get(&format!("/api/stats/hourly?from={old}&to={old}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains(&format!("\"hour\":{old}")), "{body}");
+        drop(writer);
     }
 
     /// A viewer reads the stats, a stranger does not, and a server with no query log
