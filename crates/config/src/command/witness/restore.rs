@@ -59,6 +59,15 @@ pub enum WitnessRestoreError {
     /// The merge of the copy refuses, with the way out of its cause.
     #[error("{}", merge_refusal(.0))]
     Merge(StoreError),
+    /// The dry run could not write its scratch copies of the stores, such as on a full staging
+    /// disk. The run with `--yes` makes no such copy, so this is no refusal of it (task 19b).
+    #[error(
+        "the dry run could not write its scratch copies in the staging directory, a folder under \
+         TMPDIR that the restore removes ({0}). It judged neither the serial witness nor the \
+         frozen journals here, and the run with --yes makes no such copies. Free space on the \
+         disk of TMPDIR, or run the dry run with TMPDIR on a larger disk, to see what --yes does"
+    )]
+    Scratch(StoreError),
 }
 
 /// The way out of a name of the witness that is not the state root's alone, at `stage`.
@@ -101,6 +110,7 @@ impl WitnessRestoreError {
             Self::Store(error) if at_scratch(&error) => Self::Store(restated(error)),
             Self::Settle(error) if at_scratch(&error) => Self::Settle(restated(error)),
             Self::Merge(error) if at_scratch(&error) => Self::Merge(restated(error)),
+            Self::Scratch(error) if at_scratch(&error) => Self::Scratch(restated(error)),
             Self::NotPlain { path, why, stage } => Self::NotPlain {
                 path: std::path::PathBuf::from(named(path.display().to_string())),
                 why,
@@ -398,8 +408,9 @@ impl WitnessRestore<'_> {
     /// # Errors
     ///
     /// As [`WitnessRestore::preflight`], with each settle that it would write. A name that is not
-    /// a regular file, and a copy that fails, are [`WitnessRestoreError::NotPlain`] and
-    /// [`WitnessRestoreError::Store`].
+    /// a regular file is [`WitnessRestoreError::NotPlain`]. A store of the node that does not read
+    /// is [`WitnessRestoreError::Store`], and a scratch copy that cannot be written is
+    /// [`WitnessRestoreError::Scratch`], which the run with `--yes` never meets.
     pub fn dry_run(
         state_root: &Path,
         staged: &Path,
@@ -428,21 +439,21 @@ impl WitnessRestore<'_> {
             .map_err(|error| refused(WitnessRestoreError::at(stage)(error)))?;
         copy_store(state_root, state::control::FILE, &here)
             .and_then(|()| copy_store(state_root, state::witness::FILE, &here))
-            .map_err(store_error)?;
+            .map_err(refused)?;
         let ledger = ControlStore::open(&here).map_err(store_error)?;
         let staged_copy = match staged == state_root {
             true => None,
             false => {
-                copy_store(staged, state::control::FILE, &staged_at).map_err(store_error)?;
+                copy_store(staged, state::control::FILE, &staged_at).map_err(refused)?;
                 Some(ControlStore::open(&staged_at).map_err(store_error)?)
             }
         };
         let merge = scratch.join("merge");
         std::fs::create_dir_all(&merge).map_err(|error| {
-            store_error(StoreError::Failed {
+            refused(WitnessRestoreError::Scratch(StoreError::Failed {
                 operation: "making a place for the dry run of a restore",
                 problem: error.to_string(),
-            })
+            }))
         })?;
         let restore = WitnessRestore {
             state_root: &here,
@@ -537,13 +548,17 @@ impl WitnessRestore<'_> {
 /// Copy the database `name` of `from`, with its `-wal` and its `-shm` where they stand, into the
 /// directory `to`, which it makes, for the dry run of a restore. A name is opened with no link
 /// followed, and must be a regular file.
-fn copy_store(from: &Path, name: &str, to: &Path) -> Result<(), StoreError> {
+fn copy_store(from: &Path, name: &str, to: &Path) -> Result<(), WitnessRestoreError> {
     use rustix::fs::{FileType, Mode, OFlags};
     let failed = |error: &dyn std::fmt::Display| StoreError::Failed {
         operation: "copying a store for the dry run of a restore",
         problem: error.to_string(),
     };
-    std::fs::create_dir_all(to).map_err(|error| failed(&error))?;
+    // A file of the node that does not read is what the run meets too. The copy that cannot be
+    // written is the dry run's alone (task 19b).
+    let here = |error: &dyn std::fmt::Display| WitnessRestoreError::Store(failed(error));
+    let scratch = |error: &dyn std::fmt::Display| WitnessRestoreError::Scratch(failed(error));
+    std::fs::create_dir_all(to).map_err(|error| scratch(&error))?;
     for side in ["", "-wal", "-shm"] {
         let file = format!("{name}{side}");
         let path = from.join(&file);
@@ -554,18 +569,49 @@ fn copy_store(from: &Path, name: &str, to: &Path) -> Result<(), StoreError> {
         ) {
             Ok(opened) => opened,
             Err(rustix::io::Errno::NOENT) => continue,
-            Err(error) => return Err(failed(&format!("{}: {error}", path.display()))),
+            Err(error) => return Err(here(&format!("{}: {error}", path.display()))),
         };
-        let kind = rustix::fs::fstat(&opened).map_err(|error| failed(&error))?;
+        let kind = rustix::fs::fstat(&opened).map_err(|error| here(&error))?;
         if FileType::from_raw_mode(kind.st_mode) != FileType::RegularFile {
-            return Err(failed(&format!("{} is not a regular file", path.display())));
+            return Err(here(&format!("{} is not a regular file", path.display())));
         }
         let mut source = std::fs::File::from(opened);
         let mut target =
-            std::fs::File::create_new(to.join(&file)).map_err(|error| failed(&error))?;
-        std::io::copy(&mut source, &mut target).map_err(|error| failed(&error))?;
+            std::fs::File::create_new(to.join(&file)).map_err(|error| scratch(&error))?;
+        copy_bytes(&mut source, &mut target).map_err(|failed| match failed {
+            CopyFailed::Read(error) => here(&format!("{}: {error}", path.display())),
+            CopyFailed::Write(error) => scratch(&error),
+        })?;
     }
     Ok(())
+}
+
+/// The side of a copy that failed: reading the file of the node, or writing its scratch copy.
+#[derive(Debug)]
+pub(super) enum CopyFailed {
+    Read(std::io::Error),
+    Write(std::io::Error),
+}
+
+/// Copy every byte of `source` into `target`, and say which side failed. A read that fails is the
+/// file of the node, which the run with `--yes` reads too; a write that fails is the scratch copy
+/// of the dry run alone (A-19-002 of task 19b).
+pub(super) fn copy_bytes(
+    source: &mut impl std::io::Read,
+    target: &mut impl std::io::Write,
+) -> Result<(), CopyFailed> {
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = match source.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(CopyFailed::Read(error)),
+        };
+        let chunk = buffer.get(..read).unwrap_or_default();
+        target.write_all(chunk).map_err(CopyFailed::Write)?;
+    }
+    target.flush().map_err(CopyFailed::Write)
 }
 
 impl WitnessPreflight {

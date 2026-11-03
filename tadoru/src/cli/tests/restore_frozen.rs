@@ -426,3 +426,46 @@ fn a_damaged_journal_of_no_zone_says_what_the_start_does_with_it() {
         );
     }
 }
+
+/// Task 19b (decision 105). Where the dry run cannot write its scratch copies, as on a full
+/// staging disk, it says so of the serial witness and of each frozen journal, in one wording that
+/// names the staging directory under TMPDIR, and that it could not judge them. No line says that
+/// a refusal stops `--yes`, and `--yes`, which makes no such copy, goes on. The copy of the ledger
+/// and the copy of `serials.sqlite` alone give the same lines (A-19-004). The control: with room
+/// for the copies, the orphan says that the restore goes on. Breaks run: take the failed copy for
+/// a refusal of the witness, or for a store of the node, and the journal gets the words of a
+/// refusal above.
+#[cfg(debug_assertions)]
+#[test]
+fn a_dry_run_with_no_room_for_its_copies_judges_nothing() {
+    let place = "could not write its scratch copies in the staging directory, a folder under \
+                 TMPDIR that the restore removes";
+    let unwritten = "zone home-arpa is frozen at serial 1 by its journal here. The dry run could \
+                     not write its scratch copies";
+    for taken in [Some("here"), Some("here/serials.sqlite"), None] {
+        let (_dir, roots, archive) = frozen(Kind::Orphan, 1);
+        super::super::restore_witness::NO_ROOM.with(|no| no.set(taken));
+        let said = previewed(&roots, &archive);
+        assert_eq!(
+            super::super::restore_witness::NO_ROOM.with(std::cell::Cell::get),
+            None,
+            "{taken:?}: the dry run read the hook"
+        );
+        let room = taken.is_none();
+        let placed: Vec<&str> = said.lines().filter(|line| line.contains(place)).collect();
+        assert_eq!(placed.len(), if room { 0 } else { 2 }, "{taken:?}: {said}");
+        assert_eq!(said.contains(unwritten), !room, "{taken:?}: {said}");
+        assert!(
+            placed.iter().all(|line| !line.starts_with("with --yes")),
+            "{taken:?}: {said}"
+        );
+        assert!(!said.contains(UNJUDGED), "{taken:?}: {said}");
+        assert_eq!(
+            said.contains("The restore goes on"),
+            room,
+            "{taken:?}: {said}"
+        );
+        restore(&roots, &archive, None, true, "0.1.0")
+            .unwrap_or_else(|error| panic!("{taken:?}: {error}"));
+    }
+}

@@ -805,3 +805,81 @@ fn an_archive_with_no_ledger_takes_one_copy_of_the_ledger() {
         }
     }
 }
+
+/// A reader whose every read fails, as a store of the node that a disk cannot read.
+struct Unreadable;
+
+impl std::io::Read for Unreadable {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("the disk of the node does not read"))
+    }
+}
+
+/// A-19-002 of task 19b. The copy of a store says which side failed: a read of the file of the
+/// node is `Read`, which the dry run gives as a store of the node, and a write of the scratch copy
+/// is `Write`, which it gives as no room. `/dev/full` stands for a full staging disk. Each case is
+/// the control of the other, and a reader and a target that both work copy every byte. Break:
+/// take every failure of the copy for the target, and the unreadable source is `Write`.
+#[test]
+fn a_copy_of_a_store_says_which_side_failed() {
+    use super::super::restore::{CopyFailed, copy_bytes};
+    let bytes = vec![7u8; 200_000];
+    let mut copied = Vec::new();
+    copy_bytes(&mut bytes.as_slice(), &mut copied).unwrap();
+    assert_eq!(copied, bytes);
+    let failed = copy_bytes(&mut Unreadable, &mut Vec::new()).unwrap_err();
+    assert!(matches!(failed, CopyFailed::Read(_)), "{failed:?}");
+    let mut full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let failed = copy_bytes(&mut bytes.as_slice(), &mut full).unwrap_err();
+    assert!(
+        matches!(&failed, CopyFailed::Write(error) if error.raw_os_error() == Some(28)),
+        "{failed:?}"
+    );
+}
+
+/// A-19-003 of task 19b. The place of the merge of the dry run that cannot be made is `Scratch`,
+/// as the copies are, since the run with `--yes` makes no such place: here a file stands where it
+/// goes. The words name the staging directory under TMPDIR. The control: with room, the dry run
+/// passes. Break: give the place of the merge as a store of the node, and it is `Store`.
+#[test]
+fn a_dry_run_with_no_place_for_its_merge_is_scratch() {
+    let (_other, copy) = copy_of(&served_node());
+    for room in [false, true] {
+        let dir = served_node();
+        let (staged_dir, _staged) = ledger();
+        let scratch = tempfile::tempdir().unwrap();
+        if !room {
+            std::fs::write(scratch.path().join("merge"), "").unwrap();
+        }
+        let result = WitnessRestore::dry_run(
+            &state_root(&dir),
+            staged_dir.path(),
+            Some(&copy),
+            false,
+            NOW + 10,
+            scratch.path(),
+        );
+        match room {
+            true => {
+                result.unwrap();
+            }
+            false => {
+                let refused = result.unwrap_err();
+                assert!(
+                    matches!(refused.error, WitnessRestoreError::Scratch(_)),
+                    "{refused}"
+                );
+                assert!(
+                    refused.to_string().contains(
+                        "could not write its scratch copies in the staging directory, a folder \
+                         under TMPDIR that the restore removes"
+                    ),
+                    "{refused}"
+                );
+            }
+        }
+    }
+}

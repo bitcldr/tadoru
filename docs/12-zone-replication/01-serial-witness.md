@@ -3398,10 +3398,44 @@ sees. Its line says so with "(ADR-194)".
         revision holds, in the dry run and with `--yes`, with the journal still there after, and
         the control of an archive whose revision holds the zone. Break run: the words of a held
         zone for every damaged journal.
-- [ ] 19b. `tadoru`: where the dry run of a restore cannot make its scratch copy of the ledger, for
-      example on a full staging disk, it says that a refusal above stops `--yes`. But `--yes` makes
-      no such copy and can go on. Say that the dry run could not judge the frozen journals. Found by
-      the short check of task 17g (decision 105).
+- [x] 19b. `tadoru`: where the dry run of a restore cannot write its scratch copies of the stores,
+      for example on a full staging disk, it says that a refusal above stops `--yes`. But `--yes`
+      makes no such copy and can go on. Say that the dry run could not judge the frozen journals.
+      Found by the short check of task 17g (decision 105). The writes on the copies after the copy
+      step are task 19c.
+      - What it built. A scratch copy that cannot be written, its directory, its file or its
+        bytes, and the place of the merge of the dry run, are `WitnessRestoreError::Scratch` in
+        `config`. A file of the node that does not open, is not a regular file or does not read
+        stays a `Store` refusal, since the run meets it too: the copy goes through `copy_bytes`,
+        which tells a failed read from a failed write (A-19-002). The dry run prints the words of
+        `Scratch` with no "with --yes" in front: it judged neither the serial witness nor the
+        frozen journals, and `--yes` makes no such copy. `restore_witness::DryLedger` says what
+        came of the copies (settled, refused or unwritten), and `frozen_preview` names each frozen
+        journal from its file. Both lines name the staging directory, a folder under TMPDIR, and
+        the way to make room, in one wording (A-19-004). A refusal named above still comes first.
+      - Tests. `cli/tests/restore_frozen.rs`: an orphan journal where the dry run cannot write the
+        copy of the ledger, and where it cannot write the copy of `serials.sqlite` alone, through a
+        hook of the tests (`restore_witness::NO_ROOM`) that puts a file where a copy goes. Each
+        gives the two lines with the place, none says that a refusal stops `--yes`, and `--yes`
+        goes on. The control, with room, says that the restore goes on. `witness/tests/dry_runs.rs`:
+        `copy_bytes` with an unreadable source and with `/dev/full` as the target, each the other's
+        control; and a dry run with a file where its merge goes, with the control of room. Breaks
+        run: the failed copy taken for a refusal of the witness; a copy that cannot be written read
+        as a store of the node; every failure of the copy taken for the target; and the place of
+        the merge given as a store of the node.
+- [ ] 19c. `config`: the dry run of a restore writes on its scratch copies after it makes them: the
+      open of a copy of `control.sqlite`, which can make its `-shm` or migrate it, the settles, and
+      the prune of the applied entries and of the quarantine. A full staging disk there still gives
+      a `Store` or a `Settle` refusal, with "with --yes" in front, though the run with `--yes`
+      writes none of them. Map an error of no room on a write to a copy (os error 28, and SQLite
+      "database or disk is full") to `WitnessRestoreError::Scratch`. Found by the review of task
+      19b (A-19-001).
+- [ ] 19d. `tadoru`: the warnings of a restore over a whole frozen journal that no thaw takes, the
+      orphan and the waiting thaw (`frozen_lines` in `cli.rs`), follow the running revision alone.
+      Where the restored revision holds the zone of an orphan journal, the zone is served frozen at
+      once after the restore, but the warning says only that a zone made again at that id is
+      frozen. Task 19a fixed this for the damaged journal alone. Make the orphan and the waiting
+      warnings follow the restored revision as well. Found by the review of task 19a, older than it.
 - [ ] 20. Benchmarks of the cost.
       - The update path at the 50th and the 99th percentile and its rate, with and without the sync
         of the witness, on an SSD and on an SD card where one is at hand.

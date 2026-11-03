@@ -142,7 +142,12 @@ before anything is replaced.
 A zone frozen on this machine refuses the restore with the name of the zone and
 `tadoru zone thaw`. The archive carries no journal, so the freeze would stay over the restore while
 the restored revision serves other files. Thaw the zone, then restore. The preview shows its plan,
-then names each frozen zone and when `--yes` refuses the restore for it.
+then names each frozen zone and when `--yes` refuses the restore for it. The preview judges the
+serial witness and each frozen zone over scratch copies of the stores, in the staging directory of
+the restore, a folder under `TMPDIR`. Where it cannot write those copies, it says that it could not
+judge them, and names each frozen zone from its journal. `--yes` makes no such copies. Free space
+on the disk of `TMPDIR`, or run the preview with `TMPDIR` on a larger disk, to see what `--yes`
+does.
 
 A frozen journal that no thaw of the running configuration takes stays over the restore as it is:
 a journal of a zone that the running configuration does not hold, a journal with a damaged frame
