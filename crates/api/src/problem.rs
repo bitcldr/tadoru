@@ -550,6 +550,45 @@ mod tests {
         );
     }
 
+    /// A new file name outside ASCII, and two names that differ in case alone, are a 422 of an
+    /// invalid configuration that names the file and the payload, as the write path refuses them
+    /// (task 17a3 of `12-zone-replication/01-serial-witness.md`). The control: a set of ASCII names
+    /// passes the same check.
+    #[test]
+    fn a_name_that_a_volume_can_fold_is_an_invalid_configuration() {
+        let root = std::path::Path::new("/etc/tadoru");
+        let held = [std::path::Path::new("s.md")];
+        for (new, detail) in [
+            (
+                "ſ.md",
+                "has a name outside ASCII that the running revision does not hold, and a volume \
+                 that folds Unicode case or normalization can take it for another file of the \
+                 configuration. Choose a name in ASCII",
+            ),
+            (
+                "S.md",
+                "differs from s.md in case alone, and a volume that ignores case takes the two \
+                 for one file or directory. Keep one of them",
+            ),
+        ] {
+            let mut set = vec![std::path::Path::new("s.md"), std::path::Path::new(new)];
+            set.sort();
+            let error = config::check_set_names(root, held, set).expect_err(new);
+            let problem = Problem::from(&CommandError::Invalid(error));
+            assert_eq!(problem.status, 422, "{new}");
+            assert_eq!(problem.kind, "/problems/invalid-configuration", "{new}");
+            assert_eq!(
+                problem.file.as_deref(),
+                Some(format!("/etc/tadoru/{new}").as_str()),
+                "{new}"
+            );
+            assert_eq!(problem.setting.as_deref(), Some("payload"), "{new}");
+            assert_eq!(problem.detail, detail, "{new}");
+        }
+        let ascii = [std::path::Path::new("s.md"), std::path::Path::new("t.md")];
+        config::check_set_names(root, held, ascii).unwrap();
+    }
+
     /// A media type is case-insensitive, and a parameter after it changes nothing.
     #[test]
     fn a_json_type_is_recognized_however_it_is_spelled() {

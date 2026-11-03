@@ -460,6 +460,7 @@ mod remake;
 mod rollback;
 mod room;
 mod row_changes;
+mod set_names;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod skipped_names;
@@ -490,6 +491,7 @@ pub use record_prune::WINDOW_BATCH;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use remake::fail_journal_step_for_tests;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
+pub use set_names::check_set_names;
 pub use statement::{
     NextStart, Stated, Statement, StatementDecision, StatementMade, stated_from_flags,
     statement_finished_line,
@@ -547,8 +549,9 @@ pub struct ConfigManager {
     /// preflight that binds nothing (`10-web-console/03-settings-forms.md`). The save never runs
     /// it, because the preflight runs each of those refusals itself.
     check: Option<Check>,
-    /// Write a file under a name the walk skips, as a build before that refusal did, so a test can
-    /// make the revision such a build left behind ([`ConfigManager::older_build_for_tests`]).
+    /// Write a file under a name the walk skips, or a new name outside ASCII, as a build before
+    /// those refusals did, so a test can make the revision such a build left behind
+    /// ([`ConfigManager::older_build_for_tests`]).
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     older_build: std::sync::atomic::AtomicBool,
     /// What makes the new generation the one being served.
@@ -836,8 +839,9 @@ impl ConfigManager {
         self
     }
 
-    /// Write a file under a name the walk skips while `on`, as a build before that refusal did, so
-    /// a test can make the revision such a build left behind. Only in a test build with debug
+    /// Write a file under a name the walk skips, or a new name outside ASCII or in another case,
+    /// while `on`, as a build before those refusals did, so a test can make the revision such a
+    /// build left behind. Only in a test build with debug
     /// assertions: `cargo build --release --all-targets` turns `test-support` on for the binary as
     /// well, and the release binary must not hold a way past the refusal.
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
@@ -2895,7 +2899,25 @@ impl ConfigManager {
         }
 
         let mut files = self.current_files(current)?;
+        // The paths of the running revision, before the payload changes the set. With no revision
+        // running, the set is the config root of a first boot, and no path is held.
+        let held: Vec<PathBuf> = match current {
+            Some(_) => files.keys().cloned().collect(),
+            None => Vec::new(),
+        };
         apply_payload(&command.payload, &mut files, &self.roots)?;
+        // No new name that a volume can take for another, over the whole set that the stage would
+        // write (task 17a3 of `12-zone-replication/01-serial-witness.md`). After the record of the
+        // command and the read of its base, so a refusal is a failed row with its revision spent,
+        // and before the stage, so no generation is written.
+        if !older_build {
+            check_set_names(
+                &self.roots.config.path,
+                held.iter().map(PathBuf::as_path),
+                files.keys().map(PathBuf::as_path),
+            )
+            .map_err(CommandError::Invalid)?;
+        }
         Ok((files, Vec::new(), Vec::new()))
     }
 

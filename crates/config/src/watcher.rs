@@ -805,7 +805,8 @@ impl Change {
     }
 }
 
-/// One command per file, except that every zone change of one pass makes one command.
+/// One command per file, except that every zone change of one pass makes one command, and so does
+/// each rename of the pass that changes the case of a name alone.
 ///
 /// A zone is `zone.toml` with `records.zone`, and half a zone is a refused revision
 /// (`04-blocking-and-first-deploy/10-local-zone-lite.md`). A person who adds a zone by hand
@@ -827,21 +828,100 @@ impl Change {
 /// away, so a rename lost the zone. Two zones trading names cannot pass at all. One command
 /// carries the whole rename, and review found the hole.
 ///
+/// A rename by hand that changes the case of a name alone is the same story. It is one removal
+/// and one addition whose paths differ in ASCII case alone, and the write path refuses two such
+/// paths in one set (task 17a3 of `12-zone-replication/01-serial-witness.md`). As two commands
+/// the addition, which sorts first, meets the old name and is refused. So the removal and the
+/// addition make one command. A rename is known by the first entry whose spelling changes, so a
+/// directory renamed with all its files is one command, and a rename below it joins it. Two
+/// renames that share no such entry are two commands, so a refused one does not hold up the other.
+/// A rename with one side in a zone, such as `zones/` renamed to `Zones/`, goes with the zones,
+/// so the zones are never removed without the other side.
+///
 /// Everything else keeps one command per file, for the reason [`Reconciler::reconcile`] gives:
 /// two files edited together were edited at whatever moment the editor finished, so a batch
 /// boundary drawn around them would be an accident of timing. A zone directory is not timing.
 fn grouped(changes: Vec<Change>) -> Vec<Vec<Change>> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let fold = |path: &Path| path.to_string_lossy().to_ascii_lowercase();
+    // The spellings of each fold that a pass adds and removes.
+    let mut sides: BTreeMap<String, (Vec<&Path>, Vec<&Path>)> = BTreeMap::new();
+    for change in &changes {
+        match change {
+            Change::Added(path, _) => sides.entry(fold(path)).or_default().0.push(path),
+            Change::Removed(path) => sides.entry(fold(path)).or_default().1.push(path),
+            Change::Edited(..) => {}
+        }
+    }
+    // A rename, an addition and a removal of one fold, by the fold of the first entry whose
+    // spelling changes. The two spellings fold alike, so they have as many parts.
+    let mut renames: BTreeMap<String, String> = BTreeMap::new();
+    for (path, (added, removed)) in &sides {
+        let mut first = usize::MAX;
+        for new in added {
+            for old in removed {
+                let at = new
+                    .components()
+                    .zip(old.components())
+                    .position(|(new, old)| new != old)
+                    .unwrap_or(usize::MAX);
+                first = first.min(at);
+            }
+        }
+        if let Some(new) = added.first().filter(|_| first != usize::MAX) {
+            let entry: PathBuf = new.components().take(first + 1).collect();
+            renames.insert(path.clone(), fold(&entry));
+        }
+    }
+    // A rename below another one joins it.
+    let entries: BTreeSet<String> = renames.values().cloned().collect();
+    for entry in renames.values_mut() {
+        if let Some(above) = entries
+            .iter()
+            .filter(|above| Path::new(entry.as_str()).starts_with(above.as_str()))
+            .min_by_key(|above| above.len())
+        {
+            *entry = above.clone();
+        }
+    }
+    let rename_of = |change: &Change| match change {
+        Change::Added(path, _) | Change::Removed(path) => renames.get(&fold(path)).cloned(),
+        Change::Edited(..) => None,
+    };
+    let with_the_zones: BTreeSet<String> = changes
+        .iter()
+        .filter(|change| in_a_zone(change.path()))
+        .filter_map(&rename_of)
+        .collect();
+
     let mut groups: Vec<Vec<Change>> = Vec::new();
     let mut zones: Option<usize> = None;
+    let mut at_rename: BTreeMap<String, usize> = BTreeMap::new();
     for change in changes {
-        if !in_a_zone(change.path()) {
-            groups.push(vec![change]);
-            continue;
-        }
-        match zones {
+        let rename = rename_of(&change);
+        let zone = in_a_zone(change.path())
+            || rename
+                .as_ref()
+                .is_some_and(|entry| with_the_zones.contains(entry));
+        let at = match (zone, rename) {
+            (true, _) => &mut zones,
+            (false, Some(entry)) => {
+                let at = at_rename.entry(entry).or_insert(groups.len());
+                match groups.get_mut(*at) {
+                    Some(group) => group.push(change),
+                    None => groups.push(vec![change]),
+                }
+                continue;
+            }
+            (false, None) => {
+                groups.push(vec![change]);
+                continue;
+            }
+        };
+        match *at {
             Some(at) => groups[at].push(change),
             None => {
-                zones = Some(groups.len());
+                *at = Some(groups.len());
                 groups.push(vec![change]);
             }
         }
@@ -1176,6 +1256,68 @@ mod tests {
         wait_until(&format!("revision {revision} to be running"), || {
             manager.generations().current().unwrap() == Some(revision)
         });
+    }
+
+    /// A removal and an addition whose paths differ in ASCII case alone make one command, and a
+    /// directory renamed that way makes one command with all its files, and with a rename below it
+    /// (A-A3-003 of task 17a3). Two renames that share no entry are two commands, so a refused one
+    /// does not hold up the other (R-A3B-001). A rename whose one side is in a zone, `zones/`
+    /// renamed to `Zones/`, goes with the zones, so the removal of the zone never lands without
+    /// its other side. Other changes keep a command each. Break: one group for every rename of the
+    /// pass, and `Notes.md` joins `Docs/`.
+    #[test]
+    fn a_rename_in_case_alone_makes_one_command() {
+        let added = |path: &str| Change::Added(PathBuf::from(path), String::new());
+        let removed = |path: &str| Change::Removed(PathBuf::from(path));
+        let changes = vec![
+            added("Docs/a.md"),
+            added("Docs/b.md"),
+            added("Docs/sub/c.md"),
+            added("NOTES.md"),
+            added("README.md"),
+            added("Zones/a/zone.toml"),
+            added("docs/SUB/d.md"),
+            removed("docs/a.md"),
+            removed("docs/b.md"),
+            removed("docs/sub/c.md"),
+            removed("docs/sub/d.md"),
+            Change::Edited(PathBuf::from("server.toml"), String::new()),
+            added("t.md"),
+            removed("u.md"),
+            removed("notes.md"),
+            removed("readme.md"),
+            removed("zones/a/zone.toml"),
+        ];
+        let paths: Vec<Vec<String>> = grouped(changes)
+            .iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .map(|change| change.path().display().to_string())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                vec![
+                    "Docs/a.md",
+                    "Docs/b.md",
+                    "Docs/sub/c.md",
+                    "docs/SUB/d.md",
+                    "docs/a.md",
+                    "docs/b.md",
+                    "docs/sub/c.md",
+                    "docs/sub/d.md",
+                ],
+                vec!["NOTES.md", "notes.md"],
+                vec!["README.md", "readme.md"],
+                vec!["Zones/a/zone.toml", "zones/a/zone.toml"],
+                vec!["server.toml"],
+                vec!["t.md"],
+                vec!["u.md"],
+            ]
+        );
     }
 
     #[test]

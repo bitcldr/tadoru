@@ -1954,6 +1954,20 @@ exception: a name that starts with `.`, or ends with `~` or `.tmp`, is skipped h
 everywhere else in the config root. A change cannot write a file under such a name:
 `tadoru config apply` and `tadoru config edit` refuse it, and so does the server.
 
+A new file name is ASCII. A volume that folds Unicode case or normalization, such as APFS or HFS+
+on a Mac, takes `ſ.md` (with a long s) for `s.md`, and one that ignores case takes `Notes.md` for
+`notes.md`. Two such names in one revision land on one file there, on this machine or at a
+restore, and that revision then fails its check. So a change that adds a name outside ASCII is
+refused, through the API, `tadoru config`, or a hand edit. So are two names that differ in case
+alone, of files or of the directories on the way to them, such as `Notes/a.md` beside
+`notes/b.md`, unless the running revision already holds both. A rename of an ASCII name that
+changes the case alone lands, by hand too. A name outside ASCII that the running revision already
+holds stays: you can edit it, delete it, and add files below such a directory, and a rollback puts
+one back. A first start holds no revision, so a name outside ASCII stops the start: rename the
+file to ASCII and start again. One pair is not caught: a new ASCII name beside a held name outside
+ASCII that a volume folds to it, such as `s.md` beside an older `ſ.md`. Rename the older one to
+ASCII.
+
 The limits: 200 zones, 100,000 records in one zone, 300,000 names in one zone, 1,000,000 records
 in all zones together, 3,000,000 names in all zones together, and a chain of 8 aliases. A revision past one of them is refused, and the
 message names the number.
