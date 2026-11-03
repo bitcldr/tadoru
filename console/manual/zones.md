@@ -215,7 +215,8 @@ The header has these buttons:
   "Change a zone" below describe them.
 
 A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
-has no records and no download.
+has no records and no download. A primary zone has the panel "Transfers and NOTIFY" under the
+header.
 
 ## A stub zone
 
@@ -244,6 +245,49 @@ those servers. The panel shows:
 - "Timers": how long the stub waits to "Refresh" and to "Retry" after a refresh that failed, and how
   long the servers stay good ("Expire") without a refresh that works. Each shows in minutes, hours
   or days.
+
+## Transfers and NOTIFY
+
+A zone transfer copies the whole zone to a secondary server, which then answers for it too. NOTIFY
+is a short message that tells a secondary server that the zone changed, so that it asks for the new
+version at once. Click the title of the panel to read both meanings. Every role reads the panel.
+The console does not change these settings of a zone yet. On the server, they are in the file
+`zones/<zone-id>/zone.toml` of the configuration root.
+
+The panel has two rows. Each row first says where its value comes from:
+
+- "Who can transfer":
+  - "The rules of the DNS settings": the zone takes the rules of "Who can transfer the zones" on
+    the DNS page. Each rule shows under it, such as "From 192.0.2.53, 2001:db8::53". If the DNS
+    page has no rule, the row says "Nobody".
+  - "Nobody": the zone has its own empty list of rules, so no secondary server can transfer it,
+    whatever the DNS page says.
+  - "Only these rules": the zone names its own rules, one on each line under it, in place of those
+    of the DNS page.
+- "Servers to notify":
+  - "The list of the DNS settings": the zone tells the servers of "Servers to notify" on the DNS
+    page. Each server shows under it, such as `192.0.2.53:53`. If that list is empty, the row
+    says "Nobody".
+  - "Nobody": the zone tells no secondary server, whatever the DNS page says.
+  - "Only these servers": the zone tells its own servers, one on each line under it.
+
+A row that takes the value of the DNS page has the link "DNS settings" under it. The link opens
+the "Zones" tab of the DNS page. While the page reads the DNS settings, the row shows a gray line.
+If the read fails, the row says "The DNS settings did not load." Click "Try again" under it. If a
+later read fails, the row keeps the values of the read before, and shows the same line under them.
+"Read again" in the header reads the DNS settings again too.
+
+A line under the rows says when the server does not transfer the zone:
+
+- "The zone is off. It transfers to nobody and sends no NOTIFY."
+- "The zone is stopped. A transfer gets SERVFAIL, the answer that says that the server failed,
+  and the zone sends no NOTIFY."
+- "This zone holds ANAME records. No transfer carries them, so the server refuses every transfer
+  of it and sends no NOTIFY."
+
+The first one that is true shows. A server that does not know a row gives no row, and a server
+that knows neither row gives no panel. If the console cannot read what the server knows, it shows
+no panel. On a phone, each row has two lines: the label, then the value.
 
 ## ANAME records
 

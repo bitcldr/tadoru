@@ -52,8 +52,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | A write of a secret setting: a PKCS #12 or a proxy password (11.07, 11.08) | none    | The This node page                    |
 | The newest release that the update check found (11.09)                     | none    | The health line                       |
 | TSIG keys (12.05), and catalog and secondary zones (12.07, 12.09)          | none    | Phase 06                              |
-| Transfer rules, `replication` of `GET /api/zones/{id}` (12.02)             | none    | The page of one zone, its transfers   |
-| Notify list, `replication` of `GET /api/zones/{id}` (12.04)                | none    | The page of one zone, its transfers   |
 | `transfer.allow` in `PATCH /api/zones/{id}` (12.02)                        | none    | The page of one zone, its transfers   |
 | `served_serial` and `first_serial` in `GET /api/zones/{id}` (12.01)        | none    | The page of one zone, its transfers   |
 | The warnings of a revision in the answers of a check and of a save         | none    | The reviews of the settings forms     |

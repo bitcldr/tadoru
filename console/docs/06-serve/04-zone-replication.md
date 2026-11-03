@@ -203,7 +203,9 @@ they come. A read without `served_serial` or `first_serial` shows a dash in its 
 - "Last serial served" is `served_serial`, and "First serial" is `first_serial`, with tabular
   figures. Each label has a help tooltip that touch and keyboard can open (`03-design-system.md`,
   "Words").
-- The words "Zone transfer" and "NOTIFY" in the title have a tooltip with their plain meaning.
+- The title has a tooltip with the plain meaning of a zone transfer and of NOTIFY.
+- "Read again" in the header of the page also reads `GET /api/server`, where a row takes the
+  value of `[zones]`.
 - `transfersNote(zone)` gives one line under the rows, by the first rule that holds:
   1. `serving` is `off`: "The zone is off. It transfers to nobody and sends no NOTIFY."
   2. `serving` is `stopped`: "The zone is stopped. A transfer gets SERVFAIL, the answer that says
@@ -354,8 +356,7 @@ serial into the files of a zone. `revisions.origin.witness` holds the word, and 
 | `settings.table.theRule`                               | The rule from <networks>{{networks}}</networks>                                                                                                                                                                                            |
 | `zones.transfers.title`                                | Transfers and NOTIFY                                                                                                                                                                                                                       |
 | `zones.transfers.titleOf`                              | Transfers and NOTIFY of {{name}}                                                                                                                                                                                                           |
-| `zones.transfers.transferInfo`                         | A zone transfer copies the whole zone to a secondary server, which then answers for it too.                                                                                                                                                |
-| `zones.transfers.notifyInfo`                           | NOTIFY tells a secondary server that the zone changed, so it asks for the new version at once.                                                                                                                                             |
+| `zones.transfers.titleInfo`                            | A zone transfer copies the whole zone to a secondary server, which then answers for it too. NOTIFY tells a secondary server that the zone changed, so it asks for the new version at once.                                                 |
 | `zones.transfers.who`                                  | Who can transfer                                                                                                                                                                                                                           |
 | `zones.transfers.whoThisZone`                          | Who can transfer this zone                                                                                                                                                                                                                 |
 | `zones.transfers.notify`                               | Servers to notify                                                                                                                                                                                                                          |
@@ -431,7 +432,7 @@ said that the server does not send the notice yet.
       `GET /api/zones/{id}` (needs the task "`api`: `GET /api/zones/{id}` answers the rules of
       `[[transfer.allow]]`" of server `02-axfr.md`, and the task "`api`: `GET /api/zones/{id}`
       answers the notify list" of server `04-notify.md`). (about 250 lines)
-- [ ] Add the panel "Transfers and NOTIFY" to the page of one zone, read-only, with the read of
+- [x] Add the panel "Transfers and NOTIFY" to the page of one zone, read-only, with the read of
       `GET /api/server` and its states. Extend `tests/features/zones/words.test.ts` to this file.
       Update `manual/zones.md`, and remove the rows of the read from `server-requests.md`. Routes:
       `GET /api/zones/{id}` (needs the task above) and `GET /api/server`. (about 300 lines)

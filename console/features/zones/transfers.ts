@@ -5,6 +5,7 @@
 // docs/06-serve/04-zone-replication.md, under "The page of one zone".
 import { hasField } from "../../lib/api/capabilities.ts"
 import type { OpenApiDocument } from "../../lib/api/openapi.ts"
+import type { ServerSettings } from "../../lib/api/settings.ts"
 import type { ReplicationRow, ZoneRow } from "../../lib/api/zones.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { canWrite, type Role } from "../../lib/session/store.ts"
@@ -59,6 +60,81 @@ export function notifyChoice(notify: ReplicationRow["notify"]): Choice {
   if (notify === null) return "dns"
   return notify.length === 0 ? "nobody" : "these"
 }
+
+// A row of the panel that the read of the zone fills: its setting, its
+// choice, and the entries of the zone under "Only these rules" or "Only
+// these servers". An entry of a rule is its networks, joined with ", ".
+export type TransfersLine = { row: "transfer" | "notify"; choice: Choice; entries: readonly string[] }
+
+// The rows of the transfers and of NOTIFY, in the order of the panel. A
+// primary zone read by its id always carries `replication`. A read without
+// it, such as a stub, gives no row. The two serial rows are not here, because
+// the read of the zone does not carry the serials yet.
+export function transfersLines(
+  rows: readonly TransfersRow[],
+  replication: ReplicationRow | undefined,
+): TransfersLine[] {
+  if (replication === undefined) return []
+  return rows.flatMap((row): TransfersLine[] => {
+    if (row === "transfer") {
+      const { transfer } = replication
+      return [{ row, choice: transferChoice(transfer), entries: rulesOf(transfer?.allow ?? []) }]
+    }
+    if (row === "notify") return [{ row, choice: notifyChoice(replication.notify), entries: replication.notify ?? [] }]
+    return []
+  })
+}
+
+// The panel reads GET /api/server only where a row takes the value of
+// [zones].
+export function readsDnsSettings(lines: readonly TransfersLine[]): boolean {
+  return lines.some((line) => line.choice === "dns")
+}
+
+// The entries of [zones] in the DNS settings for a row that takes them: the
+// networks of each rule, or the servers to notify. No rule and no server
+// give no entry, and the row then says "Nobody".
+export function dnsEntries(row: TransfersLine["row"], settings: ServerSettings): readonly string[] {
+  const zones = settings.zones
+  return row === "transfer" ? rulesOf(zones?.transfer?.allow ?? []) : (zones?.notify ?? [])
+}
+
+// What a row that takes the value of [zones] shows, from the read of
+// GET /api/server. `entries` is a read that worked. `stale` keeps the
+// entries of an older read after a later read failed, with the line of the
+// failure under them, so old rules never show as if they were new. `failed`
+// is a first read that failed, and `loading` a first read that runs.
+export type DnsView =
+  | { kind: "entries"; entries: readonly string[] }
+  | { kind: "stale"; entries: readonly string[] }
+  | { kind: "failed" }
+  | { kind: "loading" }
+
+export function dnsView(
+  row: TransfersLine["row"],
+  read: { data: { settings: ServerSettings } | undefined; error: unknown },
+): DnsView {
+  const { data, error } = read
+  if (data === undefined) return error ? { kind: "failed" } : { kind: "loading" }
+  const entries = dnsEntries(row, data.settings)
+  return error ? { kind: "stale", entries } : { kind: "entries", entries }
+}
+
+function rulesOf(rules: readonly { from: readonly string[] }[]): string[] {
+  return rules.map((rule) => rule.from.join(", "))
+}
+
+// The label of each row, and the word of each choice.
+export const ROW_LABELS = { transfer: "zones.transfers.who", notify: "zones.transfers.notify" } as const
+
+export const CHOICE_WORDS = {
+  transfer: { dns: "zones.transfers.fromDns", nobody: "zones.transfers.nobody", these: "zones.transfers.theseRules" },
+  notify: {
+    dns: "zones.transfers.listFromDns",
+    nobody: "zones.transfers.nobody",
+    these: "zones.transfers.theseServers",
+  },
+} as const
 
 // The line under the rows, by the first rule that holds: a zone that is
 // off, a zone that is stopped, then a zone with ANAME records, which no
