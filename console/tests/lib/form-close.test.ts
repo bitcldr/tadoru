@@ -14,6 +14,7 @@ import {
   nextShown,
   type Shown,
   stateAfter,
+  takesDone,
 } from "../../lib/form-close.ts"
 
 const BY_USER: readonly CloseReason[] = [
@@ -137,4 +138,9 @@ test("Cancel says Back in a review, and Discard changes once armed", () => {
   assert.equal(cancelWord("idle", true), "back")
   assert.equal(cancelWord("armed", false), "discardChanges")
   assert.equal(cancelWord("armed", true), "discardChanges")
+})
+
+test("Done runs only while the drawer is open, not while it slides out", () => {
+  assert.equal(takesDone(true), true)
+  assert.equal(takesDone(false), false)
 })

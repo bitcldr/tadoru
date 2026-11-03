@@ -62,6 +62,11 @@ type FormDrawerProps = {
   open: boolean
   title: ReactNode
   description?: ReactNode
+  // The drawer opens over another panel of 32rem, such as the path of an
+  // answer. On a wide screen it is then narrower than that panel, so a
+  // dimmed strip of the panel stays in view at its left. A click on the
+  // strip is a click outside: it closes the form only.
+  stacked?: boolean
   // Every close: the action of the form, a close with no change, and a
   // second click on "Discard changes".
   onClose: () => void
@@ -85,8 +90,10 @@ type FormDrawerProps = {
 // takes it, so the keyboard does not cover the form before the user picks a
 // field. The focus goes back to the button that opened the drawer as it
 // closes. While the form sends, nothing closes it, and Cancel is off. Each
-// open starts a new form, also an open while the drawer slides out.
-export function FormDrawer({ open, title, description, onClose, children }: FormDrawerProps) {
+// open starts a new form, also an open while the drawer slides out. A drawer
+// over another panel (`stacked`) is narrower on a wide screen, so the panel
+// shows behind it. On a phone, it looks the same as any other.
+export function FormDrawer({ open, title, description, stacked = false, onClose, children }: FormDrawerProps) {
   const { t } = useTranslation()
   const mobile = useIsMobile()
   const link = useRef<FormLink>({ edited: false, sending: false })
@@ -145,7 +152,9 @@ export function FormDrawer({ open, title, description, onClose, children }: Form
               : (form.current?.querySelector<HTMLElement>(FIRST_FIELD) ?? true)
           }
           className={cn(
-            "data-[swipe-axis=x]:md:[--drawer-content-width:32rem]",
+            stacked
+              ? "data-[swipe-axis=x]:md:[--drawer-content-width:28rem]"
+              : "data-[swipe-axis=x]:md:[--drawer-content-width:32rem]",
             // The keyboard of a phone lifts the sheet, and the sheet gets
             // shorter by as much, so the footer stays above the keyboard.
             "data-[swipe-direction=down]:bottom-[var(--drawer-keyboard-inset,0px)]",

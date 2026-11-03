@@ -65,8 +65,9 @@ without delay.
 A change stays in your browser until you save it. One save sends every list that changed.
 
 1. Open the tab "Blocked names" or "Allowed names".
-2. To add a name, click "Add a blocked name" or "Add an allowed name". Type the name in "Name", and
-   why you add it in "Note". Then click "Done".
+2. To add a name, click "Add a blocked name" or "Add an allowed name". A panel opens at the right
+   side of the page, beside the list. On a phone, it rises from the bottom. Type the name in
+   "Name", and why you add it in "Note". Then click "Done".
 3. To change a name, click the button with three dots at the end of its row, then "Edit".
 4. To remove a name, click the button with three dots, then "Remove". The page asks "Remove
    ads.example.com?" first. Then the row stays, struck out, with "Undo", until the save. A name
@@ -77,13 +78,20 @@ A change stays in your browser until you save it. One save sends every list that
 A changed row has a line at its left edge and a word: "new", "changed" or "removed". A tab with a
 change shows a pencil next to its count.
 
-The dialog refuses a name that its list holds already: "This list holds this name already." It
+The panel refuses a name that its list holds already: "This list holds this name already." It
 does not count a difference of upper and lower case, or a dot at the end. If the name is struck out
 in the list, click "Undo" on its row to keep it. Where the other list
-holds the name, the dialog says which one wins. An allowed name wins over every block.
+holds the name, the panel says which one wins. An allowed name wins over every block.
 
-The [query log](query-log.md#allow-or-block-the-name) opens the same dialog from the path of a
-query, with the name filled in. There, the dialog saves the name at once.
+"Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
+swipe close it too. If you changed the form, the panel does not close at once. "Cancel" turns red
+and says "Discard changes", and a line beside it says "Click again to close without your
+changes.". Click it again, or press Escape again, to close the panel and drop what you typed. To
+keep the form, click a field: the button says "Cancel" again. The pattern panel below works the
+same way.
+
+The [query log](query-log.md#allow-or-block-the-name) opens the same panel from the path of a
+query, with the name filled in. There, the panel saves the name at once.
 
 Did you change your mind? Click "Discard" in the bar. The page asks first, then drops every change
 that you did not save.
@@ -120,7 +128,7 @@ after another change.
 1. Open the tab "Patterns".
 2. To add a pattern, click "Add a pattern". To change one, click the button with three dots at the
    end of its row, then "Edit".
-3. Fill in the dialog, then click "Done":
+3. Fill in the panel, then click "Done":
    - "Pattern": the expression. It matches anywhere in the name, in lower case and with no dot at
      the end. So `ads\.` matches `img.ads.example.com`.
    - "What a match does": "Block" or "Allow". An allow pattern wins over every block, the same as
@@ -140,13 +148,13 @@ after another change.
 5. Click "Review and save", then "Save changes".
 
 An allow pattern gives no answer, so "Allow" leaves the answer and the addresses out of the pattern.
-An answer other than "The addresses below" leaves the addresses out. The dialog keeps what you
+An answer other than "The addresses below" leaves the addresses out. The panel keeps what you
 typed, so a switch back loses nothing. When you save, the server checks the pattern and the types.
 If it refuses them, its words show as "When the server refuses the change" above says.
 
 A group that the pattern names stays in the list, checked, even where `clients.toml` no longer
 holds it. The server refuses a save while a pattern names such a group. Check it off, or add the
-group to `clients.toml` first. If the page cannot read the groups, the dialog says "The groups did not load.", with the
+group to `clients.toml` first. If the page cannot read the groups, the panel says "The groups did not load.", with the
 words of the server. It then shows only the groups that the pattern names.
 
 ## When there is nothing to show

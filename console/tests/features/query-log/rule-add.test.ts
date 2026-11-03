@@ -4,7 +4,17 @@ import { test } from "node:test"
 import type { Query } from "../../../lib/api/queries.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { SaveOutcome } from "../../../lib/drafts/save.ts"
-import { afterRuleAdd, ruleActionOf, ruleNames, ruleRead, startRuleAdd } from "../../../features/query-log/rule-add.ts"
+import {
+  afterRuleAdd,
+  ruleActionOf,
+  ruleAddStep,
+  ruleNames,
+  ruleRead,
+  ruleSending,
+  settlesHere,
+  nextOpen,
+  startRuleAdd,
+} from "../../../features/query-log/rule-add.ts"
 import { english, serverTag } from "../../helpers.ts"
 
 function problemOf(status: number, detail: string): Problem {
@@ -199,4 +209,35 @@ test("a conflict raises the floor, so the read before it no longer counts", () =
   assert.equal(conflict.readAgain, true)
   const saved = afterRuleAdd(start, { kind: "saved", revision: 42, stillStored: [] }, "block", "x.example")
   assert.equal(saved.readAgain, false)
+})
+
+test("a click on Add while the form is closed or slides out does nothing", () => {
+  const ready = { kind: "ready", read: {} } as const
+  assert.equal(ruleAddStep(null, ready), "ignore")
+  assert.equal(ruleAddStep(null, { kind: "missing" }), "ignore")
+  assert.equal(ruleAddStep(1000, ready), "send")
+  assert.equal(ruleAddStep(1000, { kind: "missing" }), "readAgain")
+  assert.equal(ruleAddStep(1000, { kind: "waiting" }), "readAgain")
+})
+
+test("only the save of this open holds the form", () => {
+  assert.equal(ruleSending(true, 1000, 1000), true)
+  // The back gesture closed the form during its save, and the user opened it again.
+  assert.equal(ruleSending(true, 1000, 2000), false)
+  assert.equal(ruleSending(true, 1000, null), false)
+  assert.equal(ruleSending(false, 1000, 1000), false)
+})
+
+test("two opens in the same millisecond get two stamps, and the old save holds and closes nothing", () => {
+  const clock = 1_700_000_000_000
+  const first = nextOpen(0)
+  const second = nextOpen(first)
+  assert.notEqual(first, second)
+  // The stamps do not come from the clock, so the same clock value cannot join them.
+  assert.notEqual(first, clock)
+  // The save of the first open runs while the second is open.
+  assert.equal(ruleSending(true, first, second), false)
+  assert.equal(settlesHere(first, second), false)
+  assert.equal(settlesHere(first, null), false)
+  assert.equal(settlesHere(second, second), true)
 })

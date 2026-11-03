@@ -183,7 +183,7 @@ setting hid the address, the panel does not show this button.
 
 An operator or an admin sees one more button under the path. A viewer does not.
 
-- A blocked query has "Allow this name". In an alias chain, the dialog takes the name that
+- A blocked query has "Allow this name". In an alias chain, the form takes the name that
   matched. Allowing the name that was asked for does not clear a block further along the chain.
 - Every other query has "Block this name". A query that blocking did not test has no such
   button. For example, blocking was off, or the device skips blocking.
@@ -192,18 +192,25 @@ An operator or an admin sees one more button under the path. A viewer does not.
 - A name that the server answers by itself has no button. An example is the name that tells
   Firefox that this network filters.
 
-The button opens the dialog of a name of the [Rules](rules.md) page, with the name filled in. You
-can change the name and add a note. "Add to allowed names" or "Add to blocked names" saves the
-name at once, with no review. A toast names the list and the new revision. Click "Show in Rules"
-in the toast to open that list.
+The button opens the form of a name of the [Rules](rules.md) page, with the name filled in. It opens
+in a second panel, over the path. On a wide screen, it is narrower than the path, so a dimmed strip
+of the path stays in view at its left. On a phone, it rises from the bottom. You can change the name
+and add a note. "Add to allowed names" or "Add to blocked names" saves the name at once, with no
+review. A toast names the list and the new revision. Click "Show in Rules" in the toast to open that
+list.
 
-The dialog refuses a name that its list holds already. If the other list holds the name, a line
+The form refuses a name that its list holds already. If the other list holds the name, a line
 says which one wins: an allowed name wins over every block. If somebody changed the rules while
-the dialog was open, the dialog reads them again and says so. Click the button again to add the
+the form was open, the form reads them again and says so. Click the button again to add the
 name on top of the new rules.
 
-To close the panel, click the close button at the top right, click outside the panel, or press
-Escape.
+"Cancel", Escape, a click outside, such as on the strip of the path, and the close button close the
+form only. The path stays open, and the focus goes back to "Allow this name" or "Block this name".
+If you changed the name or the note, the first Escape or click turns "Cancel" into "Discard
+changes", and a second one closes the form. While the console saves the name, the form stays open.
+
+To close the path panel, click the close button at the top right, click outside the panel, or
+press Escape.
 
 ### Use the keyboard
 

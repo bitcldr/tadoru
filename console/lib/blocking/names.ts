@@ -15,6 +15,19 @@ export function nameInputs(entry: Entry = {}): NameInputs {
   return { name: textOf(entry.name), note: textOf(entry.note) }
 }
 
+// What the form of a name opens with: the entry that it edits, or else the
+// name that the query log fills in, or else nothing.
+export function nameOpened(entry: Entry | undefined, start?: string): NameInputs {
+  return nameInputs(entry ?? (start === undefined ? undefined : { name: start }))
+}
+
+// True when the form of a name holds something other than what it opened
+// with, so a close asks first (ADR-049). A change that the user takes back
+// is no change.
+export function nameEdited(opened: NameInputs, now: NameInputs): boolean {
+  return opened.name !== now.name || opened.note !== now.note
+}
+
 // The entry of a name. `taken` holds the other names of its list, and
 // `removed` those of them that the draft struck out, whose error points to
 // their "Undo". A name differs from another only by its letters, not by

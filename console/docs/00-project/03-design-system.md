@@ -85,6 +85,11 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   armed Cancel keeps the outline and only its text turns red, so the footer does not show two red
   actions. There is no dialog for it. A question before an action, such as "Remove
   this record?", stays a small dialog in the middle.
+- A form that opens from another panel, such as "Allow this name" from the path of an answer,
+  stacks on that panel. On a wide screen, the form is narrower than the panel, 28rem over 32rem,
+  so a dimmed strip of the panel stays in view at its left. The strip shows where the form came
+  from. A click on it closes the form only. On a phone, the form rises from the bottom, as any
+  form does. The maintainer chose this on 2026-11-02.
 - A settings form is the exception (ADR-025). When the form is 56rem wide or more, each setting
   is a row of two columns. The name, the help text and the error are on the left, at most about
   60 characters wide. The input is on the right and fills the rest of the row. A thin line

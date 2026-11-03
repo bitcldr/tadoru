@@ -98,6 +98,13 @@ export function afterBlur(state: CancelState, toControl: boolean): CancelState {
   return toControl ? "idle" : state
 }
 
+// Whether "Done" or the action of a form runs. It runs only while the drawer
+// is open. While the drawer slides out, its popup still takes a click, and
+// that click does nothing: it adds no entry and sends no save.
+export function takesDone(open: boolean): boolean {
+  return open
+}
+
 // The item of a drawer, such as the record that the form edits, and the count
 // of the opens. The drawer keeps the last item while it slides out, so its
 // form does not go away during the slide. The count is the key of the form,

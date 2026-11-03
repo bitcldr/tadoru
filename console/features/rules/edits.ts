@@ -6,8 +6,22 @@
 import type { ListChange } from "../../lib/drafts/list-changes.ts"
 import { draftOf, entryChanges, type ListsState, rowsOf } from "../../lib/drafts/lists-draft.ts"
 import type { TabMark } from "../../lib/drafts/tabs.ts"
+import { takesDone } from "../../lib/form-close.ts"
 import { entryText, type RuleList } from "./entries.ts"
 import { RULE_TABS } from "./view.ts"
+
+// What "Done" of a form of the Rules page does: add an entry to its list, or
+// change the entry of its key. `open` is the open form, or null while no
+// form is open, also while a drawer slides out. "Done" of a form that is not
+// the open one does nothing: the form of a name takes the blocked and the
+// allowed names, and the form of a pattern takes the patterns.
+export type RuleDone = { kind: "add"; list: RuleList } | { kind: "edit"; list: RuleList; key: string }
+
+export function ruleDone(open: { list: RuleList; key: string } | null, form: "name" | "pattern"): RuleDone | null {
+  const mine = open !== null && (open.list === "regex") === (form === "pattern")
+  if (open === null || !takesDone(mine)) return null
+  return open.key === "new" ? { kind: "add", list: open.list } : { kind: "edit", list: open.list, key: open.key }
+}
 
 // The names that a new or edited name of the list cannot take: each name of
 // the draft and each removed name, apart from the one that the dialog edits.

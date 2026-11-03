@@ -14,20 +14,39 @@ import type { ListsBody } from "@/lib/drafts/lists-draft"
 import { listsSave } from "@/lib/drafts/lists-save"
 import { notify } from "@/lib/feedback/toast"
 import type { Phrase } from "@/lib/phrase"
-import { afterRuleAdd, type RuleAction, ruleNames, ruleRead, startRuleAdd } from "@/features/query-log/rule-add"
+import {
+  afterRuleAdd,
+  type RuleAction,
+  ruleAddStep,
+  ruleNames,
+  ruleRead,
+  ruleSending,
+  settlesHere,
+  clockNow,
+  nextOpen,
+  startRuleAdd,
+} from "@/features/query-log/rule-add"
 
-// "Allow this name" or "Block this name", and its dialog. The dialog reads
-// blocking.toml as it opens, and "Add" saves the one name at once, through
-// the mutation of the Rules page: the same tag, key, conflict and toasts. The
-// page shows the button only to a role that may write (ADR-007).
+// "Allow this name" or "Block this name", and its form. The form opens in the
+// form drawer, which stacks on the path panel (ADR-049): Escape and a click
+// outside close the form only, and the focus goes back to this button. The
+// form reads blocking.toml as it opens, and "Add" saves the one name at
+// once, through the mutation of the Rules page: the same tag, key, conflict
+// and toasts. While the save runs, nothing closes the drawer. The page shows
+// the button only to a role that may write (ADR-007).
 export function RuleButton({ action }: { action: RuleAction }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  // The time of the open, or null while the dialog is closed. `stamp` holds
-  // it for a save that settles after a close.
+  // The stamp of the open, or null while the form is closed. `stamp` holds
+  // it for a save that settles after a close, and `opens` counts the opens,
+  // so two opens in the same millisecond differ (nextOpen).
   const [openedAt, setOpenedAt] = useState<number | null>(null)
   const stamp = useRef<number | null>(null)
-  // Only a read at or after the floor fills the dialog: the time of the
+  const opens = useRef(0)
+  // The open whose save runs, so a save of an earlier open does not hold a
+  // new one (ruleSending).
+  const [sentFor, setSentFor] = useState<number | null>(null)
+  // Only a read at or after the floor fills the form: the time of the
   // open, then the time of the last conflict (ruleRead).
   const [floor, setFloor] = useState(0)
   const [line, setLine] = useState<Phrase | null>(null)
@@ -40,13 +59,15 @@ export function RuleButton({ action }: { action: RuleAction }) {
   const busy = saver.isPending || read.kind === "waiting"
 
   function open() {
-    const now = Date.now()
-    stamp.current = now
+    const now = clockNow()
+    const mine = nextOpen(opens.current)
+    opens.current = mine
+    stamp.current = mine
     pending.current = null
     setLine(null)
     setRefusal(null)
     setFloor(now)
-    setOpenedAt(now)
+    setOpenedAt(mine)
   }
 
   function close() {
@@ -55,10 +76,13 @@ export function RuleButton({ action }: { action: RuleAction }) {
   }
 
   // The save has no signal of the page, so it ends and shows its toast even
-  // where the sheet closed while it ran. A save that settles after its
-  // dialog closed, or after a new open, changes nothing in the dialog.
+  // where the form closed while it ran, by the back gesture of a phone. A
+  // save that settles after its form closed, or after a new open, changes
+  // nothing in the form.
   async function add(entry: Entry) {
-    if (read.kind !== "ready") {
+    const step = ruleAddStep(openedAt, read)
+    if (step === "ignore") return
+    if (step === "readAgain" || read.kind !== "ready") {
       void query.refetch()
       return
     }
@@ -71,6 +95,7 @@ export function RuleButton({ action }: { action: RuleAction }) {
     setRefusal(null)
     const name = String(entry.name ?? "")
     const mine = stamp.current
+    setSentFor(mine)
     await saver.mutateAsync({
       body: start.body,
       etag: start.etag,
@@ -81,9 +106,9 @@ export function RuleButton({ action }: { action: RuleAction }) {
           label: t("queries.rule.show"),
           onClick: () => void navigate({ to: "/rules/", search: { tab: list } }),
         }))
-        if (stamp.current !== mine) return
+        if (!settlesHere(mine, stamp.current)) return
         pending.current = step.pending
-        if (step.readAgain) setFloor(Date.now())
+        if (step.readAgain) setFloor(clockNow())
         if (step.close) close()
         setLine(step.line)
         setRefusal(step.refusal)
@@ -97,35 +122,35 @@ export function RuleButton({ action }: { action: RuleAction }) {
       <Button variant="outline" onClick={open}>
         {t(`queries.rule.${list}`)}
       </Button>
-      {openedAt === null ? null : (
-        <NameDialog
-          key={openedAt}
-          list={list}
-          entry={undefined}
-          start={action.name}
-          taken={names.taken}
-          removed={[]}
-          other={names.other}
-          words={{
-            title: t(`queries.rule.${list}`),
-            about: t(`queries.rule.about.${list}`),
-            done: t(`queries.rule.add.${list}`),
-          }}
-          busy={busy}
-          lines={
-            <>
-              <ProblemLines problem={read.kind === "failed" ? read.problem : refusal} />
-              {line === null ? null : (
-                <p role="status" className="text-ochre text-sm font-medium">
-                  {t(line.key, line.values)}
-                </p>
-              )}
-            </>
-          }
-          onClose={close}
-          onDone={(entry) => void add(entry)}
-        />
-      )}
+      <NameDialog
+        open={openedAt !== null}
+        list={list}
+        entry={undefined}
+        start={action.name}
+        taken={names.taken}
+        removed={[]}
+        other={names.other}
+        words={{
+          title: t(`queries.rule.${list}`),
+          about: t(`queries.rule.about.${list}`),
+          done: t(`queries.rule.add.${list}`),
+        }}
+        busy={busy}
+        sending={ruleSending(saver.isPending, sentFor, openedAt)}
+        stacked
+        lines={
+          <>
+            <ProblemLines problem={read.kind === "failed" ? read.problem : refusal} />
+            {line === null ? null : (
+              <p role="status" className="text-ochre text-sm font-medium">
+                {t(line.key, line.values)}
+              </p>
+            )}
+          </>
+        }
+        onClose={close}
+        onDone={(entry) => void add(entry)}
+      />
     </>
   )
 }

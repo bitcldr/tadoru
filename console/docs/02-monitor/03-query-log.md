@@ -332,31 +332,46 @@ blocked row has "Allow this name", and every other query row has "Block this nam
 a row whose name a privacy setting cleared, the root name `.`, and a block of a built-in name
 (`block_origin` is `canary` or `private-relay`) have none. A query that blocking did not test
 (`policy` is `bypassed`, `disabled` or `group-off`) has no "Block this name". In an alias chain,
-the dialog takes the name that matched (`block_name`), because allowing the name that was asked
+the form takes the name that matched (`block_name`), because allowing the name that was asked
 for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 `features/query-log/rule-add.ts` holds the rule, with the role.
 
-- The button opens the name dialog of the Rules page, `components/forms/name-dialog.tsx`, with
-  the name in "Name". The dialog moved to the core for this (ADR-048). It reads
+- The button opens the name form of the Rules page, `components/forms/name-dialog.tsx`, with
+  the name in "Name". The form moved to the core for this (ADR-048). It opens in the form drawer
+  (ADR-049), and its first field holds the name (`nameOpened`). The name in "Name" is no change,
+  so a close with no edit closes at once. While the save of this open runs, nothing but the back
+  gesture of a phone closes the form. A save of an earlier open does not hold a new open
+  (`ruleSending`). A click on the button while the form slides out does nothing (`ruleAddStep`,
+  over `takesDone` of `lib/form-close.ts`). The form reads
   `GET /api/blocking` as it opens. Only a read at or after the open counts, so the tag is never
   one that another page left in the cache. After a 409, only a read after the conflict counts.
-  While a read runs, the button of the dialog waits. A failed read shows its problem in the
-  dialog, and the next click reads again. `ruleRead` holds the rule.
-- The dialog refuses a name that its list holds, and says which name wins where the other list
+  While a read runs, the button of the form waits. A failed read shows its problem in the
+  form, and the next click reads again. `ruleRead` holds the rule.
+- The form refuses a name that its list holds, and says which name wins where the other list
   holds it, as on the Rules page. Its button says what it does: "Add to allowed names" or "Add to
   blocked names". It saves at once, with no review.
 - The save is the mutation `listsSave` of `lib/drafts/lists-save.ts`, with the body that
   `startRuleAdd` builds through the draft of `lib/drafts/lists-draft.ts`: the list of the read
   with the name at its end, the tag of the read in `If-Match`, and the key of a save with no
   answer where the body is the same (ADR-023). `afterRuleAdd` gives the step after the outcome.
-- A saved name closes the dialog. The toast names the list: "ads.example.com added to the allowed
+- A saved name closes the form. The toast names the list: "ads.example.com added to the allowed
   names, as revision 42", with "Show in Rules", which opens the tab of that list.
-- A save that ends after its dialog closed still shows its toast, but changes nothing in a dialog
-  opened after it.
-- A 409 reads the file again, and the dialog says so. The next click sends the name on top of the
-  new read. A refusal and a body over the limit show the words of the server in the dialog. A
+- A save that ends after its form closed, by the back gesture of a phone, still shows its toast,
+  but changes nothing in a form opened after it.
+- A 409 reads the file again, and the form says so. The next click sends the name on top of the
+  new read. A refusal and a body over the limit show the words of the server in the form. A
   failure shows a toast. A save with no answer says so, and the next click asks again with the
   same key.
+- The form stacks on the sheet of the path. ADR-049 point 7 sets this aim, and the move of the
+  name form to the form drawer checked it on 2026-11-02, with Base UI 1.9. The Drawer of Base UI
+  counts the sheet around it as its parent dialog. So Escape and a click outside close the form
+  only, a second Escape closes the sheet, and the focus goes back to "Allow this name" or "Block
+  this name". The sheet of the path stays a sheet. On a wide screen, the form is narrower than the
+  sheet (`stacked` of the form drawer), so a strip of the sheet stays in view at its left. Base UI
+  draws no backdrop for a nested drawer, so the sheet dims itself while a dialog over it is open
+  (`data-nested-dialog-open`: 90% brightness, 75% in the dark theme).
+  A click on the strip closes the form only. On a phone, the form rises from the bottom, over the
+  sheet.
 
 ### Words on the screen
 

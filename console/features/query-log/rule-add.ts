@@ -22,6 +22,7 @@ import {
 } from "../../lib/drafts/lists-draft.ts"
 import type { SaveOutcome } from "../../lib/drafts/save.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
+import { takesDone } from "../../lib/form-close.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { present } from "../../lib/query-rows.ts"
 import { canWrite, type Role } from "../../lib/session/store.ts"
@@ -80,6 +81,44 @@ export function ruleRead<T>(
   if (query.error !== null) return { kind: "failed", problem: query.error }
   if (query.data !== undefined && query.dataUpdatedAt >= floor) return { kind: "ready", read: query.data }
   return { kind: "missing" }
+}
+
+// What a click on "Add" does. `openedAt` is the time of the open of the
+// form, or null while it is closed or slides out. A click while the form is
+// closed does nothing. Without a read that counts, the click reads again.
+// Else it sends the name.
+export function ruleAddStep(openedAt: number | null, read: RuleRead<unknown>): "ignore" | "readAgain" | "send" {
+  if (!takesDone(openedAt !== null)) return "ignore"
+  return read.kind === "ready" ? "send" : "readAgain"
+}
+
+// The stamp of the next open of the form, after the stamp of the last one.
+// It is a count that only grows, not the time, so two opens in the same
+// millisecond get two stamps, and a save of the first never counts as a save
+// of the second.
+// The time of the clock in milliseconds, for the floor of a read. It sits
+// outside the component, so the time is read in an event handler only.
+export function clockNow(): number {
+  return Date.now()
+}
+
+export function nextOpen(last: number): number {
+  return last + 1
+}
+
+// True where the outcome of a save changes the form: the save started in
+// the open that is still on screen. A save of an earlier open, or one that
+// ends after a close, only shows its toast.
+export function settlesHere(sentIn: number | null, current: number | null): boolean {
+  return sentIn !== null && sentIn === current
+}
+
+// True while the save of this open runs, so nothing closes the form. A save
+// that an earlier open started (`sentFor`) does not hold a new open: the back
+// gesture of a phone closes a form even during its save, and the user can
+// open it again.
+export function ruleSending(saving: boolean, sentFor: number | null, openedAt: number | null): boolean {
+  return saving && openedAt !== null && sentFor === openedAt
 }
 
 // The names that the dialog cannot take, and those of the other list, from

@@ -92,16 +92,17 @@ the server by hand.
 - A row: the name in the mono face, its note, and a menu with "Edit" and "Remove".
 - "Remove" asks first, as on the Blocklists page: "Remove ads.example.com?". Then the row stays,
   struck out, with "Undo", until the save. A pattern is removed the same way.
-- The dialog has "Name" and "Note". It refuses a name that its list holds already. Where the other
-  list holds the name, a line says which name wins. The dialog of a blocked name says "The allowed
-  names hold ads.example.com too, and an allowed name wins.". The dialog of an allowed name says
-  "The blocked names hold ads.example.com too. This allowed name wins.".
+- The form of a name opens in the form drawer (ADR-049), from "Add a blocked name", "Add an
+  allowed name" or "Edit". It has "Name" and "Note". It refuses a name that its list holds
+  already. Where the other list holds the name, a line says which name wins. The form of a blocked
+  name says "The allowed names hold ads.example.com too, and an allowed name wins.". The form of
+  an allowed name says "The blocked names hold ads.example.com too. This allowed name wins.".
 
 ### A pattern
 
 - A row: the pattern in the mono face, and one line that says what it does, such as "Blocks A and
   AAAA for kids, as NXDOMAIN" or "Allows every type for every group".
-- The dialog:
+- The form of a pattern opens in the form drawer (ADR-049):
   - "Pattern", in the mono face. The help says that it matches anywhere in the name.
     - "What a match does": "Block" or "Allow". A change to "Allow" takes `mode`, `block_v4` and
       `block_v6` out of the entry, because the server refuses them on an allow rule.
@@ -109,13 +110,21 @@ the server by hand.
     inverted block blocks every other name.
   - "Answer", only for a block: "The answer of the group", with no `mode`, or one of the four modes.
     The two addresses show only for `address`, and another mode leaves them out of the entry. The
-    dialog keeps what the user typed, so a switch back to `address` or to "Block" loses nothing.
+    form keeps what the user typed, so a switch back to `address` or to "Block" loses nothing.
   - "Types": the query types, one on each line. Empty means every type.
   - "Groups": a check box for each group of `GET /api/clients`. None checked means every group, and
     the entry then leaves out `groups`. A group that the entry names and the read does not hold
     stays, checked. If `GET /api/clients` fails, the field shows only the groups that the entry
     names, checked. It adds "The groups did not load." and the words of the server.
   - "Note".
+- Each form tells the drawer whether it holds a change: `nameEdited` of `lib/blocking/names.ts`
+  and `patternEdited` of `features/rules/entries.ts` compare it with what it opened with. A change
+  that the user takes back is no change: a switch to "Allow" and back, or a group checked off and
+  on, also where the group comes back at another place. With a change, the first Cancel, Escape
+  or click outside arms "Discard changes", as "The form drawer" of `04-feedback.md` says. A form
+  keeps the entry that it opened with, also while its drawer slides out (`nextShown`), so its
+  title does not change. "Done" adds or edits only in the open form of its kind (`ruleDone` of
+  `features/rules/edits.ts`): a click on "Done" while the drawer slides out does nothing.
 - The limits and the closed choices come from the schema `BlockingRegex`. A test holds the members
   to it.
 
@@ -249,8 +258,13 @@ task.
 - `tests/features/rules/entries.test.ts`: the members against the fixture. A pattern with no groups and no types, and a mode that leaves the
   addresses out of the entry. The action allow leaves `mode`, `block_v4` and `block_v6` out of the
   entry. A switch to allow and back gives the read, and so does a group checked off and on.
+  `patternEdited`: no change after a switch to allow and back, or a group checked off and on. The
+  groups compare as a set, both ways, so a group named twice counts once.
+- `tests/features/rules/edits.test.ts`: `ruleDone` adds or edits only in the open form of its
+  kind, and does nothing with no open form, as while a drawer slides out.
 - `tests/lib/blocking/names.test.ts`: a name taken in its list, a name struck out, and a name in
-  the other list. The dialog of a name is `components/forms/name-dialog.tsx`, and its rules are
+  the other list. `nameEdited`: a change taken back is no change, and the name that the query log
+  fills in is none (`nameOpened`). The form of a name is `components/forms/name-dialog.tsx`, and its rules are
   in `lib/blocking/names.ts`, in the core, so the query log can open it too (ADR-048).
 - `tests/lib/drafts/lists-draft.test.ts`, shared with `02-blocklists.md`: two lists at once. A
   save sends only the lists that changed. A refusal at a place in the second list marks its entry.

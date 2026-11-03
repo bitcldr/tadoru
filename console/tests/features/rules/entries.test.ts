@@ -11,6 +11,7 @@ import {
   type MemberKind,
   NAME_MEMBERS,
   PATTERN_MEMBERS,
+  patternEdited,
   patternInputs,
   patternOf,
   type RuleMember,
@@ -211,4 +212,28 @@ test("shownGroups gives loading, the names of the read, or the problem of a fail
   assert.deepEqual(shownGroups({ data: undefined, error: problem }), { kind: "failed", problem })
   // A later read that failed keeps the names of the read before.
   assert.deepEqual(shownGroups({ data: policy, error: problem }), { kind: "read", names: ["default", "kids"] })
+})
+
+test("the form of a pattern is edited only while it differs from what it opened with", () => {
+  const opened = patternInputs({ ...READ, groups: ["kids", "guests"] })
+  assert.equal(patternEdited(opened, opened), false)
+  assert.equal(patternEdited(opened, { ...opened, invert: !opened.invert }), true)
+  assert.equal(patternEdited(opened, { ...opened, qtype: `${opened.qtype}\nMX` }), true)
+  // A switch to "Allow" and back is no change.
+  assert.equal(patternEdited(opened, withAction(withAction(opened, "allow"), opened.action)), false)
+  // A group checked off and on again comes back in the order of the choices.
+  const choices = ["guests", "kids"]
+  const off = toggleGroup(choices, opened.groups, "kids", false)
+  assert.equal(patternEdited(opened, { ...opened, groups: off }), true)
+  assert.equal(patternEdited(opened, { ...opened, groups: toggleGroup(choices, off, "kids", true) }), false)
+  // A new pattern holds no change until the user types.
+  assert.equal(patternEdited(patternInputs(), patternInputs()), false)
+  assert.equal(patternEdited(patternInputs(), { ...patternInputs(), pattern: "ads" }), true)
+})
+
+test("the groups of a pattern compare as a set, both ways", () => {
+  const opened = { ...patternInputs(), groups: ["kids", "kids"] }
+  assert.equal(patternEdited(opened, { ...opened, groups: ["kids", "guests"] }), true)
+  assert.equal(patternEdited({ ...opened, groups: ["kids", "guests"] }, opened), true)
+  assert.equal(patternEdited(opened, { ...opened, groups: ["kids"] }), false)
 })

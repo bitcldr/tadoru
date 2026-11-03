@@ -19,16 +19,30 @@ import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { formatCount } from "@/lib/format"
 import { entryText, filterRows, type RuleList } from "@/features/rules/entries"
-import { listOfKey, otherNames, removedNames, reviewGroups, ruleTabMarks, takenNames } from "@/features/rules/edits"
+import {
+  listOfKey,
+  otherNames,
+  removedNames,
+  reviewGroups,
+  ruleDone,
+  ruleTabMarks,
+  takenNames,
+} from "@/features/rules/edits"
 import { emptyPhrase, RULE_LISTS, RULE_TABS, ruleTab, totalsOf } from "@/features/rules/view"
+import { nextShown, type Shown } from "@/lib/form-close"
 import { canWrite } from "@/lib/session/store"
 import { historyHref } from "@/lib/drafts/form"
+import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, type ListsState, type Row, rowsOf, waitingLists } from "@/lib/drafts/lists-draft"
 
 // The add button of each tab.
 const ADD: Record<RuleList, string> = { block: "rules.addBlock", allow: "rules.addAllow", regex: "rules.addRegex" }
 
 type Place = { list: RuleList; key: string }
+
+// An open form: its place, and the entry that it edits as it opened. The
+// drawer keeps it while it slides out, so its title does not change.
+type Opened = Place & { entry?: Entry }
 
 // The Rules page: the names that the operator blocks or allows, and the
 // patterns, of blocking.toml. Three tabs, one for each list, with the
@@ -46,7 +60,7 @@ export function Rules() {
   const openTab = useOpenTab()
   const { state } = edit
   // The dialog of a name: its list, and the key of its row or "new".
-  const [dialog, setDialog] = useState<Place | null>(null)
+  const [dialog, setDialog] = useState<Opened | null>(null)
   const [removing, setRemoving] = useState<Place | null>(null)
   // The text of "Find a name". It stays when the tab changes.
   const [filter, setFilter] = useState("")
@@ -74,6 +88,22 @@ export function Rules() {
       ? null
       : (draftOf(state, dialog.list).list.find((item) => item.key === dialog.key) ?? null)
   if (dialog !== null && dialog.key !== "new" && editing === null) setDialog(null)
+  // Each drawer keeps its last place while it slides out (nextShown).
+  const open = dialog !== null && (dialog.key === "new" || editing !== null) ? dialog : null
+  const [shownName, setShownName] = useState<Shown<Opened>>(null)
+  const [shownPattern, setShownPattern] = useState<Shown<Opened>>(null)
+  const nextName = nextShown(shownName, open?.list === "regex" ? null : open)
+  if (nextName !== shownName) setShownName(nextName)
+  const nextPattern = nextShown(shownPattern, open?.list === "regex" ? open : null)
+  if (nextPattern !== shownPattern) setShownPattern(nextPattern)
+  // "Done" adds or edits only in the open form (ruleDone).
+  function done(form: "name" | "pattern", entry: Entry) {
+    const step = ruleDone(open, form)
+    if (step === null) return
+    if (step.kind === "add") edit.add(step.list, entry)
+    else edit.edit(step.list, step.key, entry)
+    setDialog(null)
+  }
 
   function rowActions(list: RuleList, row: Row): React.ReactNode {
     if (row.mark === "removed") {
@@ -96,7 +126,7 @@ export function Rules() {
       <EntryMenu
         label={t("rules.rowActions", { entry })}
         items={[
-          { label: t("rules.edit"), onClick: () => setDialog({ list, key: row.key }) },
+          { label: t("rules.edit"), onClick: () => setDialog({ list, key: row.key, entry: row.entry }) },
           {
             label: t("rules.remove"),
             destructive: true,
@@ -199,33 +229,27 @@ export function Rules() {
           }
         />
       ) : null}
-      {dialog !== null && dialog.list === "regex" && (dialog.key === "new" || editing !== null) ? (
+      {shownPattern === null ? null : (
         <PatternDialog
-          entry={editing?.entry}
+          open={open?.list === "regex"}
+          entry={shownPattern.item.entry}
           added={editing !== null && draftOf(state, "regex").added.includes(editing.key)}
           onClose={() => setDialog(null)}
-          onDone={(entry) => {
-            if (editing === null) edit.add("regex", entry)
-            else edit.edit("regex", editing.key, entry)
-            setDialog(null)
-          }}
+          onDone={(entry) => done("pattern", entry)}
         />
-      ) : null}
-      {dialog !== null && dialog.list !== "regex" && (dialog.key === "new" || editing !== null) ? (
+      )}
+      {shownName === null || shownName.item.list === "regex" ? null : (
         <NameDialog
-          list={dialog.list}
-          entry={editing?.entry}
-          taken={takenNames(state, dialog.list, editing?.key ?? null)}
-          removed={removedNames(state, dialog.list)}
-          other={otherNames(state, dialog.list)}
+          open={open !== null && open.list !== "regex"}
+          list={shownName.item.list}
+          entry={shownName.item.entry}
+          taken={takenNames(state, shownName.item.list, editing?.key ?? null)}
+          removed={removedNames(state, shownName.item.list)}
+          other={otherNames(state, shownName.item.list)}
           onClose={() => setDialog(null)}
-          onDone={(entry) => {
-            if (editing === null) edit.add(dialog.list, entry)
-            else edit.edit(dialog.list, editing.key, entry)
-            setDialog(null)
-          }}
+          onDone={(entry) => done("name", entry)}
         />
-      ) : null}
+      )}
       <Ask
         open={removing !== null}
         onOpenChange={(open) => (open ? undefined : setRemoving(null))}

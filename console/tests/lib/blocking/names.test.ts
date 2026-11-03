@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { nameEntryOf, nameInputs, otherListLine } from "../../../lib/blocking/names.ts"
+import { nameEdited, nameEntryOf, nameInputs, nameOpened, otherListLine } from "../../../lib/blocking/names.ts"
 
 const NAME = { name: "ads.example.com", note: null }
 
@@ -55,4 +55,25 @@ test("an edit that keeps its name is no taken or removed name", () => {
   const before = { name: "ads.example.com", note: null }
   const built = nameEntryOf({ name: "Ads.example.com.", note: "new" }, ["ads.example.com"], before, ["ads.example.com"])
   assert.ok(built.ok)
+})
+
+test("the form of a name is edited only while it differs from what it opened with", () => {
+  const opened = nameInputs(NAME)
+  assert.equal(nameEdited(opened, opened), false)
+  assert.equal(nameEdited(opened, { ...opened, note: "x" }), true)
+  assert.equal(nameEdited(opened, { ...opened, name: "ads.example.co" }), true)
+  // A change that the user takes back is no change.
+  assert.equal(nameEdited(opened, { name: "ads.example.com", note: "" }), false)
+})
+
+test("the form of a name opens with its entry, or else the name of the query log", () => {
+  assert.deepEqual(nameOpened(undefined), { name: "", note: "" })
+  const started = nameOpened(undefined, "img.ads.example.com")
+  assert.deepEqual(started, { name: "img.ads.example.com", note: "" })
+  // The name that the query log fills in is no change.
+  assert.equal(nameEdited(started, { name: "img.ads.example.com", note: "" }), false)
+  assert.deepEqual(nameOpened({ name: "ads.example.com", note: "x" }, "other.example"), {
+    name: "ads.example.com",
+    note: "x",
+  })
 })
