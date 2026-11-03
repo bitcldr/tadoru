@@ -435,6 +435,17 @@ not applied. A start that cannot bind `api.sock` takes the same stop, and then e
 `the management API failed`. So does a start that cannot write the setup token, with the error
 `the setup token file could not be written`.
 
+The server hears a signal from the moment its log is up, and says so with the line `asked to
+stop, so the server stops after the step that runs`. A signal during a long step of the start,
+such as the replay of the journals of the zones, the moves of the serial witness or the prune, lets
+that step finish, and the start then stops with the line `stopping before the start ends` and exit
+status 0. Each of those steps writes, and a step cut half way would leave the next start a repair
+to make. The load of the blocklists writes nothing, so a signal cuts it. A second signal during
+the start cuts the step that runs, and ends the process at once with exit status 1 and the
+warning `asked again to stop, so the stop ends here`. Send it only to a step that does not end. A
+signal in the first moments, before the log is up, still ends the process where it stands, before
+the server has opened any of its stores.
+
 A writer cut off half way is what the stop exists to avoid. The queries in flight then get up to
 five seconds, and the stop abandons them after that. A stop that never finishes is worse than one
 that loses the last answer. [When something is refused](troubleshooting.md) has the answers a

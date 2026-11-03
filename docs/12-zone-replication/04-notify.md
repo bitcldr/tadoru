@@ -1376,7 +1376,9 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
       - What it built: `Stops` listens before the setup token now, right after the snapshots and
         the watcher start. The error of the token goes to the stop as the error of the API bind
         does, so the snapshot, the writers and the bounded stop of the runtime run, and a second
-        signal ends the process. No other `?` stands between `Stops::listen` and `run`. A start
+        signal ends the process. No other `?` stands between the start of the snapshots and the
+        watcher and `run`. (`Stops::listen` moved to the first lines of the start later, with the
+        early stop below, so it is no longer the start of that span.) A start
         that does not go on starts neither the applier of updates nor the timer of the
         checkpoints, as before for the token, so the test of the ledger stamp still sees no timer.
         `manual/install.md` says so. The test `a_failed_start_stops` runs both failures: a SIGTERM
@@ -1388,10 +1390,44 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
       a full standard output, and `serve_doors` (`tadoru/src/listeners.rs`) takes the write lock
       of its watch channel. So a stop can wait while NOTIFY sends or an update commits. Make those
       steps non-blocking, or let the stop cut them (review R-NTS-001, short check).
-- [ ] `tadoru`: a SIGTERM before `Stops::listen` ends the process at once, with no stop, while the
+- [x] `tadoru`: a SIGTERM before `Stops::listen` ends the process at once, with no stop, while the
       journal replay, the moves of the serial witness, the prune and the load of the blocklists
       run. Listen right after the runtime is built, or narrow the sentence of
       `manual/install.md` about a signal during the start (review A-NTS-OLD-1).
+      - What it built: `Stops::listen` runs right after the log is up. A thread of its own, with a
+        runtime of its own, hears each signal, so a signal is heard during a step and after the
+        runtime of the server stopped (review R-ES-003). The first one is recorded, with the line
+        `asked to stop, so the server stops after the step that runs`. The second one ends the
+        process, and so does the first one once the stop began (`Stops::begin_stop`).
+        `Stops::pending` reads the record, and it also reads streams of its own without waiting,
+        so a signal that the driver marked counts before the thread runs (review R-ES-001). A
+        signal in the moment between its delivery by the kernel and the broadcast of a driver of
+        tokio is seen by the next look, not by the one that runs: tokio gives no earlier hold of it
+        (R-ES-001 stays partial on that). The thread alone counts the signals, so the copy of the
+        first one that it reads after `Stops` began the stop on it is not a second one (review
+        R-ES2-001).
+        The start looks for a stop after each step that can take long: the open of the config
+        manager, the serial witness, the recovery, the adoption, the pass over the config root,
+        the replay of the journals, the moves of the serial witness and the prune. On a stop it
+        takes `stopped_early`: the line `stopping before the start ends`, the bounded stop of the
+        runtime, the drain of the query log, and exit status 0. Those steps write and commit each
+        on its own, so each one finishes, and a cut between two of them is what the recovery of the
+        next start settles. The load of the blocklists writes nothing, so a signal cuts it. The
+        look in `run` stays the last one. `manual/install.md` says all of it. The test
+        `an_early_stop` runs four cases, each with a control:
+        - a SIGTERM in the debug hold `TADORU_TEST_HOLD_EARLY` before the replay: the replay
+          finishes, the start stops with success before the step `published`, and a third run
+          recovers nothing and serves the serial of the update;
+        - the same with the record of the thread a second late (`TADORU_TEST_DELAY_FORWARD`);
+        - a SIGTERM in the hold `TADORU_TEST_HOLD_IN_LOAD`, inside the load of the blocklists:
+          the start stops while the load is still held (review R-ES-002);
+        - a second SIGTERM in the hold `TADORU_TEST_HOLD_AFTER_RUNTIME`, after the runtime
+          stopped: the warning and status 1;
+        - one SIGTERM that the thread records a second late, with the stop held after the
+          runtime: no warning past that second, and only a second SIGTERM gives status 1.
+        Breaks: the hold before the listen, no look after the steps, a look that reads the record
+        alone, the load with no look at a signal, and a thread that no longer hears after the stop
+        began. Each fails its case 3 of 3.
 - [x] The differential test, `differential/run.sh --secondary`, with NOTIFY (needs the task above
       and the differential task of `02-axfr.md`).
       - BIND runs as a secondary of a zone of the fixture with a refresh of one day. An update moves
