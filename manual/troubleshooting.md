@@ -1670,22 +1670,29 @@ is true too of a name this server answers itself, such as `home.arpa`. A `[[forw
 before those names. So where a forward with `dnssec = "validate"` takes the name, the entry is
 accepted. Delete an entry that is refused.
 
-## A list of tables that a `PATCH` does not write
+## A list of tables in a `PATCH`
 
-The rules of zone transfers are a list of tables that no `PATCH` writes yet. `PATCH /api/server`
-refuses `zones.transfer.allow` and `zones.transfer`, and `PATCH /api/zones/{id}` refuses
-`transfer.allow` and `transfer`, with 400, whatever the value, an empty list and `null` included:
+The rules of zone transfers go by the name of their list: `zones.transfer.allow` in
+`PATCH /api/server`, and `transfer.allow` in `PATCH /api/zones/{id}`. The table that holds the list,
+`zones.transfer` or `transfer`, is refused with 400 by its own name, whatever the value:
 
 ```
-zones.transfer.allow holds the rules of zone transfers, zones.transfer.allow, which a PATCH does not change yet. Change them in server.toml, with `tadoru config edit`, or with PUT /api/server
+transfer is the table that holds transfer.allow, and a body changes the list by its own name. Send transfer.allow as a list of objects, [] or null
 ```
 
-Change the rules in the file, or with `tadoru config edit`.
+Send the list instead. The check of the file refuses some lists with 422, with its own message:
+a list of 17 rules, a rule with no `from`, and a `from` of more than 64 networks.
 
 A `PATCH` that sends a list of tables writes one block per entry in the place of the blocks of the
-file. These lists are `forward` and `negative_trust_anchor` in `server.toml`, `source`,
-`block`, `allow` and `regex` in `blocking.toml`, and `client` and `group` in `clients.toml`. Two layouts of the file have no blocks to write in
-place of, and the change is refused with 422, naming the setting:
+file. These lists are:
+
+- `forward`, `negative_trust_anchor` and `zones.transfer.allow` in `server.toml`
+- `transfer.allow` in `zone.toml`
+- `source`, `block`, `allow` and `regex` in `blocking.toml`
+- `client` and `group` in `clients.toml`
+
+Two layouts of the file have no blocks to write in place of, and the change is refused with 422,
+naming the setting:
 
 ```
 setting forward: is written in this file as something other than [[forward]] blocks, so it is not replaced here. Send the whole file

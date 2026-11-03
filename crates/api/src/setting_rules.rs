@@ -121,26 +121,26 @@ impl utoipa::Modify for SettingRules {
     }
 }
 
-/// Whether the key `setting` of `server.toml`, such as `zones.transfer`, is a table that holds a
-/// list of tables that no `PATCH` writes yet (`config::rules::deferred_arrays_of`). The body of
-/// `PATCH /api/server` leaves such a table out, as it takes no table.
-pub(crate) fn holds_deferred(setting: &str) -> bool {
-    config::rules::deferred_arrays_of(std::path::Path::new(config::server::FILE))
-        .iter()
-        .any(|name| {
-            name.strip_prefix(setting)
-                .is_some_and(|rest| rest.starts_with('.'))
-        })
-}
-
-/// The rules of `[zones]` that the body of `PATCH /api/server` holds: each but those of a table
-/// that [`holds_deferred`] names.
+/// The rules of `[zones]` that the body of `PATCH /api/server` holds. The table of transfers,
+/// `zones.transfer`, goes by the list that it holds, `zones.transfer.allow`, with the rule of
+/// `allow` of the table, as the body names it.
 fn patch_zone_rules() -> Vec<Rule> {
-    config::zone_defaults::RULES
+    let path = std::path::Path::new(config::server::FILE);
+    let mut rules: Vec<Rule> = config::zone_defaults::RULES
         .iter()
-        .filter(|rule| !holds_deferred(rule.setting))
+        .filter(|rule| config::rules::array_inside(path, rule.setting).is_none())
         .copied()
-        .collect()
+        .collect();
+    rules.extend(
+        config::raw::ZoneTransfer::RULES
+            .iter()
+            .filter(|rule| rule.setting == "allow")
+            .map(|rule| Rule {
+                setting: "zones.transfer.allow",
+                ..*rule
+            }),
+    );
+    rules
 }
 
 /// `property` with no `null`: out of a list of types, and out of the branches of a `oneOf`, the

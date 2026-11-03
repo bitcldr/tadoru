@@ -1325,10 +1325,14 @@ ranges each. A revision logs 64 such warnings at most, together with those of `n
 line that counts the rest. An update of a zone logs none again. The next revision logs what it
 still finds.
 
-`PATCH /api/server` does not change the rules yet. It refuses `zones.transfer.allow` and
-`zones.transfer` with 400, whatever their value: a list of rules, an empty list or `null`. Change them in the file, with `tadoru config edit`, or with `PUT /api/server`, which takes the
-whole text of `server.toml`. `GET /api/server` answers the rules as `zones.transfer.allow`, and
-`null` for `zones.transfer` where there is none.
+`PATCH /api/server` changes the rules as one list, such as
+`{"zones.transfer.allow": [{"from": ["192.0.2.53"]}]}`. The list replaces every block: each rule
+becomes one `[[zones.transfer.allow]]` block after every other key of `[zones]`, and the comment
+lines above each block stay by place. `[]` and `null` both take every block out, and leave the same
+text, because no rule is the default here. A list that checks to the rules of the file changes
+nothing. `zones.transfer`, the table by its own name, is refused with 400: send the list.
+`GET /api/server` answers the rules as `zones.transfer.allow`, and `null` for `zones.transfer`
+where there is none.
 
 `PATCH /api/server` changes one key of the table by its dotted name, such as
 `{"zones.default_ttl": 600}`. The table sent whole as an object is refused. In the file as it
@@ -2059,8 +2063,13 @@ from = ["198.51.100.0/28"]
   `[transfer]` with `allow = []`, or as `[transfer]` alone.
 - The rules stand on a primary alone. A stub zone refuses them.
 
-`PATCH /api/zones/{id}` does not change the rules yet. It refuses `transfer.allow` and `transfer`
-with 400, whatever their value: a list of rules, an empty list or `null`. Change them in the file, or with `tadoru config edit`.
+`PATCH /api/zones/{id}` changes the rules of the zone as one list, such as
+`{"transfer.allow": [{"from": ["192.0.2.53"]}]}`, written as `[[transfer.allow]]` blocks. Here
+`[]` and `null` differ. `{"transfer.allow": []}` keeps or writes a `[transfer]` table with no rule,
+so the zone is closed. `{"transfer.allow": null}` takes the `[transfer]` table out, so the zone
+takes the rules of `[zones]` again. A list that checks to the rules of the file changes nothing.
+`transfer`, the table by its own name, is refused with 400: send the list. The route does not serve
+a stub zone.
 
 ### NOTIFY: `notify`
 

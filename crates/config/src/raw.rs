@@ -499,13 +499,15 @@ pub struct ZoneDefaults {
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneTransfer {
-    /// The rules, one `[[transfer.allow]]` each, 16 at most. A client that one rule allows can
-    /// transfer the zone, where the `query_from` of the zone, and that of each zone of this
-    /// server below it, hold the client too. No rule allows nobody.
+    /// The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one
+    /// `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer
+    /// the zone, where the `query_from` of the zone, and that of each zone of this server below
+    /// it, hold the client too. No rule allows nobody.
     pub allow: Option<Vec<TransferAllow>>,
 }
 
-/// One `[[transfer.allow]]`: the conditions that a client must all match.
+/// One rule of `allow`, a `[[zones.transfer.allow]]` block of `server.toml` or a
+/// `[[transfer.allow]]` block of `zone.toml`: the conditions that a client must all match.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TransferAllow {

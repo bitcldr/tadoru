@@ -78,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 30] = [
+const SEEDS: [Seed; 35] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed("null", SERVER, r#"{"max_retries": null}"#, None),
     seed("list", NODE, r#"{"listen": ["127.0.0.1:53"]}"#, None),
@@ -91,15 +91,36 @@ const SEEDS: [Seed; 30] = [
     // An empty list holds no object, so it takes the path of a plain list by design, and goes
     // to the file as `[]`.
     seed("empty-list", SERVER, r#"{"forward": []}"#, None),
-    // The rules of transfers are a list of tables that no PATCH writes yet, so an empty list and
-    // `null` are refused, where `forward` takes them (review R-AC-001).
+    // The rules of transfers go by the name of their list, `[]` and `null` as `forward` takes them.
+    // The table that holds the list is refused by its own name, whatever its value (ZRP-P-004).
     seed(
         "deferred-empty-list",
         SERVER,
         r#"{"zones.transfer.allow": []}"#,
-        Some(400),
+        None,
     ),
     seed("deferred-null", ZONE, r#"{"transfer": null}"#, Some(400)),
+    seed(
+        "transfer-rules",
+        ZONE,
+        r#"{"'transfer'.allow": [{"from": ["192.0.2.53"]}]}"#,
+        None,
+    ),
+    seed(
+        "transfer-rules-server",
+        SERVER,
+        r#"{"zones.transfer.allow": [{"from": ["192.0.2.53"]}]}"#,
+        None,
+    ),
+    seed(
+        "held-table-quoted",
+        SERVER,
+        r#"{"\"zones\".transfer": null}"#,
+        Some(400),
+    ),
+    // Controls: a sibling table of the zone, and a sibling key of `[zones]`, are not held tables.
+    seed("sibling-table", ZONE, r#"{"update.aging": null}"#, None),
+    seed("sibling-key", SERVER, r#"{"zones.notify": []}"#, None),
     seed(
         "null-in-list",
         NODE,
@@ -234,6 +255,34 @@ fn seeds_are_written_and_hold() {
             "{} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p api seeds",
             seed.name
         );
+    }
+}
+
+/// The model names a held table in any spelling of its key path, on its own file alone. The list
+/// inside it, a sibling table and a sibling key are not held tables (ZRP-P-004).
+#[test]
+fn the_model_names_the_held_tables_alone() {
+    for (file, name) in [
+        ("zones/home/zone.toml", "transfer"),
+        ("zones/home/zone.toml", "'transfer'"),
+        ("zones/home/zone.toml", " \"transfer\" "),
+        ("server.toml", "zones.transfer"),
+        ("server.toml", "\"zones\".'transfer'"),
+    ] {
+        assert!(settings_body::held_table(file, name), "{file} {name}");
+    }
+    for (file, name) in [
+        ("zones/home/zone.toml", "transfer.allow"),
+        ("zones/home/zone.toml", "'transfer'.allow"),
+        ("zones/home/zone.toml", "update"),
+        ("zones/home/zone.toml", "zones.transfer"),
+        ("server.toml", "transfer"),
+        ("server.toml", "zones"),
+        ("server.toml", "zones.notify"),
+        ("server.toml", "zones.transfer.allow"),
+        ("node.toml", "zones.transfer"),
+    ] {
+        assert!(!settings_body::held_table(file, name), "{file} {name}");
     }
 }
 
