@@ -34,8 +34,11 @@ jobs:
       - name: Ask both servers, with BIND on the exports of this server
         run: ./differential/run.sh --exports
 
-      - name: Ask both servers, with BIND a secondary over AXFR
+      - name: Ask both servers, with BIND a secondary over AXFR and NOTIFY
         run: ./differential/run.sh --secondary
 
       - name: Check that a zone with no transfer rule does not load in BIND
         run: ./differential/run.sh --control
+
+      - name: Check that BIND keeps the old serial when no NOTIFY tells it of a change
+        run: ./differential/run.sh --notify-control
