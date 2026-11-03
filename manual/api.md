@@ -3198,6 +3198,14 @@ One account change, as a read answers it.
 | `name` | string | yes | The name that account had at the time. |
 | `seq` | integer | yes | The place of the change in the order of the writes: it grows with each change and does not move. The next page takes the smallest `seq` of a page as `before`. |
 
+<a id="schema-accountrole"></a>
+
+### AccountRole
+
+The role of an account.
+
+One of `admin`, `operator`, `viewer`.
+
 <a id="schema-accountrow"></a>
 
 ### AccountRow
@@ -3211,7 +3219,7 @@ One account, as a read answers it. Never a verifier.
 | `display` | string | no | The name to show a person instead of the login name. Absent for an account without one. |
 | `id` | string | yes | Immutable. What a change is recorded against, and what a rename does not move. |
 | `name` | string | yes | What somebody types to log in: lower case letters, digits, and `-` `_` `.`. |
-| `role` | string | yes | `admin`, `operator` or `viewer`. |
+| `role` | [`AccountRole`](#schema-accountrole) | yes | `admin`, `operator` or `viewer`. |
 | `updated_at` | integer | yes | When it last changed, in seconds since the Unix epoch. |
 
 <a id="schema-anamerow"></a>
@@ -3298,6 +3306,14 @@ One label below the name, and how many names at or below it hold something.
 | --- | --- | --- | --- |
 | `label` | string | yes |  |
 | `names` | integer | yes |  |
+
+<a id="schema-blockedmode"></a>
+
+### BlockedMode
+
+The shape of a blocked answer, as `mode` writes it.
+
+One of `zero`, `nodata`, `nxdomain`, `address`.
 
 <a id="schema-blocking"></a>
 
@@ -3626,11 +3642,11 @@ One group, as the running revision holds it.
 | `blocks` | integer | yes | How many names of its own this group blocks, above the baseline entries. |
 | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN for this group, which tells Firefox that this network filters DNS. Absent where the group names no answer, and then the `blocking.toml` answer applies, the same as `mode`. |
 | `cname_blocking` | boolean | no | Whether this group tests the names inside an answer as well as the name asked for. Absent where the group names no answer, and then the `blocking.toml` answer applies. The group's own setting rather than the answer resolved out of the two files, the same as `mode`. |
-| `mode` | string | no | What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`. Absent where the group names no mode, and then the `blocking.toml` answer applies. This is the group's own setting rather than the answer resolved out of the two files. |
+| `mode` | [`BlockedMode`](#schema-blockedmode) | no | What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`. Absent where the group names no mode, and then the `blocking.toml` answer applies. This is the group's own setting rather than the answer resolved out of the two files. |
 | `name` | string | yes | What the group is called, which is what a blocked row carries in `block_group`. |
-| `private_relay` | string | no | What this group does about the two names Apple Private Relay starts up through: `allow` or `block`. Absent where the group names no answer, and then the `blocking.toml` answer applies. |
+| `private_relay` | [`PrivateRelay`](#schema-privaterelay) | no | What this group does about the two names Apple Private Relay starts up through: `allow` or `block`. Absent where the group names no answer, and then the `blocking.toml` answer applies. |
 | `resolved_sources` | array of string | yes | Which sources that is in this revision, in the order they are tried. Beside the word rather than instead of it. `all` follows a source added tomorrow and a list does not, so an answer holding the resolved list alone cannot say whether the next revision changes this group. |
-| `sources` | string | yes | What the file wrote: `all` for `sources = "all"`, or `named` for a list of ids. |
+| `sources` | [`GroupSources`](#schema-groupsources) | yes | What the file wrote: `all` for `sources = "all"`, or `named` for a list of ids. |
 
 <a id="schema-clientpolicy"></a>
 
@@ -4025,6 +4041,14 @@ What a freeze answers.
 | `since` | integer | yes | When the freeze was made, in seconds since 1970. |
 | `zone` | string | yes | The id of the zone. |
 
+<a id="schema-groupsources"></a>
+
+### GroupSources
+
+What the `sources` of a client group wrote: every enabled source, or a list of ids.
+
+One of `all`, `named`.
+
 <a id="schema-health"></a>
 
 ### Health
@@ -4075,7 +4099,7 @@ Who somebody is, after they proved it.
 | `csrf` | string | no | The value a page echoes in the `x-csrf-token` header, for a session. A bearer token needs none, because a browser does not send one by itself. |
 | `expires_at` | integer | no | When the session ends, in seconds since the Unix epoch: eight hours after the login. A read of the session does not move it. Absent where no session started. |
 | `id` | string | yes | The account's immutable identifier, which is what a change to this account names. |
-| `role` | string | yes | `admin`, `operator` or `viewer`. |
+| `role` | [`AccountRole`](#schema-accountrole) | yes | `admin`, `operator` or `viewer`. |
 | `user` | string | yes | The name that account logs in with. |
 
 <a id="schema-info"></a>
@@ -4384,6 +4408,14 @@ One entry of `exclude_ports`: a port, or a range written as `"low-high"`.
 
 No fields.
 
+<a id="schema-privaterelay"></a>
+
+### PrivateRelay
+
+What a client group does about the start-up names of Apple Private Relay.
+
+One of `allow`, `block`.
+
 <a id="schema-problem"></a>
 
 ### Problem
@@ -4436,7 +4468,7 @@ One row of the query log, as the API answers it.
 | `block_group` | string | no | Which group's policy applied to a blocked query, and `default` where no group claims the client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a group of one machine is that machine's name. |
 | `block_list` | string | no | The source that holds the rule that blocked it. Absent for an operator's own entry and for a pattern rule, because neither belongs to a list. |
 | `block_name` | string | no | Which name matched, where that is not the name in the question. A query for one name can come back as an alias chain that ends at a blocked name, and this says which name that was. Absent for a query the question's own name blocked, and for a row written with `store_names` off. |
-| `block_origin` | string | no | Which kind of rule blocked it: `source` for a list, `baseline` for a top-level entry of `blocking.toml`, `group` for an entry of the client's own group, `regex` for a pattern rule. Two more name no rule at all: `canary` for the Firefox canary domain and `private-relay` for a Private Relay start-up name. Both carry no list and no rule, because this server answers those names itself. Absent for a query nothing blocked, and for a row a build before this column wrote. Neither privacy setting clears it. The four rule words name a kind of rule rather than a machine or a name. `canary` and `private-relay` do name their names, because each built-in rule has one. They stay anyway, because every Firefox and every Apple device asks those names on every network it joins. A source id can be any name, so the word is its own column rather than a value in `block_list`. |
+| `block_origin` | [`QueryBlockOrigin`](#schema-queryblockorigin) | no | Which kind of rule blocked it: `source` for a list, `baseline` for a top-level entry of `blocking.toml`, `group` for an entry of the client's own group, `regex` for a pattern rule. Two more name no rule at all: `canary` for the Firefox canary domain and `private-relay` for a Private Relay start-up name. Both carry no list and no rule, because this server answers those names itself. Absent for a query nothing blocked, and for a row a build before this column wrote. Neither privacy setting clears it. The four rule words name a kind of rule rather than a machine or a name. `canary` and `private-relay` do name their names, because each built-in rule has one. They stay anyway, because every Firefox and every Apple device asks those names on every network it joins. A source id can be any name, so the word is its own column rather than a value in `block_list`. |
 | `block_rule` | string | no | The rule as this server compiled it, which is `name` or `*.name`, or the pattern where a pattern rule blocked it. A rule is a name, so it is absent for a row written with `store_names` off. |
 | `chain` | array of string | no | The alias chain the block sits in: the names of it, the question's name first. It is a list here, because the column holds a list. A block that a name of a chain caused carries this beside `block_name`. Absent where the question's own name blocked the query, absent for a row written with `store_names` off, and absent for a chain too long for the column. |
 | `client` | string | no | Absent for a row written with `store_clients` off. |
@@ -4445,16 +4477,40 @@ One row of the query log, as the API answers it.
 | `elapsed_us` | integer | yes | How long this server took, in microseconds, from arrival to answer. |
 | `extended_errors` | array of integer | no | The Extended DNS Error codes the client received, as numbers in the order they went out: 6 is DNSSEC Bogus, 15 is Blocked, 20 is Not Authoritative. Empty for an answer that carried none, and for a query with no OPT record. Absent for a row a build before this field wrote, because that build did not record the codes it sent. The text of each code is not kept. Neither privacy setting clears the numbers. |
 | `id` | integer | yes | The identifier of the row. The server gives a larger one to each row it writes, and never gives one twice. |
-| `kind` | string | yes | What kind of request the row records: `query` for a question, `update` for a dynamic update. An update names the zone it changes in `name`, with `qtype` 6, and the code of its answer. `source` is `local` for it, and `policy` means nothing for it. Every row a build before this field wrote is a `query`. Neither privacy setting clears it. |
+| `kind` | [`QueryKind`](#schema-querykind) | yes | What kind of request the row records: `query` for a question, `update` for a dynamic update. An update names the zone it changes in `name`, with `qtype` 6, and the code of its answer. `source` is `local` for it, and `policy` means nothing for it. Every row a build before this field wrote is a `query`. Neither privacy setting clears it. |
 | `name` | string | no | The name asked for, or for an update the zone, in lower case: the letters A to Z are folded, and a byte outside ASCII stays as its escape, such as `\195`. A row of this build or of an earlier release holds it so. Absent for a row written with `store_names` off. |
 | `path` | [`QueryPath`](#schema-querypath) | no | The path of the answer: each exchange that forwarding or recursion had with a server for this query, in the order they started, and how many steps were left out. A query that coalesced with another holds the path of the one resolution that answered both. A stale answer that went out because its refresh failed holds the path of that refresh. A stale answer that went out while its refresh still ran, one whose refresh did not start, and one held after a failure have none. Absent where no resolution sent anything, such as an answer from the cache or from a zone of this server, for a row written with `store_names` off, and for a row an older build wrote. It follows `store_names`, because its steps name the zones that a walk crossed and the servers of a `[[forward]]`, and the redaction of `name` clears it. |
-| `policy` | string | yes | Whether the blocking policy ran for this query. `applied` covers a query it ran for, whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy skipped entirely. `disabled` is the switch that turns blocking off for a while. `group-off` is a group that tests nothing. `block_group`, `block_list` and `block_rule` can be absent under `applied` too, from a query no rule matched, from an operator's own entry, or from a privacy setting. `block_origin` is absent only for a query no rule matched, and for a row a build before this column wrote. |
+| `policy` | [`QueryPolicy`](#schema-querypolicy) | yes | Whether the blocking policy ran for this query. `applied` covers a query it ran for, whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy skipped entirely. `disabled` is the switch that turns blocking off for a while. `group-off` is a group that tests nothing. `block_group`, `block_list` and `block_rule` can be absent under `applied` too, from a query no rule matched, from an operator's own entry, or from a privacy setting. `block_origin` is absent only for a query no rule matched, and for a row a build before this column wrote. |
 | `qtype` | integer | yes | The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX. |
 | `rcode` | integer | yes | The response code answered: 0 is NOERROR, 2 is SERVFAIL, 3 is NXDOMAIN. |
-| `source` | string | yes | `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`. |
+| `source` | [`QuerySource`](#schema-querysource) | yes | `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`. |
 | `transport` | [`QueryTransport`](#schema-querytransport) | no | The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS), `https` (DNS over HTTPS, `doh.sock` included) or `quic` (DNS over QUIC). Absent for a row written with `store_clients` off, and for a row an older build wrote. It follows `store_clients`, because on a network with one client of DNS over HTTPS it names that machine, and the redaction of `client` clears it. |
 | `upstream` | string | no | Which upstream answered a forwarded or a recursed query: the address and port of the server whose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed query it is the server whose reply ended the walk, not one that referred the walk on. Absent where no upstream replied, for an answer this server gave from its cache or its zones, for a failure that this server wrote, for a walk with more steps than its path keeps, for a row written with `store_names` off, and for a row an older build wrote. It follows `store_names`, because the servers of a `[[forward]]` name the suffix that the name is under, and the redaction of `name` clears it. |
 | `via` | string | no | The machine that relayed the query, where a load balancer or a proxy named the client in `client`. Absent for a query that came from its client, for a row written with `store_clients` off, and for a row an older build wrote. |
+
+<a id="schema-queryblockorigin"></a>
+
+### QueryBlockOrigin
+
+Which kind of rule blocked a query.
+
+One of `source`, `baseline`, `group`, `regex`, `canary`, `private-relay`.
+
+<a id="schema-querycolumn"></a>
+
+### QueryColumn
+
+A column of the query log that a privacy setting covers.
+
+One of `name`, `client`.
+
+<a id="schema-querykind"></a>
+
+### QueryKind
+
+What kind of request a row of the query log records.
+
+One of `query`, `update`.
 
 <a id="schema-queryloghealth"></a>
 
@@ -4693,7 +4749,7 @@ What a redaction did.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `column` | string | yes | Which column was cleared: `name` or `client`. |
+| `column` | [`QueryColumn`](#schema-querycolumn) | yes | Which column was cleared: `name` or `client`. |
 | `rows` | integer | yes | How many rows changed. |
 | `still_carried` | integer | yes | What is left that carries the value, which is zero unless something was written while this ran. |
 
@@ -5106,7 +5162,7 @@ A value the log still holds after the setting that writes it was turned off.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `clear_with` | string | yes | What to call to clear them. Keeping them is the default, and this is the other choice. |
-| `column` | string | yes | `name` or `client`. `name` covers the name asked for, the rule and the name that matched, the alias chain, the upstream that answered, and the path of the answer. `client` covers the address, the client's name, the relay and the group. |
+| `column` | [`QueryColumn`](#schema-querycolumn) | yes | `name` or `client`. `name` covers the name asked for, the rule and the name that matched, the alias chain, the upstream that answered, and the path of the answer. `client` covers the address, the client's name, the relay and the group. |
 | `rows` | integer | no | How many rows still carry it. Absent where the count is not known: the query log is still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with something in it. |
 
 <a id="schema-stubkind"></a>

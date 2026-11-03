@@ -1,5 +1,5 @@
-//! The closed sets of words that the answers of the health, blocking and history routes carry, as
-//! enums of the schema (`03-config-store-and-api/09-http-api.md`).
+//! The closed sets of words that the answers of the health, blocking, history, account, client and
+//! query log routes carry, as enums of the schema (`03-config-store-and-api/09-http-api.md`).
 //!
 //! A caller that generates a client from `/api/openapi.json` gets each set as an enum rather than a
 //! `string`. Each enum is built from the type that decides the word, and writes the word that the
@@ -183,6 +183,168 @@ impl From<tadoru_core::CommandState> for RevisionState {
             State::Staged => Self::Staged,
             State::Activated => Self::Activated,
             State::Failed => Self::Failed,
+        }
+    }
+}
+
+/// The role of an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountRole {
+    Admin,
+    Operator,
+    Viewer,
+}
+
+impl From<tadoru_core::Role> for AccountRole {
+    fn from(role: tadoru_core::Role) -> Self {
+        match role {
+            tadoru_core::Role::Admin => Self::Admin,
+            tadoru_core::Role::Operator => Self::Operator,
+            tadoru_core::Role::Viewer => Self::Viewer,
+        }
+    }
+}
+
+/// What the `sources` of a client group wrote: every enabled source, or a list of ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupSources {
+    All,
+    Named,
+}
+
+impl From<&config::clients::Selection> for GroupSources {
+    fn from(selection: &config::clients::Selection) -> Self {
+        match selection {
+            config::clients::Selection::AllEnabled => Self::All,
+            config::clients::Selection::Only(_) => Self::Named,
+        }
+    }
+}
+
+/// The shape of a blocked answer, as `mode` writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BlockedMode {
+    Zero,
+    NoData,
+    NxDomain,
+    Address,
+}
+
+impl From<tadoru_core::Blocked> for BlockedMode {
+    fn from(blocked: tadoru_core::Blocked) -> Self {
+        use tadoru_core::Blocked;
+        match blocked {
+            Blocked::Zero => Self::Zero,
+            Blocked::NoData => Self::NoData,
+            Blocked::NxDomain => Self::NxDomain,
+            Blocked::V4(_) | Blocked::V6(_) | Blocked::Both(..) => Self::Address,
+        }
+    }
+}
+
+/// What a client group does about the start-up names of Apple Private Relay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivateRelay {
+    Allow,
+    Block,
+}
+
+impl PrivateRelay {
+    /// The word of `private_relay` for a group that blocks the names or not.
+    pub fn of(blocked: bool) -> Self {
+        match blocked {
+            true => Self::Block,
+            false => Self::Allow,
+        }
+    }
+}
+
+impl From<state::Source> for super::QuerySource {
+    fn from(source: state::Source) -> Self {
+        match source {
+            state::Source::Cache => Self::Cache,
+            state::Source::Stale => Self::Stale,
+            state::Source::Synthesized => Self::Synthesized,
+            state::Source::Forwarded => Self::Forwarded,
+            state::Source::Recursed => Self::Recursed,
+            state::Source::Local => Self::Local,
+            state::Source::Blocked => Self::Blocked,
+        }
+    }
+}
+
+impl From<state::telemetry::Policy> for super::QueryPolicy {
+    fn from(policy: state::telemetry::Policy) -> Self {
+        use state::telemetry::Policy;
+        match policy {
+            Policy::Applied => Self::Applied,
+            Policy::Bypassed => Self::Bypassed,
+            Policy::Disabled => Self::Disabled,
+            Policy::GroupOff => Self::GroupOff,
+        }
+    }
+}
+
+/// Which kind of rule blocked a query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueryBlockOrigin {
+    Source,
+    Baseline,
+    Group,
+    Regex,
+    Canary,
+    PrivateRelay,
+}
+
+impl From<state::telemetry::Origin> for QueryBlockOrigin {
+    fn from(origin: state::telemetry::Origin) -> Self {
+        use state::telemetry::Origin;
+        match origin {
+            Origin::Source => Self::Source,
+            Origin::Baseline => Self::Baseline,
+            Origin::Group => Self::Group,
+            Origin::Regex => Self::Regex,
+            Origin::Canary => Self::Canary,
+            Origin::PrivateRelay => Self::PrivateRelay,
+        }
+    }
+}
+
+/// What kind of request a row of the query log records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryKind {
+    Query,
+    Update,
+}
+
+impl From<state::telemetry::Kind> for QueryKind {
+    fn from(kind: state::telemetry::Kind) -> Self {
+        match kind {
+            state::telemetry::Kind::Query => Self::Query,
+            state::telemetry::Kind::Update => Self::Update,
+        }
+    }
+}
+
+/// A column of the query log that a privacy setting covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryColumn {
+    Name,
+    Client,
+}
+
+impl From<state::telemetry::Column> for QueryColumn {
+    fn from(column: state::telemetry::Column) -> Self {
+        match column {
+            state::telemetry::Column::Name => Self::Name,
+            state::telemetry::Column::Client => Self::Client,
         }
     }
 }
@@ -409,5 +571,165 @@ mod tests {
             assert_eq!(word(switch), literal);
         }
         assert_eq!(listed("BlockingSwitch"), switches.map(|(_, w)| w));
+    }
+
+    /// Each word of the account, client and query log answers reads back to its source type, as
+    /// `every_listed_word_reads_back_to_its_source` holds the first set.
+    #[test]
+    fn every_listed_word_of_an_account_a_group_and_a_row_reads_back_to_its_source() {
+        use state::telemetry::{Column, Kind, Origin, Policy};
+        use tadoru_core::{Blocked, Role};
+
+        fn back<T, E: Serialize>(name: &str, read: fn(&str) -> Option<T>, wire: fn(T) -> E) {
+            for written in listed(name) {
+                let value =
+                    read(&written).unwrap_or_else(|| panic!("{name}: no value is {written}"));
+                assert_eq!(word(wire(value)), written, "{name}");
+            }
+        }
+        back("AccountRole", Role::from_label, AccountRole::from);
+        back(
+            "QuerySource",
+            state::Source::from_label,
+            super::super::QuerySource::from,
+        );
+        back(
+            "QueryPolicy",
+            Policy::from_label,
+            super::super::QueryPolicy::from,
+        );
+        back(
+            "QueryBlockOrigin",
+            Origin::from_label,
+            QueryBlockOrigin::from,
+        );
+        back("QueryKind", Kind::from_label, QueryKind::from);
+        back("QueryColumn", Column::from_label, QueryColumn::from);
+
+        // `Blocked` carries its addresses, so it has no `ALL`: one value of each shape stands in.
+        let four = std::net::Ipv4Addr::new(192, 0, 2, 1);
+        let six = std::net::Ipv6Addr::LOCALHOST;
+        let shapes = [
+            Blocked::Zero,
+            Blocked::NoData,
+            Blocked::NxDomain,
+            Blocked::V4(four),
+            Blocked::V6(six),
+            Blocked::Both(four, six),
+        ];
+        for written in listed("BlockedMode") {
+            let shape = shapes
+                .into_iter()
+                .find(|shape| shape.mode() == written)
+                .unwrap_or_else(|| panic!("no shape of Blocked is {written}"));
+            assert_eq!(word(BlockedMode::from(shape)), written);
+        }
+    }
+
+    /// The words of the account, client and query log answers, held as the first set is.
+    #[test]
+    fn every_word_of_an_account_a_group_and_a_row_is_the_word_of_its_label() {
+        use state::telemetry::{Column, Kind, Origin, Policy};
+        use tadoru_core::{Blocked, Role};
+
+        let roles = [
+            (Role::Admin, "admin"),
+            (Role::Operator, "operator"),
+            (Role::Viewer, "viewer"),
+        ];
+        assert_eq!(roles.map(|(role, _)| role).as_slice(), Role::ALL);
+        for (role, literal) in roles {
+            assert_eq!(word(AccountRole::from(role)), literal);
+            assert_eq!(role.label(), literal);
+        }
+        assert_eq!(listed("AccountRole"), roles.map(|(_, w)| w));
+
+        let named = config::clients::Selection::Only(Vec::new());
+        let selections = [
+            (config::clients::Selection::AllEnabled, "all"),
+            (named, "named"),
+        ];
+        for (selection, literal) in &selections {
+            assert_eq!(word(GroupSources::from(selection)), *literal);
+        }
+        assert_eq!(listed("GroupSources"), ["all", "named"]);
+
+        let four = std::net::Ipv4Addr::new(192, 0, 2, 1);
+        let six = std::net::Ipv6Addr::LOCALHOST;
+        let modes = [
+            (Blocked::Zero, "zero"),
+            (Blocked::NoData, "nodata"),
+            (Blocked::NxDomain, "nxdomain"),
+            (Blocked::V4(four), "address"),
+            (Blocked::V6(six), "address"),
+            (Blocked::Both(four, six), "address"),
+        ];
+        for (blocked, literal) in modes {
+            assert_eq!(word(BlockedMode::from(blocked)), literal);
+            assert_eq!(blocked.mode(), literal);
+        }
+        assert_eq!(
+            listed("BlockedMode"),
+            ["zero", "nodata", "nxdomain", "address"]
+        );
+
+        assert_eq!(word(PrivateRelay::of(true)), "block");
+        assert_eq!(word(PrivateRelay::of(false)), "allow");
+        assert_eq!(listed("PrivateRelay"), ["allow", "block"]);
+
+        let sources = [
+            (state::Source::Cache, "cache"),
+            (state::Source::Stale, "stale"),
+            (state::Source::Synthesized, "synthesized"),
+            (state::Source::Forwarded, "forwarded"),
+            (state::Source::Recursed, "recursed"),
+            (state::Source::Local, "local"),
+            (state::Source::Blocked, "blocked"),
+        ];
+        assert_eq!(sources.map(|(source, _)| source), state::Source::ALL);
+        for (source, literal) in sources {
+            assert_eq!(word(super::super::QuerySource::from(source)), literal);
+            assert_eq!(source.label(), literal);
+        }
+
+        let policies = [
+            (Policy::Applied, "applied"),
+            (Policy::Bypassed, "bypassed"),
+            (Policy::Disabled, "disabled"),
+            (Policy::GroupOff, "group-off"),
+        ];
+        assert_eq!(policies.map(|(policy, _)| policy), Policy::ALL);
+        for (policy, literal) in policies {
+            assert_eq!(word(super::super::QueryPolicy::from(policy)), literal);
+            assert_eq!(policy.label(), literal);
+        }
+
+        let origins = [
+            (Origin::Source, "source"),
+            (Origin::Baseline, "baseline"),
+            (Origin::Group, "group"),
+            (Origin::Regex, "regex"),
+            (Origin::Canary, "canary"),
+            (Origin::PrivateRelay, "private-relay"),
+        ];
+        for (origin, literal) in origins {
+            assert_eq!(word(QueryBlockOrigin::from(origin)), literal);
+            assert_eq!(origin.label(), literal);
+        }
+        assert_eq!(listed("QueryBlockOrigin"), origins.map(|(_, w)| w));
+
+        let kinds = [(Kind::Query, "query"), (Kind::Update, "update")];
+        for (kind, literal) in kinds {
+            assert_eq!(word(QueryKind::from(kind)), literal);
+            assert_eq!(kind.label(), literal);
+        }
+        assert_eq!(listed("QueryKind"), kinds.map(|(_, w)| w));
+
+        let columns = [(Column::Name, "name"), (Column::Client, "client")];
+        for (column, literal) in columns {
+            assert_eq!(word(QueryColumn::from(column)), literal);
+            assert_eq!(column.label(), literal);
+        }
+        assert_eq!(listed("QueryColumn"), columns.map(|(_, w)| w));
     }
 }
