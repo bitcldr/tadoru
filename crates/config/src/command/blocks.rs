@@ -15,18 +15,13 @@ use std::path::Path;
 
 use super::CommandError;
 use crate::error::ConfigError;
-use crate::rules::{ArrayOfTables, Emptied, Same, arrays_of};
+use crate::rules::{ArrayOfTables, Emptied, Same};
 
 /// The array of tables that `setting` names in the file at `path`, if it names one. The setting is
 /// read as a TOML key path, so `"forward"` in quotes names it too, and `"zones".transfer.allow`
 /// names `zones.transfer.allow`.
 pub(super) fn array_of(path: &Path, setting: &str) -> Option<&'static ArrayOfTables> {
-    let keys = toml_edit::Key::parse(setting).ok()?;
-    arrays_of(path).iter().find(|array| {
-        keys.iter()
-            .map(toml_edit::Key::get)
-            .eq(array.setting.split('.'))
-    })
+    crate::rules::array_named(path, setting)
 }
 
 /// The text of a file with every block of `array` replaced by the entries of `value`, a TOML list

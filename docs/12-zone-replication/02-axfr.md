@@ -1339,14 +1339,40 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         comments above each block by place, and an equal list keeps the text. An empty list and a
         `null` from each state of `[transfer]`, read back as closed or as the rules of `[zones]`.
         Seeds of `setting_write` for both names.
+- [x] `config`: the name of a list of tables, and of the table that holds it, read as a TOML key
+      path, as the applier reads a key (review ZRP-P-003). Split from the task of the `PATCH`
+      below on 2026-11-03, so that each commit holds the tests of its code (review R-ZRP-001).
+      - What it built. `config::rules::array_named` gives the list that a name names, and
+        `blocks::array_of` calls it. `config::rules::array_inside` gives the list that a table
+        holds: `transfer.allow` for `transfer` of `zone.toml`, and `zones.transfer.allow` for
+        `zones.transfer` of `server.toml`. `deferred_arrays_of` stays until the task of the
+        `PATCH`.
+      - Test: each spelling of a key path. The controls are a sibling key, `[zones]`, the table of
+        another file and a key under the list.
+- [ ] `config`: a key of a table that only the header of a list of tables made, such as `zones`
+      of `[[zones.transfer.allow]]` in `server.toml` as it ships, comes to life where the file
+      documents the table (review A-ZRP-001). Added on 2026-11-03. The edit of the document wrote
+      `[zones]` above the banner of the file.
 - [ ] `config` and `api`: `PATCH /api/server` takes `zones.transfer.allow`, and `PATCH
-      /api/zones/{id}` takes `transfer.allow`, as `[[...]]` blocks (ADR-092, ADR-310).
+      /api/zones/{id}` takes `transfer.allow`, as `[[...]]` blocks (ADR-092, ADR-310). Split in
+      four on 2026-11-03: the two `config` tasks above, this one, and the tests of the bounds and
+      the headers below (review R-ZRP-001).
       - `deferred_arrays_of`, the refusal "a PATCH does not change yet" and `holds_deferred` go.
         The body schema of `PATCH /api/server` gains `zones.transfer.allow`.
       - `manual/configuration.md`, `manual/troubleshooting.md`, `manual/api.md`.
-      - Tests: a `PATCH` of each route with rules, `[]` and `null`, read back; a stub zone and 17
-        rules get 422; an equal list with no key spends no revision. The fuzz target
-        `settings_body`.
+      - Tests: a `PATCH` of each route with rules, `[]` and `null`, read back, and
+        `POST /api/server/check` beside the save. The fuzz target `settings_body`.
+- [ ] `api`: the tests of the bounds and the headers of a `PATCH` of the rules of transfers. 17
+      rules, a rule with no `from`, a rule with an unknown key and 65 networks get 422 on each
+      route. A stub zone keeps the 404 that names it (see the open task below). An equal list with
+      no key spends no revision on each route (review ZRP-P-005).
+- [ ] `api` and `config`: `PATCH /api/zones/{id}` takes a stub zone, so a list and `[]` of
+      `transfer.allow` meet the check of the revision (422) and `null` changes nothing (review
+      ZRP-P-001). Today the route answers 404 for a stub. The check of an edit of a zone
+      (`ConfigManager::check_zone_edit`) reads the running zone with its records, and a stub has
+      none. So it refuses every change of a stub's `zone.toml` with the words of a damaged revision.
+      That check must pass over a stub first. Tests: the three bodies on a stub, `enabled` on a
+      stub, and the race tests of a zone turned into a stub.
 - [ ] `api`: `GET /api/zones/{id}` answers the rules of `[[transfer.allow]]` of the zone, `null`
       where it takes those of `[zones]`, and an empty list where it is closed (decided on
       2026-11-01).
