@@ -3305,7 +3305,18 @@ sees. Its line says so with "(ADR-194)".
       alone, so `generations/1/Zones/a.md` beside `generations/1/zones/b.md` passes it. On a
       staging volume that ignores case, such an archive fails after its files are written, with
       the mark of the restore standing. Fold each part of the path with its kind, as task 17a3
-      does for the configuration. Found by the review of task 17a3 (A-A3, older).
+      does for the configuration. Found by the review of task 17a3 (A-A3, older). Blocked: it
+      needs a decision of the maintainer and an ADR. The plan pass (W17I-P-001) found that a
+      refusal on every volume makes some archives that restore today unrestorable, also after a
+      rename and a new backup, because the paired generation stays among the kept ones. So it
+      needs a way to save such a node first: a backup that leaves out a conflicting older
+      generation, or a restore of the running generation alone. The fold must also keep its memory
+      linear in the manifest, with a trie of path parts or a limit of depth (W17I-P-002), and the
+      manual must say which writes come before the check (W17I-P-003).
+- [ ] 17j. `tadoru`: a node whose mark of an unfinished restore stands after a restore that failed on
+      a pair of names has no way to finish: the same archive fails again, the mark refuses every
+      other archive, and the server and a backup refuse the root. Give it a way out, and name it in
+      `manual/backup.md`. Found by the plan pass of task 17i (W17I-P-004).
 - [x] 18. The preflight of a restore for frozen journals (ADR-194). It reads the merged W of the
       preflight of 17b (W17P-004). Its check lands before the call (18a), and its call in the
       restore in the commit of the call (18b, decision 91).
