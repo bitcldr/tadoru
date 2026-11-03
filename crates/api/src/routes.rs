@@ -43,8 +43,9 @@ pub use query_cursor::{QueryOrder, QuerySort};
 pub use query_filter::{QueryPolicy, QuerySource};
 pub use query_path::{QueryPath, QueryStep, QueryStepProtocol, QueryStepPurpose};
 pub use vocabulary::{
-    AttemptState, BlockingSwitch, CertificateHealthState, ClockHealthState, DiscoveryUpgradeKind,
-    NegativeTrustAnchorState, RevisionOrigin, RevisionState, SourceReportState,
+    AccountRole, AttemptState, BlockedMode, BlockingSwitch, CertificateHealthState,
+    ClockHealthState, DiscoveryUpgradeKind, GroupSources, NegativeTrustAnchorState, PrivateRelay,
+    QueryBlockOrigin, QueryColumn, QueryKind, RevisionOrigin, RevisionState, SourceReportState,
 };
 
 /// Every route under `/api`.
@@ -2791,7 +2792,7 @@ pub struct AccountRow {
     /// What somebody types to log in: lower case letters, digits, and `-` `_` `.`.
     pub name: String,
     /// `admin`, `operator` or `viewer`.
-    pub role: String,
+    pub role: AccountRole,
     /// The name to show a person instead of the login name. Absent for an account
     /// without one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2809,7 +2810,7 @@ impl From<&state::Account> for AccountRow {
         Self {
             id: account.id.clone(),
             name: account.name.clone(),
-            role: account.role.label().to_string(),
+            role: AccountRole::from(account.role),
             display: account.display.clone(),
             can_log_in: account.can_log_in(),
             created_at: account.created_at,
@@ -3005,7 +3006,7 @@ async fn still_carried(
         return columns
             .into_iter()
             .map(|column| StillStored {
-                column: column.label().to_string(),
+                column: QueryColumn::from(column),
                 rows: None,
                 clear_with: clear_with.clone(),
             })
@@ -3028,7 +3029,7 @@ async fn still_carried(
                 // Nothing carries it, so there is nothing to tell anybody about.
                 Ok(0) => None,
                 Ok(rows) => Some(StillStored {
-                    column: column.label().to_string(),
+                    column: QueryColumn::from(column),
                     rows: Some(rows),
                     clear_with: clear_with.clone(),
                 }),
@@ -3042,7 +3043,7 @@ async fn still_carried(
                         tracing::warn!(%error, "could not count what the query log still carries");
                     }
                     Some(StillStored {
-                        column: column.label().to_string(),
+                        column: QueryColumn::from(column),
                         rows: None,
                         clear_with: clear_with.clone(),
                     })
@@ -3256,7 +3257,7 @@ pub struct Identity {
     /// The name that account logs in with.
     pub user: String,
     /// `admin`, `operator` or `viewer`.
-    pub role: String,
+    pub role: AccountRole,
     /// The value a page echoes in the `x-csrf-token` header, for a session. A
     /// bearer token needs none, because a browser does not send one by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3422,7 +3423,7 @@ async fn setup(
             Json(Identity {
                 id: account.id,
                 user: account.name,
-                role: account.role.label().to_string(),
+                role: AccountRole::from(account.role),
                 csrf: None,
                 expires_at: None,
             })
@@ -3810,7 +3811,7 @@ async fn log_in(
         Json(Identity {
             id: account.id,
             user: account.name,
-            role: account.role.label().to_string(),
+            role: AccountRole::from(account.role),
             csrf: Some(csrf.expose().to_string()),
             expires_at: Some(session.expires_at),
         }),
@@ -3852,7 +3853,7 @@ async fn read_session(
         Json(Identity {
             id: caller.id,
             user: caller.name,
-            role: caller.role.label().to_string(),
+            role: AccountRole::from(caller.role),
             csrf: Some(session.csrf),
             expires_at: Some(session.expires_at),
         }),
@@ -3974,7 +3975,7 @@ pub struct ClientGroup {
     /// What the group is called, which is what a blocked row carries in `block_group`.
     pub name: String,
     /// What the file wrote: `all` for `sources = "all"`, or `named` for a list of ids.
-    pub sources: String,
+    pub sources: GroupSources,
     /// Which sources that is in this revision, in the order they are tried.
     ///
     /// Beside the word rather than instead of it. `all` follows a source added tomorrow and a
@@ -3993,7 +3994,8 @@ pub struct ClientGroup {
     /// Absent where the group names no mode, and then the `blocking.toml` answer applies. This is
     /// the group's own setting rather than the answer resolved out of the two files.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
+    #[schema(nullable = false)]
+    pub mode: Option<BlockedMode>,
     /// The IPv4 address this group answers with, where its mode is `address`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_v4: Option<String>,
@@ -4022,7 +4024,8 @@ pub struct ClientGroup {
     ///
     /// Absent where the group names no answer, and then the `blocking.toml` answer applies.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub private_relay: Option<String>,
+    #[schema(nullable = false)]
+    pub private_relay: Option<PrivateRelay>,
 }
 
 /// The clients and the groups the server is running, and `clients.toml`.
@@ -4095,10 +4098,7 @@ async fn clients(
         .iter()
         .map(|group| ClientGroup {
             name: String::from(group.name.as_str()),
-            sources: String::from(match group.sources {
-                config::clients::Selection::AllEnabled => "all",
-                config::clients::Selection::Only(_) => "named",
-            }),
+            sources: GroupSources::from(&group.sources),
             resolved_sources: match &group.sources {
                 config::clients::Selection::AllEnabled => every.clone(),
                 // Every id here names a source this revision defines, because a group naming one
@@ -4110,7 +4110,7 @@ async fn clients(
             blocking: group.blocking,
             blocks: group.entries.block_rules(),
             allows: group.entries.allow_rules(),
-            mode: group.blocked.map(|blocked| String::from(blocked.mode())),
+            mode: group.blocked.map(BlockedMode::from),
             block_v4: group
                 .blocked
                 .and_then(|blocked| blocked.v4())
@@ -4123,12 +4123,7 @@ async fn clients(
             canary: group.canary,
             // The word the file writes rather than the bool the code checks, because an answer
             // that a command sends back has to read as the file it came from.
-            private_relay: group.private_relay_blocked.map(|blocked| {
-                String::from(match blocked {
-                    true => "block",
-                    false => "allow",
-                })
-            }),
+            private_relay: group.private_relay_blocked.map(PrivateRelay::of),
         })
         .collect();
     let table = snapshot.clients.clients();
@@ -4403,7 +4398,7 @@ pub struct Query {
     /// How long this server took, in microseconds, from arrival to answer.
     pub elapsed_us: u64,
     /// `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`.
-    pub source: String,
+    pub source: QuerySource,
     /// Whether the blocking policy ran for this query. `applied` covers a query it ran for,
     /// whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy
     /// skipped entirely. `disabled` is the switch that turns blocking off for a while.
@@ -4411,7 +4406,7 @@ pub struct Query {
     /// can be absent under `applied` too, from a query no rule matched, from an operator's own
     /// entry, or from a privacy setting. `block_origin` is absent only for a query no rule
     /// matched, and for a row a build before this column wrote.
-    pub policy: String,
+    pub policy: QueryPolicy,
     /// Which upstream answered a forwarded or a recursed query: the address and port of the server
     /// whose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed
     /// query it is the server whose reply ended the walk, not one that referred the walk on. Absent
@@ -4439,7 +4434,8 @@ pub struct Query {
     /// names on every network it joins. A source id can be any name, so the word is its own column
     /// rather than a value in `block_list`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub block_origin: Option<String>,
+    #[schema(nullable = false)]
+    pub block_origin: Option<QueryBlockOrigin>,
     /// The source that holds the rule that blocked it. Absent for an operator's own entry and
     /// for a pattern rule, because neither belongs to a list.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4472,7 +4468,7 @@ pub struct Query {
     /// update. An update names the zone it changes in `name`, with `qtype` 6, and the code of its
     /// answer. `source` is `local` for it, and `policy` means nothing for it. Every row a build
     /// before this field wrote is a `query`. Neither privacy setting clears it.
-    pub kind: String,
+    pub kind: QueryKind,
     /// The path of the answer: each exchange that forwarding or recursion had with a server for
     /// this query, in the order they started, and how many steps were left out. A query that
     /// coalesced with another holds the path of the one resolution that answered both. A stale
@@ -4676,11 +4672,11 @@ async fn queries(
                     rcode: row.rcode,
                     answers: row.answers,
                     elapsed_us: row.elapsed_us,
-                    source: row.source.label().to_string(),
-                    policy: row.policy.label().to_string(),
+                    source: QuerySource::from(row.source),
+                    policy: QueryPolicy::from(row.policy),
                     upstream: row.upstream,
                     block_group: row.block_group,
-                    block_origin: row.block_origin.map(|origin| origin.label().to_string()),
+                    block_origin: row.block_origin.map(QueryBlockOrigin::from),
                     block_list: row.block_list,
                     block_rule: row.block_rule,
                     block_name: row.block_name,
@@ -4693,7 +4689,7 @@ async fn queries(
                         .chain
                         .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()),
                     extended_errors: row.extended_errors,
-                    kind: row.kind.label().to_string(),
+                    kind: QueryKind::from(row.kind),
                     // An object here, for the reason `chain` gives, and absent where the text does
                     // not read.
                     path: row.path.as_deref().and_then(query_path::path_of),
@@ -4741,7 +4737,7 @@ pub struct Redact {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Redacted {
     /// Which column was cleared: `name` or `client`.
-    pub column: String,
+    pub column: QueryColumn,
     /// How many rows changed.
     pub rows: usize,
     /// What is left that carries the value, which is zero unless something was
@@ -4846,7 +4842,7 @@ async fn redact(
                 "cleared a column in the query log"
             );
             Json(Redacted {
-                column: column.label().to_string(),
+                column: QueryColumn::from(column),
                 rows,
                 still_carried,
             })
@@ -5897,7 +5893,7 @@ pub struct StillStored {
     /// `name` or `client`. `name` covers the name asked for, the rule and the name that matched,
     /// the alias chain, the upstream that answered, and the path of the answer. `client` covers
     /// the address, the client's name, the relay and the group.
-    pub column: String,
+    pub column: QueryColumn,
     /// How many rows still carry it. Absent where the count is not known: the query log is
     /// still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with
     /// something in it.
@@ -6951,6 +6947,13 @@ pub(crate) fn now_seconds() -> i64 {
         BlockingSwitch,
         RevisionOrigin,
         RevisionState,
+        AccountRole,
+        GroupSources,
+        BlockedMode,
+        PrivateRelay,
+        QueryBlockOrigin,
+        QueryKind,
+        QueryColumn,
     )),
     info(
         title = "Tadoru",

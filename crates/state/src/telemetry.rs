@@ -443,7 +443,8 @@ impl Origin {
         }
     }
 
-    fn from_label(label: &str) -> Option<Self> {
+    /// The value that a label names, or `None` for one this build does not know.
+    pub fn from_label(label: &str) -> Option<Self> {
         match label {
             "source" => Some(Self::Source),
             "baseline" => Some(Self::Baseline),
@@ -616,7 +617,8 @@ impl Kind {
         }
     }
 
-    fn from_label(label: &str) -> Option<Self> {
+    /// The value that a label names, or `None` for one this build does not know.
+    pub fn from_label(label: &str) -> Option<Self> {
         match label {
             "query" => Some(Self::Query),
             "update" => Some(Self::Update),
