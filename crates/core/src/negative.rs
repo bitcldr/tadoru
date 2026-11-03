@@ -99,6 +99,9 @@ pub enum NegativeAnchorState {
 }
 
 impl NegativeAnchorState {
+    /// Every state, for the test of the API that holds each word of its schema to this type.
+    pub const ALL: [Self; 4] = [Self::Waiting, Self::Active, Self::Lifted, Self::Expired];
+
     /// The word the health report gives this state.
     pub const fn as_str(self) -> &'static str {
         match self {

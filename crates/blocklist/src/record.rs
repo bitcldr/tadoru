@@ -50,6 +50,16 @@ pub enum State {
 }
 
 impl State {
+    /// Every state, for the test of the API that holds each word of its schema to this type.
+    pub const ALL: [Self; 6] = [
+        Self::Read,
+        Self::Unchanged,
+        Self::Recompiled,
+        Self::Refused,
+        Self::Unreachable,
+        Self::Failed,
+    ];
+
     /// This state as a metric label, which is the word the record writes.
     ///
     /// One name for one thing: the label an operator groups a graph by is the word they read in
