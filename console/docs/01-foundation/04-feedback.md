@@ -89,12 +89,14 @@ it closes at once, and it holds only while the save sends (`reviewFooter` of
 `features/zones/review-rows.ts`). The back gesture of a phone cannot be held, but the page keeps
 the review open until the outcome of the save.
 
-A drawer that opens over another panel, such as the name form over the path of an answer, gets
-`stacked`. On a wide screen, it is then 28rem wide, not 32rem, so a dimmed strip of the panel
-under it stays in view at its left. A click on the strip is a click outside the drawer: it closes
-the form only, or arms Cancel where the form holds a change, and the focus goes back to the button
-that opened the form. On a phone, a stacked drawer rises from the bottom like any other. The
-maintainer chose this on 2026-11-02.
+A form that opens from a panel, such as the name form from the path of an answer, shows alone.
+The panel hides for as long as the form is on screen, and the form is as wide as any other form.
+The drawer does not know the panel: its page passes `onClosed`, which runs when the drawer has
+slid out, whatever closed it (Cancel, Discard changes, Escape, a click outside, the close button,
+a swipe, the back gesture, or a saved add). The panel then shows again as it was, with its scroll,
+and the focus goes back to the button that opened the form. What shows when is
+`pathView` and `slidOutStep` of `features/query-log/path-view.ts`. The maintainer chose this on 2026-11-02, in
+place of a narrower drawer over a dimmed strip of the panel.
 
 "Done" or the action of a form runs only while its drawer is open (`takesDone`). While the drawer
 slides out, its popup still takes a click, and that click adds nothing and sends nothing.

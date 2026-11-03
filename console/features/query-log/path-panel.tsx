@@ -10,11 +10,13 @@ import { useSession } from "@/contexts/session"
 import { type DevicePolicy, devicesQuery } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { useNow } from "@/hooks/use-now"
+import { cn } from "@/lib/utils"
 import { formatAgo, formatDateTime } from "@/lib/format"
 import { type LogFilters, type LogRange, logHref } from "@/lib/polling/log-filters"
 import { markValues, type PathLine, type PathStop, pathOf, splitMarks, typeInfoKey } from "@/features/query-log/path"
 import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib/query-rows"
 import { ruleActionOf } from "@/features/query-log/rule-add"
+import { pathHidden, pathView } from "@/features/query-log/path-view"
 import { RuleButton } from "@/features/query-log/rule-button"
 
 // The color of the stop of the decision. A state color marks its state, and
@@ -43,15 +45,18 @@ type PathPanelProps = {
 // it takes the whole width. At the top, a list of labeled facts says what the
 // query was. Under it, the stops follow each other from top to bottom: the
 // device, its group and policy, the decision, and the answer. Each stop has a
-// label. Escape closes the sheet. The name form of "Allow this name" stacks
-// on the sheet (ADR-049): on a wide screen, a dimmed strip of the sheet
-// stays in view beside it.
+// label. Escape closes the sheet. The name form of "Allow this name" shows
+// alone: the sheet hides while the form is on screen, and comes back, as it
+// was, when the form is gone.
 export function PathPanel({ row, openedAt, range, sort, onClose, opener }: PathPanelProps) {
   const { t } = useTranslation()
   // The panel keeps the last row while it closes, so its text does not
   // go away during the animation.
   const [shown, setShown] = useState<Query | null>(row)
   if (row !== null && row !== shown) setShown(row)
+  // True from the open of the name form until it has slid out.
+  const [formShown, setFormShown] = useState(false)
+  const hidden = pathHidden(pathView(row !== null, formShown))
   const devices = useDevices(row !== null)
   // The clock of "2 minutes ago". It runs only while the panel is open. Its
   // first tick comes a moment after the open, so until then the time of the
@@ -64,11 +69,22 @@ export function PathPanel({ row, openedAt, range, sort, onClose, opener }: PathP
         side="right"
         showCloseButton={false}
         finalFocus={opener}
-        // A form over the sheet, such as "Allow this name", dims it, so the
-        // strip that stays in view beside the form reads as behind it.
-        className="overflow-y-auto data-nested-dialog-open:brightness-90 data-[side=right]:w-full data-[side=right]:sm:max-w-lg dark:data-nested-dialog-open:brightness-75"
+        // The name form shows alone: the sheet stays in place, with its
+        // scroll, but out of sight and out of the tab order, until the form
+        // is gone.
+        className={cn("overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-lg", hidden && "invisible")}
       >
-        {shown === null ? null : <PathBody row={shown} range={range} sort={sort} devices={devices} now={now} />}
+        {shown === null ? null : (
+          <PathBody
+            row={shown}
+            rowOpen={row !== null}
+            range={range}
+            sort={sort}
+            devices={devices}
+            now={now}
+            onFormShown={setFormShown}
+          />
+        )}
         <SheetClose render={<Button variant="ghost" className="absolute top-3 right-3" size="icon-sm" />}>
           <RiCloseLine />
           <span className="sr-only">{t("queries.path.close")}</span>
@@ -80,13 +96,16 @@ export function PathPanel({ row, openedAt, range, sort, onClose, opener }: PathP
 
 type PathBodyProps = {
   row: Query
+  // False while the panel closes: the focus then goes to its opener.
+  rowOpen: boolean
   range: LogRange
   sort: Pick<LogFilters, "sort" | "order">
   devices: DevicePolicy | null
   now: number
+  onFormShown: (shown: boolean) => void
 }
 
-function PathBody({ row, range, sort, devices, now }: PathBodyProps) {
+function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: PathBodyProps) {
   const { t, i18n } = useTranslation()
   const path = pathOf(row, devices, i18n.language)
   const decisionColor = resultOf(row).color
@@ -118,7 +137,9 @@ function PathBody({ row, range, sort, devices, now }: PathBodyProps) {
       </ol>
       {present(row.client) || rule !== null ? (
         <div className="flex flex-wrap gap-2 px-4 pb-4">
-          {rule === null ? null : <RuleButton key={`${rule.list} ${rule.name}`} action={rule} />}
+          {rule === null ? null : (
+            <RuleButton key={`${rule.list} ${rule.name}`} action={rule} rowOpen={rowOpen} onShown={onFormShown} />
+          )}
           {present(row.client) ? (
             <NavLink
               {...logHref({ ...sort, range, device: row.client })}

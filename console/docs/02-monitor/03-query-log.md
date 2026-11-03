@@ -362,16 +362,19 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
   new read. A refusal and a body over the limit show the words of the server in the form. A
   failure shows a toast. A save with no answer says so, and the next click asks again with the
   same key.
-- The form stacks on the sheet of the path. ADR-049 point 7 sets this aim, and the move of the
-  name form to the form drawer checked it on 2026-11-02, with Base UI 1.9. The Drawer of Base UI
-  counts the sheet around it as its parent dialog. So Escape and a click outside close the form
-  only, a second Escape closes the sheet, and the focus goes back to "Allow this name" or "Block
-  this name". The sheet of the path stays a sheet. On a wide screen, the form is narrower than the
-  sheet (`stacked` of the form drawer), so a strip of the sheet stays in view at its left. Base UI
-  draws no backdrop for a nested drawer, so the sheet dims itself while a dialog over it is open
-  (`data-nested-dialog-open`: 90% brightness, 75% in the dark theme).
-  A click on the strip closes the form only. On a phone, the form rises from the bottom, over the
-  sheet.
+- The form shows alone (ADR-050). A click on "Allow this name" or "Block this name" hides the
+  sheet of the path, and the form opens in the form drawer at its normal width, on a wide screen
+  and on a phone. The sheet stays open under it, only out of sight (`invisible`), so it keeps its
+  scroll and its row. Its state is `pathView(rowOpen, formShown)` of
+  `features/query-log/path-view.ts`: `none`, `path` or `form`, and the form wins over the row. A
+  sheet that closes while the form is still on screen (a second Escape, or a second back gesture)
+  slides out hidden. `RuleButton` reports `formShown` to the panel (`onShown`): true at the open,
+  and the result of `slidOutStep` when the drawer has slid out (`onClosed` of the form drawer):
+  false, unless the form opened again meanwhile. A button that unmounts reports false. So the
+  sheet shows again at the end of the slide, never under the form. The focus goes back to the
+  button one frame later, and only where the sheet is open: a closing sheet gives it to its row. Cancel, Discard changes, Escape, a click outside, the close button, a swipe, the back
+  gesture and a saved add all close the form in the same way. Escape on the path with no form open
+  still closes the sheet.
 
 ### Words on the screen
 

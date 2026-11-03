@@ -1352,7 +1352,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     folder of the core, and `@/` still names the root.
   - The commit scopes `revisions` and `queries` become `history` and `query-log`.
 
-## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog
+## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog (point 7 changed by ADR-050)
 
 - **Context:** Each form that adds or edits one item, such as a record, a zone, a source, a pattern
   or an account, opens in a dialog in the middle of the screen. The dialog and the blur of its
@@ -1418,3 +1418,18 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     answer.
   - It supersedes no ADR. The word "dialog" for a form or a review in the design notes of a
     feature, such as ADR-038 and ADR-036, now means the form drawer.
+
+## ADR-050: A form that opens from a panel shows alone (changes point 7 of ADR-049)
+
+- **Context:** Point 7 of ADR-049 aimed to stack a form on the panel it came from, such as the name
+  form on the path of an answer. The maintainer tried the stack with the name form, in a narrower
+  drawer over a dimmed strip of the path, and did not want one drawer over another.
+- **Decision:** A form that opens from a panel shows alone. The panel hides while the form is on
+  screen, and shows again, where it was, when the form has slid out, whatever closed it. The
+  focus goes back to the button that opened the form. The form drawer has no `stacked` mode.
+- **Options rejected:**
+  - A narrower form drawer over a dimmed strip of the path, which showed where the form came
+    from. It is the stack that ADR-049 aimed for, and it shows one drawer over another.
+- **Consequences:** The rule of what shows when is the pure function `pathView` of
+  `features/query-log/path-view.ts`. Point 7 of ADR-049 stands for the rest: a form does not open
+  another form.
