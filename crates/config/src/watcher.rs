@@ -2167,9 +2167,9 @@ mod tests {
             .unwrap();
     }
 
-    /// The copies of overwritten edits in the runtime root.
+    /// The copies of overwritten edits in the state root.
     fn rescued(dir: &tempfile::TempDir) -> usize {
-        std::fs::read_dir(dir.path().join("run").join("overwritten")).map_or(0, Iterator::count)
+        std::fs::read_dir(dir.path().join("state").join("overwritten")).map_or(0, Iterator::count)
     }
 
     /// The projection after a generation writes nothing over a file of a frozen zone that somebody
@@ -4197,7 +4197,7 @@ mod tests {
             .unwrap();
 
         // The text of unknown origin was kept rather than dropped.
-        let rescued = dir.path().join("run").join("overwritten");
+        let rescued = dir.path().join("state").join("overwritten");
         assert!(rescued.is_dir(), "no copy was kept");
 
         let done = reconciler.reconcile(400).unwrap();

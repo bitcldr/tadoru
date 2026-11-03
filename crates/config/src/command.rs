@@ -21,7 +21,6 @@ use sha2::Digest;
 use state::{ControlStore, Recorded, StoreError};
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 
-use crate::atomic;
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet, Generations, KEEP, Ownership, Scope};
 use crate::live::{Live, Snapshot};
@@ -444,6 +443,9 @@ mod held_generation;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_projection;
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod held_rescue;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_walk;
@@ -10384,7 +10386,7 @@ mod tests {
             .submit(command("c2", replace("node.toml", "# and node too\n")), 200)
             .unwrap();
 
-        let kept: Vec<PathBuf> = std::fs::read_dir(dir.path().join("run").join(RESCUED))
+        let kept: Vec<PathBuf> = std::fs::read_dir(dir.path().join("state").join(RESCUED))
             .expect("nothing was kept at all")
             .flatten()
             .map(|entry| entry.path())
@@ -10430,7 +10432,7 @@ mod tests {
                 .unwrap();
         }
 
-        let kept: Vec<PathBuf> = std::fs::read_dir(dir.path().join("run").join(RESCUED))
+        let kept: Vec<PathBuf> = std::fs::read_dir(dir.path().join("state").join(RESCUED))
             .unwrap()
             .flatten()
             .map(|entry| entry.path())
@@ -10458,7 +10460,7 @@ mod tests {
             .submit(command("c2", replace("server.toml", "# second\n")), 200)
             .unwrap();
 
-        let rescued = dir.path().join("run").join(RESCUED);
+        let rescued = dir.path().join("state").join(RESCUED);
         assert!(
             !rescued.exists() || std::fs::read_dir(&rescued).unwrap().next().is_none(),
             "an ordinary command left a copy behind"
@@ -10524,7 +10526,7 @@ mod tests {
         );
 
         // And no copy was kept, because nothing was lost.
-        let rescued = dir.path().join("run").join(RESCUED);
+        let rescued = dir.path().join("state").join(RESCUED);
         assert!(
             !rescued.exists() || std::fs::read_dir(&rescued).unwrap().next().is_none(),
             "an edit that was left alone was also copied"
@@ -10654,7 +10656,7 @@ mod tests {
             )
             .unwrap();
 
-        let kept: Vec<PathBuf> = std::fs::read_dir(dir.path().join("run").join(RESCUED))
+        let kept: Vec<PathBuf> = std::fs::read_dir(dir.path().join("state").join(RESCUED))
             .expect("nothing was kept")
             .flatten()
             .map(|entry| entry.path())
@@ -11074,7 +11076,7 @@ mod tests {
         let after = record(&manager.roots.state.path);
         assert!(after.matches(Path::new("server.toml"), Some(b"# server\n")));
         assert!(after.matches(Path::new("node.toml"), Some(b"# node\n")));
-        let rescued = dir.path().join("run").join(RESCUED);
+        let rescued = dir.path().join("state").join(RESCUED);
         assert!(
             !rescued.exists() || std::fs::read_dir(&rescued).unwrap().next().is_none(),
             "a file this server wrote was kept as though it were an edit"
@@ -13058,9 +13060,6 @@ impl Projected {
     }
 }
 
-/// Where a rescued edit is kept, under the runtime directory.
-const RESCUED: &str = "overwritten";
-
 /// What a projection does about a file somebody edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overwrite {
@@ -13436,17 +13435,92 @@ impl ConfigManager {
 
     /// Keep a copy of an edit that is about to be overwritten.
     fn rescue(&self, path: &std::path::Path, contents: &[u8]) -> Result<PathBuf, ConfigError> {
-        let directory = self.roots.runtime.path.join(RESCUED);
-        std::fs::create_dir_all(&directory)
-            .map_err(|error| ConfigError::unwritable(&directory, &error))?;
+        keep_copy(&self.roots.state.path, path, contents, COPIES)
+    }
+}
 
-        // The path flattened, so `zones/home-arpa/records.zone` does not need a
-        // tree of its own, plus a counter so two rescues of one file do not
-        // become one.
-        let flat = path.to_string_lossy().replace(['/', '\\'], "_");
-        let kept = unique_name(&directory, &flat);
-        atomic::write_bytes(&kept, contents, crate::CONFIG_FILE_MODE)?;
-        Ok(kept)
+/// Where a copy of an overwritten edit is kept, under the state root.
+const RESCUED: &str = state::backup::COPIES;
+
+/// How many copies of one file the state root keeps at most: the name and `.1` to `.9999`. Ten
+/// thousand copies of one file is somebody's runaway loop. Past them no copy is kept, and the edit
+/// stays in its file, because a copy written over another is the loss this prevents.
+const COPIES: usize = 10_000;
+
+/// Keep a copy of `contents`, the edit at `path` of the config root, in `overwritten` of the
+/// state root `state`, and answer the path of the copy.
+///
+/// The state root survives a restart, an upgrade and a reboot, and no backup carries
+/// `overwritten` and no restore sweeps it, so a copy stays until somebody deletes it. Through held
+/// directories: the state root opens once and refuses a link at its own name, as every root does
+/// (ADR-030), and `overwritten` opens below it and refuses a link. The state root is flushed after
+/// that, and a flush that fails is a refusal, so a directory just made, by this writer or another,
+/// is durable before the copy counts (R-RSC-001). The name is the path flattened, with `/` and `\`
+/// each as `_`, so `zones/home-arpa/records.zone` needs no tree of its own, with `.1` and up for a
+/// later copy of the same file, or of another that flattens to the same name. A copy never replaces a name, so two writers keep two copies. The directory is
+/// looked at again once the copy is there, so the answer names where the copy is.
+fn keep_copy(
+    state: &std::path::Path,
+    path: &std::path::Path,
+    contents: &[u8],
+    copies: usize,
+) -> Result<PathBuf, ConfigError> {
+    let held = crate::walk::Directory::root(state).map_err(in_state)?;
+    let kept_in = held
+        .open_or_make(std::ffi::OsStr::new(RESCUED))
+        .map_err(in_state)?;
+    held.sync().map_err(in_state)?;
+    let flat = path.to_string_lossy().replace(['/', '\\'], "_");
+    let names = (0..copies).map(|n| match n {
+        0 => std::ffi::OsString::from(&flat),
+        n => std::ffi::OsString::from(format!("{flat}.{n}")),
+    });
+    let Some(name) = kept_in
+        .create_file(names, contents, crate::CONFIG_FILE_MODE)
+        .map_err(in_state)?
+    else {
+        return Err(ConfigError::invalid(
+            kept_in.path(),
+            "copies of overwritten edits",
+            format!(
+                "holds {copies} copies of {flat} already, {STAYS}. Move the old copies away first"
+            ),
+        ));
+    };
+    kept_in
+        .still_named(&held, std::ffi::OsStr::new(RESCUED))
+        .map_err(in_state)?;
+    Ok(state.join(RESCUED).join(name))
+}
+
+/// What the refusal of a copy of an edit adds to its reason: what follows at once. The edit stays
+/// in its file, nothing is written after it, and the next pass takes it for a new change, which
+/// undoes the change whose projection this was (R-RSC4-001).
+const STAYS: &str = "so no copy of the edit can be kept. The edit stays in its file, and the next \
+                     pass takes it for a new change, which undoes the change that was being \
+                     written. Fix this, and send that change again";
+
+/// What a copy of an edit says about a step of the state root that it will not use. Every reason
+/// says what follows: the edit stays in its file, and the next pass takes it for a new change.
+fn in_state(refused: crate::walk::Refused) -> ConfigError {
+    use crate::walk::Refused;
+    const SETTING: &str = "copies of overwritten edits";
+    match refused {
+        Refused::Link(path) => ConfigError::invalid(
+            &path,
+            SETTING,
+            format!("is a symbolic link, and a copy is kept in the state root itself, {STAYS}"),
+        ),
+        Refused::NotDirectory(path) => {
+            ConfigError::invalid(&path, SETTING, format!("is not a directory, {STAYS}"))
+        }
+        Refused::Missing(path) => {
+            ConfigError::invalid(&path, SETTING, format!("is not there, {STAYS}"))
+        }
+        other => {
+            let said = other.into_config(SETTING);
+            ConfigError::invalid(&said.file, SETTING, format!("{}, {STAYS}", said.problem))
+        }
     }
 }
 
@@ -13499,22 +13573,4 @@ fn in_root(refused: crate::walk::Refused) -> ConfigError {
         ),
         other => other.into_config("configuration"),
     }
-}
-
-/// A name in `directory` that is not taken.
-fn unique_name(directory: &std::path::Path, base: &str) -> PathBuf {
-    let first = directory.join(base);
-    if !first.exists() {
-        return first;
-    }
-    for n in 1..10_000 {
-        let candidate = directory.join(format!("{base}.{n}"));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    // Ten thousand copies of one file is somebody's runaway loop, and
-    // overwriting the last one is better than failing the projection that is
-    // trying to keep their text.
-    directory.join(format!("{base}.overflow"))
 }

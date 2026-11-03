@@ -12266,9 +12266,9 @@ pub(super) mod tests {
         assert!(example_served(&live).stopped().is_some());
     }
 
-    /// How many copies of overwritten edits the runtime root of `dir` holds.
+    /// How many copies of overwritten edits the state root of `dir` holds.
     fn rescued(dir: &tempfile::TempDir) -> usize {
-        std::fs::read_dir(dir.path().join("run/overwritten")).map_or(0, Iterator::count)
+        std::fs::read_dir(dir.path().join("state/overwritten")).map_or(0, Iterator::count)
     }
 
     /// The edit of `example-test` at the serial of `frozen`, written into the config root, and the

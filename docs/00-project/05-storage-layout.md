@@ -130,6 +130,7 @@ unencrypted.
 | `generations/<revision>/`        | One staged configuration generation (ADR-013)                     | The shared files in it, not this node's own | That revision cannot be served or rolled back to              | No     |
 | `generations/current`            | Which generation is active                                        | No                                          | A start refuses: the marker is gone (ADR-022 rule 1)          | No     |
 | `projected.toml`                 | A hash per file of what was last written into the config root     | No                                          | A start refuses unless the config root matches the generation | No     |
+| `overwritten/<file>`, `<file>.1` and on | The copy of an edit that a command wrote over, its path with each `/` and `\` as `_`, and `.1` and on for a later copy under the same name, kept before the projection writes over the edit or removes the file. A copy never replaces another, and past 10,000 copies of one name no copy is kept: the edit stays in its file, and the next pass takes it for a new change. No backup carries the directory, a restore neither replaces nor sweeps it and refuses an archive that names it, and nothing deletes a copy: the operator does, by hand | No | Only the text of those edits, which nothing reads. The next copy makes the directory again | No |
 | `zones/<zone-id>/updates.jnl`    | Durable dynamic-update transactions of one zone. The command applier writes it, under its lock. `tadoru zone journal cut` and `remake` also write it, with the server stopped, under the lock of the state root. The prune of the server replaces it with a copy that holds fewer frames, by a rename under the lock of the applier (ADR-151) | Yes | Where something knows a transaction past the files, or an update of the zone waits, the journal is lost: updates of the zone get SERVFAIL, and at the next start the zone stops and answers SERVFAIL. Every file stays as it was, until the journal comes back or `tadoru zone journal remake` makes a new one (ADR-079). The remake drops the updates since the last checkpoint, and a freeze. Where nothing is known past the files, the zone serves them, and the next update makes a new journal. A listed zone with no remake serves its files and takes no update | No     |
 | `zones/<zone-id>/updates.jnl.torn` | A journal whose header was cut short, which the start moved aside. A second one is `updates.jnl.torn.2`, and on | No | Only the octets kept for a person. The server never reads the file | No |
 | `zones/<zone-id>/updates.jnl.new` | A new journal of the command applier, `tadoru zone journal cut` or `remake`, before it moves into place | No | Before the ledger records it, or once it is no longer the current journal, the next writer moves it to `updates.jnl.replaced`. Where the ledger records it as the current journal, the next writer moves it into place. Until then, a zone whose file still holds the replaced journal stops. Deleted after the record, a cut journal that holds frames past the floor is lost, and the zone stops. Any other holds nothing, and the zone takes the path of a missing journal | No |
@@ -255,8 +256,15 @@ Rules:
 | Anything the tables mark secret       | service account | 0600, directory 0700        |
 | `STATE_ROOT/telemetry.sqlite` and its journals | service account | 0600          |
 | The cache snapshot and its temporary file | service account | 0600                    |
+| `STATE_ROOT/overwritten/` and each copy in it | service account | 0640, directory 0750 |
 
-The last two rows are not secret, because neither holds a credential. Both hold the names the house
+The copies in `STATE_ROOT/overwritten/` are the text of edits that a command wrote over. They are
+not secret, because a configuration holds no secret (ADR-012). They are in the state root so that
+a stop, an upgrade and a reboot keep them: the runtime root of the packaged unit goes at every
+stop. A copy is made through a hard link and two flushes of directories, so the filesystem of the
+state root has to keep hard links and flush durably. A volatile overlay of a container does not.
+
+The two rows before the copies are not secret, because neither holds a credential. Both hold the names the house
 asked, and no member of the service's group needs to read them.
 
 The service account needs write access to the config directory (API and CLI writes

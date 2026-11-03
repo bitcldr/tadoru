@@ -364,8 +364,9 @@ review correctly called false. They survive each other's **content**, because
 `toml_edit` keeps comments and layout; they do not survive each other's timing.
 
 What the plan does about it: the projection writes only files whose hash differs
-from what it is replacing, and an overwritten edit leaves a copy in the runtime
-directory with a line in the log saying where. Somebody who lost a save can get
+from what it is replacing, and an overwritten edit leaves a copy in
+`overwritten/` of the state root, which a restart keeps, with a line in the log
+saying where. Somebody who lost a save can get
 it back.
 
 The conflict-free path remains `tadoru config edit` (`06-config-cli.md`), which
@@ -469,11 +470,41 @@ timing, and a failure in one file would reject the other.
       zone again once it has read the files. The directories of zones that a pass sees now come
       from the walk of its files (`walk_set_seeing`), so a pass lists `zones/` once: a listing of
       its own before the walk saw a frozen zone renamed in between under both names.
-- [ ] Keep a copy of an overwritten edit through held directories. `ConfigManager::rescue`
+- [x] Keep a copy of an overwritten edit through held directories. `ConfigManager::rescue`
       writes into `run/overwritten/` of the runtime root by path, so a link at the runtime root's
       `overwritten` directory puts the copy outside the runtime root, and `unique_name` picks a
       name before the write, so two writers can take one name. Found by the review of the walk
-      through held directories.
+      through held directories. What it built: the copies are in `overwritten/` of the state
+      root now, because the packaged unit removes the runtime root at every stop, and a restart
+      lost every copy (the maintainer chose it, R-RSC-002). No backup carries the directory, and
+      no restore replaces or sweeps it. A restore refuses an archive that names `overwritten` or
+      `projected.toml` at its root, in any case, so a crafted archive cannot replace a copy or
+      the record (R-RSC2-001). Both names live in `state::backup`. `keep_copy` opens the state root once, with no link at
+      its own name, and `overwritten` below it, with no link and made `0750` where it is
+      missing, and then flushes the state root and refuses where that fails (R-RSC-001). A
+      missing state root is refused. `Directory::create_file` writes the copy once to a fresh
+      temporary, sets its mode through the descriptor, flushes it, and links it under the first
+      free name. A link never replaces a name, so two writers keep two copies, and past 10,000
+      copies of one file no copy is kept: the overflow name that was written over is gone. The
+      flush of `overwritten` after the link is a refusal where it fails. Every refusal says what
+      follows at once: the edit stays in its file, and the next pass takes it for a new change,
+      which undoes the change, so send that change again once the cause is fixed (R-RSC4-001).
+      The plan pass of Codex found the flushes and the bound (RSC-P-001, RSC-P-003).
+- [ ] An edit whose copy cannot be kept waits as the projection's unfinished work. A refused
+      copy refuses the projection before it writes the file, so the edit stays, but the record
+      still names the text from before the command, so the next pass takes the edit for a new
+      change and undoes the command (RSC-P-002).
+- [ ] The rest of the owed note is parked on branch `laneb-rescue-owed`, which holds a note of each
+      owed copy in `projected.toml`, written before the copy, and its fixes. It is not landed,
+      because the short check of Codex found three more defects in it. The open findings: a crash
+      after the link before the note (R-RSC-003); a note that stays after its edit is gone
+      (R-RSC-004); a freeze before the note, whose thaw takes the edit for a change (R-RSC-005); a
+      refused copy that stops every later file of the projection (A-RSC-001); the offline
+      checkpoint that takes a waiting edit for an edit (A-RSC-004); no test of the removal branch
+      with a copy owed (A-RSC-005); a note that cannot be written, a note whose flush only warns,
+      and a freeze with no record to read (R-RSC2-002 to R-RSC2-004); a failed note that a restart
+      forgets (R-RSC3-001); a process note that stays after its edit changed (R-RSC3-002); and a
+      way out of a refused freeze that does not work where a frozen zone differs (R-RSC3-003).
 - [x] The same for the files of a generation: `generation::verify`, `Generations::rollback`,
       `link_unchanged`, `zone_unchanged`, `running_anchors`, `read_recorded`, `zone_files_in`,
       `Waiting::sources` and the list of the zones of the running generation that a blind

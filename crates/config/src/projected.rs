@@ -26,7 +26,7 @@ use crate::atomic;
 use crate::error::ConfigError;
 
 /// The file name in the state root.
-pub const FILE: &str = "projected.toml";
+pub const FILE: &str = state::backup::PROJECTION;
 
 /// What the config root holds, as this server last wrote it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -2069,6 +2069,17 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
         ));
     }
 
+    // The copies of overwritten edits and the record of what this server wrote into the config
+    // root belong to the node, and no backup writes them. A restore leaves both as they are, so
+    // a planted entry can replace neither the only copy of an edit nor the record (R-RSC2-001).
+    // Compared case-blind, as the locks are, below them too.
+    if NODE_NAMES.contains(&first) {
+        return Err(refused(
+            "is a copy of an overwritten edit or the record of the projection of the node, which \
+             no archive holds and a restore leaves as it is",
+        ));
+    }
+
     // A name that a backup writes at the root, spelled in another case. On a volume that ignores
     // case it is that file or directory, and every check that compares the exact name misses it
     // (C-001).
@@ -2084,6 +2095,18 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     }
     Ok(())
 }
+
+/// The directory of the copies of overwritten edits, at the root of the state root. `config`
+/// writes it, and names it by this.
+pub const COPIES: &str = "overwritten";
+
+/// The record of what the server wrote into the config root, at the root of the state root.
+/// `config` writes it, and names it by this.
+pub const PROJECTION: &str = "projected.toml";
+
+/// The names of the node that an archive never holds and a restore never touches, beside the
+/// locks and the serial witness.
+const NODE_NAMES: &[&str] = &[COPIES, PROJECTION];
 
 /// The names that a backup writes at the root of the state root: the databases, the generation
 /// store, the secret directories, and the copy of the serial witness.
@@ -3917,6 +3940,80 @@ mod tests {
         );
         placed(&staged, &what.state_root).unwrap();
         assert_eq!(std::fs::read_to_string(&anchors).unwrap(), "# after\n");
+    }
+
+    /// The copies of overwritten edits belong to the machine and stay until the operator deletes
+    /// them, so the archive does not carry `overwritten/` and a restore neither names, replaces nor
+    /// sweeps it (`03-config-store-and-api/05-file-watcher.md`).
+    #[test]
+    fn the_archive_and_the_restore_leave_the_copies_of_overwritten_edits_alone() {
+        let (dir, what) = a_server();
+        let copies = what.state_root.join("overwritten");
+        std::fs::create_dir(&copies).unwrap();
+        let copy = copies.join("server.toml");
+        std::fs::write(&copy, "# my save\n").unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        assert!(
+            backed
+                .manifest
+                .entries
+                .iter()
+                .all(|entry| !entry.path.starts_with("overwritten")),
+            "the archive carries a copy"
+        );
+
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        assert!(
+            !would_remove(&staged, &what.state_root)
+                .unwrap()
+                .contains(&copy),
+            "the preview names the copy"
+        );
+        placed(&staged, &what.state_root).unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# my save\n");
+    }
+
+    /// An archive that names a copy of an overwritten edit or the record of the projection, in any
+    /// case, is refused before anything is put in place, so the copy and the record of the node
+    /// stay as they are. The archive without them still restores, and leaves both too.
+    #[test]
+    fn an_archive_that_names_the_copies_or_the_record_of_the_node_is_refused() {
+        let (dir, what) = a_server();
+        let copy = what.state_root.join("overwritten/server.toml");
+        std::fs::create_dir(what.state_root.join("overwritten")).unwrap();
+        std::fs::write(&copy, "# my save\n").unwrap();
+        let record = what.state_root.join("projected.toml");
+        let recorded = "[files]\n\"server.toml\" = \"0000000000000000000000000000000000000000000000000000000000000000\"\n";
+        std::fs::write(&record, recorded).unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        for name in [
+            "overwritten/server.toml",
+            "Overwritten/server.toml",
+            "overwritten",
+            "projected.toml",
+            "PROJECTED.TOML",
+        ] {
+            let mut manifest = backed.manifest.clone();
+            let mut planted = manifest.entries[0].clone();
+            planted.path = PathBuf::from(name);
+            manifest.entries.push(planted);
+            let crafted = dir.path().join("crafted.tar.gz");
+            rewrite_with(&archive, &crafted, &manifest);
+            let error =
+                stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err("a name of the node");
+            assert!(
+                error
+                    .to_string()
+                    .contains("record of the projection of the node"),
+                "{name}: {error}"
+            );
+        }
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        placed(&staged, &what.state_root).unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# my save\n");
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), recorded);
     }
 
     /// A database's write-ahead log goes with the database it belonged to. Left
