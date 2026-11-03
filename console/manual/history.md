@@ -30,6 +30,8 @@ The table has one row for each revision:
   - A name, such as "dana": the account that saved the change in the console or through the API.
   - "On the server": somebody edited a settings file on the server.
   - "From the cluster": the change came from another node of the cluster.
+  - "Serial witness": the server wrote a new serial into the files of a zone. The serial witness
+    keeps a record of the serials that each zone served, so that a serial never goes back.
   - Another word: a newer server sent an origin that this console does not know.
 - "What": what changed. See [What changed](#what-changed).
 - "State": what the server did with the revision.
