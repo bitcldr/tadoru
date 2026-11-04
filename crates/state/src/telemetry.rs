@@ -43,6 +43,8 @@ mod lists_tests;
 mod live;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod live_top_tests;
 
 /// A hook of the tests between the read of the buckets and the read of their lists in
 /// [`Reader::hourly`], so a test can commit a fold there and show that the read does not see it.
@@ -2005,6 +2007,14 @@ impl TelemetryStore {
     /// only thing writing this database.
     pub fn fold_now(&self, log: &QueryLog) -> Result<Folded, StoreError> {
         log.fold()
+    }
+
+    /// Whether the count of the live hours in memory lists `key`, a name or a client, in a list
+    /// that it counted from the rows. For the tests of `api`, which show that a purge reaches that
+    /// count, and that a test filled it before the purge.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn counted_lists(&self, key: &str) -> bool {
+        self.live.counted_lists(key)
     }
 
     /// A read-only connection, for a query that takes a while.
@@ -6624,6 +6634,12 @@ impl Reader {
     /// Summed over the buckets in the range, so a key that was in the top list of
     /// several hours counts once with the total of them. `other` comes back as a key
     /// like any other, because a caller drawing percentages needs it.
+    ///
+    /// The clock hours of [`LIVE_HOURS`] that hold rows past the watermark answer their lists
+    /// from the rows, with the code of the folding, in place of their folded lists, from the count
+    /// that [`Reader::hourly`] shares. With the switch of the list off, a live hour keeps its
+    /// folded list, as the next fold does. The limit holds after the merge, so a key that a live
+    /// hour lifts is ranked. One snapshot holds the lists, the buckets and the rows.
     pub fn top(
         &self,
         which: Top,
@@ -6631,166 +6647,282 @@ impl Reader {
         to: i64,
         limit: usize,
     ) -> Result<Vec<Ranked>, StoreError> {
-        let statement = match which {
-            Top::Domains => {
-                // By `lower(name)`, because an hour that an older build folded holds a name
-                // in each case a client sent, and the rows hold it in lower case now. So the
-                // range lists one name once. `other` is in lower case already.
-                "SELECT lower(name), SUM(queries), SUM(blocked) FROM stats_domains
-                 WHERE hour >= ?1 AND hour <= ?2
-                 GROUP BY lower(name) ORDER BY SUM(queries) DESC, lower(name) LIMIT ?3"
-            }
-            Top::Clients => {
-                "SELECT client, SUM(queries), SUM(blocked) FROM stats_clients
-                 WHERE hour >= ?1 AND hour <= ?2
-                 GROUP BY client ORDER BY SUM(queries) DESC, client LIMIT ?3"
-            }
-        };
-        let mut prepared = self
-            .connection
-            .prepare(statement)
-            .map_err(|error| StoreError::failed("reading a top list", &error))?;
-        let found = prepared
-            .query_map(
-                params![from, to, i64::try_from(limit).unwrap_or(i64::MAX)],
-                |row| {
-                    Ok(Ranked {
-                        key: row.get(0)?,
-                        queries: row.get::<_, i64>(1)?.unsigned_abs(),
-                        blocked: row.get::<_, i64>(2)?.unsigned_abs(),
-                    })
-                },
-            )
-            .map_err(|error| StoreError::failed("reading a top list", &error))?;
+        self.top_at(which, from, to, limit, now_millis())
+    }
 
-        let mut ranked = Vec::new();
-        for row in found {
-            ranked.push(row.map_err(|error| StoreError::failed("reading a top list", &error))?);
-        }
-
-        // What this answer left out, in one row of its own. A caller asking for the
-        // top ten otherwise gets ten rows that sum to less than the total, and every
-        // percentage drawn from them is wrong. Found by review.
-        let listed: u64 = ranked
-            .iter()
-            .filter(|entry| entry.key != OTHER)
-            .map(|entry| entry.queries)
-            .sum();
-        let blocked_listed: u64 = ranked
-            .iter()
-            .filter(|entry| entry.key != OTHER)
-            .map(|entry| entry.blocked)
-            .sum();
-        let (total, blocked_total) = self.bucket_totals(from, to)?;
-        let rest = total.saturating_sub(listed);
-        let blocked_rest = blocked_total.saturating_sub(blocked_listed);
-        if rest > 0 {
-            match ranked.iter_mut().find(|entry| entry.key == OTHER) {
-                Some(other) => {
-                    other.queries = rest;
-                    other.blocked = blocked_rest;
+    /// [`Reader::top`] at a moment that the caller gives, so a test can choose the clock hours.
+    fn top_at(
+        &self,
+        which: Top,
+        from: i64,
+        to: i64,
+        limit: usize,
+        now: i64,
+    ) -> Result<Vec<Ranked>, StoreError> {
+        const FAILED: &str = "reading a top list";
+        self.with_live(from, to, now, |seen| {
+            // The hours whose folded list the live list replaces, and the rows of the live lists.
+            let mut replaced = Vec::new();
+            let mut live = Vec::new();
+            for (hour, count) in seen.counted(from, to) {
+                let list = match which {
+                    Top::Domains => count.domains.as_ref(),
+                    Top::Clients => count.clients.as_ref(),
+                };
+                if let Some(list) = list {
+                    live.extend(
+                        list.iter()
+                            .map(|ranked| (ranked.key.as_str(), ranked.queries, ranked.blocked)),
+                    );
                 }
-                None => ranked.push(Ranked {
-                    key: String::from(OTHER),
-                    queries: rest,
-                    blocked: blocked_rest,
-                }),
+                // The fold deletes the lists of an hour of updates alone, whatever the switch.
+                if list.is_some() || count.bucket.queries == 0 {
+                    replaced.push(hour);
+                }
             }
-        }
-        Ok(ranked)
+            let statement = match which {
+                // By `lower(name)`, because an hour that an older build folded holds a name in
+                // each case a client sent, and the rows hold it in lower case now. So the range
+                // lists one name once. `other` is in lower case already.
+                Top::Domains => {
+                    "SELECT key, SUM(queries), SUM(blocked) FROM (
+                         SELECT lower(name) AS key, queries, blocked FROM stats_domains
+                          WHERE hour >= ?1 AND hour <= ?2
+                            AND hour NOT IN (SELECT value FROM json_each(?4))
+                         UNION ALL
+                         SELECT lower(json_extract(value, '$[0]')), json_extract(value, '$[1]'),
+                                json_extract(value, '$[2]') FROM json_each(?5))
+                     GROUP BY key ORDER BY SUM(queries) DESC, key LIMIT ?3"
+                }
+                Top::Clients => {
+                    "SELECT key, SUM(queries), SUM(blocked) FROM (
+                         SELECT client AS key, queries, blocked FROM stats_clients
+                          WHERE hour >= ?1 AND hour <= ?2
+                            AND hour NOT IN (SELECT value FROM json_each(?4))
+                         UNION ALL
+                         SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+                                json_extract(value, '$[2]') FROM json_each(?5))
+                     GROUP BY key ORDER BY SUM(queries) DESC, key LIMIT ?3"
+                }
+            };
+            let mut prepared = self
+                .connection
+                .prepare(statement)
+                .map_err(|error| StoreError::failed(FAILED, &error))?;
+            let found = prepared
+                .query_map(
+                    params![
+                        from,
+                        to,
+                        i64::try_from(limit).unwrap_or(i64::MAX),
+                        as_json(&replaced)?,
+                        as_json(&live)?,
+                    ],
+                    |row| {
+                        Ok(Ranked {
+                            key: row.get(0)?,
+                            queries: row.get::<_, i64>(1)?.unsigned_abs(),
+                            blocked: row.get::<_, i64>(2)?.unsigned_abs(),
+                        })
+                    },
+                )
+                .map_err(|error| StoreError::failed(FAILED, &error))?;
+            let mut ranked = Vec::new();
+            for row in found {
+                ranked.push(row.map_err(|error| StoreError::failed(FAILED, &error))?);
+            }
+
+            // What this answer left out, in one row of its own. A caller asking for the
+            // top ten otherwise gets ten rows that sum to less than the total, and every
+            // percentage drawn from them is wrong. Found by review.
+            let listed: u64 = ranked
+                .iter()
+                .filter(|entry| entry.key != OTHER)
+                .map(|entry| entry.queries)
+                .sum();
+            let blocked_listed: u64 = ranked
+                .iter()
+                .filter(|entry| entry.key != OTHER)
+                .map(|entry| entry.blocked)
+                .sum();
+            let (total, blocked_total) = self.totals(seen, from, to)?;
+            let rest = total.saturating_sub(listed);
+            let blocked_rest = blocked_total.saturating_sub(blocked_listed);
+            if rest > 0 {
+                match ranked.iter_mut().find(|entry| entry.key == OTHER) {
+                    Some(other) => {
+                        other.queries = rest;
+                        other.blocked = blocked_rest;
+                    }
+                    None => ranked.push(Ranked {
+                        key: String::from(OTHER),
+                        queries: rest,
+                        blocked: blocked_rest,
+                    }),
+                }
+            }
+            Ok(ranked)
+        })
     }
 
     /// The most blocked names across a range, the most first, and whether the answer is exact.
     ///
-    /// From the folded hours alone: the lists of `stats_blocked` summed over the buckets of the
-    /// range. Ranked by the blocked questions, so a name blocked 50 times in an hour of busier
-    /// names is here, and in the `other` of [`Reader::top`]. At most `limit` names, and one row
-    /// under [`OTHER`] for the blocked questions of the range that the answer leaves out, as
-    /// [`Reader::top`] builds its own remainder.
+    /// The lists of `stats_blocked` summed over the buckets of the range, with the live clock
+    /// hours from the rows, as [`Reader::top`] merges them. Ranked by the blocked questions, so a
+    /// name blocked 50 times in an hour of busier names is here, and in the `other` of
+    /// [`Reader::top`]. At most `limit` names, and one row under [`OTHER`] for the blocked
+    /// questions of the range that the answer leaves out, as [`Reader::top`] builds its own
+    /// remainder.
     ///
-    /// `exact` is true where every folded hour of the range holds its whole list: the rows of the
-    /// hour sum to `blocked` of its bucket, and none of them is `other`. Then every blocked name
-    /// of the range is in the lists. The sum is part of the rule because an hour that an older
-    /// build folded, an hour first folded with `store_names` off and an hour after a purge of
-    /// `name` hold no list, and no `other` row either (`10-web-console/07-hourly-stats.md`, "Top
-    /// blocked names"). A range with no folded hour is exact, with no names.
+    /// `exact` is true where every hour of the range holds its whole list. A folded hour holds it
+    /// where its rows sum to `blocked` of its bucket, and none of them is `other`. The sum is part
+    /// of the rule because an hour that an older build folded, an hour first folded with
+    /// `store_names` off and an hour after a purge of `name` hold no list, and no `other` row
+    /// either (`10-web-console/07-hourly-stats.md`, "Top blocked names"). A live hour counted from
+    /// the rows holds it where its list has no `other` row, or, with `store_names` off, where its
+    /// folded list sums to the blocked questions of the rows, with no `other` row. A live hour that
+    /// the read did not count, past [`LIVE_ROWS`] or after a wait of [`LIVE_WAIT`], does not: its
+    /// bucket is short of its newest rows. A range with no hour is exact, with no names.
     ///
     /// One snapshot, so a fold that commits during the read cannot give a list beside the
     /// buckets of another fold.
     pub fn top_blocked(&self, from: i64, to: i64, limit: usize) -> Result<BlockedTop, StoreError> {
+        self.top_blocked_at(from, to, limit, now_millis())
+    }
+
+    /// [`Reader::top_blocked`] at a moment that the caller gives, so a test can choose the clock
+    /// hours.
+    fn top_blocked_at(
+        &self,
+        from: i64,
+        to: i64,
+        limit: usize,
+        now: i64,
+    ) -> Result<BlockedTop, StoreError> {
         const FAILED: &str = "reading the blocked names";
-        let snapshot = self
-            .connection
-            .unchecked_transaction()
-            .map_err(|error| StoreError::failed(FAILED, &error))?;
-        // By `lower(name)`, as `top` does, so an hour that an older build folded counts a name
-        // once. The remainder row is left out and built again below.
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT lower(name), SUM(blocked) FROM stats_blocked
-                 WHERE hour >= ?1 AND hour <= ?2 AND name <> ?3
-                 GROUP BY lower(name) ORDER BY SUM(blocked) DESC, lower(name) LIMIT ?4",
-            )
-            .map_err(|error| StoreError::failed(FAILED, &error))?;
-        let found = statement
-            .query_map(
-                params![from, to, OTHER, i64::try_from(limit).unwrap_or(i64::MAX)],
-                |row| {
-                    Ok(BlockedRanked {
-                        key: row.get(0)?,
-                        blocked: row.get::<_, i64>(1)?.unsigned_abs(),
-                    })
-                },
-            )
-            .map_err(|error| StoreError::failed(FAILED, &error))?;
-        let mut names = Vec::new();
-        for row in found {
-            names.push(row.map_err(|error| StoreError::failed(FAILED, &error))?);
-        }
-        drop(statement);
-        #[cfg(test)]
-        between_reads::run();
+        self.with_live(from, to, now, |seen| {
+            let mut replaced = Vec::new();
+            let mut live = Vec::new();
+            let mut counted = Vec::new();
+            let mut whole = !seen.uncounted(from, to);
+            for (hour, count) in seen.counted(from, to) {
+                counted.push(hour);
+                match &count.blocked {
+                    Some(list) => {
+                        replaced.push(hour);
+                        whole &= list.iter().all(|ranked| ranked.key != OTHER);
+                        live.extend(
+                            list.iter()
+                                .filter(|ranked| ranked.key != OTHER)
+                                .map(|ranked| (ranked.key.as_str(), ranked.blocked)),
+                        );
+                    }
+                    // The fold deletes the lists of an hour of updates alone.
+                    None if count.bucket.queries == 0 => replaced.push(hour),
+                    None => whole &= self.holds_its_list(hour, count.bucket.blocked)?,
+                }
+            }
+            // By `lower(name)`, as `top` does, so an hour that an older build folded counts a
+            // name once. The remainder rows are left out and built again below.
+            let mut statement = self
+                .connection
+                .prepare(
+                    "SELECT key, SUM(blocked) FROM (
+                         SELECT lower(name) AS key, blocked FROM stats_blocked
+                          WHERE hour >= ?1 AND hour <= ?2 AND name <> ?3
+                            AND hour NOT IN (SELECT value FROM json_each(?5))
+                         UNION ALL
+                         SELECT lower(json_extract(value, '$[0]')), json_extract(value, '$[1]')
+                           FROM json_each(?6))
+                     GROUP BY key ORDER BY SUM(blocked) DESC, key LIMIT ?4",
+                )
+                .map_err(|error| StoreError::failed(FAILED, &error))?;
+            let found = statement
+                .query_map(
+                    params![
+                        from,
+                        to,
+                        OTHER,
+                        i64::try_from(limit).unwrap_or(i64::MAX),
+                        as_json(&replaced)?,
+                        as_json(&live)?,
+                    ],
+                    |row| {
+                        Ok(BlockedRanked {
+                            key: row.get(0)?,
+                            blocked: row.get::<_, i64>(1)?.unsigned_abs(),
+                        })
+                    },
+                )
+                .map_err(|error| StoreError::failed(FAILED, &error))?;
+            let mut names = Vec::new();
+            for row in found {
+                names.push(row.map_err(|error| StoreError::failed(FAILED, &error))?);
+            }
+            drop(statement);
+            #[cfg(test)]
+            between_reads::run();
 
-        let (_, blocked_total) = self.bucket_totals(from, to)?;
-        let listed: u64 = names.iter().map(|ranked| ranked.blocked).sum();
-        let rest = blocked_total.saturating_sub(listed);
-        if rest > 0 {
-            names.push(BlockedRanked {
-                key: String::from(OTHER),
-                blocked: rest,
-            });
-        }
+            let (_, blocked_total) = self.totals(seen, from, to)?;
+            let listed: u64 = names.iter().map(|ranked| ranked.blocked).sum();
+            let rest = blocked_total.saturating_sub(listed);
+            if rest > 0 {
+                names.push(BlockedRanked {
+                    key: String::from(OTHER),
+                    blocked: rest,
+                });
+            }
 
-        // An hour whose rows do not sum to its bucket, or that holds an `other` row, is not whole.
-        let inexact: bool = self
-            .connection
-            .query_row(
-                "SELECT EXISTS (
-                     SELECT 1 FROM stats_hourly AS h
-                     WHERE h.hour >= ?1 AND h.hour <= ?2
-                       AND (COALESCE((SELECT SUM(b.blocked) FROM stats_blocked AS b
-                                      WHERE b.hour = h.hour), 0) <> h.blocked
-                            OR EXISTS (SELECT 1 FROM stats_blocked AS b
-                                       WHERE b.hour = h.hour AND b.name = ?3)))",
-                params![from, to, OTHER],
-                |row| row.get(0),
-            )
-            .map_err(|error| StoreError::failed(FAILED, &error))?;
-        drop(snapshot);
-        Ok(BlockedTop {
-            names,
-            exact: !inexact,
+            // A folded hour whose rows do not sum to its bucket, or that holds an `other` row, is
+            // not whole. The counted hours were judged above.
+            let partial: bool = self
+                .connection
+                .query_row(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM stats_hourly AS h
+                         WHERE h.hour >= ?1 AND h.hour <= ?2
+                           AND h.hour NOT IN (SELECT value FROM json_each(?4))
+                           AND (COALESCE((SELECT SUM(b.blocked) FROM stats_blocked AS b
+                                          WHERE b.hour = h.hour), 0) <> h.blocked
+                                OR EXISTS (SELECT 1 FROM stats_blocked AS b
+                                           WHERE b.hour = h.hour AND b.name = ?3)))",
+                    params![from, to, OTHER, as_json(&counted)?],
+                    |row| row.get(0),
+                )
+                .map_err(|error| StoreError::failed(FAILED, &error))?;
+            Ok(BlockedTop {
+                names,
+                exact: whole && !partial,
+            })
         })
     }
 
-    /// The totals of the hourly buckets in a range, for the remainder above.
-    fn bucket_totals(&self, from: i64, to: i64) -> Result<(u64, u64), StoreError> {
+    /// Whether the folded list of blocked names of `hour` is whole for `blocked` questions: its
+    /// rows sum to it, and none of them is `other`. For a live hour with `store_names` off, whose
+    /// folded list stays.
+    fn holds_its_list(&self, hour: i64, blocked: i64) -> Result<bool, StoreError> {
         self.connection
             .query_row(
+                "SELECT COALESCE(SUM(blocked), 0) = ?2
+                        AND NOT EXISTS (SELECT 1 FROM stats_blocked WHERE hour = ?1 AND name = ?3)
+                 FROM stats_blocked WHERE hour = ?1",
+                params![hour, blocked, OTHER],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("reading the blocked names of an hour", &error))
+    }
+
+    /// The totals of the hourly buckets in a range, for the remainder above, with each clock hour
+    /// that the read counted from the rows in place of its bucket.
+    fn totals(&self, seen: &live::Seen<'_>, from: i64, to: i64) -> Result<(u64, u64), StoreError> {
+        let counted: Vec<i64> = seen.counted(from, to).map(|(hour, _)| hour).collect();
+        let folded = self
+            .connection
+            .query_row(
                 "SELECT COALESCE(SUM(queries), 0), COALESCE(SUM(blocked), 0)
-                 FROM stats_hourly WHERE hour >= ?1 AND hour <= ?2",
-                params![from, to],
+                 FROM stats_hourly WHERE hour >= ?1 AND hour <= ?2
+                   AND hour NOT IN (SELECT value FROM json_each(?3))",
+                params![from, to, as_json(&counted)?],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?.unsigned_abs(),
@@ -6798,8 +6930,22 @@ impl Reader {
                     ))
                 },
             )
-            .map_err(|error| StoreError::failed("reading the bucket totals", &error))
+            .map_err(|error| StoreError::failed("reading the bucket totals", &error))?;
+        Ok(seen
+            .counted(from, to)
+            .fold(folded, |(queries, blocked), (_, count)| {
+                (
+                    queries.saturating_add(count.bucket.queries.unsigned_abs()),
+                    blocked.saturating_add(count.bucket.blocked.unsigned_abs()),
+                )
+            }))
     }
+}
+
+/// A value as JSON text, for `json_each` in a statement of SQLite.
+fn as_json(value: &impl serde::Serialize) -> Result<String, StoreError> {
+    serde_json::to_string(value)
+        .map_err(|error| StoreError::failed("writing a list as JSON", &error))
 }
 
 /// Fold the rows written since the last pass into hourly buckets.

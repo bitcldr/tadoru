@@ -318,11 +318,11 @@ An hour that an earlier release counted has none of these fields.
 The server folds the query log into the hourly counts every five minutes. The hour that holds now,
 and the hour before it in the minutes after it ended, come from the query log itself where the
 counts do not hold all of it yet. One count of those rows answers every read for 10 seconds, so
-the answer is at most 10 seconds behind the log, and two reads at once count the rows once. A
-redaction or a purge drops that count at once.
+the answer is at most 10 seconds behind the log, and the overview, which asks three routes at once,
+counts the rows once. A redaction or a purge drops that count at once.
 
 Two cases answer what was folded of such an hour instead, which can be some minutes behind: an hour
-with more than 200 000 rows, and a read that waits more than a second for a count that another read
+with more than 30 000 rows, and a read that waits more than a second for a count that another read
 runs. In the 10 seconds after a prune of the log by size, a count can also still hold rows that the
 prune removed.
 
@@ -345,14 +345,20 @@ curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top-blocked?limit=2
 It takes `from`, `to` and `limit` as `/api/stats/top` does, and every role reads it. The answer is
 `{ "names": [...], "exact": true }`. Each name has its `key` and its `blocked` count, the most
 blocked first. One `other` row holds the blocked questions that the list leaves out, so the rows add
-up to the blocked questions of the range. It counts the hours that the server has already counted,
-which is a few minutes behind the clock.
+up to the blocked questions of the range.
+
+Both top lists count the hour that holds now, and the hour before it in the minutes after it ended,
+from the query log, as `/api/stats/hourly` does, so in the normal case they are at most 10 seconds
+behind it. With `store_names` off, such an hour keeps the names that the last fold left, and
+`other` takes its new questions. `store_clients` does the same for `/api/stats/top?kind=clients`.
 
 Each hour keeps its 1000 most blocked names. A name that is 1001st in every hour of a long range can
 still have the most blocks in the range, and not be in the list. So `exact` says whether the list is
 the whole truth. It is `false` where any hour of the range has more than 1000 blocked names, where
 an earlier release counted the hour, where the server counted the hour with `store_names` off, or
-where a redaction of `name` cleared the names of the hour. A home network blocks tens or hundreds of
+where a redaction of `name` cleared the names of the hour. It is `false` too where the answer took
+what was folded of the current hour while rows of it wait: an hour of more than 30 000 rows, or a
+read that waited a second for another count. A home network blocks tens or hundreds of
 names an hour, so it is `true` in the normal case. An hour that the server counts with
 `store_names` off adds no name, and its blocked questions are in `other`. Hours that it counted
 with the setting on keep their names.

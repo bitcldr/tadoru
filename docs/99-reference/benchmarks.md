@@ -2044,3 +2044,28 @@ Not measured:
 - The steady eviction of one difference at each publish, on lists at the budget. `evict/small`
   evicts nothing.
 - Allocators other than glibc.
+
+## One count of the live hours of the statistics
+
+Measured 2026-11-03 in release mode, on the code of the commit that records it, on top of
+`254ba791`, on the machine of the sections above (16 cores of an AMD EPYC 9R14), at a load average
+of about 15 from other builds. The test is `the_time_of_one_count` in
+`crates/state/src/telemetry/live_top_tests.rs`: `TADORU_LIVE_ROWS=N cargo test --release -p state
+--lib -- --ignored the_time_of_one_count --nocapture`. It writes N rows into each of the two clock
+hours, with 2000 names, 50 clients and a fifth of the rows blocked, sets the bound to N, and times
+one read of `top`, which counts both hours: the bucket, the types, the codes, both top lists and
+the blocked names of each (`10-web-console/07-hourly-stats.md`, "The work of a live read is
+bounded"). Two runs at each size.
+
+| Rows per hour | One count     |
+| ------------- | ------------- |
+| 200,000       | 2.58 s, 2.58 s |
+| 100,000       | 1.23 s, 1.28 s |
+| 50,000        | 0.60 s, 0.59 s |
+| 30,000        | 0.29 s, 0.29 s |
+| 20,000        | 0.20 s, 0.20 s |
+
+The time grows in step with the rows, about 10 µs a row. A read that finds a count running waits for
+it `LIVE_WAIT`, 1 s, at most, so a count must end well before that. `LIVE_ROWS` is 30,000: about
+0.3 s here. An hour with more rows answers its bucket until the folding reaches it. The first design
+said 200,000, which takes 2.6 s.

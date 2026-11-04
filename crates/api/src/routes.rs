@@ -4942,7 +4942,7 @@ pub struct Hour {
     /// Whether the hour is still being counted. It is `true` for the hour that holds now, and for
     /// the hour before it where rows of it wait for a fold. Such an hour comes from the query log,
     /// up to 10 seconds behind it, or from what was folded of it where the hour holds more than
-    /// 200 000 rows or the read waited a second for another count. An hour that reads `false` can
+    /// 30 000 rows or the read waited a second for another count. An hour that reads `false` can
     /// still change: a later fold, or a row written late into it, can move its counts.
     pub counting: bool,
 }
@@ -5106,9 +5106,9 @@ pub const MAX_RANKED: usize = 1000;
 /// From the buckets, which are kept for five years (1826 days) after the hour they count, so they
 /// outlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
 /// the minutes after it ended, are counted from the query log where the buckets do not hold all of
-/// it yet, and `counting` marks them. One count of them answers the reads of 10 seconds, so they
-/// can be that far behind the log. An older hour answers what was folded of it, or is absent, until
-/// the folding reaches it.
+/// it yet, and `counting` marks them. One count of them answers every read of the statistics for
+/// 10 seconds, so they can be that far behind the log. An older hour answers what was folded of
+/// it, or is absent, until the folding reaches it.
 ///
 /// One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
 /// range in parts, and start each part at the start of the hour after the hour of the `to` of
@@ -5168,6 +5168,12 @@ async fn hourly(
 }
 
 /// The busiest names or clients across a range.
+///
+/// From the lists of the hours. The hour that holds now, and the hour before it in the minutes
+/// after it ended, come from the query log where the lists do not hold all of it yet, up to 10
+/// seconds behind it, as `GET /api/stats/hourly` counts them. With `store_names` or
+/// `store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its
+/// new questions.
 ///
 /// Role: any role.
 #[utoipa::path(
@@ -5280,15 +5286,19 @@ pub struct TopBlocked {
     /// name that was 1001st in each of many hours can have the most blocks in the range and still
     /// be missing. It is `false` where any hour of the range holds a partial list or none: more
     /// than 1000 blocked names in an hour, an hour that an older build counted, an hour counted
-    /// with `store_names` off, or an hour whose names a purge of `name` dropped.
+    /// with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false`
+    /// too for a current hour that the answer took from what was folded of it while rows of it
+    /// wait: an hour of more than 30 000 rows, or a read that waited a second for another count.
     pub exact: bool,
 }
 
 /// The names with the most blocked questions across a range.
 ///
 /// Ranked by the blocked questions, so a name that is blocked often and asked less than the
-/// busiest names is here, and in the `other` row of `GET /api/stats/top`. From the hours that
-/// the folding has counted. `exact` says whether the list is the whole truth.
+/// busiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds
+/// now, and the hour before it in the minutes after it ended, come from the query log where the
+/// lists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is
+/// the whole truth.
 ///
 /// Role: any role.
 #[utoipa::path(
@@ -14689,6 +14699,102 @@ mod tests {
             .unwrap_or_else(|| panic!("no hour {hour}: {body}"));
         assert_eq!(held["queries"], 3, "{body}");
         assert_eq!(held["counting"], true, "{body}");
+        drop(writer);
+    }
+
+    /// A purge reaches the count that the statistics share at once, over HTTP (R-LT-005). The test
+    /// waits until the writer's first fold took the two rows of the fixture, an hour of 1970, so
+    /// the next fold is five minutes away. Then a blocked row of `secret.example.` from 192.0.2.7
+    /// in the hour of now. `top?kind=domains`, `top-blocked` and `top?kind=clients` list it, and
+    /// the count in memory lists it from the rows (R-LT2-002). After a purge of `name`, the name
+    /// reads are asked at once and list no name. After a purge of `client`, the clients list no
+    /// address. Each read after a purge comes within `LIVE_EVERY` of the read that filled the
+    /// count. Break: void the count neither in the writer nor in `QueryLog::redact`, and the name
+    /// comes back from memory.
+    #[tokio::test]
+    async fn a_purge_reaches_the_shared_count_of_the_statistics() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        let log = state.query_log.clone().expect("a writer");
+        let store = state.queries.clone().expect("a query log");
+        let router = crate::testing::router(state, crate::Door::Socket);
+        wait_for_rows(&router, 2).await;
+        let read = |path: &'static str| {
+            let router = router.clone();
+            async move {
+                let (status, body) = call(&router, get(path)).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                body
+            }
+        };
+        let began = std::time::Instant::now();
+        while read("/api/stats/hourly?from=0&to=0").await == "[]" {
+            assert!(
+                began.elapsed() < LOG_OUTER,
+                "the first fold never took the rows of the fixture"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        log.record(state::QueryRow {
+            name: Some(String::from("secret.example.")),
+            client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
+            ..state::QueryRow::new(
+                now_seconds().saturating_mul(1000),
+                1,
+                0,
+                state::telemetry::Source::Blocked,
+            )
+        });
+        wait_for_rows(&router, 3).await;
+        let purge = |column: &str| {
+            signed()
+                .method("POST")
+                .uri("/api/queries/redact")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"column":"{column}","purge":true}}"#
+                )))
+                .unwrap()
+        };
+        for body in [
+            read("/api/stats/top?kind=domains").await,
+            read("/api/stats/top-blocked").await,
+        ] {
+            assert!(body.contains("secret.example."), "control: {body}");
+        }
+        let clients = read("/api/stats/top?kind=clients").await;
+        assert!(clients.contains("192.0.2.7"), "control: {clients}");
+        let warmed = std::time::Instant::now();
+        assert!(
+            store.counted_lists("secret.example.") && store.counted_lists("192.0.2.7"),
+            "control: the count in memory lists the row"
+        );
+
+        let (status, body) = call(&router, purge("name")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (domains, blocked) = tokio::join!(
+            read("/api/stats/top?kind=domains"),
+            read("/api/stats/top-blocked")
+        );
+        assert!(
+            warmed.elapsed() < state::telemetry::LIVE_EVERY,
+            "control: within the count"
+        );
+        assert!(!domains.contains("secret"), "{domains}");
+        assert!(!blocked.contains("secret"), "{blocked}");
+
+        let warmed = std::time::Instant::now();
+        assert!(
+            store.counted_lists("192.0.2.7"),
+            "control: the count of the reads after the purge lists the client"
+        );
+        let (status, body) = call(&router, purge("client")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let clients = read("/api/stats/top?kind=clients").await;
+        assert!(
+            warmed.elapsed() < state::telemetry::LIVE_EVERY,
+            "control: within the count"
+        );
+        assert!(!clients.contains("192.0.2.7"), "{clients}");
         drop(writer);
     }
 

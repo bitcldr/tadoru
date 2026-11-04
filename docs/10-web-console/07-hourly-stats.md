@@ -198,9 +198,17 @@ of many hours. Its total over the range can then be the largest, while every hou
 So the answer says whether it is exact. It is exact where every hour of the range holds its whole
 list. A folded hour holds it where the rows of the hour in `stats_blocked` sum to `blocked` of its
 bucket, and none of them is `other`. A live hour holds it where the list that `blocked_of` gives has
-no remainder. Then every blocked name of the range is in the lists. A home network blocks tens or
-hundreds of distinct names in an hour, so the lists hold all of them in the normal case. A list that
-keeps every name holds the rows of the query log again, which `13-stats.md` refuses.
+no remainder. With `store_names` off, a live hour keeps its folded list, so it holds it where that
+list sums to the blocked questions of its rows, with no `other` row. Then every blocked name of the
+range is in the lists. A home network blocks tens or hundreds of distinct names in an hour, so the
+lists hold all of them in the normal case. A list that keeps every name holds the rows of the query
+log again, which `13-stats.md` refuses.
+
+A live hour that the read did not count, past `LIVE_ROWS` or after a wait of `LIVE_WAIT`, does not
+hold its whole list: its bucket is short of its newest rows. A clock hour that the folding has
+reached keeps the folded rule, so a fold of every row does not make an exact answer inexact. The
+plan pass of the live read found that case (LT-P-003), and the maintainer chose the rule on
+2026-11-03.
 
 The sum is part of the rule because some hours hold no list, or part of one, and have no `other`
 row either: an hour that an older build folded, an hour first folded with `store_names` off, every
@@ -331,7 +339,7 @@ list of the hour as the last fold left it, as the next fold leaves it too.
 `LIVE_HOURS` is 2: the current hour, and the hour before it in the minutes after it ended. Time is
 not work, so these bounds hold:
 
-- **Rows.** A live hour with more than `LIVE_ROWS`, 200 000 rows, is not counted from the rows. The
+- **Rows.** A live hour with more than `LIVE_ROWS`, 30 000 rows, is not counted from the rows. The
   read takes its bucket and marks it `counting`. Rows of dynamic updates count too, because they
   cost the walk as much. One probe per clock hour finds both whether the hour is live and whether
   it is too large:
@@ -373,11 +381,13 @@ not work, so these bounds hold:
   two reads at once missed the current hour each time the count was old. The maintainer chose
   the wait on 2026-11-03.
 - **Reuse.** A count answers every read for `LIVE_EVERY`, 10 seconds, where its key is the read's:
-  the epoch, the `Reading` and the clock hour. So `hourly` can be up to 10 seconds behind the
-  rows. A read takes its moment before it waits, so a count that another read made meanwhile can
-  be up to `LIVE_WAIT` later than that moment, and still answers it. The first design keyed the
-  count on the watermark and the largest `id` too. Under traffic the largest `id` moves with
-  every batch, so no read reused a count. The maintainer chose the key on 2026-11-03.
+  the epoch, the `Reading` and the clock hour. The hourly read and both top reads share it, so one
+  poll of the overview reads the rows once, where it asks three routes. So `hourly` and the top
+  lists can be up to 10 seconds behind the rows. A read takes its moment before it waits, so a
+  count that another read made meanwhile can be up to `LIVE_WAIT` later than that moment, and
+  still answers it. The first design keyed the count on the watermark and the largest `id` too.
+  Under traffic the largest `id` moves with every batch, so no read reused a count. The
+  maintainer chose the key on 2026-11-03.
 - **A count is valid for its watermark alone.** A count holds the watermark of its snapshot. A read
   that would reuse it reads the watermark in its own snapshot first. Where the two differ, the read
   forgets the count and takes its turn again, under the same deadline, twice at most, and then
@@ -404,9 +414,11 @@ A folding that is far behind, after a long stop, has more hours past the waterma
 their buckets, or are absent, until the folding reaches them. It runs one pass after the other in
 that case (`13-stats.md`).
 
-A task measures the live read on a database at the default bound of 512 MiB, over its busiest
-hour. It records the time in `docs/99-reference/benchmarks.md`. Where the time is past 200 ms,
-`LIVE_ROWS` comes down to fit.
+`LIVE_ROWS` is measured. One count of two clock hours of 200 000 rows each, with every list of the
+top reads, took 2.6 s, so a read that waited for it would wait past `LIVE_WAIT`. Two hours of 30 000
+rows take about 0.3 s (`docs/99-reference/benchmarks.md`), and the bound came down to that from the
+200 000 of the first design (review A-LT-006). A task still measures the live read on a database at
+the default bound of 512 MiB, over its busiest hour.
 
 ## Tasks
 
@@ -503,8 +515,17 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         writer voids it with no change to its loop. The tests hold a count inside its snapshot
         with a hook, and hold the second read until `Live` counts it as a waiter, with no sleep
         (R-LT-003). A hook just before the answer of a redaction reads the epoch (R-LT-002).
-- [ ] The live read in `top` and `top-blocked`, with the test of a purge and the live `exact`.
+- [x] The live read in `top` and `top-blocked`, with the test of a purge and the live `exact`.
       (#350) The test of the merge runs the statement of `top`.
+      - What it built, beyond the line. One count holds every list of the clock hours, so `hourly`,
+        both top lists and `top-blocked` share it. `top` gained its snapshot. One statement merges
+        the folded lists of the range with the lists of the counted hours, which it takes as JSON
+        through `json_each`, and leaves out the folded rows of an hour whose counted list replaces
+        them. The limit holds after the merge. The totals of the remainder take the counted buckets
+        in place of theirs. `LIVE_ROWS` came down to 30 000 by a measure (A-LT-006). The tests: a
+        purge through the writer thread and one through the routes, the merge, the limit, both
+        switches against a count of a millisecond before, the live `exact`, and 200 random rounds
+        whose live answers equal the answers after a fold.
 - [x] One pass of the prune, from one reading of `Retention`, and none before the first reload, so
       the bounds that the store opens with delete nothing that the configuration keeps. A store
       with no row left to remove leaves the loop of the prune, with one warning (plan pass RET-P-001
@@ -591,7 +612,13 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
   `name`, each with blocks, answers `exact: false`.
 - **A purge reaches the live read at once.** Fill the live hour, read `top` and `top-blocked` so
   that `Live` holds them, purge `name`, and read again within `LIVE_EVERY`: no name of the purge is
-  in the answer. The same for a purge of `client` and `top?kind=clients`.
+  in the answer. The same for a purge of `client` and `top?kind=clients`. The test shows that
+  `Live` held the name before the purge, and a test of the routes asks over HTTP.
+- **A live list replaces the folded one.** One row of a name folded, one more in the hour: the name
+  counts 2, in `top` and in `top-blocked`. A name that a live hour lifts past the limit is ranked.
+- **`exact` of a live hour.** 1200 blocked names in a live hour are not exact, and 10 are, before
+  and after a fold of every row. A live hour past `LIVE_ROWS` is not exact, though its folded list
+  is whole, and a folded one past it is exact.
 - **Authoritative is the AA bit.** A local zone answer, a REFUSED that the server writes, and a
   forwarded answer: `authoritative` counts the first alone, and `local` counts the first two.
 - **`failures` matches the filter.** For a set of rows of each kind, `failures` of the hour equals
