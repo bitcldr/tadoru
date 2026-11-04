@@ -128,3 +128,67 @@ fn a_copy_whose_marks_do_not_read_does_not_merge() {
         }
     }
 }
+
+/// R-14B-001: a copy of schema 4, which `open_copy` brings to this build in its staging directory,
+/// marks each of its rows uncovered, and its row over an identical covered row of this node brings
+/// the mark: a reset after the restore writes every serial. The control: the same reset with no
+/// restore writes the first and the last serial of the row. Break: take the marks of the copy only
+/// with a row that the merge changes, and the reset writes 1 to 5.
+#[test]
+fn a_copy_of_schema_4_over_an_identical_row_leaves_it_of_unknown_past() {
+    for restored in [true, false] {
+        let (_dir, local) = store();
+        serve_to(&local, "home.arpa", 1, 5);
+        if restored {
+            let staged = tempfile::tempdir().unwrap();
+            {
+                let (hand, _) = crate::open::open_versioned(
+                    &staged.path().join(crate::witness::FILE),
+                    crate::open::Durability::Flush,
+                    &crate::witness::MIGRATIONS[..4],
+                )
+                .unwrap();
+                hand.execute(
+                    "UPDATE store SET lineage = ?1",
+                    rusqlite::params![local.file().unwrap().lineage.as_slice()],
+                )
+                .unwrap();
+                let row = local.read_all().unwrap().rows.remove(0);
+                hand.execute(
+                    "INSERT INTO witness (apex, name, first, serial, digest, digest_version, state,
+                       zone_id, served_at, max_expire)
+                     VALUES (?1, 'home.arpa.', 1, 5, ?2, ?3, 'served', NULL, 0, ?4)",
+                    rusqlite::params![
+                        row.apex,
+                        row.digest.unwrap().as_slice(),
+                        row.digest_version,
+                        row.max_expire
+                    ],
+                )
+                .unwrap();
+            }
+            let copy = SerialWitness::open_copy(staged.path()).unwrap();
+            assert_eq!(marks(&copy), [apex("home.arpa")]);
+            let ledger_dir = tempfile::tempdir().unwrap();
+            let ledger = ControlStore::open(ledger_dir.path()).unwrap();
+            let merged = local.merge(&copy, &ledger, NOW).unwrap();
+            assert!(merged.rows.iter().all(|row| row.local == Some(row.merged)));
+        }
+        audited(
+            &local,
+            &[WitnessWrite::Reset {
+                apex: apex("home.arpa"),
+            }],
+        )
+        .unwrap();
+        let expected = match restored {
+            true => crate::witness::OldSerials::EVERY,
+            false => crate::witness::OldSerials::new(1, 5),
+        };
+        assert_eq!(
+            local.read_all().unwrap().quarantine[0].old,
+            expected,
+            "{restored}"
+        );
+    }
+}

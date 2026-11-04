@@ -1476,7 +1476,7 @@ A task that needs an ADR says so.
         row uncovers it; a mark of the copy over a row that changes nothing comes in; a copy with
         a damaged or missing table does not merge; the seeds of a first start are uncovered, and a
         row first served after the mark is not.
-- [ ] 14b5. `state`: migration 6 of `serials.sqlite`, the arc of old serials of each quarantine row,
+- [x] 14b5. `state`: migration 6 of `serials.sqlite`, the arc of old serials of each quarantine row,
       every serial for a row that stood; the arc of each command and the shortest arc of a merge
       (ADR-322 points 1, 2 and 6).
       - Tests: a file of schema 5 opens with every serial in its quarantine rows and its marks

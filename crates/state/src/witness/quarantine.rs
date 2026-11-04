@@ -11,7 +11,7 @@
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
-use super::{QuarantineContent, apex_text, hex};
+use super::{OldSerials, QuarantineContent, apex_text, hex};
 use crate::error::StoreError;
 
 /// The third migration of `serials.sqlite`.
@@ -37,6 +37,17 @@ pub(super) const MIGRATION_3: &str = "
     ) STRICT;
 ";
 
+/// The sixth migration of `serials.sqlite` (ADR-322): the old serials of each quarantine row.
+pub(super) const MIGRATION_6: &str = "
+    -- The arc of every serial that a secondary can still hold of the old histories of the apex,
+    -- from `old_first` forward to `old_last` by RFC 1982 steps. The arc from 1 to 0 holds every
+    -- serial, and each row from before this migration holds it: its old serials are not known.
+    ALTER TABLE quarantine ADD COLUMN old_first INTEGER NOT NULL DEFAULT 1
+        CHECK (old_first BETWEEN 0 AND 4294967295);
+    ALTER TABLE quarantine ADD COLUMN old_last INTEGER NOT NULL DEFAULT 0
+        CHECK (old_last BETWEEN 0 AND 4294967295);
+";
+
 /// The EXPIRE that a deadline counts where no row and no statement gives one: 2^32 - 1 seconds,
 /// the largest value of the field. Only a reset of a row from before migration 3 meets it.
 pub const UNKNOWN_EXPIRE: u32 = u32::MAX;
@@ -60,13 +71,16 @@ pub struct QuarantineRow {
     /// A later command that leaves `until` as it was leaves the id too. After the merge of a
     /// restore, it is the id of the row whose `until` stayed, of this node or of the archive.
     pub command: [u8; 16],
+    /// Every serial that a secondary can still hold of the old histories of the apex (ADR-322).
+    /// IXFR sends whole zones until the zone serves a serial ahead of it.
+    pub old: OldSerials,
 }
 
-pub(super) const COLUMNS: &str = "apex, until, max_expire, command";
+pub(super) const COLUMNS: &str = "apex, until, max_expire, command, old_first, old_last";
 
 /// Every column of the table, for the check of the schema at a start: the read takes nothing from
 /// `name`, and a write writes it.
-pub(super) const SCHEMA: &str = "apex, name, until, max_expire, command";
+pub(super) const SCHEMA: &str = "apex, name, until, max_expire, command, old_first, old_last";
 
 /// Every quarantine row, in the order of the apex, at most [`MAX_QUARANTINE_ROWS`].
 ///
@@ -124,6 +138,12 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QuarantineRow, S
         )));
     };
     let unreadable = |problem: &str| StoreError::unreadable("quarantine", text.clone(), problem);
+    let serial = |column: usize| {
+        let value: i64 = row
+            .get(column)
+            .map_err(|error| unreadable(&error.to_string()))?;
+        u32::try_from(value).map_err(|_| unreadable("an old serial out of range"))
+    };
     let built = (|| {
         Ok(QuarantineRow {
             until: row.get(1).map_err(|error| unreadable(&error.to_string()))?,
@@ -133,19 +153,32 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QuarantineRow, S
                 .map_err(|_| unreadable("an EXPIRE out of range"))?,
             command: <[u8; 16]>::try_from(command.as_slice())
                 .map_err(|_| unreadable("an id of another size"))?,
+            old: OldSerials::new(serial(4)?, serial(5)?),
             apex: apex.clone(),
         })
     })();
     Ok(built)
 }
 
+/// How a command writes the old serials of a quarantine row (ADR-322 point 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OldWrite {
+    /// The shortest arc that holds the arc that stands and this one: a reset.
+    Take(OldSerials),
+    /// This arc, in place of the one that stands: `accept` and `raise`, which write every serial.
+    /// Every serial holds the arc that stands.
+    Replace(OldSerials),
+}
+
 /// Write the quarantine row of `apex` for the command `command` at `now`, with the EXPIRE of the
-/// witness row and the stated one in `counted`. A row that stands adds its own EXPIRE, so a reset
-/// counts what an earlier statement gave before the fallback (R5AA-002). `until` becomes `now`
-/// plus the larger, or plus [`UNKNOWN_EXPIRE`] where none holds one. A row that stands keeps the
-/// later `until` and the larger EXPIRE, and `command` takes its place only where it moves `until`
-/// ahead, so the id names the command of the deadline. The caller checked the apex, and pruned the
-/// passed rows. It gives the row before and after, by what each says, for the intent of the command.
+/// witness row and the stated one in `counted`, and the old serials of `old_serials`. A row that
+/// stands adds its own EXPIRE, so a reset counts what an earlier statement gave before the
+/// fallback (R5AA-002). `until` becomes `now` plus the larger, or plus [`UNKNOWN_EXPIRE`] where
+/// none holds one. A row that stands keeps the later `until` and the larger EXPIRE, and `command`
+/// takes its place only where it moves `until` ahead, so the id names the command of the
+/// deadline. The arc is taken with the one that stands, or put in its place, as `old_serials`
+/// says (ADR-322 point 2). The caller checked the apex, and pruned the passed rows. It gives the row before and after, by what each says, for the
+/// intent of the command.
 ///
 /// # Errors
 ///
@@ -155,10 +188,15 @@ pub(super) fn write(
     transaction: &Transaction<'_>,
     apex: &[u8],
     counted: Option<u32>,
+    old_serials: OldWrite,
     command: [u8; 16],
     now: i64,
 ) -> Result<(Option<QuarantineContent>, QuarantineContent), StoreError> {
     let old = stored(transaction, apex)?;
+    let old_serials = match (old_serials, &old) {
+        (OldWrite::Take(arc), Some(old)) => old.old.with(arc),
+        (OldWrite::Take(arc) | OldWrite::Replace(arc), _) => arc,
+    };
     let counted = counted.max(old.as_ref().and_then(|old| old.max_expire));
     let until = now.saturating_add(i64::from(counted.unwrap_or(UNKNOWN_EXPIRE)));
     let (until, command) = match &old {
@@ -180,16 +218,18 @@ pub(super) fn write(
     let max_expire = counted;
     transaction
         .execute(
-            "INSERT INTO quarantine (apex, name, until, max_expire, command)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO quarantine (apex, name, until, max_expire, command, old_first, old_last)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (apex) DO UPDATE SET name = ?2, until = ?3, max_expire = ?4,
-               command = ?5",
+               command = ?5, old_first = ?6, old_last = ?7",
             params![
                 apex,
                 apex_text(apex).unwrap_or_default(),
                 until,
                 max_expire,
                 command.as_slice(),
+                old_serials.first(),
+                old_serials.last(),
             ],
         )
         .map_err(|error| StoreError::failed("writing a row of the quarantine", &error))?;
@@ -201,9 +241,9 @@ pub(super) fn write(
 }
 
 /// Take the quarantine rows `archived` of the copy of an archive into `transaction`, at `now`, by
-/// the union of their apexes (ADR-195). For an apex on both sides, the later `until` and the larger
-/// EXPIRE stay, with the id of the command of the row whose `until` stays, the local one where the
-/// two are equal. A row that
+/// the union of their apexes (ADR-195). For an apex on both sides, the later `until`, the larger
+/// EXPIRE and the shortest arc that holds both arcs of old serials stay (ADR-322), with the id of
+/// the command of the row whose `until` stays, the local one where the two are equal. A row that
 /// the prune deletes counts nowhere: the local ones go first, and one of the copy stays out
 /// (ADR-177, ADR-322). The caller merged the witness rows first, which the prune reads, and held
 /// the rows of the copy to [`check_copy`].
@@ -266,6 +306,7 @@ pub(super) fn union(
                     } else {
                         old.command
                     },
+                    old: old.old.with(archive.old),
                 };
                 if merged == old {
                     continue;
@@ -275,16 +316,18 @@ pub(super) fn union(
         };
         transaction
             .execute(
-                "INSERT INTO quarantine (apex, name, until, max_expire, command)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO quarantine (apex, name, until, max_expire, command, old_first, old_last)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (apex) DO UPDATE SET name = ?2, until = ?3, max_expire = ?4,
-                   command = ?5",
+                   command = ?5, old_first = ?6, old_last = ?7",
                 params![
                     merged.apex,
                     apex_text(&merged.apex).unwrap_or_default(),
                     merged.until,
                     merged.max_expire,
                     merged.command.as_slice(),
+                    merged.old.first(),
+                    merged.old.last(),
                 ],
             )
             .map_err(|error| StoreError::failed("merging a row of the quarantine", &error))?;

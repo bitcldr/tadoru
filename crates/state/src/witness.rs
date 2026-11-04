@@ -47,6 +47,7 @@ pub use intent::{
 };
 pub use merge::{MergeKind, MergedRow, WitnessMerge};
 pub use old_serials::OldSerials;
+use quarantine::OldWrite;
 pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use restore::WitnessHere;
 pub use start::{
@@ -142,6 +143,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 5,
         statements: uncovered::MIGRATION_5,
+    },
+    // The old serials of each quarantine row (ADR-322).
+    Migration {
+        version: 6,
+        statements: quarantine::MIGRATION_6,
     },
 ];
 
@@ -339,6 +345,29 @@ impl WitnessWrite {
             | Self::Reset { .. }
             | Self::Forget { .. }
             | Self::Spend { .. } => None,
+        }
+    }
+
+    /// How the command writes the old serials of the quarantine row of its apex, where `old` is the
+    /// row before it and `covered` says whether the apex is out of the table `uncovered`
+    /// (ADR-322 point 2). A reset of a covered `Served` row takes its first and its last serial
+    /// with the arc that stands, and of any other row every serial. `accept` and `raise` write
+    /// every serial: their row lifts a fence or a lost history, whose old serials this node does
+    /// not know.
+    fn old_serials(&self, old: Option<&WitnessRow>, covered: bool) -> OldWrite {
+        match self {
+            Self::Reset { .. } | Self::Forget { .. } => match old {
+                Some(row) if covered && row.state == WitnessState::Served => {
+                    OldWrite::Take(OldSerials::new(row.first, row.serial))
+                }
+                _ => OldWrite::Take(OldSerials::EVERY),
+            },
+            Self::Accept { .. }
+            | Self::Raise { .. }
+            | Self::Serve(_)
+            | Self::Seed(_)
+            | Self::Import(_)
+            | Self::Spend { .. } => OldWrite::Replace(OldSerials::EVERY),
         }
     }
 
@@ -652,7 +681,10 @@ impl SerialWitness {
                     .flatten()
                     .map(|row| row.max_expire)
                     .fold(write.stated_expire(), Option::max);
-                let (old, new) = quarantine::write(&transaction, write.apex(), counted, id, now)?;
+                let covered = !uncovered::is_uncovered(&transaction, write.apex())?;
+                let old_serials = write.old_serials(old.as_ref(), covered);
+                let (old, new) =
+                    quarantine::write(&transaction, write.apex(), counted, old_serials, id, now)?;
                 // The quarantine row holds what lies before the first serial of the apex now
                 // (ADR-322 point 2).
                 uncovered::cover(&transaction, write.apex())?;

@@ -4,7 +4,7 @@ use super::*;
 use crate::witness::tests::{EXPIRE, NOW, apex, by_hand, served, store};
 use crate::witness::{
     AppliedCommand, AppliedState, FreezeHead, MAX_WITNESS_ROWS, SerialWitness, WitnessCommandKind,
-    WitnessRow, WitnessWrite, new_command_id,
+    WitnessRow, WitnessState, WitnessWrite, new_command_id,
 };
 
 /// `row` with the EXPIRE `max_expire`.
@@ -177,12 +177,14 @@ fn the_quarantine_rows_read_with_the_witness_rows() {
                 until: 20,
                 max_expire: None,
                 command: [7; 16],
+                old: OldSerials::EVERY,
             },
             QuarantineRow {
                 apex: apex("home.arpa"),
                 until: 10,
                 max_expire: Some(EXPIRE),
                 command: [7; 16],
+                old: OldSerials::EVERY,
             },
         ]
     );
@@ -275,6 +277,7 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
         until: NOW + i64::from(EXPIRE),
         max_expire: Some(EXPIRE),
         command: id,
+        old: OldSerials::new(5, 6),
     };
     assert_eq!(quarantine(&store), std::slice::from_ref(&held));
 
@@ -306,12 +309,14 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
                 until: NOW + 3_628_800,
                 max_expire: Some(3_628_800),
                 command: accepted,
+                old: OldSerials::EVERY,
             },
             QuarantineRow {
                 apex: apex("new.test"),
                 until: NOW + 60,
                 max_expire: Some(60),
                 command: raised,
+                old: OldSerials::EVERY,
             },
             held,
         ]
@@ -334,6 +339,7 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
             until: NOW + 1 + i64::from(EXPIRE),
             max_expire: Some(EXPIRE),
             command: gone,
+            old: OldSerials::one(1),
         }),
         "a reset with no zone writes the quarantine row, which outlives the witness row: {:?}",
         read.quarantine
@@ -809,4 +815,141 @@ fn a_kept_row_counts_against_the_limit() {
             }
         }
     }
+}
+
+/// Serve `name` at `first`, then at `serial`.
+fn serve_to(store: &SerialWitness, name: &str, first: u32, serial: u32) {
+    store
+        .record(&[WitnessWrite::Serve(served(name, first, first))])
+        .unwrap();
+    if serial != first {
+        store
+            .record(&[WitnessWrite::Serve(served(name, first, serial))])
+            .unwrap();
+    }
+}
+
+/// `raise` of `name` at `serial`, with no digest.
+fn raise(name: &str, first: u32, serial: u32) -> WitnessWrite {
+    WitnessWrite::Raise {
+        row: expiring(
+            WitnessRow {
+                digest: None,
+                ..served(name, first, serial)
+            },
+            None,
+        ),
+        head: FreezeHead::NotFrozen,
+        stated_expire: Some(60),
+    }
+}
+
+/// The old serials of the quarantine row of `name`.
+fn old_of(store: &SerialWitness, name: &str) -> Option<OldSerials> {
+    quarantine(store)
+        .into_iter()
+        .find(|row| row.apex == apex(name))
+        .map(|row| row.old)
+}
+
+/// Whether `name` is in the table `uncovered`.
+fn uncovered(store: &SerialWitness, name: &str) -> bool {
+    store
+        .lock()
+        .query_row(
+            "SELECT COUNT(*) FROM uncovered WHERE apex = ?1",
+            params![apex(name)],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+        == 1
+}
+
+/// A reset of a covered row takes its first and its last serial with the arc that stands, the
+/// shortest arc that holds both, with a zone and with none (ADR-322 point 2). The control: the
+/// first reset, with no arc standing, writes the first and the last serial of the row alone.
+#[test]
+fn a_reset_of_a_covered_row_takes_its_serials_with_the_arc_that_stands() {
+    let (_dir, store) = store();
+    serve_to(&store, "home.arpa", 100, 200);
+    command_at(&store, &[reset("home.arpa")], NOW).unwrap();
+    assert_eq!(old_of(&store, "home.arpa"), Some(OldSerials::new(100, 200)));
+    serve_to(&store, "home.arpa", 200, 300);
+    command_at(&store, &[reset("home.arpa")], NOW).unwrap();
+    assert_eq!(
+        old_of(&store, "home.arpa"),
+        Some(OldSerials::new(100, 300)),
+        "the second reset holds both histories"
+    );
+    serve_to(&store, "home.arpa", 300, 400);
+    command_at(&store, &[forget("home.arpa")], NOW).unwrap();
+    assert_eq!(old_of(&store, "home.arpa"), Some(OldSerials::new(100, 400)));
+    assert!(!uncovered(&store, "home.arpa"));
+}
+
+/// A reset of a row that is not covered writes every serial: a row of the table `uncovered`, and a
+/// fenced row (ADR-322 point 2, IX14B-P-001). Each reset takes its apex out of `uncovered`. The
+/// control: the same row, covered and served, writes its own serials.
+#[test]
+fn a_reset_of_a_row_that_is_not_covered_writes_every_serial() {
+    let (_dir, store) = store();
+    for name in ["kept.test", "open.test", "fenced.test"] {
+        serve_to(&store, name, 10, 20);
+    }
+    store
+        .lock()
+        .execute(
+            "INSERT INTO uncovered (apex) VALUES (?1)",
+            params![apex("open.test")],
+        )
+        .unwrap();
+    store
+        .lock()
+        .execute(
+            "UPDATE witness SET state = 'fenced' WHERE apex = ?1",
+            params![apex("fenced.test")],
+        )
+        .unwrap();
+    for name in ["kept.test", "open.test", "fenced.test"] {
+        command_at(&store, &[reset(name)], NOW).unwrap();
+    }
+    assert_eq!(old_of(&store, "kept.test"), Some(OldSerials::new(10, 20)));
+    assert_eq!(old_of(&store, "open.test"), Some(OldSerials::EVERY));
+    assert_eq!(old_of(&store, "fenced.test"), Some(OldSerials::EVERY));
+    assert!(
+        !uncovered(&store, "open.test"),
+        "the quarantine row covers it now"
+    );
+    assert_eq!(
+        store
+            .read_all()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|row| row.apex == apex("fenced.test"))
+            .map(|row| row.state),
+        Some(WitnessState::Served)
+    );
+}
+
+/// `accept` and `raise` write every serial in place of the arc that stands, because they lift a
+/// fence or a lost history (ADR-322 point 2). The control: the arc that stood was a short one.
+/// Break: `accept` takes its arc with the one that stands, and keeps a short arc.
+#[test]
+fn accept_and_raise_write_every_serial() {
+    let (_dir, store) = store();
+    for name in ["a.test", "r.test"] {
+        serve_to(&store, name, 10, 20);
+        command_at(&store, &[reset(name)], NOW).unwrap();
+        assert_eq!(old_of(&store, name), Some(OldSerials::new(10, 20)));
+    }
+    let accept = WitnessWrite::Accept {
+        row: served("a.test", 20, 30),
+        head: FreezeHead::NotFrozen,
+        stated_expire: None,
+    };
+    command_at(&store, &[accept], NOW).unwrap();
+    command_at(&store, &[raise("r.test", 20, 40)], NOW).unwrap();
+    assert_eq!(old_of(&store, "a.test"), Some(OldSerials::EVERY));
+    assert_eq!(old_of(&store, "r.test"), Some(OldSerials::EVERY));
 }
