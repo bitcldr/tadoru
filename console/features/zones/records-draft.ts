@@ -12,7 +12,7 @@ import { sameValue } from "../../lib/drafts/values.ts"
 import { aplItemsOf } from "./record-forms.ts"
 import { dataWords } from "./record-text.ts"
 import { ipv6 } from "./value-checks.ts"
-import { relativeOwner } from "./view.ts"
+import { type RecordParts, relativeOwner } from "./view.ts"
 
 // One thing that the user did to one record. `line` of a row is the record
 // as the server gave it, with every name absolute, so the server finds the
@@ -325,9 +325,14 @@ export function nameHint(name: string, apex: string): Phrase | null {
 // The line of a new record. An empty TTL is left out, so the record takes
 // the TTL of its set, or the default of the zone for a new set.
 export function newRecordLine(fields: RecordFields, apex: string): string {
-  const ttl = fields.ttl.trim()
-  const owner = absoluteName(fields.name, apex)
-  return [owner, ...(ttl === "" ? [] : [ttl]), "IN", fields.type, fields.data.trim()].join(" ")
+  const { owner, ttl, type, data } = newRecordParts(fields, apex)
+  return [owner, ...(ttl === "" ? [] : [ttl]), "IN", type, data].join(" ")
+}
+
+// The parts of the line of a new record, each with its label in the record
+// dialog. An empty TTL or empty data is no part.
+export function newRecordParts(fields: RecordFields, apex: string): RecordParts {
+  return { owner: absoluteName(fields.name, apex), ttl: fields.ttl.trim(), type: fields.type, data: fields.data.trim() }
 }
 
 // The checks that the console can make. The server checks the rest, and its

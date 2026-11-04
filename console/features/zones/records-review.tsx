@@ -6,11 +6,17 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { Button } from "@/components/ui/button"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { reviewFooter } from "@/lib/form-close"
+import { LabeledRecord } from "@/features/zones/labeled-record"
 import type { saveBlock } from "@/features/zones/records-draft"
 import type { ReviewRow } from "@/features/zones/review-rows"
 import type { ReviewShown } from "@/features/zones/records-save"
+import type { RecordParts } from "@/features/zones/view"
 
 const PROBLEM_ID = "records-review-problem"
+
+// A line about one record or one set, with the record in labeled parts
+// under it, and an instruction after the record where the line asks for one.
+export type RecordNote = { text: string; record: RecordParts; after?: string }
 
 type RecordsReviewProps = {
   open: boolean
@@ -24,15 +30,15 @@ type RecordsReviewProps = {
   // The last save gave no answer, and the same save sends the same key.
   unknown: boolean
   // The records whose edits a read again dropped, because another change
-  // turned them off.
-  dropped: string[]
+  // turned them off, and the sets whose new TTL it dropped.
+  dropped: RecordNote[]
   // A line for each new TTL whose set no record keeps, which blocks the save.
-  empty: string[]
+  empty: RecordNote[]
   onSave: () => void
 }
 
 // The review of the records draft, in the form drawer beside the records
-// (ADR-049): each change in plain words, with the record in the mono face.
+// (ADR-049): each change in plain words, with the record in labeled parts.
 // "Save changes" sends them as one change of the zone. A refusal that names a
 // line shows the words of the server under that change, and any other one
 // shows them above the list. Either takes the focus. The review opens from
@@ -72,15 +78,11 @@ export function RecordsReview({
               {t("zones.edit.unknown")}
             </p>
           ) : null}
-          {dropped.map((line) => (
-            <p key={line} className="text-ochre text-sm font-medium">
-              {line}
-            </p>
+          {dropped.map((note, index) => (
+            <Note key={index} note={note} className="text-ochre" />
           ))}
-          {empty.map((line) => (
-            <p key={line} className="text-crimson text-sm font-medium">
-              {line}
-            </p>
+          {empty.map((note, index) => (
+            <Note key={index} note={note} className="text-crimson" />
           ))}
           {block === "noTag" || block === "tooMany" ? (
             <p className="text-ochre text-sm font-medium">
@@ -94,7 +96,7 @@ export function RecordsReview({
                 <li key={row.id} className={`flex flex-col gap-1 px-3 py-2 ${refused ? "bg-crimson/5" : ""}`}>
                   <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                     <span className="font-medium">{t(row.verb)}</span>
-                    <span className="min-w-0 font-mono wrap-anywhere">{row.record}</span>
+                    <LabeledRecord record={row.record} />
                   </div>
                   {row.data !== null ? (
                     <p className="text-muted-foreground">
@@ -121,6 +123,18 @@ export function RecordsReview({
         </FormDrawerFooter>
       </div>
     </FormDrawer>
+  )
+}
+
+// A line about a record in the color of its state, the record under it, and
+// its instruction.
+function Note({ note, className }: { note: RecordNote; className: string }) {
+  return (
+    <div className="flex flex-col gap-0.5 text-sm">
+      <p className={`font-medium ${className}`}>{note.text}</p>
+      <LabeledRecord record={note.record} />
+      {note.after ? <p className={`font-medium ${className}`}>{note.after}</p> : null}
+    </div>
   )
 }
 

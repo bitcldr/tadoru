@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { RecordInput } from "@/features/zones/fields/parts"
+import { LabeledRecord } from "@/features/zones/labeled-record"
 import { RecordFormFields } from "@/features/zones/record-fields"
 import type { RecordLine } from "@/lib/api/zones"
 import { nextShown, type Shown } from "@/lib/form-close"
@@ -28,6 +29,7 @@ import {
   holdsName,
   nameHint,
   newRecordLine,
+  newRecordParts,
   RECORD_TYPES,
   type RecordsDraft,
   type RecordFieldErrors,
@@ -220,10 +222,10 @@ function DialogForm({
       )}
     </>
   )
-  // The line that the draft gets. An edit keeps the TTL of its set, so its
-  // line has none.
+  // The line that the draft gets, with a label on each part. An edit keeps
+  // the TTL of its set, so its line has none.
   const preview =
-    fields.name.trim() === "" ? null : newRecordLine({ ...fields, data, ttl: editing ? "" : fields.ttl }, apex).trim()
+    fields.name.trim() === "" ? null : newRecordParts({ ...fields, data, ttl: editing ? "" : fields.ttl }, apex)
   return (
     <form ref={formElement} onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody>
@@ -269,7 +271,7 @@ function DialogForm({
             {preview === null ? null : (
               <div className="flex flex-col gap-1 text-sm">
                 <p className="text-muted-foreground">{t("zones.fields.line")}</p>
-                <p className="font-mono wrap-anywhere">{preview}</p>
+                <LabeledRecord record={preview} />
               </div>
             )}
           </>

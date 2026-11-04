@@ -17,6 +17,7 @@ import {
   lineTypeInfoKey,
   needsAddresses,
   oneLabel,
+  labeledParts,
   splitRecord,
   zoneRows,
   zoneState,
@@ -288,6 +289,46 @@ test("splitRecord of a line with fewer than five fields gives the whole line as 
     data: "www.home.arpa. 300 IN A",
   })
   assert.equal(splitRecord("", "home.arpa.").data, "")
+})
+
+// A new record of the draft can have no TTL, and shows its whole name.
+test("splitRecord reads a line with no TTL, and keeps the whole name with no apex", () => {
+  assert.deepEqual(splitRecord('home.arpa. IN TXT "a  b"', "home.arpa."), {
+    owner: "@",
+    ttl: "",
+    type: "TXT",
+    data: '"a  b"',
+  })
+  assert.deepEqual(splitRecord("www.home.arpa.home.arpa. CH TXT x", null), {
+    owner: "www.home.arpa.home.arpa.",
+    ttl: "",
+    type: "CH TXT",
+    data: "x",
+  })
+  assert.equal(splitRecord("www.home.arpa. 300 IN A 192.168.1.10", null).owner, "www.home.arpa.")
+})
+
+// Each part of a record line takes its label, in the order of the line
+// (03-design-system.md, "Words").
+test("labeledParts gives the label and the value of each part in line order, with no empty part", () => {
+  const full = splitRecord("www.home.arpa. 300 IN MX 10 mx.home.arpa.", "home.arpa.")
+  assert.deepEqual(labeledParts(full), [
+    { key: "zones.owner", value: "www" },
+    { key: "zones.ttl", value: "300" },
+    { key: "zones.type", value: "MX" },
+    { key: "zones.data", value: "10 mx.home.arpa." },
+  ])
+  assert.deepEqual(labeledParts(splitRecord("www.home.arpa. IN A 192.168.1.10", "home.arpa.")), [
+    { key: "zones.owner", value: "www" },
+    { key: "zones.type", value: "A" },
+    { key: "zones.data", value: "192.168.1.10" },
+  ])
+  assert.deepEqual(labeledParts({ owner: "www", ttl: "600", type: "A", data: "" }), [
+    { key: "zones.owner", value: "www" },
+    { key: "zones.ttl", value: "600" },
+    { key: "zones.type", value: "A" },
+  ])
+  assert.deepEqual(labeledParts(splitRecord("broken", "home.arpa.")), [{ key: "zones.data", value: "broken" }])
 })
 
 test("canChangeZone is for an operator and an admin on a primary zone that is not frozen", () => {

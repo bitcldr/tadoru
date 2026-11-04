@@ -10,19 +10,17 @@ import {
   withRowDialog,
   withSetTtl,
 } from "../../../features/zones/records-draft.ts"
-import { reviewRows, shownRecord } from "../../../features/zones/review-rows.ts"
+import { reviewRows, shownSet } from "../../../features/zones/review-rows.ts"
 
 const APEX = "home.arpa."
 const WWW = "www.home.arpa. 300 IN A 192.168.1.10"
 
-test("shownRecord gives the name relative to the apex, and keeps the TTL only where the line has one", () => {
-  assert.equal(shownRecord(WWW, APEX), "www 300 A 192.168.1.10")
-  assert.equal(shownRecord('home.arpa. IN TXT "a  b"', APEX), '@ TXT "a  b"')
-  assert.equal(
-    shownRecord("mail.example.net. 60 IN MX 10 mx.example.net.", APEX),
-    "mail.example.net. 60 MX 10 mx.example.net.",
-  )
-  assert.equal(shownRecord("broken", APEX), "broken")
+// A record shows in its parts, so each part takes its label
+// (03-design-system.md, "Words"). splitRecord is in view.test.ts.
+const rec = (owner: string, ttl: string, type: string, data: string) => ({ owner, ttl, type, data })
+
+test("shownSet gives the name and the type of a set, with no TTL and no data", () => {
+  assert.deepEqual(shownSet({ owner: "www.home.arpa.", type: "A" }, APEX), rec("www", "", "A", ""))
 })
 
 test("reviewRows gives one row for each change, with its verb, in the order of the draft", () => {
@@ -40,45 +38,51 @@ test("reviewRows gives one row for each change, with its verb, in the order of t
     {
       id: "add nas.home.arpa. IN A 192.168.1.20",
       verb: "zones.edit.reviewAdd",
-      record: "nas.home.arpa. A 192.168.1.20",
+      record: rec("nas.home.arpa.", "", "A", "192.168.1.20"),
       data: null,
       ttl: null,
     },
     {
       id: "row old.home.arpa. 300 IN A 192.168.1.9",
       verb: "zones.edit.reviewRemove",
-      record: "old 300 A 192.168.1.9",
+      record: rec("old", "300", "A", "192.168.1.9"),
       data: null,
       ttl: null,
     },
     {
       id: "row ns.home.arpa. 300 IN A 192.168.1.2",
       verb: "zones.edit.reviewTurnOff",
-      record: "ns 300 A 192.168.1.2",
+      record: rec("ns", "300", "A", "192.168.1.2"),
       data: null,
       ttl: null,
     },
     {
       id: "row lab.home.arpa. 300 IN A 192.168.1.3",
       verb: "zones.edit.reviewTurnOn",
-      record: "lab 300 A 192.168.1.3",
+      record: rec("lab", "300", "A", "192.168.1.3"),
       data: null,
       ttl: null,
     },
     {
       id: `row ${WWW}`,
       verb: "zones.edit.reviewChange",
-      record: "www 300 A 192.168.1.10",
+      record: rec("www", "300", "A", "192.168.1.10"),
       data: "192.168.1.11",
       ttl: null,
     },
-    { id: "ttl www.home.arpa. A", verb: "zones.edit.reviewSetTtl", record: "www A", data: null, ttl: 600 },
+    {
+      id: "ttl www.home.arpa. A",
+      verb: "zones.edit.reviewSetTtl",
+      record: rec("www", "", "A", ""),
+      data: null,
+      ttl: 600,
+    },
   ])
 })
 
 test("reviewRows shows the whole name of a new record, so a name under the apex twice shows", () => {
   const add: RecordEdit = { kind: "add", line: "www.home.arpa.home.arpa. IN A 192.168.1.20" }
-  assert.equal(reviewRows(withEdit(emptyDraft(), add), APEX)[0]?.record, "www.home.arpa.home.arpa. A 192.168.1.20")
+  assert.equal(reviewRows(withEdit(emptyDraft(), add), APEX)[0]?.record.owner, "www.home.arpa.home.arpa.")
 })
 
 test("the TTL of a set shows once in the review, as the body sends it, whatever rows set it", () => {
@@ -89,8 +93,8 @@ test("the TTL of a set shows once in the review, as the body sends it, whatever 
   assert.deepEqual(
     rows.map((row) => [row.verb, row.record, row.data, row.ttl]),
     [
-      ["zones.edit.reviewChange", "www 300 A 192.168.1.12", "192.168.1.13", null],
-      ["zones.edit.reviewSetTtl", "www A", null, 900],
+      ["zones.edit.reviewChange", rec("www", "300", "A", "192.168.1.12"), "192.168.1.13", null],
+      ["zones.edit.reviewSetTtl", rec("www", "", "A", ""), null, 900],
     ],
   )
   assert.deepEqual(changeBody(draft).body.set_ttl, [{ owner: "www.home.arpa.", type: "A", ttl: 900 }])
