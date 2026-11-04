@@ -5102,8 +5102,8 @@ pub const MAX_RANKED: usize = 1000;
 
 /// What happened, hour by hour.
 ///
-/// From the buckets, which are kept for 400 days after the hour they count, so they outlive the
-/// rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
+/// From the buckets, which are kept for five years (1826 days) after the hour they count, so they
+/// outlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
 /// the minutes after it ended, are counted from the query log where the buckets do not hold all of
 /// it yet, and `counting` marks them. An older hour answers what was folded of it, or is absent,
 /// until the folding reaches it.

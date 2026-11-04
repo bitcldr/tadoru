@@ -81,7 +81,7 @@ pub(super) fn pass(
     let retention = limits.for_a_pass()?;
     #[cfg(test)]
     in_a_pass::run();
-    match prune_buckets(connection) {
+    match prune_buckets(connection, retention) {
         Ok(0) => {}
         // The write-ahead log of the delete folded in before the size is read. It counts against
         // the size, and a large prune of the buckets left in it made recent rows give way to a

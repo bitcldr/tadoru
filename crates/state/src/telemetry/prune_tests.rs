@@ -70,6 +70,7 @@ fn days(days: u64) -> Retention {
     Retention {
         max_age: Duration::from_secs(days * 24 * 60 * 60),
         max_bytes: u64::MAX,
+        ..Retention::default()
     }
 }
 
@@ -844,4 +845,33 @@ fn a_failed_cut_waits_its_minute_while_the_rows_catch_up() {
         measured(&connection) < lists,
         "the pass after the minute cut nothing"
     );
+}
+
+/// The counts and the lists of an hour go at `stats_max_age`, after a reload. With five years, a
+/// bucket of 30 days and one of 3 days stay. A reload of 10 days takes the bucket of 30 days with
+/// its lists in the next pass and keeps the other. Break: prune at the 400 days of the old
+/// `BUCKET_DAYS`, and the bucket of 30 days stays.
+#[test]
+fn the_counts_go_at_the_age_of_a_reload() {
+    let (_dir, connection, path) = log();
+    let hours = [hour_back(30 * 24), hour_back(3 * 24)];
+    lists_of(&connection, &hours, 2, 10);
+    let limits = Limits::new(Retention::default());
+    limits.set(Retention::default());
+    pruned(&connection, &limits, &path);
+    assert_eq!(hours_in(&connection, "stats_hourly"), hours);
+
+    limits.set(Retention {
+        stats_max_age: Duration::from_secs(10 * 24 * 60 * 60),
+        ..Retention::default()
+    });
+    pruned(&connection, &limits, &path);
+    for table in [
+        "stats_hourly",
+        "stats_domains",
+        "stats_clients",
+        "stats_blocked",
+    ] {
+        assert_eq!(hours_in(&connection, table), hours[1..], "{table}");
+    }
 }
