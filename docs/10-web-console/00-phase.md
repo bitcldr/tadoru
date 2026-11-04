@@ -12,17 +12,17 @@ ADR-086 puts it here. "Console ADR-NNN" names an entry of the
 
 ## Exit criteria
 
-- [ ] A build with the `console` feature serves the pinned console on `console_listen` over TLS.
+- [x] A build with the `console` feature serves the pinned console on `console_listen` over TLS.
       Each page loads with no violation of the content security policy, and the browser calls the
       API on the origin of the page.
 - [ ] A build without the feature holds no console file. An empty `console_listen` binds no port.
-- [ ] `api_listen` serves the API over TLS to a script on another host, with an API token.
+- [x] `api_listen` serves the API over TLS to a script on another host, with an API token.
 - [ ] A reload of a page keeps the session. An open route says whether setup is still needed.
       Before a login, the console calls no route that needs a session, except the read of the
       session itself (`GET /api/session` answers 401 with no session, ADR-091).
-- [ ] The schema gives each setting its default, its limits, its closed choices and whether it
+- [x] The schema gives each setting its default, its limits, its closed choices and whether it
       waits for a restart. A test holds them to the values that `config` checks.
-- [ ] Routes read and write `blocking.toml` and `clients.toml`, and they create a file that the
+- [x] Routes read and write `blocking.toml` and `clients.toml`, and they create a file that the
       generation does not hold yet.
 - [ ] Each request of features 02 to 07 is a route or a field of the OpenAPI document, and the
       pinned console uses it. Three requests are outside this phase: the zone routes (#349), the

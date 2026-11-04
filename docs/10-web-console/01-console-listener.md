@@ -1620,12 +1620,19 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       that need the embedded files. A test of `packaging/` holds that the Dockerfile reads
       the pin and names no digest of its own. `manual/install.md` says that the image holds the
       console. The release binary with the feature waits (needs the release workflow).
-- [ ] The live check, a manual test of the maintainer (needs the first pin): a build with the
+- [x] The live check, a manual test of the maintainer (needs the first pin): a build with the
       feature serves the pinned console on `console_listen` with a certificate. Each page of the
       page map loads in Firefox and in Chrome with no violation of the policy in the developer
       console. The network panel shows every call to `/api` on the origin of the page, and the
       session cookie with `Secure`. A script on another host reads `/api/server` on `api_listen`
       with a token. Exit criteria 1 and 3 need it.
+      - Done on 2026-11-04. The maintainer runs the server with the feature and the pin
+        `0.1.0-alpha.1` on a host of the home network, as its fallback DNS server, built again on
+        each push. They checked each point of this line, in Firefox and in Chrome.
+- [ ] A test starts the server with empty `console_listen` and `api_listen` lists and holds that
+      no port of the console or the API is bound, and a test holds that a build without the
+      `console` feature carries no console file. Exit criterion 2 needs them: today a test holds
+      only the refusal of `console_listen` in such a build and the defaults of the lists.
 - [x] `console_listen` takes port 5343 by default, not 8443 (ADR-169). The tests, the
       `node.toml` template, `manual/configuration.md`, `manual/console.md` and
       `manual/troubleshooting.md` change, and `manual/api.md` is generated again.
