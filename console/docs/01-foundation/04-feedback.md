@@ -87,9 +87,10 @@ stay in memory. `closeStep`, `cancelStep`, `holds`, `closeAction`, `cancelLook`,
 `lib/form-close.ts` hold the rules.
 
 A review before a save shows in the same drawer, with "Back" (`feedback.back`) in place of Cancel
-(`FormDrawerCancel back`, `cancelWord`). The review of the records of a zone, and the review of the
+(`FormDrawerCancel back`, `cancelWord`). The review of the records of a zone, the review of the
 lists of the Blocklists page and of the Rules page (`ListsReview` of
-`components/forms/list-parts.tsx`), open from the save bar. So their "Back" closes the drawer and
+`components/forms/list-parts.tsx`), and the review of a settings form (`Review` of
+`features/settings/review.tsx`) open from the save bar. So their "Back" closes the drawer and
 keeps the draft on the page. A review holds no change, so it closes at once. While the save sends,
 nothing closes it (`reviewFooter`), and the page ignores a close. The back gesture of a phone
 cannot be held, but the page keeps the review open until the save answers. A page can pass `finalFocus` to the drawer,

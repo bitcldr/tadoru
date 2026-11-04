@@ -3,10 +3,12 @@ import { test } from "node:test"
 
 import {
   entriesOf,
+  entryEdited,
   entryInputs,
   entryName,
   entryOf,
   entrySummary,
+  hidesNote,
   isTableKey,
   type MemberKind,
   TABLE_MEMBERS,
@@ -221,4 +223,27 @@ test("an end that is not a time gives an empty input, and the required error", (
     ok: false,
     errors: { until: { key: "settings.table.required", values: {} } },
   })
+})
+
+test("the entry form asks before a close only after a change that Done would send", () => {
+  const entry = { suffix: "home.lan", to: ["192.0.2.1"], dnssec: "insecure", note: "router" }
+  const opened = entryInputs("forward", entry)
+  assert.equal(entryEdited("forward", opened, entryInputs("forward", entry)), false)
+  assert.equal(entryEdited("forward", opened, { ...opened, dnssec: "validate" }), true)
+  assert.equal(entryEdited("forward", opened, { ...opened, to: "192.0.2.1\n192.0.2.2" }), true)
+  assert.equal(entryEdited("forward", opened, { ...opened, rebind_protection: false }), true)
+  // A note typed while the forward was insecure, and then hidden by a
+  // switch back to validate, is not sent, so it is no change.
+  const validated = entryInputs("forward", { suffix: "home.lan", to: ["192.0.2.1"], dnssec: "validate" })
+  assert.equal(hidesNote("forward", validated), true)
+  assert.equal(entryEdited("forward", validated, { ...validated, note: "router" }), false)
+  assert.equal(entryEdited("forward", validated, { ...validated, dnssec: "insecure", note: "router" }), true)
+  // The note of another table always counts.
+  const anchor = entryInputs("negative_trust_anchor", { suffix: "lab.example", until: "2026-10-25T18:00:00Z" })
+  assert.equal(hidesNote("negative_trust_anchor", anchor), false)
+  assert.equal(entryEdited("negative_trust_anchor", anchor, { ...anchor, note: "lab" }), true)
+  // A new entry with nothing typed holds no change.
+  const fresh = entryInputs("zones.transfer.allow")
+  assert.equal(entryEdited("zones.transfer.allow", fresh, { ...fresh }), false)
+  assert.equal(entryEdited("zones.transfer.allow", fresh, { from: "192.0.2.53" }), true)
 })

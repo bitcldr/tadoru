@@ -67,7 +67,7 @@ section of its own.
 
 - `root_hints` is `null` while the file leaves it out. The field then says "Not set".
 - `forward`, `negative_trust_anchor` and `zones.transfer.allow` are lists of tables. Each entry
-  is a row, and a dialog edits it. See "Lists of tables" below.
+  is a row, and a form in the form drawer edits it. See "Lists of tables" below.
 - `cache_bytes` and `delegation_bytes` show the size in words, such as "64 MiB".
 
 ### Lists of tables
@@ -90,12 +90,20 @@ nobody can transfer a zone (`06-serve/04-zone-replication.md`).
   has "Edit" and "Remove" on each row, and "Add a forward", "Add a suffix" or "Add a rule" under
   the list. A viewer sees the rows alone. With no entry, the field says "No entries.", or the text
   of `settings.table.emptyOf.<table>` where the table has one.
-- "Edit" and "Add" open a dialog with one input for each member. "Done" puts the entry in the
-  list of the form. Nothing goes to the server until "Review and save".
-- `entryOf` starts from the entry that the dialog opened, so a member that the console does not
+- "Edit" and "Add" open the entry form in the form drawer (ADR-049), with one input for each
+  member. "Done" puts the entry in the list of the form. Nothing goes to the server until "Review
+  and save".
+- The entry form tells the drawer whether it holds a change: `entryEdited` of
+  `lib/drafts/tables.ts` compares the inputs that "Done" sends with those that the form opened
+  with, so a note that a validated forward hides does not count. With a change, the first
+  Cancel, Escape or click outside arms "Discard changes", as "The form drawer" of
+  `01-foundation/04-feedback.md` says. The field keeps the entry that the form opened with while
+  the drawer slides out (`nextShown`), and "Done" puts the entry in the list only while the form
+  is open (`takesDone`).
+- `entryOf` starts from the entry that the form opened, so a member that the console does not
   know stays. An empty text or list leaves its member out. A switch or a choice at the value of
   the server leaves it out too, unless the entry held it.
-- The note of a forward goes only with `dnssec = "insecure"`, so the dialog shows it only then.
+- The note of a forward goes only with `dnssec = "insecure"`, so the form shows it only then.
 - The end of an anchor is a `datetime-local` input in the time of the browser. The entry holds it
   in UTC, such as `2026-10-25T18:00:00Z`. The server refuses an end in the past or more than 7
   days ahead, and names the member, such as `negative_trust_anchor[0].until`. `fieldOfProblem`

@@ -1,20 +1,14 @@
 import { type FormEvent, useId, useState } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { nextShown, type Shown, takesDone } from "@/lib/form-close"
 import type { Phrase } from "@/lib/phrase"
 import type { Field as SettingField } from "@/lib/drafts/fields"
 import {
@@ -22,15 +16,22 @@ import {
   type EntryInputs,
   entriesOf,
   entryInputs,
+  entryEdited,
   entryName,
   entryOf,
   entrySummary,
+  hidesNote,
   isTableKey,
   type Member,
   TABLE_MEMBERS,
   type TableKey,
 } from "@/lib/drafts/tables"
 import { inputOf } from "@/lib/drafts/values"
+
+// The open entry form: the place of the entry that it edits, or "new", and
+// the entry as it opened. The drawer keeps it while it slides out, so its
+// title does not change.
+type Opened = { place: number | "new"; entry?: Entry }
 
 type TableFieldProps = {
   // The id of the setting, which a refusal scrolls to, and of its label
@@ -48,16 +49,27 @@ type TableFieldProps = {
 // A list of tables, such as the forwards of a suffix (C3). Each entry is a
 // row with its name in the mono face and one line that says what it does. A
 // rule of who can transfer a zone is one line, "From" and its networks. A
-// writer edits an entry in a dialog, removes it, or adds one. The change
-// goes into the draft as the whole list, and "Review and save" sends it.
+// writer edits an entry in the form drawer, removes it, or adds one. The
+// change goes into the draft as the whole list, and "Review and save" sends
+// it.
 export function TableField({ id, field, value, input, writer, onInput }: TableFieldProps) {
   const { t } = useTranslation()
-  // The dialog: the index of the entry that it edits, or "new".
-  const [open, setOpen] = useState<number | "new" | null>(null)
+  const [open, setOpen] = useState<Opened | null>(null)
+  // The drawer keeps its last form while it slides out (nextShown).
+  const [shown, setShown] = useState<Shown<Opened>>(null)
+  const next = nextShown(shown, open)
+  if (next !== shown) setShown(next)
   if (!isTableKey(field.key)) return null
   const table = field.key
   const entries = writer ? entriesOf(parse(input)) : entriesOf(value)
-  const put = (next: readonly Entry[]) => onInput(field.key, JSON.stringify(next))
+  const put = (list: readonly Entry[]) => onInput(field.key, JSON.stringify(list))
+  // "Done" puts the entry in the list only while the form is open (takesDone).
+  function done(entry: Entry) {
+    const form = takesDone(open !== null) ? open : null
+    if (form === null) return
+    put(form.place === "new" ? [...entries, entry] : entries.map((old, place) => (place === form.place ? entry : old)))
+    setOpen(null)
+  }
 
   return (
     <div
@@ -99,7 +111,7 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
                       variant="ghost"
                       size="sm"
                       aria-label={t("settings.table.editLabel", { suffix: name })}
-                      onClick={() => setOpen(index)}
+                      onClick={() => setOpen({ place: index, entry })}
                     >
                       {t("settings.table.edit")}
                     </Button>
@@ -119,21 +131,19 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
         </ul>
       )}
       {writer ? (
-        <Button variant="outline" size="sm" onClick={() => setOpen("new")}>
+        <Button variant="outline" size="sm" onClick={() => setOpen({ place: "new" })}>
           {t(`settings.table.add.${table}`)}
         </Button>
       ) : null}
-      {open !== null ? (
+      {shown === null ? null : (
         <EntryDialog
+          open={open !== null}
           table={table}
-          entry={open === "new" ? undefined : entries[open]}
+          entry={shown.item.entry}
           onClose={() => setOpen(null)}
-          onDone={(entry) => {
-            put(open === "new" ? [...entries, entry] : entries.map((old, index) => (index === open ? entry : old)))
-            setOpen(null)
-          }}
+          onDone={done}
         />
-      ) : null}
+      )}
     </div>
   )
 }
@@ -157,6 +167,8 @@ export function tableInput(field: SettingField, value: unknown, input: string | 
 }
 
 type EntryDialogProps = {
+  // False closes the drawer.
+  open: boolean
   table: TableKey
   // The entry to edit, or none for a new entry.
   entry: Entry | undefined
@@ -164,17 +176,38 @@ type EntryDialogProps = {
   onDone: (entry: Entry) => void
 }
 
-// One entry of a list of tables, in a dialog. "Done" puts it in the list of
-// the form, and the save of the form sends it.
-function EntryDialog({ table, entry, onClose, onDone }: EntryDialogProps) {
+// One entry of a list of tables, in the form drawer (ADR-049). "Done" puts it
+// in the list of the form, and the save of the form sends it.
+function EntryDialog({ open, table, entry, onClose, onDone }: EntryDialogProps) {
   const { t } = useTranslation()
+  const suffix = entry ? entryName(table, entry) : ""
+  return (
+    <FormDrawer
+      open={open}
+      title={
+        <span className="leading-snug break-all">
+          {entry ? t(`settings.table.editTitle.${table}`, { suffix }) : t(`settings.table.add.${table}`)}
+        </span>
+      }
+      description={t(`settings.table.about.${table}`)}
+      onClose={onClose}
+    >
+      <EntryForm table={table} entry={entry} onDone={onDone} />
+    </FormDrawer>
+  )
+}
+
+function EntryForm({ table, entry, onDone }: Pick<EntryDialogProps, "table" | "entry" | "onDone">) {
   const id = useId()
-  const [inputs, setInputs] = useState<EntryInputs>(() => entryInputs(table, entry))
+  const { t } = useTranslation()
+  // What the form opened with, so a close asks only after a change.
+  const [opened] = useState<EntryInputs>(() => entryInputs(table, entry))
+  const [inputs, setInputs] = useState<EntryInputs>(opened)
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
   const set = (key: string, input: string | boolean) => setInputs((old) => ({ ...old, [key]: input }))
   // A note of a forward does not go with an entry that is validated. A word
   // of a newer server keeps the note.
-  const noNote = table === "forward" && inputs.dnssec === "validate"
+  const noNote = hidesNote(table, inputs)
   const shown = TABLE_MEMBERS[table].filter((member) => !(noNote && member.key === "note"))
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -185,37 +218,26 @@ function EntryDialog({ table, entry, onClose, onDone }: EntryDialogProps) {
     else setErrors(built.errors)
   }
 
-  const suffix = entry ? entryName(table, entry) : ""
   return (
-    <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent className="sm:max-w-lg">
-        <form onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>
-          <DialogHeader>
-            <DialogTitle>
-              {entry ? t(`settings.table.editTitle.${table}`, { suffix }) : t(`settings.table.add.${table}`)}
-            </DialogTitle>
-            <DialogDescription>{t(`settings.table.about.${table}`)}</DialogDescription>
-          </DialogHeader>
-          {shown.map((member) => (
-            <MemberField
-              key={member.key}
-              id={`${id}-${member.key}`}
-              table={table}
-              member={member}
-              input={inputs[member.key] ?? ""}
-              error={errors[member.key]}
-              onInput={set}
-            />
-          ))}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              {t("feedback.cancel")}
-            </Button>
-            <Button type="submit">{t("settings.table.done")}</Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <form onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody>
+        {shown.map((member) => (
+          <MemberField
+            key={member.key}
+            id={`${id}-${member.key}`}
+            table={table}
+            member={member}
+            input={inputs[member.key] ?? ""}
+            error={errors[member.key]}
+            onInput={set}
+          />
+        ))}
+      </FormDrawerBody>
+      <FormDrawerFooter edited={entryEdited(table, opened, inputs)}>
+        <FormDrawerCancel />
+        <Button type="submit">{t("settings.table.done")}</Button>
+      </FormDrawerFooter>
+    </form>
   )
 }
 

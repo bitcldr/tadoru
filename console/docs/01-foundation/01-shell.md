@@ -281,7 +281,7 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         the drawer primitive if Base UI does not stack a drawer on a sheet. (about 300)
   - [x] Move the source form of the Blocklists page to the form drawer, and show the review of
         the lists of Blocklists and Rules in a form drawer with "Back". (about 300)
-  - [ ] Move the entry form of a list of tables in a settings form to the form drawer, and show
+  - [x] Move the entry form of a list of tables in a settings form to the form drawer, and show
         the review of a settings form in a form drawer with "Back". (about 300)
   - [ ] Move the four account forms to the form drawer: New account, Edit, Set password and New
         token. New token counts a token that it shows as a change, so a close asks before it drops

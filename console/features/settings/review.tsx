@@ -9,21 +9,14 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ValueView } from "@/features/settings/value"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { problemMessage, problemText } from "@/lib/feedback/problem-message"
 import { type Check, checkLines, type CheckTone, restartLine, shownProblem, waitsForRestart } from "@/lib/drafts/check"
 import type { Change } from "@/lib/drafts/draft"
 import { fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
+import { reviewFooter, takesDone } from "@/lib/form-close"
 
 type ReviewProps = {
   file: SettingsFile
@@ -32,17 +25,17 @@ type ReviewProps = {
   // pick. The button and the save then wait.
   blocked: boolean
   // The draft holds the tag of a read to send in If-Match. Without it, after
-  // a save until the read again and after a read with no ETag, the dialog
+  // a save until the read again and after a read with no ETag, the review
   // opens, says so, and cannot save.
   tagged: boolean
   saving: boolean
   // The dry run of the review (ADR-036), or null where the form cannot save.
   check: Check | null
-  // Sends the dry run as the dialog opens.
+  // Sends the dry run as the review opens.
   onOpen: () => void
-  // The dialog closed with no save.
+  // The review closed with no save.
   onClose: () => void
-  // Runs the save. The dialog closes when the save gives an outcome.
+  // Runs the save. The review closes when the save gives an outcome.
   onSave: () => Promise<void>
 }
 
@@ -53,14 +46,16 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
   ochre: { icon: RiTimeFill, color: "text-ochre" },
 }
 
-// "Review and save" and its dialog: one row for each change, with the label
-// of the setting, the old value and the new value. A setting that applies
-// only after a restart says so in its row, and the line of restartPhrase is
-// above the list. As it opens, the dialog sends the dry run of the server,
-// and shows its answer above the list: a refused setting shows the words of
-// the server in its row. The answer never locks "Save changes", which sends
-// one PATCH (ADR-016, ADR-036). While it runs, the dialog says "Saving", and
-// it does not close.
+// "Review and save" and its review in the form drawer (ADR-049): one row for
+// each change, with the label of the setting, the old value and the new
+// value. A setting that applies only after a restart says so in its row, and
+// the line of restartPhrase is above the list. As it opens, the review sends
+// the dry run of the server, and shows its answer above the list: a refused
+// setting shows the words of the server in its row. The answer never locks
+// "Save changes", which sends one PATCH (ADR-016, ADR-036). The review opens
+// from the save bar, not from a form, so "Back" closes the drawer and the
+// draft stays on the page. While the save runs, the review says "Saving",
+// nothing closes the drawer, and "Back" is off.
 export function Review(props: ReviewProps) {
   const { file, changes, blocked, tagged, saving, check, onOpen, onClose, onSave } = props
   const { t } = useTranslation()
@@ -76,7 +71,7 @@ export function Review(props: ReviewProps) {
   // server, or the words of the console for a network problem.
   const cause = check?.kind === "unsettled" ? problemMessage(check.problem, t) : null
 
-  // The form can unmount the review while the dialog is open: a read that
+  // The form can unmount the review while the drawer is open: a read that
   // leaves no change, or a new role. The run of the check then closes too.
   const closing = useRef({ open, onClose })
   useEffect(() => {
@@ -97,6 +92,8 @@ export function Review(props: ReviewProps) {
   }
 
   async function save() {
+    // A click while the drawer slides out sends nothing.
+    if (!takesDone(open)) return
     await onSave()
     setOpen(false)
   }
@@ -106,85 +103,98 @@ export function Review(props: ReviewProps) {
       <Button disabled={!reviewable} onClick={() => show(true)}>
         {t("settings.review")}
       </Button>
-      <Dialog open={open} onOpenChange={show}>
-        <DialogContent className="sm:max-w-2xl" showCloseButton={!saving}>
-          <DialogHeader>
-            <DialogTitle>{t("settings.reviewTitle")}</DialogTitle>
-            <DialogDescription>{t("settings.changes", { count: changes.length })}</DialogDescription>
-          </DialogHeader>
-          {/* The answer of the check, read out when it changes. */}
-          <div role="status" aria-live="polite" className="flex flex-col gap-1.5 empty:hidden">
-            {lines.map((line) => {
-              const { icon: Icon, color } = TONES[line.tone]
-              return (
-                <p key={line.phrase.key} data-check={line.tone} className="flex items-start gap-2 text-sm font-medium">
-                  <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${color}`} />
-                  <span>{t(line.phrase.key, line.phrase.values)}</span>
-                </p>
-              )
-            })}
-            {cause ? (
-              <div className="text-muted-foreground flex flex-col gap-0.5 pl-6 text-sm break-words">
-                <p>{cause.title}</p>
-                {cause.detail ? <p>{cause.detail}</p> : null}
-              </div>
-            ) : null}
-          </div>
-          {shown ? <ProblemLines problem={shown} /> : null}
-          {restart ? <p className="text-sm font-medium">{t(restart.key, restart.values)}</p> : null}
-          <div className="max-h-[60vh] overflow-auto rounded-lg border">
-            <table className="w-full text-sm">
-              <thead className="bg-muted/50 text-left">
-                <tr>
-                  <th scope="col" className="px-3 py-1.5 font-medium">
-                    {t("settings.reviewSetting")}
-                  </th>
-                  <th scope="col" className="px-3 py-1.5 font-medium">
-                    {t("settings.reviewOld")}
-                  </th>
-                  <th scope="col" className="px-3 py-1.5 font-medium">
-                    {t("settings.reviewNew")}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {changes.map((change) => (
-                  <tr key={change.key} className="border-t align-top">
-                    <th scope="row" className="px-3 py-2 text-left font-normal">
-                      <span className="block">{t(`settingsFields.${file}.${change.key}.label`)}</span>
-                      {waitsForRestart(file, check, change) ? (
-                        <span className="text-muted-foreground block text-xs">{t("settings.restartRow")}</span>
-                      ) : null}
+      <FormDrawer
+        open={open}
+        title={t("settings.reviewTitle")}
+        description={t("settings.changes", { count: changes.length })}
+        onClose={() => show(false)}
+      >
+        <div className="flex min-h-0 flex-1 flex-col">
+          <FormDrawerBody className="gap-3">
+            {/* The answer of the check, read out when it changes. */}
+            <div role="status" aria-live="polite" className="flex flex-col gap-1.5 empty:hidden">
+              {lines.map((line) => {
+                const { icon: Icon, color } = TONES[line.tone]
+                return (
+                  <p
+                    key={line.phrase.key}
+                    data-check={line.tone}
+                    className="flex items-start gap-2 text-sm font-medium"
+                  >
+                    <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${color}`} />
+                    <span>{t(line.phrase.key, line.phrase.values)}</span>
+                  </p>
+                )
+              })}
+              {cause ? (
+                <div className="text-muted-foreground flex flex-col gap-0.5 pl-6 text-sm break-words">
+                  <p>{cause.title}</p>
+                  {cause.detail ? <p>{cause.detail}</p> : null}
+                </div>
+              ) : null}
+            </div>
+            {shown ? <ProblemLines problem={shown} /> : null}
+            {/* Why "Save changes" waits, above the list, so it is in view. */}
+            {tagged ? null : (
+              <p role="alert" className="text-crimson text-sm font-medium">
+                {t("settings.noRevision")}
+              </p>
+            )}
+            {restart ? <p className="text-sm font-medium">{t(restart.key, restart.values)}</p> : null}
+            <div className="overflow-x-auto rounded-lg border">
+              <table className="w-full text-sm">
+                <thead className="bg-muted/50 text-left">
+                  <tr>
+                    <th scope="col" className="px-3 py-1.5 font-medium">
+                      {t("settings.reviewSetting")}
                     </th>
-                    <td className="px-3 py-2">
-                      <ValueView value={change.old} field={tableOf(file, change.key)} />
-                    </td>
-                    <td className="px-3 py-2">
-                      <ValueView value={change.new} field={tableOf(file, change.key)} sent />
-                      {refused?.field === change.key ? (
-                        <p className="text-crimson mt-1 text-xs font-medium break-words">
-                          {problemText(refused.problem, t)}
-                        </p>
-                      ) : null}
-                    </td>
+                    <th scope="col" className="px-3 py-1.5 font-medium">
+                      {t("settings.reviewOld")}
+                    </th>
+                    <th scope="col" className="px-3 py-1.5 font-medium">
+                      {t("settings.reviewNew")}
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {tagged ? null : (
-            <p role="alert" className="text-crimson text-sm font-medium">
-              {t("settings.noRevision")}
-            </p>
-          )}
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" disabled={saving} />}>{t("feedback.cancel")}</DialogClose>
-            <Button disabled={saving || !reviewable || !tagged} onClick={() => void save()}>
+                </thead>
+                <tbody>
+                  {changes.map((change) => (
+                    <tr key={change.key} className="border-t align-top">
+                      <th scope="row" className="px-3 py-2 text-left font-normal">
+                        <span className="block">{t(`settingsFields.${file}.${change.key}.label`)}</span>
+                        {waitsForRestart(file, check, change) ? (
+                          <span className="text-muted-foreground block text-xs">{t("settings.restartRow")}</span>
+                        ) : null}
+                      </th>
+                      <td className="px-3 py-2">
+                        <ValueView value={change.old} field={tableOf(file, change.key)} />
+                      </td>
+                      <td className="px-3 py-2">
+                        <ValueView value={change.new} field={tableOf(file, change.key)} sent />
+                        {refused?.field === change.key ? (
+                          <p className="text-crimson mt-1 text-xs font-medium break-words">
+                            {problemText(refused.problem, t)}
+                          </p>
+                        ) : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </FormDrawerBody>
+          <FormDrawerFooter {...reviewFooter(saving)}>
+            <FormDrawerCancel back />
+            <Button
+              type="button"
+              disabled={saving || !reviewable || !tagged}
+              aria-busy={saving}
+              onClick={() => void save()}
+            >
               {saving ? t("settings.saving") : t("settings.save")}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </FormDrawerFooter>
+        </div>
+      </FormDrawer>
     </>
   )
 }

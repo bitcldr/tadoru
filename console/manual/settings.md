@@ -139,13 +139,15 @@ browser. A move to another tab of the same page does not ask.
 To save your changes:
 
 1. In the save bar, click "Review and save". The button waits while a field has an error.
-2. The dialog "Review your changes" opens. It has one row for each change: the name of the
-   setting, the old value and the new value. A list shows one entry on each line.
-3. The server checks the changes at once, and saves nothing. Above the list, the dialog says
+2. The review "Review your changes" opens in a panel at the right side of the page. On a phone, it
+   rises from the bottom. It has one row for each change: the name of the setting, the old value
+   and the new value. A list shows one entry on each line.
+3. The server checks the changes at once, and saves nothing. Above the list, the review says
    "Checking the change with the server", then gives the answer. "The check before the save"
    below tells what each answer means.
-4. Read the list. Click "Cancel" to go back to the form and keep your changes.
-5. Click "Save changes". The dialog says "Saving" until the server answers.
+4. Read the list. Click "Back" to go back to the form and keep your changes.
+5. Click "Save changes". The review says "Saving" until the server answers. Until then, nothing
+   closes the panel.
 
 The console sends all the changes in one request. The server writes them as one new revision.
 
@@ -157,7 +159,7 @@ The check runs every test of the save, and makes no revision. The answer shows a
   opens a new address only when it saves. So an address that another program uses passes the
   check, and the save refuses it.
 - "The server refuses this change." The words of the server show in the row of the setting, in
-  red. Click "Cancel" to go to the field and change the value. The words then show under the
+  red. Click "Back" to go to the field and change the value. The words then show under the
   field, and the tab of the field has a mark. A refusal that names no row shows its words above
   the list.
 - "Another change came first." Someone saved a change after your last read. Click "Save changes":
@@ -186,7 +188,7 @@ that wait for a restart, such as "1 saved setting of This node waits for a resta
 server.". The overview says so too, until the server restarts.
 
 The form saves only after a read of the file. Right after a save, it waits for its next read. If
-the server sent no revision with the last read, the form waits too. The dialog then says so. If the
+the server sent no revision with the last read, the form waits too. The review then says so. If the
 read does not come, click "Read again".
 
 ### After the save
@@ -336,8 +338,9 @@ names its own rules or its own list uses them in place of the settings of this s
 To change the rules, you must be an `operator` or an `admin`:
 
 1. To add a rule, click "Add a rule" under the rules.
-2. In the dialog, type the networks of the secondary server in "Networks", one on each line, such
-   as `192.0.2.53` or `198.51.100.0/28`.
+2. A panel opens at the right side of the page. On a phone, it rises from the bottom. Type the
+   networks of the secondary server in "Networks", one on each line, such as `192.0.2.53` or
+   `198.51.100.0/28`.
 3. Click "Done". The rule goes into the list of the form.
 4. Click "Review and save" to send the change, as for any other setting.
 
@@ -358,13 +361,21 @@ must hold the address too.
 name under it.
 
 1. To add an entry, click "Add a forward" or "Add a suffix" under the list.
-2. Fill in the dialog. For a forward, type the suffix, such as `home.lan`, and one server on each
-   line. For a name not checked, type the suffix and the time when the checks start again.
+2. Fill in the panel. It opens at the right side of the page, and on a phone it rises from the
+   bottom. For a forward, type the suffix, such as `home.lan`, and one server on each line. For a
+   name not checked, type the suffix and the time when the checks start again.
 3. Click "Done". The entry goes into the list of the form.
 4. Click "Review and save" to send the change, as for any other setting.
 
 To change an entry, click "Edit" on its row. To take it out, click "Remove". A forward with
 "DNSSEC" set to `insecure` also takes a note, which says why.
+
+"Cancel" closes the panel of an entry. Escape, a click outside the panel, the close button at the
+top and a swipe close it too. If you changed the entry, the panel does not close at once. "Cancel"
+turns red and says "Discard changes", and a line beside it says "Click again to close without your
+changes.". Click it again, or press Escape again, to close the panel and drop what you typed. To
+keep the entry, click a field: the button says "Cancel" again. The panel of a rule of "Who can
+transfer the zones" works the same way.
 
 The end of a name not checked is in the time of your browser, and at most 7 days ahead. If the
 server refuses the end, the reason shows under the list.

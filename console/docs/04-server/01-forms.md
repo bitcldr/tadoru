@@ -357,20 +357,22 @@ at the side.
 
 ### Review and save
 
-- "Review and save" opens a dialog with one row for each change: the label of the setting, the
-  old value and the new value. A list shows its entries, one on each line, in the mono face.
-  `valueShape` in `lib/drafts/values.ts` gives the shape of each value. A switch says "On" or
-  "Off". No value, an empty list and an empty text say "Not set": an empty `metrics_listen`
-  turns the metrics off.
+- "Review and save" opens the review in the form drawer (ADR-049), with "Back" in place of
+  "Cancel". "Back" closes the drawer, and the draft stays on the form. The review has one row for
+  each change: the label of the setting, the old value and the new value. A list shows its
+  entries, one on each line, in the mono face. `valueShape` in `lib/drafts/values.ts` gives the
+  shape of each value. A switch says "On" or "Off". No value, an empty list and an empty text say
+  "Not set": an empty `metrics_listen` turns the metrics off.
 - A setting that applies only after a restart has "Applies after a restart" in its row. The line
   of `restartPhrase` is above the list.
-- As the dialog opens, it sends the check of the server. "The check in the review" below gives
+- As the review opens, it sends the check of the server. "The check in the review" below gives
   the rules.
-- "Save changes" takes the key of `keyFor` through `saveRequest` and runs `sendGuarded`. While it runs, the dialog says
-  "Saving", and its buttons wait.
+- "Save changes" takes the key of `keyFor` through `saveRequest` and runs `sendGuarded`. While it
+  runs, the review says "Saving", its buttons wait, and nothing closes the drawer (`reviewFooter`
+  of `lib/form-close.ts`).
 - "Review and save" and "Save changes" wait while a field has an error. A draft with no tag cannot
   save, because `If-Match` needs the tag of a read. That is a read with no `ETag`, and the draft
-  after a save until the next read answers. The dialog then says "The form waits for a new read
+  after a save until the next read answers. The review then says "The form waits for a new read
   of the file before it can save. If the read does not come, click "Read again"."
 - The key is 16 random bytes in hexadecimal, from `crypto.getRandomValues`. `crypto.randomUUID`
   needs a secure context, and the console can run on plain HTTP until A1.
@@ -406,8 +408,8 @@ stays one click, and no new button comes.
   | -------------------------------------- | ---------------------------------------------------------- |
   | `checkStart(run, draft, conflicts)`    | The review opens, or a read lands while it is open         |
   | `afterCheck(run, token, file, result)` | The answer comes. An answer of an ended check is dropped   |
-  | `dropCheck(run, open)`                 | An edit, "Discard", and a save, which closes the dialog    |
-  | `closeCheck(run, refusal)`             | The dialog closes with no save                             |
+  | `dropCheck(run, open)`                 | An edit, "Discard", and a save, which closes the review    |
+  | `closeCheck(run, refusal)`             | The review closes with no save                             |
   | `checkSignal(signals, deadline?)`      | The signal of the request, with the deadline of 25 seconds |
 
 - `checkStart` takes the key and the body of `saveRequest`, as the save does. It keeps the key
@@ -420,12 +422,12 @@ stays one click, and no new button comes.
   does "Discard".
 - A form that cannot save sends no check: a draft with no tag, a field that does not parse, or a
   conflict that waits for a pick.
-- The check has the deadline of one try of a save, 25 seconds, and no resend. A closed dialog,
+- The check has the deadline of one try of a save, 25 seconds, and no resend. A closed review,
   an edit and a save each stop a check that runs, and its answer never shows. A read that lands
-  while the dialog is open runs the check again on the new revision, but only while the new
+  while the review is open runs the check again on the new revision, but only while the new
   draft can save: `afterReadRun(run, draft, conflicts)`. A read that leaves no change, no tag, a
   field that does not parse or a conflict that waits closes the run. A save that cannot start
-  closes the run too. The review closes the run when the form removes it with the dialog open,
+  closes the run too. The review closes the run when the form removes it while it is open,
   such as after a read that leaves no change or a new role.
 - `checkOutcome(file, result)` in `lib/drafts/check.ts` gives the state of the check:
 
@@ -461,7 +463,7 @@ stays one click, and no new button comes.
   `shownProblem(check, changes)` gives the problem that shows above the list, with its title and
   its detail: a refusal with no row in the list, and a `failed` check. A setting of the other
   file and a 403 are examples.
-- "Cancel" after a refused check makes it the refusal of the form, and the check goes. The words
+- "Back" after a refused check makes it the refusal of the form, and the check goes. The words
   of the server show under the field, the tab gets the error mark, the tab opens, and the field
   takes the focus, as after a refused save.
 - A `stale` check says "Another change came first. A save reads it again and keeps your changes
