@@ -149,6 +149,11 @@ the server by hand.
   `lib/drafts/lists-draft.ts` picks it: a refusal with no key, or with a key that names no row of
   the three lists, such as after "Take the list of revision N" of its list. A refusal of the check
   that names no row goes when the review closes (ADR-040.6).
+- A refusal that names a row shows under that row. If "Find a name" hides the row, the words of the
+  server show above the list of its tab, through `RefusalLines`, also above the empty state.
+  `hiddenRefusal` of `features/rules/entries.ts` picks it from the rows before and after the filter.
+  A refusal of a row of another tab shows in that tab only. These lines come and go as the user
+  types, so they have no alert role (`live` false), and a screen reader does not read them out.
 - A 409 reads the lists again and keeps the edits. A conflict is on a whole list (ADR-033).
 
 ### The states of the page
@@ -260,7 +265,7 @@ task.
       `manual/rules.md`. About 350 lines.
 - [x] Build the dialog of a pattern, with the groups of `GET /api/clients`. Add the words test of
       the page. Extend `manual/rules.md` with the edits of a pattern. About 350 lines.
-- [ ] When "Find a name" hides the row that a refusal names, show the words of the server above
+- [x] When "Find a name" hides the row that a refusal names, show the words of the server above
       that list. Write a pure helper in `features/rules/`, with Node tests for a row that the
       filter hides, a row that it keeps, and a row of another list.
 
@@ -271,6 +276,9 @@ task.
   entry. A switch to allow and back gives the read, and so does a group checked off and on.
   `patternEdited`: no change after a switch to allow and back, or a group checked off and on. The
   groups compare as a set, both ways, so a group named twice counts once.
+- `tests/features/rules/entries.test.ts` also holds `hiddenRefusal`: a row that the filter hides
+  gives the refusal, and a row that it keeps, a row of another list and no row give none. A scan
+  of `features/rules/page.tsx` holds `ListOf` to the helper.
 - `tests/features/rules/edits.test.ts`: `ruleDone` adds or edits only in the open form of its
   kind, and does nothing with no open form, as while a drawer slides out.
 - `tests/lib/blocking/names.test.ts`: a name taken in its list, a name struck out, and a name in

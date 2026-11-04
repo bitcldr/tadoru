@@ -18,7 +18,7 @@ import { useSession } from "@/contexts/session"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { formatCount } from "@/lib/format"
-import { entryText, filterRows, type RuleList } from "@/features/rules/entries"
+import { entryText, filterRows, hiddenRefusal, type RuleList } from "@/features/rules/entries"
 import {
   listOfKey,
   otherNames,
@@ -378,23 +378,36 @@ type ListProps = {
 
 function ListOf({ list, label, state, filter, target, onTarget, actions }: ListProps) {
   const { t } = useTranslation()
-  const rows = useMemo(() => filterRows(rowsOf(state, list), list, filter), [state, list, filter])
+  const all = useMemo(() => rowsOf(state, list), [state, list])
+  const rows = useMemo(() => filterRows(all, list, filter), [all, list, filter])
+  // A refusal under a row that the filter hides shows above the list. It
+  // comes and goes as the user types, so it is no alert.
+  const hidden = hiddenRefusal(state.refusal, all, rows)
+  const above = hidden === null ? null : <RefusalLines problem={hidden.problem} live={false} />
   if (rows.length === 0) {
     const words = emptyPhrase(list, filter)
-    return <Empty title={t(words.key, words.values)} />
+    return (
+      <>
+        {above}
+        <Empty title={t(words.key, words.values)} />
+      </>
+    )
   }
   return (
-    <RuleRows
-      list={list}
-      rows={rows}
-      label={label}
-      filter={filter}
-      refusal={state.refusal}
-      // Only the list that holds the row takes the target. The tab of another
-      // list can still show while the address changes.
-      target={target !== null && rows.some((row) => row.key === target.key) ? target : null}
-      onTarget={onTarget}
-      actions={actions}
-    />
+    <>
+      {above}
+      <RuleRows
+        list={list}
+        rows={rows}
+        label={label}
+        filter={filter}
+        refusal={state.refusal}
+        // Only the list that holds the row takes the target. The tab of another
+        // list can still show while the address changes.
+        target={target !== null && rows.some((row) => row.key === target.key) ? target : null}
+        onTarget={onTarget}
+        actions={actions}
+      />
+    </>
   )
 }

@@ -194,6 +194,22 @@ export function filterRows<T extends Keyed>(rows: readonly T[], list: RuleList, 
   )
 }
 
+// The refusal that a list shows above its rows, or null. A refusal whose
+// key names a row of `rows`, the rows of the list, shows under that row. If
+// "Find a name" hides the row, so that `shown` does not hold it, the words
+// of the server show above the list instead (ADR-040.6). A refusal of
+// another list, or with no key, gives null, because that list or the page
+// shows it (refusalAbove).
+export function hiddenRefusal<R extends { key: string | null }>(
+  refusal: R | null,
+  rows: readonly Keyed[],
+  shown: readonly Keyed[],
+): R | null {
+  const key = refusal?.key ?? null
+  if (key === null || !rows.some((row) => row.key === key)) return null
+  return shown.some((row) => row.key === key) ? null : refusal
+}
+
 function empty(text: string): string | undefined {
   const trimmed = text.trim()
   return trimmed === "" ? undefined : trimmed

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
@@ -6,6 +7,7 @@ import {
   entryText,
   filterRows,
   groupChoices,
+  hiddenRefusal,
   shownGroups,
   toggleGroup,
   type MemberKind,
@@ -18,6 +20,9 @@ import {
   withAction,
   withMode,
 } from "../../../features/rules/entries.ts"
+import { RULE_LISTS } from "../../../features/rules/view.ts"
+import { keyMaker } from "../../../lib/drafts/list-changes.ts"
+import { initialLists, type ListsState, rowsOf, withListsRead } from "../../../lib/drafts/lists-draft.ts"
 import { readFixture } from "../../helpers.ts"
 
 type Property = { type?: string | string[]; enum?: unknown[]; default?: unknown; maxLength?: number }
@@ -177,6 +182,58 @@ test("the filter keeps the rows whose name, pattern or note holds the text, in a
   assert.equal(filterRows(rows, "block", ""), rows)
   const patterns = [{ key: "regex-1", entry: READ }]
   assert.equal(filterRows(patterns, "regex", "ad[sx]").length, 1)
+})
+
+// Keys: block k-1 and k-2, allow k-3.
+function refusedAt(key: string | null): ListsState {
+  const read = {
+    block: [{ name: "ads.example.com" }, { name: "tracker.example.net" }],
+    allow: [{ name: "cdn.example.org" }],
+  }
+  const state = withListsRead(
+    initialLists(RULE_LISTS),
+    read,
+    '"7.0123456789abcdef0123456789abcdef"',
+    keyMaker("k"),
+  ).state
+  const problem = { type: "/problems/invalid-configuration", title: "No", status: 422, setting: "block[1].name" }
+  return { ...state, refusal: { problem, key } }
+}
+
+// The refusal that the block tab shows above its rows, with the text of "Find a name".
+function aboveBlock(state: ListsState, text: string) {
+  const rows = rowsOf(state, "block")
+  return hiddenRefusal(state.refusal, rows, filterRows(rows, "block", text))
+}
+
+test("a refusal of a row that the filter hides shows above its list", () => {
+  const state = refusedAt("k-2")
+  assert.equal(aboveBlock(state, "ads"), state.refusal)
+  assert.equal(aboveBlock(state, "nothing"), state.refusal, "a filter that hides every row still shows it")
+})
+
+test("a refusal of a row that the filter keeps shows under the row, not above the list", () => {
+  assert.equal(aboveBlock(refusedAt("k-2"), "tracker"), null)
+  assert.equal(aboveBlock(refusedAt("k-2"), ""), null)
+})
+
+test("a refusal of a row of another list, or of no row, does not show above the list", () => {
+  assert.equal(aboveBlock(refusedAt("k-3"), "ads"), null, "the allow tab shows it")
+  assert.equal(aboveBlock(refusedAt(null), "ads"), null, "the page shows it above the tabs")
+  assert.equal(aboveBlock(refusedAt("gone"), "ads"), null, "the page shows it above the tabs")
+  assert.equal(aboveBlock({ ...refusedAt(null), refusal: null }, "ads"), null)
+})
+
+// The page draws the refusal of a hidden row through hiddenRefusal, with the
+// rows before and after the filter, and above the empty state too.
+test("the list of the Rules page shows the refusal of a hidden row above its rows", () => {
+  const page = readFileSync(new URL("../../../features/rules/page.tsx", import.meta.url), "utf8")
+  const list = page.slice(page.indexOf("function ListOf("))
+  assert.match(list, /const all = useMemo\(\(\) => rowsOf\(state, list\)/)
+  assert.match(list, /const rows = useMemo\(\(\) => filterRows\(all, list, filter\)/)
+  assert.match(list, /hiddenRefusal\(state\.refusal, all, rows\)/)
+  assert.match(list, /<RefusalLines problem=\{hidden\.problem\} live=\{false\} \/>/)
+  assert.equal(list.match(/\{above\}/g)?.length, 2, "above the empty state and above the rows")
 })
 
 test("the groups of the dialog are those of the read, then those that only the entry names", () => {
