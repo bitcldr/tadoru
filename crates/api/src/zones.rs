@@ -78,6 +78,23 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub replication: Option<ReplicationRow>,
+    /// The last serial that the apex of the zone served, from its row in the serial witness. A
+    /// zone of the apex never serves a serial behind it. The value is the last copy of the rows
+    /// that the witness published, so a write in flight can leave it behind the row on the disk
+    /// for a moment. It can be ahead of `serial`: the row is written before the zone serves its new
+    /// serial, and a zone that the witness stops can hold a serial behind its row until its serial
+    /// moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or
+    /// past the bound too. A row stays after its zone goes, so a zone made again at the apex, under
+    /// any id, counts from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub served_serial: Option<u32>,
+    /// The first serial of the history of the apex in the serial witness: every serial that the
+    /// apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present
+    /// with it alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub first_serial: Option<u32>,
 }
 
 /// What `zone.toml` of a primary zone names for zone transfers and NOTIFY. Each field replaces the
@@ -317,7 +334,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -374,6 +391,14 @@ pub async fn one(
                     .map(|zone| aname_rows(zone, &state.anames.load(), revision))
                     .filter(|rows| !rows.is_empty());
                 row.replication = zone.map(|zone| replication_row(zone.overrides()));
+                // The row of the apex, from the copy that the witness stores at each change of
+                // its rows, so the read takes no lock that a writer holds through its sync.
+                if let Some((first, served)) =
+                    zone.and_then(|zone| state.config.witness_serials(zone.apex()))
+                {
+                    row.first_serial = Some(first);
+                    row.served_serial = Some(served);
+                }
                 // The stub state moves with the clock and the ANAME states with each sample, with
                 // no new revision, so no cache keeps the answer. The entity tag is the revision
                 // and its record, which `If-Match` of a change takes.
@@ -448,6 +473,8 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         stub: None,
         anames: None,
         replication: None,
+        served_serial: None,
+        first_serial: None,
     }
 }
 
@@ -656,6 +683,8 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
         stub: None,
         anames: None,
         replication: None,
+        served_serial: None,
+        first_serial: None,
     }
 }
 
@@ -1682,6 +1711,224 @@ pub(crate) mod tests {
         ] {
             let (status, _, body) = call(&router, get(path)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        }
+    }
+
+    /// One zone gives the first serial and the last served serial of the row of its apex in the
+    /// serial witness, once a start seeds the row from the serial that the zone serves (task 19
+    /// of `12-zone-replication/01-serial-witness.md`). The list carries neither, and a later
+    /// serial of the zone moves the served serial and keeps the first. The controls: before the
+    /// server holds a witness, and while it holds one with no row for the apex, one zone carries
+    /// neither. Break: leave the fields out of the answer, or swap them, and this fails.
+    #[tokio::test]
+    async fn one_zone_gives_the_serials_of_its_row_in_the_witness() {
+        let (_dir, state, manager) = four_zones_state(Role::Viewer);
+        let live = Arc::clone(&state.live);
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let read = |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap();
+        let absent = |body: &str| {
+            let row = read(body);
+            assert!(row.get("served_serial").is_none(), "{body}");
+            assert!(row.get("first_serial").is_none(), "{body}");
+        };
+        let (status, _, body) = call(&router, get("/api/zones/static-zone")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        absent(&body);
+
+        // Held, and the seed of the first start not yet written: no row for the apex.
+        manager.open_witness(400).unwrap();
+        let (status, _, body) = call(&router, get("/api/zones/static-zone")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        absent(&body);
+
+        let snapshot = manager.snapshot_of(live.revision()).unwrap();
+        manager
+            .replay_and_publish(snapshot, |snapshot| {
+                live.publish(snapshot);
+                Ok::<(), config::CommandError>(())
+            })
+            .unwrap();
+        let (status, _, body) = call(&router, get("/api/zones/static-zone")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = read(&body);
+        assert_eq!(row["serial"], 7, "{body}");
+        assert_eq!(row["served_serial"], 7, "{body}");
+        assert_eq!(row["first_serial"], 7, "{body}");
+        let (_, _, body) = call(&router, get("/api/zones")).await;
+        assert!(!body.contains("served_serial"), "{body}");
+        assert!(!body.contains("first_serial"), "{body}");
+
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("serial-9").unwrap(),
+                    origin: tadoru_core::ChangeOrigin::Api {
+                        user: "tester".into(),
+                    },
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: std::path::PathBuf::from("zones/static-zone/records.zone"),
+                        content: String::from(
+                            "$TTL 300\n@ IN SOA ns admin ( 9 3600 600 604800 300 )\n\
+                             @ IN NS ns\nns IN A 192.0.2.1\n",
+                        ),
+                    },
+                },
+                500,
+            )
+            .unwrap();
+        let (_, _, body) = call(&router, get("/api/zones/static-zone")).await;
+        let row = read(&body);
+        assert_eq!(row["serial"], 9, "{body}");
+        assert_eq!(row["served_serial"], 9, "{body}");
+        assert_eq!(row["first_serial"], 7, "{body}");
+    }
+
+    /// The read of one zone takes no lock of the serial witness (R-W19-001). Another thread holds
+    /// the lock, as a writer holds it through a slow sync. Three reads at once and one read that
+    /// is given up all answer, with the serials, and other blocking work still runs. Break: read
+    /// the row under the lock of the witness, and the reads miss their time limit.
+    #[cfg(debug_assertions)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn one_zone_reads_its_serials_while_a_writer_holds_the_witness() {
+        let (_dir, state, manager) = four_zones_state(Role::Viewer);
+        let live = Arc::clone(&state.live);
+        let router = crate::testing::router(state, crate::Door::Socket);
+        manager.open_witness(400).unwrap();
+        let snapshot = manager.snapshot_of(live.revision()).unwrap();
+        manager
+            .replay_and_publish(snapshot, |snapshot| {
+                live.publish(snapshot);
+                Ok::<(), config::CommandError>(())
+            })
+            .unwrap();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (holding, held) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let manager = Arc::clone(&manager);
+            std::thread::spawn(move || {
+                let guard = manager.hold_witness_for_tests();
+                holding.send(()).unwrap();
+                let _ = released.recv();
+                drop(guard);
+            })
+        };
+        held.recv().unwrap();
+        let read = |id: &'static str| {
+            let router = router.clone();
+            tokio::spawn(async move { call(&router, get(&format!("/api/zones/{id}"))).await })
+        };
+        read("static-zone").abort();
+        let reads = [
+            read("static-zone"),
+            read("dynamic-zone"),
+            read("static-zone"),
+        ];
+        let limit = std::time::Duration::from_secs(5);
+        let answered = tokio::time::timeout(limit, async {
+            let mut answers = Vec::new();
+            for read in reads {
+                answers.push(read.await.unwrap());
+            }
+            answers
+        })
+        .await;
+        let other = tokio::time::timeout(limit, tokio::task::spawn_blocking(|| 1)).await;
+        // Let the lock go before any assertion, so a read that waits for it ends with the test.
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let answered = answered.expect("the reads answer while the witness is held");
+        for (status, _, body) in answered {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let row: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(row["served_serial"], 7, "{body}");
+        }
+        assert_eq!(other.expect("other blocking work runs").unwrap(), 1);
+    }
+
+    /// The lowercased wire form of `text`, such as `static.test`.
+    #[cfg(debug_assertions)]
+    fn apex_wire(text: &str) -> Vec<u8> {
+        let mut wire = Vec::new();
+        for label in text.split('.').filter(|label| !label.is_empty()) {
+            wire.push(u8::try_from(label.len()).unwrap());
+            wire.extend_from_slice(label.as_bytes());
+        }
+        wire.push(0);
+        wire
+    }
+
+    /// A fenced row and a row past the bound give their serials as the store holds them, though
+    /// the witness stops both zones. A stub zone gives none, though a row stands at its apex: the
+    /// witness covers no stub zone. Break: leave out the rows past the bound from the copy, or read
+    /// a stub zone, and this fails.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_fenced_row_and_a_row_past_the_bound_give_their_serials_and_a_stub_none() {
+        let (dir, state, manager) = four_zones_state(Role::Viewer);
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("stub").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::Batch(vec![
+                        config::Payload::CreateFile {
+                            path: std::path::PathBuf::from("zones/corp-stub/zone.toml"),
+                            content: "name = \"corp.example\"\nkind = \"stub\"\n".into(),
+                        },
+                        config::Payload::CreateFile {
+                            path: std::path::PathBuf::from("zones/corp-stub/records.zone"),
+                            content: "corp.example. 300 IN NS ns.corp.example.\n\
+                                      ns.corp.example. 300 IN A 192.0.2.53\n"
+                                .into(),
+                        },
+                    ]),
+                },
+                300,
+            )
+            .unwrap();
+        let row = |apex: &str, first: u32, serial: u32, state| state::WitnessRow {
+            apex: apex_wire(apex),
+            first,
+            serial,
+            digest: Some([1; 32]),
+            digest_version: 1,
+            state,
+            zone_id: None,
+            served_at: 300,
+            max_expire: Some(604_800),
+            spent_at: None,
+        };
+        let (store, _) = state::SerialWitness::open(&dir.path().join("state")).unwrap();
+        for written in [
+            row("static.test", 3, 5, state::WitnessState::Fenced),
+            row("dynamic.test", 0, 1 << 31, state::WitnessState::Served),
+            row("corp.example", 2, 4, state::WitnessState::Served),
+        ] {
+            store.write_row_as_is(&written).unwrap();
+        }
+        drop(store);
+        manager.open_witness(400).unwrap();
+        let router = crate::testing::router(state, crate::Door::Socket);
+        for (id, serials) in [
+            ("static-zone", Some((3, 5))),
+            ("dynamic-zone", Some((0, 1_u32 << 31))),
+            ("corp-stub", None),
+        ] {
+            let (status, _, body) = call(&router, get(&format!("/api/zones/{id}"))).await;
+            assert_eq!(status, StatusCode::OK, "{id}: {body}");
+            let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+            match serials {
+                Some((first, served)) => {
+                    assert_eq!(answer["first_serial"], first, "{id}: {body}");
+                    assert_eq!(answer["served_serial"], served, "{id}: {body}");
+                }
+                None => {
+                    assert!(answer.get("first_serial").is_none(), "{id}: {body}");
+                    assert!(answer.get("served_serial").is_none(), "{id}: {body}");
+                }
+            }
         }
     }
 

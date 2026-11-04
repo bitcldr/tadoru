@@ -1076,7 +1076,8 @@ The server cannot check the serial that you give `raise`, or the EXPIRE that you
 `--max-expire`. Read the serial from a secondary, for example with `dig soa @secondary <apex>`.
 
 `tadoru zone witness list`, with the server stopped, prints each row, with the first and the last
-serial and whether the history of the apex is spent. With the server running, the gauge
+serial and whether the history of the apex is spent. With the server running, `GET /api/zones/{id}`
+answers the row of the apex of one zone as `first_serial` and `served_serial`, and the gauge
 `dns_zone_witness_stops` of [Logs and metrics](observability.md#the-serial-witness) counts the zones
 that the witness stops, by the first word of their reason.
 

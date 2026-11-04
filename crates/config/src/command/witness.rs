@@ -852,6 +852,19 @@ impl ConfigManager {
         }
     }
 
+    /// Hold the lock of the witness until the value goes, as a writer holds it through its sync,
+    /// for a test of a reader that must not wait for it.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn hold_witness_for_tests(&self) -> impl Sized + '_ {
+        self.witness_lock()
+    }
+
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
+    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn hold_witness_for_tests(&self) {}
+
     fn witness_lock(&self) -> std::sync::MutexGuard<'_, Option<Held>> {
         self.witness
             .lock()
