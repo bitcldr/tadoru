@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::prune::{Pruned, Pruning, in_a_pass, pass};
+use super::prune::{Known, Pruned, Pruning, in_a_pass, pass};
 use super::share::{Lists, hold_lists};
 use super::*;
 
@@ -54,9 +54,9 @@ fn rows_at(connection: &Connection, at: i64, many: usize) {
     connection.execute_batch("COMMIT").unwrap();
 }
 
-/// A pass, and what it left.
+/// A pass that knows nothing of the lists, and what it left.
 fn pruned(connection: &Connection, limits: &Limits, path: &Path) -> Option<Pruned> {
-    pass(connection, limits, path)
+    pass(connection, limits, path, Known::Unmeasured, true).map(|passed| passed.pruned)
 }
 
 fn rows(connection: &Connection) -> i64 {
@@ -496,4 +496,352 @@ fn a_cut_of_the_lists_does_not_wait_for_a_reader() {
     );
     assert_eq!(wait(&connection), before);
     reader.execute_batch("COMMIT").unwrap();
+}
+
+/// `many` questions an hour old, each with a name of about `long` bytes.
+fn named_rows(connection: &Connection, many: usize, long: usize) {
+    let at = now_millis() - HOUR_MS;
+    connection.execute_batch("BEGIN").unwrap();
+    {
+        let mut statement = connection
+            .prepare(
+                "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source, name, kind)
+                 VALUES (?1, 1, 0, 0, 0, 'forwarded', ?2, 'query')",
+            )
+            .unwrap();
+        for one in 0..many {
+            statement
+                .execute(params![at, format!("{one}.{}.example.", "y".repeat(long))])
+                .unwrap();
+        }
+    }
+    connection.execute_batch("COMMIT").unwrap();
+}
+
+/// At 64 MiB and 30 days, lists of about 40 MiB beside rows of about 40 MiB: the store is over its
+/// size, and the lists are over their quarter of 16 MiB. The passes cut the lists of the oldest
+/// hours to their share and keep every row, every bucket and the lists of the newest hour, and
+/// then the writer leaves the loop of the prune. Breaks: let the rows give way by size while the
+/// lists are still over, and rows are lost; leave out the step of the lists, and they stay at
+/// 40 MiB and every row goes.
+#[test]
+fn the_lists_give_way_to_their_share_before_the_rows() {
+    let (_dir, connection, path) = log();
+    let hours: Vec<i64> = (0..160).rev().map(hour_back).collect();
+    lists_of(&connection, &hours, 170, 200);
+    named_rows(&connection, 75_000, 200);
+    // The write-ahead log of the inserts out of the measure, so the case is the data alone.
+    checkpoint(&connection);
+    let before = rows(&connection);
+    let lists = measured(&connection);
+    assert!(
+        lists > 30 * MIB,
+        "the lists take {lists} bytes, short of the case"
+    );
+    let limits = Limits::new(Retention::default());
+    let retention = Retention {
+        max_bytes: 64 * MIB,
+        ..days(30)
+    };
+    limits.set(retention);
+    let room = live_bytes(&connection, &path);
+    assert!(
+        room > 64 * MIB,
+        "the store takes {room} bytes, short of the case"
+    );
+
+    // The pass of the minute, then each pass that it makes due at once, as the writer runs them.
+    let mut pruning = Pruning::new();
+    let mut turns = 0;
+    loop {
+        pruning.run(&connection, &limits, &path);
+        turns += 1;
+        assert!(turns < 50, "the writer never left the loop of the prune");
+        if !pruning.due() {
+            break;
+        }
+    }
+
+    let lists = measured(&connection);
+    assert!(
+        lists <= 16 * MIB,
+        "the lists take {lists} bytes after the passes"
+    );
+    assert!(
+        lists > 8 * MIB,
+        "the passes cut far past the share: {lists} bytes left"
+    );
+    assert_eq!(rows(&connection), before, "a row gave way to the lists");
+    assert_eq!(hours_in(&connection, "stats_hourly"), hours);
+    for table in LISTS_OF_TEST {
+        let kept = hours_in(&connection, table);
+        assert_eq!(kept.last(), hours.last(), "{table} lost its newest hour");
+        assert!(!kept.contains(&hours[0]), "{table} kept its oldest hour");
+    }
+}
+
+/// The writer's passes, from the pass of the minute through each that it makes due at once.
+fn passes_until_settled(
+    pruning: &mut Pruning,
+    connection: &Connection,
+    limits: &Limits,
+    path: &Path,
+) {
+    let mut turns = 0;
+    loop {
+        pruning.run(connection, limits, path);
+        turns += 1;
+        assert!(turns < 100, "the writer never left the loop of the prune");
+        if !pruning.due() {
+            break;
+        }
+    }
+}
+
+/// Lists of 200-byte names in 30 hours, and rows an hour old until the data takes at least
+/// `tenths` tenths of the bytes of the lists. Answers the bytes of the lists and of the data, after a
+/// checkpoint, so the write-ahead log of the inserts is out of the case.
+fn lists_and_rows(connection: &Connection, path: &Path, tenths: u64) -> (u64, u64) {
+    let hours: Vec<i64> = (1..=30).rev().map(hour_back).collect();
+    lists_of(connection, &hours, 100, 200);
+    checkpoint(connection);
+    let lists = measured(connection);
+    while live_bytes(connection, path) * 10 < tenths * lists {
+        named_rows(connection, 500, 200);
+        checkpoint(connection);
+    }
+    (lists, live_bytes(connection, path))
+}
+
+/// Bounds of `max_bytes`, with every row kept by age.
+fn room(max_bytes: u64) -> Retention {
+    Retention {
+        max_bytes,
+        ..days(30)
+    }
+}
+
+/// A reload of a smaller size, with no fold after it, measures the lists again. A pass at a
+/// share just over the lists finds them within it, with the data past the size less the share,
+/// so the measure runs. Then a size a little under the data, whose share is under the lists: the
+/// lists come down to the new share, and no row goes, because that is room enough. Break: keep
+/// the lists known within whatever the share, and the rows give way to them.
+#[test]
+fn a_reload_of_a_smaller_size_measures_the_lists_again() {
+    let (_dir, connection, path) = log();
+    let (lists, data) = lists_and_rows(&connection, &path, 33);
+    let data_tenths = data * 10 / lists;
+    assert!(
+        (33..=36).contains(&data_tenths),
+        "the data is {data_tenths} tenths of the lists"
+    );
+    let before = rows(&connection);
+    let limits = Limits::new(Retention::default());
+    let mut pruning = Pruning::new();
+    limits.set(room(4 * (lists + lists / 16)));
+    passes_until_settled(&mut pruning, &connection, &limits, &path);
+    assert_eq!(
+        measured(&connection),
+        lists,
+        "the lists within their share were cut"
+    );
+
+    let smaller = room(data - lists / 8);
+    limits.set(smaller);
+    passes_until_settled(&mut pruning, &connection, &limits, &path);
+    let left = measured(&connection);
+    assert!(
+        left <= smaller.share(),
+        "the lists take {left} of a share of {}",
+        smaller.share()
+    );
+    assert_eq!(rows(&connection), before, "a row gave way to the lists");
+}
+
+/// The same reload in the middle of a pass: the pass ends with the share it read, and the next
+/// pass, with the new share, measures again. Break: record the share of the limits at the end of
+/// the pass rather than the share that it read, and the next pass skips the measure.
+#[test]
+fn a_reload_in_the_middle_of_a_pass_measures_the_lists_at_the_next() {
+    let (_dir, connection, path) = log();
+    let (lists, data) = lists_and_rows(&connection, &path, 33);
+    let before = rows(&connection);
+    let limits = Arc::new(Limits::new(Retention::default()));
+    let mut pruning = Pruning::new();
+    limits.set(room(4 * (lists + lists / 16)));
+    let smaller = room(data - lists / 8);
+    let changing = Arc::clone(&limits);
+    in_a_pass::set(move || changing.set(smaller));
+    pruning.run(&connection, &limits, &path);
+    in_a_pass::clear();
+    assert_eq!(
+        measured(&connection),
+        lists,
+        "the pass took the share given in the middle of it"
+    );
+
+    passes_until_settled(&mut pruning, &connection, &limits, &path);
+    let left = measured(&connection);
+    assert!(
+        left <= smaller.share(),
+        "the lists take {left} of a share of {}",
+        smaller.share()
+    );
+    assert_eq!(rows(&connection), before, "a row gave way to the lists");
+}
+
+/// The oldest hours hold short names and the newest long ones, so the cut that the count of
+/// rows sizes frees far less than the excess. The rows wait for a measure within the share, and
+/// none of them goes, while the lists come down to their share. Break: let the rows give way by
+/// size after a cut, and rows go while the lists are still over.
+#[test]
+fn rows_wait_for_a_measure_within_the_share_after_a_cut() {
+    let (_dir, connection, path) = log();
+    let old: Vec<i64> = (21..=40).rev().map(hour_back).collect();
+    let new: Vec<i64> = (1..=20).rev().map(hour_back).collect();
+    lists_of(&connection, &old, 100, 5);
+    lists_of(&connection, &new, 100, 400);
+    checkpoint(&connection);
+    let lists = measured(&connection);
+    while live_bytes(&connection, &path) < lists * 5 / 2 {
+        named_rows(&connection, 1_000, 200);
+        checkpoint(&connection);
+    }
+    let data = live_bytes(&connection, &path);
+    let before = rows(&connection);
+    // The share is a third of the rest of the data and an eighth of the lists more, so the rest
+    // and the share fit, and the data with every list does not.
+    let rest = data - lists;
+    let bounds = room(rest * 4 / 3 + lists / 8);
+    assert!(data > bounds.max_bytes && bounds.share() < lists);
+    let limits = Limits::new(Retention::default());
+    limits.set(bounds);
+
+    let mut pruning = Pruning::new();
+    passes_until_settled(&mut pruning, &connection, &limits, &path);
+    let left = measured(&connection);
+    assert!(
+        left <= bounds.share(),
+        "the lists take {left} of a share of {}",
+        bounds.share()
+    );
+    assert_eq!(rows(&connection), before, "a row gave way to the lists");
+}
+
+/// A cut that fails leaves the lists to be measured, and the next pass after its minute, with no
+/// fold between, measures and cuts them. The failed pass does not run again at once. Break: take
+/// a failed measure for a measure within the share, and the next pass cuts nothing.
+#[test]
+fn a_cut_that_failed_is_tried_again_at_the_next_pass() {
+    let (_dir, connection, path) = log();
+    let hours: Vec<i64> = (1..=10).rev().map(hour_back).collect();
+    lists_of(&connection, &hours, 100, 200);
+    named_rows(&connection, 2_000, 200);
+    checkpoint(&connection);
+    let lists = measured(&connection);
+    let data = live_bytes(&connection, &path);
+    // Room for every row, and a share under the lists.
+    let bounds = room(data + data / 10);
+    assert!(bounds.share() < lists);
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE DELETE ON stats_blocked
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    let limits = Limits::new(Retention::default());
+    limits.set(bounds);
+
+    let mut pruning = Pruning::new();
+    pruning.run(&connection, &limits, &path);
+    assert_eq!(measured(&connection), lists);
+    assert!(
+        !pruning.due(),
+        "a failed cut runs again on every turn of the writer"
+    );
+
+    connection.execute_batch("DROP TRIGGER fail").unwrap();
+    pruning.end_the_wait_of_the_lists();
+    pruning.run(&connection, &limits, &path);
+    let left = measured(&connection);
+    assert!(left < lists, "the pass after the failure cut nothing");
+}
+
+/// A store with nothing left to remove stays spent while its lists are cut: the cut is not room
+/// for the rows, so the log does not say that the room came back and then that it went again.
+/// Break: clear `spent` on a cut of the lists.
+#[test]
+fn a_cut_of_the_lists_does_not_end_a_spent_store() {
+    let (_dir, connection, path) = log();
+    let limits = Limits::new(Retention::default());
+    limits.set(room(4));
+    let mut pruning = Pruning::new();
+    pruning.run(&connection, &limits, &path);
+    assert!(pruning.is_spent());
+
+    lists_of(&connection, &[hour_back(2), hour_back(1)], 10, 20);
+    pruning.lists_changed();
+    pruning.run(&connection, &limits, &path);
+    assert!(
+        hours_in(&connection, "stats_blocked").len() < 2,
+        "the lists were not cut"
+    );
+    assert!(pruning.is_spent(), "a cut of the lists ended a spent store");
+}
+
+/// A failed cut waits its own minute, apart from the catch-up of the rows. With more than 20 000
+/// recent rows over the size, the failed pass stops at its bound of rows and makes the next pass
+/// due at once. That pass does not try the lists again, though the failure is gone by then. It
+/// ends the catch-up, and the end of the minute of the lists makes a pass due, which cuts them.
+/// The rows give way by size meanwhile, as after any failure of the lists. Breaks: try the lists
+/// in every pass, and the pass at once cuts them; leave the deadline out of `due`, and no pass is
+/// due when it ends.
+#[test]
+fn a_failed_cut_waits_its_minute_while_the_rows_catch_up() {
+    let (_dir, connection, path) = log();
+    let hours: Vec<i64> = (1..=30).rev().map(hour_back).collect();
+    lists_of(&connection, &hours, 100, 200);
+    named_rows(&connection, 30_000, 200);
+    checkpoint(&connection);
+    let lists = measured(&connection);
+    let data = live_bytes(&connection, &path);
+    // The data with 20 000 rows fewer is still over the size, and the share is under the lists.
+    let bounds = room(data / 3);
+    assert!(bounds.share() < lists);
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE DELETE ON stats_blocked
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    let limits = Limits::new(Retention::default());
+    limits.set(bounds);
+
+    let mut pruning = Pruning::new();
+    pruning.run(&connection, &limits, &path);
+    assert_eq!(rows(&connection), 10_000);
+    assert!(
+        pruning.due(),
+        "the rows over the size do not catch up at once"
+    );
+    connection.execute_batch("DROP TRIGGER fail").unwrap();
+    pruning.run(&connection, &limits, &path);
+    assert_eq!(
+        measured(&connection),
+        lists,
+        "the pass at once tried the lists again"
+    );
+    // The catch-up of the rows ended before the minute of the lists, and set back the minute of
+    // the passes. The end of the minute of the lists still makes a pass due.
+    assert!(!pruning.due(), "the catch-up of the rows did not end");
+    pruning.end_the_wait_of_the_lists();
+    assert!(
+        pruning.due(),
+        "the end of the wait of the lists made no pass due"
+    );
+    pruning.run(&connection, &limits, &path);
+    assert!(
+        measured(&connection) < lists,
+        "the pass after the minute cut nothing"
+    );
 }
