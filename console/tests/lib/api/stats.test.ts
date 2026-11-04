@@ -50,9 +50,10 @@ test("readHourly gives the problem of a 503", async () => {
   assert.equal(result.problem.detail, "the query log does not run")
 })
 
-test("readTop sends names as domains, with from, to and limit, and gives the ranks and names_since", async () => {
+test("readTop sends names as domains, with from, to and limit, and gives the ranks, names_since and names_missing", async () => {
   const answer = {
     names_since: FROM,
+    names_missing: true,
     ranks: [
       { key: "example.com.", queries: 412, blocked: 0 },
       { key: "other", queries: 30, blocked: 4 },
@@ -67,7 +68,7 @@ test("readTop sends names as domains, with from, to and limit, and gives the ran
 
 // The server leaves names_since out where no hour of the range names a key.
 test("readTop gives an answer without names_since as the server sends it", async () => {
-  const answer = { ranks: [{ key: "other", queries: 30, blocked: 4 }] }
+  const answer = { names_missing: false, ranks: [{ key: "other", queries: 30, blocked: 4 }] }
   const { send } = stubFetch(() => json(answer))
   const result = await readTop({ list: "names", from: FROM, to: TO, limit: 10 }, undefined, send)
   assert.deepEqual(result, { ok: true, data: answer, etag: undefined })

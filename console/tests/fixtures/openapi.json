@@ -6250,7 +6250,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "The busiest names or clients across a range.",
-        "description": "From the lists of the hours. The hour that holds now, and the hour before it in the minutes\nafter it ended, come from the query log where the lists do not hold all of it yet, up to 10\nseconds behind it, as `GET /api/stats/hourly` counts them. With `store_names` or\n`store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its\nnew questions.\n\n`names_since` says how far back the lists name anything. The oldest hours lose their lists\nfirst, to the share of `retention_mib` that the lists may take, and keep their counts.\n\nRole: any role.",
+        "description": "From the lists of the hours. The hour that holds now, and the hour before it in the minutes\nafter it ended, come from the query log where the lists do not hold all of it yet, up to 10\nseconds behind it, as `GET /api/stats/hourly` counts them. With `store_names` or\n`store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its\nnew questions.\n\n`names_since` says how far back the lists name anything. The oldest hours lose their lists\nfirst, to the share of `retention_mib` that the lists may take, and keep their counts.\n`names_missing` says whether a later hour with questions names nothing.\n\nRole: any role.",
         "operationId": "top",
         "parameters": [
           {
@@ -6306,6 +6306,7 @@
                   "$ref": "#/components/schemas/TopList"
                 },
                 "example": {
+                  "names_missing": false,
                   "names_since": 1789134000000,
                   "ranks": [
                     {
@@ -14193,12 +14194,17 @@
       "TopList": {
         "type": "object",
         "description": "The busiest names or clients across a range, and how far back the list names them.",
-        "required": ["ranks"],
+        "required": ["ranks", "names_missing"],
         "properties": {
+          "names_missing": {
+            "type": "boolean",
+            "description": "Whether an hour of the range after `names_since` had questions and its list names no key:\nit holds no list, because `store_names` or `store_clients` was off then or a purge cleared\nit, or `other` alone, because its questions named nothing. Its questions are in `other`\nalone. The hour that holds now counts as for `names_since`. False where `names_since` is\nabsent: then no hour names a key.",
+            "example": false
+          },
           "names_since": {
             "type": "integer",
             "format": "int64",
-            "description": "The start of the oldest hour of the range whose list names a key, in milliseconds since\nthe Unix epoch: a name, or an address for `kind=clients`. An hour before it holds no list,\nso its questions are in `other` alone. An hour after it can hold none either. A list goes\nfor its share of `retention_mib`, oldest hour first, and an hour counted with `store_names`\nor `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names\na key. The hour that holds now counts where the answer counted it from the query log. A\nquiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows\nan hour with questions before it, or a later hour with questions that no list names, which\n`exact` of `GET /api/stats/top-blocked` covers.",
+            "description": "The start of the oldest hour of the range whose list names a key, in milliseconds since\nthe Unix epoch: a name, or an address for `kind=clients`. An hour before it holds no list,\nso its questions are in `other` alone. An hour after it can hold none either. A list goes\nfor its share of `retention_mib`, oldest hour first, and an hour counted with `store_names`\nor `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names\na key. The hour that holds now counts where the answer counted it from the query log. A\nquiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows\nan hour with questions before it, or where `names_missing` is true.",
             "example": 1789134000000
           },
           "ranks": {

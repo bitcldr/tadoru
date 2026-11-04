@@ -153,15 +153,19 @@ those hours.
 
 When a list misses the queries of some hours, a gray line under the list says so:
 
-- "The list counts from 10:00 on. Older hours lost their lists to the size of the query log or to
-  the privacy settings." Some hours with queries before 10:00 have no list. The cards still count
+- "The list counts from 10:00 on. Older hours lost their lists to the size of the query log, to
+  the privacy settings or to a clear in the query log." Some hours with queries before 10:00 have no list. The cards still count
   their queries. In the ranges "7 days" and "30 days", the line gives the date
   too, for example "2026-10-30 10:00".
-- "This range has no list. Its hours lost their lists to the size of the query log or to the
-  privacy settings." No hour of the range has a list. This line takes the place of the rows.
+- "This range has no list. Its hours lost their lists to the size of the query log, to the
+  privacy settings or to a clear in the query log." No hour of the range has a list. This line takes the place of the rows.
+- "Some hours after 10:00 lost their lists to the privacy settings or to a clear in the query
+  log." The list starts at 10:00, but some later hours with queries have no list. For example,
+  "Store the names" or "Store the clients" was off for a while. "Clear names" or "Clear devices"
+  in the query log can also clear the lists of the newest hours. The line does not say which
+  hours they are. It can show under the line "The list counts from 10:00 on".
 
-An hour with no query has no list either, so a quiet night gives no line. If an hour without a
-list comes after the first hour with a list, the console cannot tell, and no line shows.
+An hour with no query has no list either, so a quiet night gives no line.
 
 ## How answered
 

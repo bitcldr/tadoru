@@ -8,8 +8,9 @@ import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 
 export type Hour = Gen.Hour
 export type Rank = Gen.Rank
-// A top list as the server answers it: the ranks, and `names_since`, the start of the oldest hour
-// of the range whose list names a key. The overview gives a note from it where names were lost.
+// A top list as the server answers it: the ranks, `names_since`, the start of the oldest hour of
+// the range whose list names a key, and `names_missing`, whether a later hour with questions names
+// no key. The overview gives its notes from both where names were lost.
 export type TopRanks = Gen.TopList
 
 // A time range in milliseconds since the Unix epoch. Both ends are inside.

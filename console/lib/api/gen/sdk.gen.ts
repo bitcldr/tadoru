@@ -857,6 +857,7 @@ export const hourly = <ThrowOnError extends boolean = false>(options?: Options<H
  *
  * `names_since` says how far back the lists name anything. The oldest hours lose their lists
  * first, to the share of `retention_mib` that the lists may take, and keep their counts.
+ * `names_missing` says whether a later hour with questions names nothing.
  *
  * Role: any role.
  */

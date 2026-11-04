@@ -4829,6 +4829,14 @@ export type TopKind = 'domains' | 'clients';
  */
 export type TopList = {
     /**
+     * Whether an hour of the range after `names_since` had questions and its list names no key:
+     * it holds no list, because `store_names` or `store_clients` was off then or a purge cleared
+     * it, or `other` alone, because its questions named nothing. Its questions are in `other`
+     * alone. The hour that holds now counts as for `names_since`. False where `names_since` is
+     * absent: then no hour names a key.
+     */
+    names_missing: boolean;
+    /**
      * The start of the oldest hour of the range whose list names a key, in milliseconds since
      * the Unix epoch: a name, or an address for `kind=clients`. An hour before it holds no list,
      * so its questions are in `other` alone. An hour after it can hold none either. A list goes
@@ -4836,8 +4844,7 @@ export type TopList = {
      * or `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names
      * a key. The hour that holds now counts where the answer counted it from the query log. A
      * quiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows
-     * an hour with questions before it, or a later hour with questions that no list names, which
-     * `exact` of `GET /api/stats/top-blocked` covers.
+     * an hour with questions before it, or where `names_missing` is true.
      */
     names_since?: number;
     /**
