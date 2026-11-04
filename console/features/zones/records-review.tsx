@@ -114,7 +114,7 @@ export function RecordsReview({
           </ul>
         </FormDrawerBody>
         <FormDrawerFooter {...reviewFooter(saving)}>
-          <FormDrawerCancel back />
+          <FormDrawerCancel word="back" />
           <Button type="button" disabled={saving || block !== null} aria-busy={saving} onClick={onSave}>
             {saving ? t("settings.saving") : t("settings.save")}
           </Button>

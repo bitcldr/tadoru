@@ -82,12 +82,12 @@ code still closes, so a saved outcome closes the drawer. The back gesture of a p
 held, so it closes the drawer also during a send. The request still runs to its outcome, and a
 saved change still shows its toast. The page then keeps no pending key for it
 (`pendingAfterSend` of `features/zones/add.ts` for the zones), so the text of a file does not
-stay in memory. `closeStep`, `cancelStep`, `holds`, `closeAction`, `cancelLook`, `cancelWord`,
+stay in memory. `closeStep`, `cancelStep`, `holds`, `closeAction`, `cancelLook`, `cancelWord`, `armedLine`,
 `afterBlur`, `afterGone`, `nextShown`, `takesDone`, `reviewFooter` and `inputsEdited` in
 `lib/form-close.ts` hold the rules.
 
 A review before a save shows in the same drawer, with "Back" (`feedback.back`) in place of Cancel
-(`FormDrawerCancel back`, `cancelWord`). The review of the records of a zone, the review of the
+(`FormDrawerCancel word="back"`, `cancelWord`). The review of the records of a zone, the review of the
 lists of the Blocklists page and of the Rules page (`ListsReview` of
 `components/forms/list-parts.tsx`), and the review of a settings form (`Review` of
 `features/settings/review.tsx`) open from the save bar. So their "Back" closes the drawer and
@@ -96,6 +96,14 @@ nothing closes it (`reviewFooter`), and the page ignores a close. The back gestu
 cannot be held, but the page keeps the review open until the save answers. A page can pass `finalFocus` to the drawer,
 such as the review of the lists, which gives the focus to the row that a refusal of the check
 names.
+
+A view that shows what the server made, such as a new token, says "Close" (`feedback.close`,
+`FormDrawerCancel word="close"`) in place of Cancel, because nothing is left to cancel. The token
+shows once, so the view counts as a change: a close arms the button, as in a form with a change.
+A close there does not drop a change, so the view gives its own armed words to the footer
+(`armed` of `FormDrawerFooter`, `ArmedWords`): "Close without copying" and its line, in place of
+`feedback.discardChanges` and `feedback.discardAgain`. `cancelWord` and `armedLine` give the keys.
+Once "Copy" worked, the view holds no change, and "Close" closes at once (ADR-054).
 
 A form that opens from a panel, such as the name form from the path of an answer, shows alone.
 The panel hides for as long as the form is on screen, and the form is as wide as any other form.

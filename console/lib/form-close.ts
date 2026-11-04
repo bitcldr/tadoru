@@ -79,15 +79,29 @@ export function cancelLook(state: CancelState, destructive: boolean): CancelLook
   return destructive ? "outlineRed" : "destructive"
 }
 
-// The word of Cancel, as a key of `feedback`: "cancel" in a form, "back" in
-// a review before a save, and "discardChanges" once armed. A review holds no
-// change, so its "Back" closes at once and does not arm, but the armed word
-// wins all the same.
-export type CancelWord = "cancel" | "back" | "discardChanges"
+// The word of Cancel before a close asks, as a key of `feedback`: "cancel" in
+// a form, "back" in a review before a save, and "close" in a view that shows
+// what the server made, such as a new token, where nothing is left to cancel.
+export type IdleWord = "cancel" | "back" | "close"
 
-export function cancelWord(state: CancelState, back: boolean): CancelWord {
-  if (state === "armed") return "discardChanges"
-  return back ? "back" : "cancel"
+// The words of an armed Cancel, as keys of common.json: the word of the
+// button, and the line beside it that says what a second click does. A view
+// that loses something of its own on a close, such as a new token that the
+// server shows once, gives its own words.
+export type ArmedWords = { word: string; line: string }
+
+export const DISCARD_WORDS: ArmedWords = { word: "feedback.discardChanges", line: "feedback.discardAgain" }
+
+// The word of Cancel, as a key of common.json: its idle word, or the armed
+// word. A review holds no change, so its "Back" closes at once and does not
+// arm, but the armed word wins all the same.
+export function cancelWord(state: CancelState, idle: IdleWord, armed: ArmedWords = DISCARD_WORDS): string {
+  return state === "armed" ? armed.word : `feedback.${idle}`
+}
+
+// The line beside Cancel, as a key of common.json: the armed line, or none.
+export function armedLine(state: CancelState, armed: ArmedWords = DISCARD_WORDS): string | null {
+  return state === "armed" ? armed.line : null
 }
 
 // The state of Cancel after the focus leaves it. The armed state ends when

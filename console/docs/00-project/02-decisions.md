@@ -1352,7 +1352,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     folder of the core, and `@/` still names the root.
   - The commit scopes `revisions` and `queries` become `history` and `query-log`.
 
-## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog (point 7 changed by ADR-050, point 4 extended by ADR-052)
+## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog (point 7 changed by ADR-050, point 4 extended by ADR-052, points 3 and 4 extended by ADR-054)
 
 - **Context:** Each form that adds or edits one item, such as a record, a zone, a source, a pattern
   or an account, opens in a dialog in the middle of the screen. The dialog and the blur of its
@@ -1521,3 +1521,34 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - Point 11 of ADR-046: the poll of the query log reads its newest page through its query. The
     count of new rows is the one read of the log that goes around a query function.
   - Point 2 of ADR-015 stays: the console never filters the rows in the browser.
+
+## ADR-054: A view that shows a secret once says Close and arms with its own words (extends points 3 and 4 of ADR-049)
+
+- **Context:** "New token" on Your account moves to the form drawer (ADR-049). After the server
+  makes the token, the drawer shows it once. The server never shows it again, so a close by
+  mistake loses it. The footer of a form holds Cancel, and an armed Cancel says "Discard changes"
+  with "Click again to close without your changes." (point 4 of ADR-049). Under a token that the
+  server already made, nothing is left to cancel, and a close does not revoke the token. The
+  coordinator chose the words below on 2026-11-03, while the maintainer was away, and the
+  maintainer can change them.
+- **Decision:**
+  1. A view that shows what the server shows only once, such as a new token, says "Close"
+     (`feedback.close`) in place of Cancel: `FormDrawerCancel word="close"`. The word of Cancel is
+     one of "cancel", "back" and "close" (`IdleWord` of `lib/form-close.ts`).
+  2. The view counts as a change, so a close arms the button, as in a form with a change. The
+     armed button says "Close without copying", and the line beside it says "The server shows this
+     token only once. Click again to close. The token works until you revoke it." The view gives
+     these words to its footer (`armed` of `FormDrawerFooter`, `ArmedWords`, `TOKEN_ARMED` of
+     `features/accounts/view.ts`). A form that gives none keeps the words of point 4 of ADR-049.
+  3. Once "Copy" worked and says "Copied", the user has the token, so the view no longer counts
+     as a change, and "Close" closes at once (`newTokenEdited`).
+- **Options rejected:**
+  - "Cancel" under the token. It reads as an undo of the token, which a close does not do.
+  - The usual words "Discard changes" and "Click again to close without your changes." They read
+    as a revoke of the token, and the token keeps working after the close.
+  - A close with no arm, as the old dialog did on Escape. A key press loses a token that the user
+    did not copy.
+- **Consequences:**
+  - The footer of the form drawer takes the armed words as a prop, with "Discard changes" as the
+    default. `cancelWord` and `armedLine` give the keys of `common.json`.
+  - A user who copies the token by hand, with no click on "Copy", still gets the arm.

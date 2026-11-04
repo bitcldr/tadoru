@@ -181,7 +181,7 @@ export function ListsReview(props: ReviewProps) {
             <p className="text-muted-foreground text-sm">{t("settings.list.comments")}</p>
           </FormDrawerBody>
           <FormDrawerFooter {...reviewFooter(saving)}>
-            <FormDrawerCancel back />
+            <FormDrawerCancel word="back" />
             <Button
               type="button"
               disabled={saving || !ready || conflict}
