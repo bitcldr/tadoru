@@ -1,17 +1,16 @@
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { removeZone, readZone } from "@/lib/api/zones"
+import { removeZone } from "@/lib/api/zones"
 import { failed, notify, saved } from "@/lib/feedback/toast"
 import { historyHref } from "@/lib/drafts/form"
 import { sendKeyed } from "@/lib/drafts/save"
 import { keepPending, sentFor, startPending, type ZonePending } from "@/features/zones/add"
 import { zoneOutcome } from "@/features/zones/outcome"
-import { changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
-import { afterZoneRead } from "@/features/zones/remove"
+import { askRemoval, changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 
 // The zone that the question asks about, with the tag of its read.
 export type AskedZone = { id: string; name: string; tag: string }
@@ -37,6 +36,7 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
   const { t } = useTranslation()
   const alive = useUnmountSignal()
   const savedToast = useSavedToast()
+  const client = useQueryClient()
   const { mutateAsync, reset } = useMutation(zoneChange())
   const [asked, setAsked] = useState<AskedZone | null>(null)
   const [open, setOpen] = useState(false)
@@ -46,15 +46,10 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
   async function start(id: string, name: string) {
     if (reading.current) return
     reading.current = true
-    const signal = alive()
-    const result = await readZone(id, signal)
-    // A page that closed shows nothing, also not a network failure.
-    if (signal.aborted) {
-      reading.current = false
-      return
-    }
-    const after = afterZoneRead(result, name)
+    const after = await askRemoval(client, id, name, alive())
     reading.current = false
+    // A page that closed shows nothing, also not a network failure.
+    if (after === null) return
     if (after.kind === "ask") {
       setAsked({ id, name, tag: after.tag })
       setOpen(true)

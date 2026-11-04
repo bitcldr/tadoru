@@ -1,16 +1,82 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { consoleProblem, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { setupView } from "../../../features/session/setup-view.ts"
+import { QueryObserver } from "@tanstack/query-core"
 
-const ok = (data: { needed: boolean; token_usable?: boolean }) => ({ ok: true as const, data, etag: undefined })
+import { makeQueryClient } from "../../../lib/api/query-client.ts"
+import { setupQuery } from "../../../lib/api/setup.ts"
+import { type SetupView, setupView } from "../../../features/session/setup-view.ts"
+import { json, problem, stubFetch } from "../../helpers.ts"
 
-test("setupView follows the answer of GET /api/setup", () => {
-  assert.equal(setupView(undefined), "reading")
-  assert.equal(setupView({ ok: false, problem: consoleProblem(NETWORK_PROBLEM_TYPE, "down") }), "unknown")
-  assert.equal(setupView(ok({ needed: false })), "done")
-  assert.equal(setupView(ok({ needed: true, token_usable: true })), "needed")
-  assert.equal(setupView(ok({ needed: true })), "needed")
-  assert.equal(setupView(ok({ needed: true, token_usable: false })), "new-token")
+// The views that the login and setup pages show while one observer of the query of the setup
+// state watches it, from the first one to the one after the read.
+async function viewsOf(answer: () => Response): Promise<{ views: SetupView[]; calls: number }> {
+  const { calls, send } = stubFetch(answer)
+  const client = makeQueryClient()
+  const observer = new QueryObserver(client, setupQuery(send))
+  const views: SetupView[] = [setupView(observer.getCurrentResult())]
+  const done = new Promise<void>((resolve) => {
+    const stop = observer.subscribe((result) => {
+      views.push(setupView(result))
+      if (result.status !== "pending") {
+        stop()
+        resolve()
+      }
+    })
+  })
+  await done
+  return { views: views.filter((view, index) => view !== views[index - 1]), calls: calls.length }
+}
+
+test("the pages show reading, then the state of GET /api/setup", async () => {
+  assert.deepEqual(await viewsOf(() => json({ needed: false })), { views: ["reading", "done"], calls: 1 })
+  assert.deepEqual((await viewsOf(() => json({ needed: true, token_usable: true }))).views, ["reading", "needed"])
+  assert.deepEqual((await viewsOf(() => json({ needed: true }))).views, ["reading", "needed"])
+  assert.deepEqual((await viewsOf(() => json({ needed: true, token_usable: false }))).views, ["reading", "new-token"])
+})
+
+// A failed read, or a server older than the route, shows what the pages showed before the route.
+test("a failed read of the setup state shows the pages as before the route", async () => {
+  assert.deepEqual((await viewsOf(() => problem(404, { type: "about:blank", title: "Not Found" }))).views, [
+    "reading",
+    "unknown",
+  ])
+  assert.deepEqual((await viewsOf(() => json({ token_usable: true }))).views, ["reading", "unknown"])
+})
+
+// The login page links to the setup page. The setup page opens right after the login page goes, so
+// its observer meets the answer of the login page. It shows its own read, not that answer.
+test("a page opened right after the other shows reading until its own read", async () => {
+  let reads = 0
+  const { send } = stubFetch(() => json({ needed: ++reads === 1 }))
+  const client = makeQueryClient()
+  const login = new QueryObserver(client, setupQuery(send))
+  const shown = new Promise<void>((resolve) => {
+    const stop = login.subscribe((result) => {
+      if (result.status === "success") {
+        assert.equal(setupView(result), "needed")
+        stop()
+        resolve()
+      }
+    })
+  })
+  await shown
+  const setup = new QueryObserver(client, setupQuery(send))
+  const views: SetupView[] = []
+  const done = new Promise<void>((resolve) => {
+    const stop = setup.subscribe((result) => {
+      views.push(setupView(result))
+      if (result.fetchStatus === "idle") {
+        stop()
+        resolve()
+      }
+    })
+  })
+  views.unshift(setupView(setup.getCurrentResult()))
+  await done
+  assert.deepEqual(
+    views.filter((view, index) => view !== views[index - 1]),
+    ["reading", "done"],
+  )
+  assert.equal(reads, 2)
 })

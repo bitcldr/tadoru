@@ -6,7 +6,7 @@ import { Loading } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
 import { type FieldSpec, SessionForm } from "@/features/session/form"
 import { useSetupView } from "@/features/session/use-setup-view"
-import { forgetAnswers } from "@/lib/api/end-session"
+import { leaveSession } from "@/lib/api/end-session"
 import { setUp } from "@/lib/api/session"
 import { saved } from "@/lib/feedback/toast"
 import { LOGIN_PATH } from "@/lib/navigation"
@@ -65,8 +65,9 @@ function SetupForm() {
       send={(value) => setUp({ token: value("token"), user: value("user"), password: value("password") })}
       onDone={() => {
         saved(t("setup.done"))
-        forgetAnswers(client)
-        void navigate({ to: LOGIN_PATH, replace: true })
+        // The move comes first, so the setup page reads nothing more (07-server-state.md, "The end
+        // of a session").
+        void leaveSession(client, () => navigate({ to: LOGIN_PATH, replace: true }))
       }}
     />
   )

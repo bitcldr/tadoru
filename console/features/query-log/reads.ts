@@ -2,13 +2,20 @@
 // each rule of today becomes"). Each page is a query under ["queries", { ...filters, before }]
 // (ADR-053). The poll reads the newest page again through its query, or counts the new rows and
 // merges the count into it. Tests give their own fetch as the last parameter.
-import type { MutationFunctionContext, QueryClient, QueryFunctionContext } from "@tanstack/query-core"
+import {
+  keepPreviousData,
+  type MutationFunctionContext,
+  type QueryClient,
+  type QueryFunctionContext,
+} from "@tanstack/query-core"
 
 import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import { BAD_CURSOR_PROBLEM_TYPE, type Problem } from "../../lib/api/problem.ts"
 import { type Cleared, clearColumn, type ClearColumn, readQueries } from "../../lib/api/queries.ts"
-import type { LogFilters } from "../../lib/polling/log-filters.ts"
+import { readTop } from "../../lib/api/stats.ts"
+import { type LogFilters, type LogRange, logSpan } from "../../lib/polling/log-filters.ts"
+import { topRows } from "../../lib/top-rows.ts"
 import { readsAgain } from "./clear.ts"
 import { applyCount, firstLog, type LogPage, type Place, pollPlan } from "./log.ts"
 import { pageRead } from "./paging.ts"
@@ -29,6 +36,26 @@ export function pageQuery(filters: LogFilters, before: string | null, send?: typ
     queryFn: async ({ signal }: QueryFunctionContext): Promise<LogPage> =>
       firstLog(unwrap(await readQueries(pageRead(filters, before, Date.now()), signal, send))),
     staleTime: before === null ? 0 : Infinity,
+  }
+}
+
+// How many devices the device field offers.
+const OFFERED_DEVICES = 10
+
+// The busiest devices of the range of the log, which the device field offers. The list is only an
+// offer, so a failed read leaves it empty and the user can still type an address. The overview
+// reads its own top list of devices under another key, because its ranges have the same names.
+export function offeredQuery(range: LogRange, send?: typeof fetch, now: () => number = Date.now) {
+  // send and now are the fetch and the clock of a test. They stay out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.logDevices(range),
+    // A new range keeps the offer of the range before until its own read comes.
+    placeholderData: keepPreviousData,
+    queryFn: async ({ signal }: QueryFunctionContext): Promise<string[]> => {
+      const read = { list: "devices" as const, ...logSpan(range, now()), limit: OFFERED_DEVICES }
+      return topRows(unwrap(await readTop(read, signal, send)).ranks).map((row) => row.key)
+    },
   }
 }
 

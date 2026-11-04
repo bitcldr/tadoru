@@ -1,7 +1,13 @@
 // The reads of the Zones page and of the page of one zone on the cache of queries
 // (07-server-state.md, "Query keys"). Each read keeps its time, because the time of a freeze is
 // counted from it. Tests give their own fetch and clock.
-import type { MutationFunctionContext, QueryClient, QueryFunctionContext, QueryKey } from "@tanstack/query-core"
+import {
+  isCancelledError,
+  type MutationFunctionContext,
+  type QueryClient,
+  type QueryFunctionContext,
+  type QueryKey,
+} from "@tanstack/query-core"
 
 import { unwrap } from "../../lib/api/client.ts"
 import type { Problem } from "../../lib/api/problem.ts"
@@ -23,6 +29,7 @@ import type { ReadZone } from "./change.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { ZoneAction } from "./outcome.ts"
 import { firstPage, nextPage, recordsMoved } from "./paging.ts"
+import { type AfterZoneRead, afterZoneRead } from "./remove.ts"
 
 // send and now are the fetch and the clock of a test. They do not change what a read means, so
 // they stay out of each key.
@@ -45,6 +52,30 @@ export function zoneQuery(id: string, send?: typeof fetch, now: () => number = D
       const data = unwrap(result)
       return { data, at: now(), etag: result.ok ? result.etag : undefined }
     },
+  }
+}
+
+// "Remove zone" on the list: the read of the zone for the tag of the question, through the query of
+// one zone, so it reads at each ask. A page that closes stops the read, and gets null. A read that
+// the cache cancels, such as at the end of a session, gets null too.
+export async function askRemoval(
+  client: QueryClient,
+  id: string,
+  name: string,
+  signal?: AbortSignal,
+  send?: typeof fetch,
+): Promise<AfterZoneRead | null> {
+  const query = zoneQuery(id, send)
+  const stop = () => void client.cancelQueries({ queryKey: query.queryKey, exact: true })
+  signal?.addEventListener("abort", stop, { once: true })
+  try {
+    const read = await client.query(query)
+    return signal?.aborted ? null : afterZoneRead({ ok: true, data: read.data, etag: read.etag }, name)
+  } catch (error) {
+    if (signal?.aborted || isCancelledError(error)) return null
+    return afterZoneRead({ ok: false, problem: error as Problem }, name)
+  } finally {
+    signal?.removeEventListener("abort", stop)
   }
 }
 

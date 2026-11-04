@@ -1,5 +1,6 @@
+import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { type FormEvent, useEffect, useId, useMemo, useState } from "react"
+import { type FormEvent, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { RangeControl } from "@/components/polling/range-control"
@@ -22,21 +23,16 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useApi } from "@/contexts/api"
 import { deviceOf, takesText } from "@/features/query-log/address"
+import { offeredQuery } from "@/features/query-log/reads"
 import { probeView } from "@/lib/api/capabilities"
-import { readTop } from "@/lib/api/stats"
-import { topRows } from "@/lib/top-rows"
 import {
   FILTER_PROBES,
   LOG_RANGES,
   type LogFilters,
   type LogRange,
   logHref,
-  logSpan,
   type WaitingFilter,
 } from "@/lib/polling/log-filters"
-
-// The devices that the device field offers: the busiest of the range.
-const OFFERED_DEVICES = 10
 
 type FiltersProps = {
   filters: LogFilters
@@ -174,22 +170,14 @@ function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: stri
   )
 }
 
-// The busiest devices of the range. The list is only an offer, so a failed
-// read leaves it empty and the user can still type an address.
+// The busiest devices of the range. A failed read offers none. A new range keeps the offer of the
+// range before until its own read comes.
 function useOfferedDevices(range: LogRange): string[] {
-  const [offered, setOffered] = useState<string[]>([])
-  useEffect(() => {
-    const controller = new AbortController()
-    void readTop({ list: "devices", ...logSpan(range, Date.now()), limit: OFFERED_DEVICES }, controller.signal).then(
-      (result) => {
-        if (controller.signal.aborted) return
-        setOffered(result.ok ? topRows(result.data.ranks).map((row) => row.key) : [])
-      },
-    )
-    return () => controller.abort()
-  }, [range])
-  return offered
+  const { data } = useQuery(offeredQuery(range))
+  return data ?? NO_DEVICES
 }
+
+const NO_DEVICES: string[] = []
 
 // A filter that waits for the server keeps its place in the bar. It is not a
 // control. A server with its parameter still shows the chip, because the

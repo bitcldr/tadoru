@@ -7,6 +7,7 @@ import type { LogPage } from "../../../features/query-log/log.ts"
 import {
   clearChange,
   leaveNewest,
+  offeredQuery,
   pageKey,
   pageQuery,
   pollLog,
@@ -17,7 +18,8 @@ import type { LogFilters } from "../../../lib/polling/log-filters.ts"
 import type { Query } from "../../../lib/api/queries.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import * as session from "../../../lib/session/store.ts"
-import { json, problem } from "../../helpers.ts"
+import { topQuery } from "../../../features/overview/reads.ts"
+import { heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const NOW = 1_760_000_000_000
 const ALL = { range: "all", device: null, sort: "time", order: "desc", size: 100 } as const
@@ -294,5 +296,70 @@ test("a clear reads the newest page again, and a refusal or an old session reads
   await pause()
   assert.deepEqual(answered, [true, false, true])
   assert.equal(urls.filter((url) => url.startsWith("GET")).length, 2)
+  stop()
+})
+
+// The device field offers the busiest devices of the range of the log. Its key is its own, so the
+// top list of the overview, whose ranges have the same names, never shares an entry with it.
+test("the offered devices read the ten busiest devices of the range of the log, under their own key", async () => {
+  const { calls, send } = stubFetch(() =>
+    json({
+      ranks: [
+        { key: "192.0.2.7", queries: 9, blocked: 0 },
+        { key: "other", queries: 3, blocked: 0 },
+      ],
+    }),
+  )
+  const query = offeredQuery("24h", send, () => NOW)
+  assert.deepEqual(query.queryKey, ["stats", "top", "devices", "log", "24h"])
+  assert.deepEqual(await makeQueryClient().query(query), ["192.0.2.7"])
+  const url = new URL(calls[0]?.url ?? "", "http://console")
+  assert.equal(url.pathname, "/api/stats/top")
+  assert.equal(url.searchParams.get("kind"), "clients")
+  assert.equal(url.searchParams.get("limit"), "10")
+  assert.equal(url.searchParams.get("to"), String(NOW))
+  assert.equal(Number(url.searchParams.get("from")) <= NOW - 24 * 3_600_000, true)
+})
+
+test("a failed read of the offered devices throws its problem, and the field offers none", async () => {
+  const { send } = stubFetch(() => problem(500, { type: "about:blank", title: "Down" }))
+  await assert.rejects(makeQueryClient().query(offeredQuery("1h", send, () => NOW)), (error: { status: number }) => {
+    return error.status === 500
+  })
+})
+
+// The overview and the query log both read the busiest devices of "24h". On one cache they keep
+// two entries, each of its own shape.
+test("the offered devices and the top list of the overview keep two entries for one range", async () => {
+  const { send } = stubFetch(() => json({ ranks: [{ key: "192.0.2.7", queries: 9, blocked: 0 }] }))
+  const client = makeQueryClient()
+  const offered = await client.query({ ...offeredQuery("24h", send, () => NOW), gcTime: Infinity })
+  const top = await client.query({ ...topQuery("devices", "24h", send), gcTime: Infinity })
+  assert.deepEqual(offered, ["192.0.2.7"])
+  assert.equal(Array.isArray(top), false)
+  assert.equal(client.getQueryCache().findAll({ queryKey: ["stats", "top", "devices"] }).length, 2)
+})
+
+// A new range keeps the offer of the range before until its own read comes. A failed read of the
+// new range offers none.
+test("the offer of 1h stays while 24h reads, and a failed read of 24h offers none", async () => {
+  const short = stubFetch(() => json({ ranks: [{ key: "192.0.2.1", queries: 2, blocked: 0 }] }))
+  const client = makeQueryClient()
+  const field = new QueryObserver(
+    client,
+    offeredQuery("1h", short.send, () => NOW),
+  )
+  const stop = field.subscribe(() => undefined)
+  await pause()
+  assert.deepEqual(field.getCurrentResult().data, ["192.0.2.1"])
+  const held = heldFetch()
+  field.setOptions(offeredQuery("24h", held.send, () => NOW))
+  await held.nextCall()
+  assert.deepEqual(field.getCurrentResult().data, ["192.0.2.1"])
+  assert.equal(field.getCurrentResult().isPlaceholderData, true)
+  held.answer(problem(500, { type: "about:blank", title: "Down" }))
+  await pause()
+  assert.equal(field.getCurrentResult().status, "error")
+  assert.equal(field.getCurrentResult().data, undefined)
   stop()
 })
