@@ -30,6 +30,9 @@ import {
   transfersLines,
   transfersNote,
   transfersPendingAfter,
+  transfersRebase,
+  transfersReview,
+  transfersSaveBody,
   transfersRows,
   transfersStep,
 } from "../../../features/zones/transfers.ts"
@@ -438,6 +441,109 @@ test("a rule with a member key keeps it, and the body sends it back as it came",
     transfer: { choice: "these" as const, rules: [{ ...inputs.transfer.rules[0]!, networks: "192.0.2.54" }] },
   }
   assert.deepEqual(transfersBody(read, changed), { "transfer.allow": [{ key: "xfr", from: ["192.0.2.54"] }] })
+})
+
+test("transfersReview gives each changed setting with its old value and its new value", () => {
+  const notify = { ...transfersInputs(READ_RULES), notify: { choice: "nobody" as const, servers: "192.0.2.53:53" } }
+  assert.deepEqual(transfersReview(["transfer", "notify"], READ_RULES, notify), [
+    {
+      old: { row: "notify", choice: "these", entries: ["192.0.2.53:53"] },
+      new: { row: "notify", choice: "nobody", entries: [] },
+    },
+  ])
+  const both = {
+    ...notify,
+    transfer: { choice: "these" as const, rules: [{ networks: "203.0.113.0/24", others: {} }] },
+  }
+  assert.deepEqual(transfersReview(["transfer", "notify"], READ_RULES, both)[0], {
+    old: { row: "transfer", choice: "these", entries: ["192.0.2.53, 2001:db8::53", "198.51.100.0/28"] },
+    new: { row: "transfer", choice: "these", entries: ["203.0.113.0/24"] },
+  })
+  // The order is that of the drawer, and a row that the drawer does not
+  // show gives no line.
+  assert.deepEqual(
+    transfersReview(["transfer", "notify"], READ_RULES, both).map((change) => change.new.row),
+    ["transfer", "notify"],
+  )
+  assert.deepEqual(
+    transfersReview(["notify"], READ_RULES, both).map((change) => change.new.row),
+    ["notify"],
+  )
+  // A row of the panel that is not a setting of the drawer, such as a
+  // serial, gives no line.
+  assert.deepEqual(
+    transfersReview(["notify", "servedSerial"], READ_RULES, both).map((change) => change.new.row),
+    ["notify"],
+  )
+})
+
+test("transfersReview gives no line for no change", () => {
+  assert.deepEqual(transfersReview(["transfer", "notify"], READ_RULES, transfersInputs(READ_RULES)), [])
+})
+
+// The read after a 409: another user turned the rules of the zone into the
+// rules of the DNS settings, and left the notify list alone.
+const READ_OTHER: ReplicationRow = { transfer: null, notify: ["192.0.2.53:53"] }
+
+test("after a 409, a change of the notify list alone sends and reviews the notify list alone", () => {
+  const inputs = { ...transfersInputs(READ_RULES), notify: { choice: "nobody" as const, servers: "192.0.2.53:53" } }
+  // The control: the inputs of the first read would send the old rules back
+  // over the change of the other user.
+  assert.ok(Object.hasOwn(transfersBody(READ_OTHER, inputs), "transfer.allow"))
+  const rebased = transfersRebase(READ_RULES, READ_OTHER, inputs)
+  assert.equal(rebased.transfer.choice, "dns")
+  assert.deepEqual(rebased.notify, inputs.notify)
+  assert.deepEqual(transfersSaveBody(["transfer", "notify"], READ_OTHER, rebased, null), { notify: [] })
+  assert.deepEqual(transfersReview(["transfer", "notify"], READ_OTHER, rebased), [
+    {
+      old: { row: "notify", choice: "these", entries: ["192.0.2.53:53"] },
+      new: { row: "notify", choice: "nobody", entries: [] },
+    },
+  ])
+})
+
+test("after a 409, a setting that the user changed keeps the inputs, and the review shows the new read", () => {
+  const other: ReplicationRow = { transfer: { allow: RULES }, notify: [] }
+  const inputs = { ...transfersInputs(READ_RULES), notify: { choice: "these" as const, servers: "192.0.2.54" } }
+  const rebased = transfersRebase(READ_RULES, other, inputs)
+  assert.deepEqual(rebased, inputs)
+  assert.deepEqual(transfersReview(["transfer", "notify"], other, rebased), [
+    {
+      old: { row: "notify", choice: "nobody", entries: [] },
+      new: { row: "notify", choice: "these", entries: ["192.0.2.54"] },
+    },
+  ])
+  // A read with no change of the other user keeps every input.
+  assert.deepEqual(transfersRebase(READ_RULES, READ_RULES, inputs), inputs)
+})
+
+test("after a 409, a setting that the user changed and changed back takes the new read", () => {
+  const other: ReplicationRow = { transfer: { allow: RULES }, notify: [] }
+  // The user typed a server, then took it out again.
+  const inputs = { ...transfersInputs(READ_RULES), notify: { choice: "these" as const, servers: "192.0.2.53:53\n" } }
+  const rebased = transfersRebase(READ_RULES, other, inputs)
+  assert.deepEqual(rebased, transfersInputs(other))
+  assert.deepEqual(transfersSaveBody(["transfer", "notify"], other, rebased, null), {})
+})
+
+test("transfersSaveBody holds only the rows of the drawer", () => {
+  const both = {
+    transfer: { choice: "nobody" as const, rules: [EMPTY_RULE] },
+    notify: { choice: "nobody" as const, servers: "" },
+  }
+  assert.deepEqual(transfersSaveBody(["notify"], READ_RULES, both, null), { notify: [] })
+  assert.deepEqual(transfersSaveBody(["transfer", "notify"], READ_RULES, both, null), {
+    "transfer.allow": [],
+    notify: [],
+  })
+})
+
+test("after an unknown outcome, transfersSaveBody sends the same body, also to a read that holds it", () => {
+  const sent = { notify: [] }
+  const holds: ReplicationRow = { transfer: { allow: RULES }, notify: [] }
+  const inputs = { ...transfersInputs(READ_RULES), notify: { choice: "nobody" as const, servers: "" } }
+  assert.deepEqual(transfersSaveBody(["transfer", "notify"], holds, inputs, null), {})
+  assert.deepEqual(transfersSaveBody(["transfer", "notify"], holds, inputs, sent), sent)
 })
 
 test("transfersEdited: a change of the choice is a change", () => {

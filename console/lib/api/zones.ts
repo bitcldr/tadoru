@@ -27,9 +27,12 @@ export type ReplicationRow = Gen.ReplicationRow
 export type TransferRow = Gen.TransferRow
 export type TransferRuleRow = Gen.TransferRuleRow
 
-// The body of a change of zone.toml. The pages change `enabled` alone, the
-// one setting that a read of the zone gives (06-serve/01-zones.md).
-export type ZoneChange = { enabled: boolean }
+// The body of a change of zone.toml: `enabled` (06-serve/01-zones.md), or
+// the rules of zone transfers and the notify list of a primary zone
+// (06-serve/04-zone-replication.md). The schema types the body as any
+// object, so the console names the keys that it sends.
+export type ZoneChange =
+  { enabled: boolean } | { "transfer.allow"?: TransferRuleRow[] | null; notify?: string[] | null }
 
 // Where a page of records starts: nothing for the first page, and `next` and
 // `version` of the page before for the rest.

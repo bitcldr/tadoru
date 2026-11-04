@@ -298,6 +298,75 @@ export function transfersEdited(read: ReplicationRow, inputs: TransfersInputs): 
   return Object.keys(transfersBody(read, inputs)).length > 0
 }
 
+// One line of the review: a setting that the body changes, with its old
+// value from the read and its new value from the inputs.
+export type TransfersChange = { old: TransfersLine; new: TransfersLine }
+
+// The changes of the review, in the order of the drawer. `rows` are the rows
+// that the drawer shows. The old value comes from the read, so after a 409
+// it is the value of the other change (ADR-051).
+export function transfersReview(
+  rows: readonly TransfersRow[],
+  read: ReplicationRow,
+  inputs: TransfersInputs,
+): TransfersChange[] {
+  const body = rowsBody(rows, transfersBody(read, inputs))
+  const allow = body["transfer.allow"]
+  const next: ReplicationRow = {
+    transfer: allow === undefined ? read.transfer : allow === null ? null : { allow },
+    notify: body.notify === undefined ? read.notify : body.notify,
+  }
+  const changed = rows.filter((row) =>
+    row === "transfer" ? allow !== undefined : row === "notify" && body.notify !== undefined,
+  )
+  const after = transfersLines(changed, next)
+  return transfersLines(changed, read).flatMap((old, index) => {
+    const line = after[index]
+    return line === undefined ? [] : [{ old, new: line }]
+  })
+}
+
+// The body that "Save changes" sends: the keys of the rows of the drawer
+// that changed against the read. After an unknown outcome, `sent` is the
+// body that went, and it goes again as it was, so its key gets the first
+// answer of the server, also where the new read already holds the change
+// (ADR-038.3).
+export function transfersSaveBody(
+  rows: readonly TransfersRow[],
+  read: ReplicationRow,
+  inputs: TransfersInputs,
+  sent: TransfersBody | null,
+): TransfersBody {
+  return sent ?? rowsBody(rows, transfersBody(read, inputs))
+}
+
+// The inputs over a new read of the zone, such as the read after a 409. A
+// setting that the user did not change against the read that the form
+// opened from takes the value of the new read, so a save never sends back an
+// old value over the change of another user. A setting that the user changed
+// keeps the inputs, and the review shows the new read as its old value
+// (ADR-051).
+export function transfersRebase(
+  opened: ReplicationRow,
+  read: ReplicationRow,
+  inputs: TransfersInputs,
+): TransfersInputs {
+  const changed = transfersBody(opened, inputs)
+  const fresh = transfersInputs(read)
+  return {
+    transfer: Object.hasOwn(changed, "transfer.allow") ? inputs.transfer : fresh.transfer,
+    notify: Object.hasOwn(changed, "notify") ? inputs.notify : fresh.notify,
+  }
+}
+
+// The keys of a body that belong to the rows of the drawer.
+function rowsBody(rows: readonly TransfersRow[], body: TransfersBody): TransfersBody {
+  const kept: TransfersBody = {}
+  if (rows.includes("transfer") && body["transfer.allow"] !== undefined) kept["transfer.allow"] = body["transfer.allow"]
+  if (rows.includes("notify") && body.notify !== undefined) kept.notify = body.notify
+  return kept
+}
+
 function transferValue({ choice, rules }: TransfersInputs["transfer"]): RuleBody[] | null {
   if (choice === "dns") return null
   if (choice === "nobody") return []
