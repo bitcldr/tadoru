@@ -1128,6 +1128,11 @@
     "dropped": "The server dropped {{count}} queries in this time range.",
     "dropped_one": "The server dropped {{count}} query in this time range.",
     "empty": "No queries in this time range.",
+    "offered": {
+      "label": "Busiest devices in this range",
+      "none": "No busy device matches.",
+      "open": "Show the busiest devices"
+    },
     "fresh": {
       "newest": "{{count}} new queries. Show the newest",
       "newest_one": "{{count}} new query. Show the newest",

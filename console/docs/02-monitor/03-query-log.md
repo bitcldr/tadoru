@@ -620,7 +620,7 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 - [x] Show the rows one page at a time, at the request of the maintainer (ADR-053): "Newer",
       "Older" and "Back to newest" under the table on the cursor `before`, the walk of cursors
       kept in memory, and the count of new rows with `after` where the rows do not move.
-- [ ] Pick the device in the combobox of shadcn, at the request of the maintainer: it offers the
+- [x] Pick the device in the combobox of shadcn, at the request of the maintainer: it offers the
       busiest devices of the range, takes a typed address, and keeps the check and its error.
 
 ## Testing

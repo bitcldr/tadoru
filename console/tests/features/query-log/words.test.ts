@@ -39,6 +39,7 @@ const BUILT = [
   "queries.empty",
   "queries.fresh.",
   "queries.pages.",
+  "queries.offered.",
   "queries.sorted.",
   "queries.path.",
   "queries.rule.",

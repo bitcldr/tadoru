@@ -1,14 +1,27 @@
 import { useNavigate } from "@tanstack/react-router"
-import { type FormEvent, useEffect, useId, useState } from "react"
+import { type FormEvent, useEffect, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { RangeControl } from "@/components/polling/range-control"
 import { Button } from "@/components/ui/button"
+import {
+  Combobox,
+  ComboboxCollection,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxGroup,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxLabel,
+  ComboboxList,
+  ComboboxTrigger,
+} from "@/components/ui/combobox"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
+import { InputGroupAddon, InputGroupButton } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useApi } from "@/contexts/api"
+import { deviceOf, takesText } from "@/features/query-log/address"
 import { probeView } from "@/lib/api/capabilities"
 import { readTop } from "@/lib/api/stats"
 import { topRows } from "@/lib/top-rows"
@@ -73,43 +86,86 @@ export function Filters({ filters, invalid, pollPlace }: FiltersProps) {
   )
 }
 
-// One IP address. "Apply" puts the text in the query string, and the page
-// checks it before a read. An empty field shows the queries of any device.
-// `errorId` names the error under the row, when the address is not valid.
+// One IP address, in the combobox of shadcn. The list offers the busiest
+// devices of the range, and the user can type any address. The field keeps
+// the text that the user typed (takesText). A pick applies the device at once. Enter with no device highlighted, and "Apply", put the
+// text in the query string, and the page checks it before a read. An empty
+// field shows the queries of any device. `errorId` names the error under the
+// row, when the address is not valid.
 function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: string | null }) {
   const invalid = errorId !== null
   const { t } = useTranslation()
   const navigate = useNavigate()
   const id = useId()
   const offered = useOfferedDevices(filters.range)
+  const groups = useMemo(() => [{ value: "busiest", items: offered }], [offered])
+  const [text, setText] = useState(filters.device ?? "")
+
+  function apply(text: string) {
+    void navigate({ ...logHref({ ...filters, device: deviceOf(text) }), resetScroll: false })
+  }
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const text = String(new FormData(event.currentTarget).get("device") ?? "").trim()
-    void navigate({ ...logHref({ ...filters, device: text === "" ? null : text }), resetScroll: false })
+    apply(text)
   }
 
   return (
     <form onSubmit={onSubmit} className="flex items-end gap-2">
       <Field data-invalid={invalid ? true : undefined} className="w-64">
         <FieldLabel htmlFor={`${id}-device`}>{t("queries.device")}</FieldLabel>
-        <Input
-          id={`${id}-device`}
-          name="device"
-          defaultValue={filters.device ?? ""}
-          placeholder={t("queries.deviceAny")}
-          list={`${id}-offered`}
-          autoComplete="off"
-          spellCheck={false}
-          className="font-mono"
-          aria-invalid={invalid ? true : undefined}
-          aria-describedby={errorId ?? undefined}
-        />
-        <datalist id={`${id}-offered`}>
-          {offered.map((address) => (
-            <option key={address} value={address} />
-          ))}
-        </datalist>
+        <Combobox
+          items={groups}
+          value={null}
+          onValueChange={(device: string | null) => {
+            if (device !== null) apply(device)
+          }}
+          inputValue={text}
+          onInputValueChange={(value, details) => {
+            if (takesText(details.reason)) setText(value)
+          }}
+        >
+          <ComboboxInput
+            id={`${id}-device`}
+            placeholder={t("queries.deviceAny")}
+            autoComplete="off"
+            spellCheck={false}
+            className="w-full font-mono"
+            aria-invalid={invalid ? true : undefined}
+            aria-describedby={errorId ?? undefined}
+            showTrigger={false}
+          >
+            {/* The arrow of the shadcn file has no name, so the field puts its own.
+                The addon sits next to the empty addon of the shadcn file, so -ml-2
+                takes back the gap between the two. */}
+            <InputGroupAddon align="inline-end" className="-ml-2">
+              <InputGroupButton
+                size="icon-xs"
+                variant="ghost"
+                render={<ComboboxTrigger />}
+                aria-label={t("queries.offered.open")}
+                className="data-pressed:bg-transparent"
+              />
+            </InputGroupAddon>
+          </ComboboxInput>
+          <ComboboxContent>
+            <ComboboxEmpty>{t("queries.offered.none")}</ComboboxEmpty>
+            <ComboboxList>
+              {(group: { value: string; items: string[] }) => (
+                <ComboboxGroup key={group.value} items={group.items}>
+                  <ComboboxLabel>{t("queries.offered.label")}</ComboboxLabel>
+                  <ComboboxCollection>
+                    {(device: string) => (
+                      <ComboboxItem key={device} value={device} className="font-mono">
+                        {device}
+                      </ComboboxItem>
+                    )}
+                  </ComboboxCollection>
+                </ComboboxGroup>
+              )}
+            </ComboboxList>
+          </ComboboxContent>
+        </Combobox>
       </Field>
       <Button type="submit" variant="outline">
         {t("queries.deviceApply")}

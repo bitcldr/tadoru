@@ -24,8 +24,14 @@ below.
 
 The page then shows only the queries that came from that address.
 
-When you click in the field, the browser offers the 10 devices that sent the most queries in the
-time range. Click one to put its address in the field.
+The field also offers the 10 devices that sent the most queries in the time range, under
+"Busiest devices in this range". To see them, click the arrow at the right of the field, or press
+the down arrow in the field. As you type, the list keeps only the devices whose address holds the
+text. If none does, the list says "No busy device matches." You can still apply the address that
+you typed.
+
+To pick a device of the list, click it, or move to it with the arrow keys and press Enter. The
+page shows its queries at once, with no "Apply". Escape closes the list and keeps your text.
 
 To show the queries of all devices again, clear the field, and click "Apply".
 
