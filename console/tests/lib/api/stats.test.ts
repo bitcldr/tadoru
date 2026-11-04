@@ -7,7 +7,17 @@ import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 const FROM = 1789134000000
 const TO = 1789137600000
 
-const HOUR = { hour: FROM, queries: 12, blocked: 2, cached: 5, failed: 0, p50_us: 800, p95_us: 14200, p99_us: 30000 }
+const HOUR = {
+  hour: FROM,
+  queries: 12,
+  blocked: 2,
+  cached: 5,
+  failed: 0,
+  counting: false,
+  p50_us: 800,
+  p95_us: 14200,
+  p99_us: 30000,
+}
 
 function unavailable(): Response {
   return new Response(

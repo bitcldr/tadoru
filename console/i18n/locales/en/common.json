@@ -171,6 +171,7 @@
     },
     "unit": {
       "bytes": "bytes",
+      "MiB": "MiB",
       "seconds": "seconds",
       "milliseconds": "milliseconds",
       "minutes": "minutes",
@@ -322,7 +323,7 @@
       "resolving": "Resolving",
       "cacheAndDnssec": "Cache and DNSSEC",
       "safety": "Safety",
-      "privacy": "Privacy",
+      "privacy": "Query log and privacy",
       "zones": "Zones"
     },
     "node": {
@@ -513,6 +514,14 @@
       "retention_days": {
         "label": "Keep the query log for",
         "help": "How long the query log keeps each row."
+      },
+      "retention_mib": {
+        "label": "Room for the query log",
+        "help": "The most room that the query log and its hourly counts take, in MiB (1 MiB is 1,048,576 bytes). When the log is full, the oldest rows go first. A quarter of it holds the hourly counts, so with the 1826 days of counts by default it must be at least 428 MiB. If you make it smaller, the oldest rows go within a minute, and they do not come back."
+      },
+      "stats_retention_days": {
+        "label": "Keep the hourly counts for",
+        "help": "How long the server keeps the counts of each hour, which the overview shows. At about 60 KiB a day, the counts must fit a quarter of the room for the query log, or the server refuses the change."
       },
       "zones": {
         "default_ttl": {

@@ -6112,7 +6112,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "What happened, hour by hour.",
-        "description": "From the buckets and never from the rows. A bucket is kept for 400 days after the\nhour it counts, so it outlives the rows it was folded from (`13-stats.md`).\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
+        "description": "From the buckets, which are kept for five years (1826 days) after the hour they count, so they\noutlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in\nthe minutes after it ended, are counted from the query log where the buckets do not hold all of\nit yet, and `counting` marks them. An older hour answers what was folded of it, or is absent,\nuntil the folding reaches it.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
         "operationId": "hourly",
         "parameters": [
           {
@@ -6121,7 +6121,7 @@
             "description": "From this moment, in milliseconds since the Unix epoch. Left out, it means the 744 hours\n(31 days) that end with the hour of `to`. A range that holds more than 744 hours is\nrefused.",
             "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "format": "int64"
             },
             "example": 1789134000000
@@ -6132,7 +6132,7 @@
             "description": "To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are\ninside, so the hour that starts at `to`, or holds it, is in the answer. The next part of a\nlong range starts at the start of the hour after the hour of the last `to`.",
             "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "format": "int64"
             },
             "example": 1789137600000
@@ -6154,6 +6154,7 @@
                     "authoritative": 40,
                     "blocked": 0,
                     "cached": 1201,
+                    "counting": false,
                     "devices": 7,
                     "failed": 3,
                     "failures": 6,
@@ -6258,14 +6259,7 @@
             "description": "Which list: `domains` for the names asked for, `clients` for the addresses that\nasked. `domains` by default.",
             "required": false,
             "schema": {
-              "oneOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "$ref": "#/components/schemas/TopKind"
-                }
-              ]
+              "$ref": "#/components/schemas/TopKind"
             },
             "example": "domains"
           },
@@ -6275,7 +6269,7 @@
             "description": "From this moment, in milliseconds since the Unix epoch. Left out, it means every\nhour the buckets still hold.",
             "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "format": "int64"
             },
             "example": 1789134000000
@@ -6286,7 +6280,7 @@
             "description": "To this moment, in milliseconds since the Unix epoch. The default is now.",
             "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "format": "int64"
             },
             "example": 1789137600000
@@ -6297,7 +6291,7 @@
             "description": "How many at most, and a thousand at the very most. A hundred by default, and\neverything the list leaves out is summed into one `other` row.",
             "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "minimum": 0
             },
             "example": 20
@@ -6391,33 +6385,33 @@
         "parameters": [
           {
             "name": "from",
-            "in": "path",
+            "in": "query",
             "description": "From this moment, in milliseconds since the Unix epoch. Left out, it means every\nhour the buckets still hold.",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "format": "int64"
             },
             "example": 1789134000000
           },
           {
             "name": "to",
-            "in": "path",
+            "in": "query",
             "description": "To this moment, in milliseconds since the Unix epoch. The default is now.",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "format": "int64"
             },
             "example": 1789137600000
           },
           {
             "name": "limit",
-            "in": "path",
+            "in": "query",
             "description": "How many names at most, and a thousand at the very most. A hundred by default, and the\nblocked questions the list leaves out are summed into one `other` row.",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "minimum": 0
             },
             "example": 20
@@ -10790,7 +10784,7 @@
       "Hour": {
         "type": "object",
         "description": "One hour of the aggregates.",
-        "required": ["hour", "queries", "blocked", "cached", "failed", "p50_us", "p95_us", "p99_us"],
+        "required": ["hour", "queries", "blocked", "cached", "failed", "p50_us", "p95_us", "p99_us", "counting"],
         "properties": {
           "authoritative": {
             "type": ["integer", "null"],
@@ -10809,6 +10803,10 @@
             "format": "int64",
             "description": "How many the cache answered without asking anybody.",
             "minimum": 0
+          },
+          "counting": {
+            "type": "boolean",
+            "description": "Whether the counts of the hour come from the query log at the moment of the answer. It is\n`true` for the hour that holds now, and for the hour before it where the server counted it\nfrom the query log because rows of it wait for a fold. An hour that reads `false` can\nstill change: a later fold, or a row written late into it, can move its counts."
           },
           "devices": {
             "type": ["integer", "null"],
@@ -13176,6 +13174,14 @@
             "maximum": 3650,
             "minimum": 1
           },
+          "retention_mib": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The most room that the query log and its statistics take, in MiB: the data and the\nwrite-ahead log, not the free pages that SQLite reuses. 64 to 65536, and 512 by default.\nThe rows give way to it oldest first, after the lists of the hours are held to a quarter of\nit.",
+            "default": 512,
+            "maximum": 65536,
+            "minimum": 64
+          },
           "root_hints": {
             "type": ["array", "null"],
             "items": {
@@ -13216,6 +13222,14 @@
             "default": 259200,
             "maximum": 604800,
             "minimum": 0
+          },
+          "stats_retention_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.\nAt about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.",
+            "default": 1826,
+            "maximum": 3650,
+            "minimum": 30
           },
           "store_clients": {
             "type": ["boolean", "null"],
@@ -13479,6 +13493,13 @@
             "maximum": 3650,
             "minimum": 1
           },
+          "retention_mib": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The most room that the query log and its statistics take, in MiB: the data and the\nwrite-ahead log, not the free pages that SQLite reuses. 64 to 65536, and 512 by default.\nThe rows give way to it oldest first, after the lists of the hours are held to a quarter of\nit.",
+            "maximum": 65536,
+            "minimum": 64
+          },
           "root_hints": {
             "type": ["array", "null"],
             "items": {
@@ -13515,6 +13536,13 @@
             "description": "How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767).\n0 to 604800, and 259200, three days, by default. 0 turns serve-stale off.",
             "maximum": 604800,
             "minimum": 0
+          },
+          "stats_retention_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.\nAt about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.",
+            "maximum": 3650,
+            "minimum": 30
           },
           "store_clients": {
             "type": ["boolean", "null"],

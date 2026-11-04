@@ -6,7 +6,17 @@ import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { rangeOf } from "../../../lib/polling/overview-range.ts"
 import { json, stubFetch } from "../../helpers.ts"
 
-const HOUR = { hour: 0, queries: 12, blocked: 2, cached: 5, failed: 0, p50_us: 800, p95_us: 14200, p99_us: 30000 }
+const HOUR = {
+  hour: 0,
+  queries: 12,
+  blocked: 2,
+  cached: 5,
+  failed: 0,
+  counting: false,
+  p50_us: 800,
+  p95_us: 14200,
+  p99_us: 30000,
+}
 
 // The key names the range, so each poll reads the same query and the panel keeps its data. The
 // ends of the range come from the clock when the read starts.

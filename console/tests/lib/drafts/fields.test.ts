@@ -102,7 +102,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "rate_resolutions_in_flight",
       "rate_connections",
     ],
-    privacy: ["store_names", "store_clients", "retention_days"],
+    privacy: ["store_names", "store_clients", "retention_days", "retention_mib", "stats_retention_days"],
     zones: [
       "zones.default_ttl",
       "zones.expire",
@@ -274,7 +274,9 @@ const MIN_UNIT = 22
 test("each whole field whose description says `in <unit>` has that unit", () => {
   let checked = 0
   for (const field of FIELDS.filter((entry) => entry.kind === "whole")) {
-    const said = /\bin (bytes|seconds|milliseconds|minutes|days|percent)\b/.exec(propertyOf(field).description ?? "")
+    const said = /\bin (bytes|MiB|seconds|milliseconds|minutes|days|percent)\b/.exec(
+      propertyOf(field).description ?? "",
+    )
     if (said === null) continue
     assert.equal(field.unit, said[1], field.key)
     checked += 1

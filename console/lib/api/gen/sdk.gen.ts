@@ -823,8 +823,11 @@ export const setup = <ThrowOnError extends boolean = false>(options: Options<Set
 /**
  * What happened, hour by hour.
  *
- * From the buckets and never from the rows. A bucket is kept for 400 days after the
- * hour it counts, so it outlives the rows it was folded from (`13-stats.md`).
+ * From the buckets, which are kept for five years (1826 days) after the hour they count, so they
+ * outlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
+ * the minutes after it ended, are counted from the query log where the buckets do not hold all of
+ * it yet, and `counting` marks them. An older hour answers what was folded of it, or is absent,
+ * until the folding reaches it.
  *
  * One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
  * range in parts, and start each part at the start of the hour after the hour of the `to` of
@@ -866,7 +869,7 @@ export const top = <ThrowOnError extends boolean = false>(options?: Options<TopD
  *
  * Role: any role.
  */
-export const topBlocked = <ThrowOnError extends boolean = false>(options: Options<TopBlockedData, ThrowOnError>): RequestResult<TopBlockedResponses, TopBlockedErrors, ThrowOnError> => (options.client ?? client).get<TopBlockedResponses, TopBlockedErrors, ThrowOnError>({
+export const topBlocked = <ThrowOnError extends boolean = false>(options?: Options<TopBlockedData, ThrowOnError>): RequestResult<TopBlockedResponses, TopBlockedErrors, ThrowOnError> => (options?.client ?? client).get<TopBlockedResponses, TopBlockedErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
             name: 'tadoru_session',

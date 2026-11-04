@@ -17,8 +17,9 @@ export type TopList = "names" | "devices"
 
 const KINDS: Record<TopList, Gen.TopKind> = { names: "domains", devices: "clients" }
 
-// GET /api/stats/hourly. It answers only the hours that have a bucket,
-// oldest first.
+// GET /api/stats/hourly. It answers only the hours that have counts, oldest
+// first. The server counts the current hour, and the hour before it until
+// its fold, from the rows of the query log, and marks them with `counting`.
 export function readHourly({ from, to }: Range, signal?: AbortSignal, send?: typeof fetch): Promise<Result<Hour[]>> {
   return call(hourly({ query: { from, to }, signal, fetch: send }))
 }
