@@ -60,6 +60,23 @@ pub(crate) enum Loss {
 }
 
 impl Loss {
+    const ALL: [Self; 4] = [
+        Self::QueueFull,
+        Self::TooLarge,
+        Self::WriteFailed,
+        Self::WriterGone,
+    ];
+
+    /// The word of the label `reason`.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::QueueFull => "queue_full",
+            Self::TooLarge => "too_large",
+            Self::WriteFailed => "write_failed",
+            Self::WriterGone => "writer_gone",
+        }
+    }
+
     const fn index(self) -> usize {
         self as usize
     }
@@ -300,6 +317,27 @@ impl Pipe {
     #[cfg(test)]
     pub(super) fn shared(&self) -> &Shared {
         &self.shared
+    }
+
+    /// Put `text` in the queue as it is, outside the log: no level, no time, no filter and no
+    /// form. The setup token on a terminal takes this way, so it never enters the log, and the
+    /// thread of the log stays the one writer of standard output. A full queue drops it, as it
+    /// drops a line.
+    pub(crate) fn print(&self, text: &str) {
+        let mut line = self.make_writer();
+        let _ = line.write_all(text.as_bytes());
+    }
+
+    /// Set `dns_log_dropped_total` to the lines lost since the start, for each reason, 0 included,
+    /// so that `increase()` sees the first loss of a reason too. It logs nothing and waits on
+    /// nothing, so it counts while standard output is blocked and while warnings are hidden, where
+    /// the warning cannot.
+    pub(crate) fn publish(&self) {
+        for loss in Loss::ALL {
+            let count = self.shared.total[loss.index()].load(Ordering::Relaxed);
+            metrics::counter!(pipeline::telemetry::LOG_DROPPED, "reason" => loss.word())
+                .absolute(count);
+        }
     }
 
     /// A handle that drains this queue for at most `bound` when it drops.

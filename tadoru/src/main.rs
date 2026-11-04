@@ -1201,6 +1201,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // On its own clock, because reading the size costs a read lock on every
     // shard and the query path must not pay for reporting.
     report_cache_size(runtime.handle(), Arc::clone(&cache));
+    report_log_loss(runtime.handle(), pipe.clone());
     report_journals(runtime.handle(), Arc::clone(&manager));
 
     // certbot renews the certificate without telling anybody, so the files are read again every
@@ -1267,11 +1268,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                      lasts a day and it creates the first administrator"
                 );
                 if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-                    println!("setup token: {}", token.expose());
-                    println!(
-                        "It works once, it lasts a day, and it is also in {}.",
-                        file.display()
-                    );
+                    printed_token(&pipe, &token, &file);
                 }
                 Ok(())
             }
@@ -1290,11 +1287,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                 if std::io::IsTerminal::is_terminal(&std::io::stdout())
                     && let Some(token) = api::setup::read(&file)
                 {
-                    println!("setup token: {}", token.expose());
-                    println!(
-                        "It works once, it lasts a day, and it is also in {}.",
-                        file.display()
-                    );
+                    printed_token(&pipe, &token, &file);
                 }
                 Ok(())
             }
@@ -1509,6 +1502,30 @@ fn report_cache_size(runtime: &tokio::runtime::Handle, cache: std::sync::Arc<cac
             }
         }
     });
+}
+
+/// Publish the lines that the log lost, every ten seconds, as `dns_log_dropped_total`
+/// ([`logging::Pipe::publish`]). The task never logs, so it counts while standard output is
+/// blocked.
+fn report_log_loss(runtime: &tokio::runtime::Handle, pipe: logging::Pipe) {
+    runtime.spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            every.tick().await;
+            pipe.publish();
+        }
+    });
+}
+
+/// Print the setup token `token` of the file `file` for a person at the terminal, through the
+/// queue of the log and outside the log itself (ADR-326). A paused terminal then holds the thread
+/// of the log alone, and the token never enters a line of the log.
+fn printed_token(pipe: &logging::Pipe, token: &tadoru_core::Secret, file: &std::path::Path) {
+    pipe.print(&format!(
+        "setup token: {}\nIt works once, it lasts a day, and it is also in {}.\n",
+        token.expose(),
+        file.display()
+    ));
 }
 
 /// Read the TLS certificate files again every hour, and serve them where they changed.

@@ -192,7 +192,9 @@ rebuild drops it again.
 The first start also writes a one-time setup token, because nobody can use the management
 API yet. It goes to a file at mode 0600 in the state root, and the server prints it to a
 terminal only. A secret printed to a log lives in `journalctl` and in `docker logs` for as
-long as those are kept. [Accounts](accounts.md) says what to do with it.
+long as those are kept. A paused terminal shows it when its output goes on while the server runs.
+A terminal that never reads it does not hold the start, and the file holds the token all the same.
+[Accounts](accounts.md) says what to do with it.
 
 Where the file is depends on which way you installed, because each one puts the state root
 somewhere else.

@@ -890,3 +890,59 @@ fn lines_keep_their_order_and_their_count() {
         );
     }
 }
+
+/// A print goes to the sink as it is, with no level, time or field, and a full queue drops it
+/// whole, as it drops a line. Break: a print through the log, and it gets a level and a time.
+#[test]
+fn a_print_is_written_as_it_is() {
+    let sink = Sink::shut();
+    let pipe = queue(1, 1 << 20, &sink);
+    let (_dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let text = "setup token: abc\nIt works once.\n";
+    pipe.print(text);
+    sink.entered();
+    put(&pipe, "queued\n");
+    let printing = pipe.clone();
+    bounded(&sink, "a print", move || printing.print("dropped\n"));
+    assert_eq!(lost(&pipe, Loss::QueueFull), 1);
+    sink.set(true);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    let written = sink.text();
+    assert!(written.starts_with(&format!("{text}queued\n")), "{written}");
+    assert!(!written.contains("dropped\n"), "{written}");
+}
+
+/// The counter of the losses reads the count since the start, for each reason, and a second
+/// publication sets the same value rather than adding it again. A reason with no loss reads 0, so
+/// that its first loss is a rise. Breaks: `increment` in place of `absolute`, and the second
+/// publication doubles it; no series for a reason with no loss.
+#[test]
+fn the_counter_of_losses_holds_the_count_since_the_start() {
+    let sink = Sink::shut();
+    let pipe = queue(2, 4096, &sink);
+    put(&pipe, "0\n");
+    sink.entered();
+    put_all(&pipe, &sink, (1..6).map(|i| format!("{i}\n")).collect());
+    put(&pipe, &"x".repeat(5000));
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    metrics::with_local_recorder(&recorder, || {
+        pipe.publish();
+        pipe.publish();
+    });
+    sink.set(true);
+    let text = handle.render();
+    for (reason, count) in [
+        ("queue_full", 3),
+        ("too_large", 1),
+        ("write_failed", 0),
+        ("writer_gone", 0),
+    ] {
+        assert!(
+            text.contains(&format!(
+                "dns_log_dropped_total{{reason=\"{reason}\"}} {count}\n"
+            )),
+            "{text}"
+        );
+    }
+}

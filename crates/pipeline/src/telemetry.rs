@@ -269,6 +269,11 @@ pub const UDP_KERNEL_DROPS: &str = "dns_udp_kernel_drops_total";
 /// `09-http-api.md` builds `/health` it is the only place that says so.
 pub const RUNNING_REVISION: &str = "dns_config_running_revision";
 
+/// Log lines that never reached standard output, labelled by `reason`: `queue_full`, `too_large`,
+/// `write_failed` or `writer_gone` (ADR-326). The binary sets it every ten seconds from the counts
+/// of its queue of the log.
+pub const LOG_DROPPED: &str = "dns_log_dropped_total";
+
 /// 1 while blocking is off, 0 while it is on, so a dashboard shows a disable that outlives the
 /// operator who typed it.
 pub const BLOCKING_DISABLED: &str = "dns_blocking_disabled";
@@ -449,6 +454,7 @@ mod tests {
         NOTIFY_WAITING,
         FORWARD_FAILURES,
         RUNNING_REVISION,
+        LOG_DROPPED,
         BLOCKING_DISABLED,
         DNSSEC_VALIDATIONS,
         DNSSEC_BOGUS,
@@ -506,6 +512,7 @@ mod tests {
         NOTIFY_ROUNDS,
         NOTIFY_MESSAGES,
         FORWARD_FAILURES,
+        LOG_DROPPED,
         DNSSEC_VALIDATIONS,
         DNSSEC_BOGUS,
         DNSSEC_CHAIN_QUESTIONS,
