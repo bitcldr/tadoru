@@ -27,6 +27,7 @@ export const keys = {
   cacheName: (name: string) => ["cache", name],
   settings: (file: SettingsFile) => ["settings", file],
   revisions: ["revisions", "list"],
+  newestRevisions: ["revisions", "newest"],
   difference: (revision: string) => ["revisions", "difference", revision],
   accounts: ["accounts", "list"],
   accountHistory: ["accounts", "history"],
@@ -54,7 +55,10 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: ["settings"], kind: "plain" },
   // The History page and the history of the accounts keep their rows while they read again.
   { key: keys.revisions, kind: "restart" },
-  { key: ["revisions", "difference"], kind: "plain" },
+  // The newest revisions of the header of a settings form: one page, read again whole.
+  { key: keys.newestRevisions, kind: "plain" },
+  // The preview of a rollback reads its files page by page, with the `next` of the page before.
+  { key: ["revisions", "difference"], kind: "pages" },
   { key: keys.accounts, kind: "plain" },
   { key: keys.accountHistory, kind: "restart" },
   { key: keys.tokens, kind: "plain" },
@@ -95,11 +99,15 @@ const invalidate = (key: QueryKey, exact = true): Action => ({ do: "invalidate",
 const reset = (key: QueryKey, exact = true): Action => ({ do: "reset", key, exact })
 const restart = (key: QueryKey, exact = true): Action => ({ do: "restart", key, exact })
 
+// A change that writes a revision: the History page reads its first page again, and the header of
+// a settings form its newest revisions.
+const newRevision = (): Action[] => [restart(keys.revisions), invalidate(keys.newestRevisions)]
+
 // The actions of each change, as the table of 07-server-state.md, "Changes", gives them.
 export function afterChange(change: Change): Action[] {
   switch (change.kind) {
     case "settings": {
-      const actions = [invalidate(keys.settings(change.file)), restart(keys.revisions)]
+      const actions = [invalidate(keys.settings(change.file)), ...newRevision()]
       if (change.file === "clients") return actions
       actions.push(invalidate(keys.health))
       if (change.file === "blocking") actions.push(invalidate(keys.blocking, false))
@@ -113,16 +121,17 @@ export function afterChange(change: Change): Action[] {
       })
     // A rollback that did not apply changed no file, but the list can be older than the server.
     case "rollback-failed":
-      return [restart(keys.revisions)]
+      return newRevision()
     case "blocking-switch":
       return [{ do: "set", key: keys.blockingState, data: change.state }]
     // The change stopped the read in flight first, and the state on the server did not change.
     case "blocking-switch-failed":
       return [invalidate(keys.blockingState)]
     // A save of a settings file met a newer revision (409 stale-revision). The read of the file
-    // runs the merge under the draft.
+    // runs the merge under the draft. The newest revisions of its header are older than the server
+    // too.
     case "settings-conflict":
-      return [invalidate(keys.settings(change.file))]
+      return [invalidate(keys.settings(change.file)), invalidate(keys.newestRevisions)]
     case "blocklists":
       return [invalidate(keys.blockingSources), invalidate(keys.health)]
     case "cache-flush":
@@ -135,9 +144,9 @@ export function afterChange(change: Change): Action[] {
     case "token":
       return [invalidate(keys.accounts), invalidate(keys.tokens), restart(keys.accountHistory)]
     case "zone-list":
-      return [invalidate(keys.zones), restart(keys.revisions)]
+      return [invalidate(keys.zones), ...newRevision()]
     case "zone":
-      return [invalidate(keys.zones), invalidate(keys.zone(change.id)), restart(keys.revisions)]
+      return [invalidate(keys.zones), invalidate(keys.zone(change.id)), ...newRevision()]
     case "zone-file":
       return [...afterChange({ kind: "zone", id: change.id }), reset(keys.records(change.id))]
     case "records":

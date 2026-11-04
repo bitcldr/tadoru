@@ -6,7 +6,7 @@ import { useApi } from "@/contexts/api"
 import { useUnsaved } from "@/contexts/unsaved"
 import { nodeSaved } from "@/hooks/use-node-name"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { readRevisions, type Revision } from "@/lib/api/revisions"
+import { newestRevisionsQuery, type Revision } from "@/lib/api/revisions"
 import { type Settings, settingsQuery } from "@/lib/api/settings"
 import { notify, type ToastAction } from "@/lib/feedback/toast"
 import type { Phrase } from "@/lib/phrase"
@@ -87,6 +87,9 @@ export type SettingsForm = {
 
 const NO_CHANGES: Changes = { changes: [], errors: {} }
 
+// The header before the first read of the revisions.
+const NO_REVISIONS: readonly Revision[] = []
+
 // The state of one settings form: the query of the file, the draft, and the
 // count of changes. Each new answer of the query runs takeRead, so "Read
 // again" keeps the edits on top of the new read and shows the toast of the
@@ -106,10 +109,6 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   const [run, setRun] = useState<CheckRun>(NO_CHECK)
   // Stops the request of the check that runs, when its run ends.
   const checking = useRef<AbortController | null>(null)
-  // The rows of GET /api/revisions, for the who and the summary of the
-  // header. A failed read keeps the rows before, and the header then gives
-  // the revision alone.
-  const [revisions, setRevisions] = useState<readonly Revision[]>([])
   const life = useUnmountSignal()
   const { mutateAsync: sendCheck } = useMutation(checkChange(file))
 
@@ -171,26 +170,19 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   const query = useQuery(settingsQuery(file))
   const reading = query.isFetching
   const { refetch } = query
-  const readAgain = useCallback(() => void refetch(), [refetch])
+  // The newest rows of GET /api/revisions, for the who and the summary of
+  // the header. They read on open, on "Read again", and after a save or a
+  // conflict (afterChange). A failed read keeps the rows before, and the
+  // header then gives the revision alone.
+  const { data: newest, refetch: listAgain } = useQuery(newestRevisionsQuery())
+  const revisions = newest ?? NO_REVISIONS
+  const readAgain = useCallback(() => {
+    void refetch()
+    void listAgain()
+  }, [refetch, listAgain])
   const read: Settings<Answer> | undefined = query.data
   const panel = panelOf({ data: read, error: query.error })
   const updatedAt = query.dataUpdatedAt
-
-  // The revisions of the header are read beside each read of the file, as
-  // it starts: on open, on "Read again" and after a save. A slow list never
-  // holds up the form. A new read stops the one before, and so does the end
-  // of the page.
-  const listing = useRef<AbortController | null>(null)
-  useEffect(() => {
-    if (!reading) return
-    listing.current?.abort()
-    const controller = new AbortController()
-    listing.current = controller
-    void readRevisions({}, controller.signal).then((history) => {
-      if (history.ok && !controller.signal.aborted) setRevisions(history.data)
-    })
-  }, [reading])
-  useEffect(() => () => listing.current?.abort(), [])
 
   const api = useApi()
   const rules = useMemo(() => (api.kind === "ready" ? rulesOf(api.spec, file) : NO_RULES), [api, file])

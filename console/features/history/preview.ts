@@ -61,9 +61,32 @@ export function previewOf(outcome: Outcome<Difference>): Preview {
   return { kind: "failed", problem: outcome.problem }
 }
 
-// The page after the files read so far.
-export function nextPage(preview: Preview & { kind: "ready" }): DifferencePage | null {
-  return preview.next === null ? null : { ...PREVIEW_PAGE, after: preview.next }
+// The state of the query of the preview (differenceQuery of reads.ts).
+export type DifferenceRead = {
+  status: "pending" | "error" | "success"
+  fetchStatus: "fetching" | "paused" | "idle"
+  isFetchingNextPage: boolean
+  isFetchNextPageError: boolean
+  data?: { pages: readonly Difference[] }
+  error: Problem | null
+}
+
+// The preview of the pages read so far. While the first page reads, it is "reading", also over
+// pages in the cache. A next page that reads keeps the files on the screen. A failed next page keeps
+// the files with its problem. Any other failed read shows its failure, and no old file as current. "again" means that a change landed between two pages, and the preview
+// reads its first page alone again (restartPreview).
+export function previewOfPages(read: DifferenceRead): Preview | { kind: "again" } {
+  if (read.status === "pending" || (read.fetchStatus === "fetching" && !read.isFetchingNextPage)) return READING
+  if (read.error !== null && !read.isFetchNextPageError) return previewOf({ ok: false, problem: read.error })
+  const [first, ...rest] = read.data?.pages ?? []
+  if (first === undefined) return READING
+  let preview: Preview | { kind: "again" } = previewOf({ ok: true, data: first })
+  for (const page of rest) {
+    if (preview.kind !== "ready") return preview
+    preview = afterPage(preview, { ok: true, data: page })
+  }
+  if (read.error === null || preview.kind !== "ready") return preview
+  return afterPage(preview, { ok: false, problem: read.error })
 }
 
 // The preview after a next page. A page that names another running revision

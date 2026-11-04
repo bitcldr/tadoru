@@ -7,7 +7,6 @@ import {
   afterPage,
   comparedPhrase,
   listedRunning,
-  nextPage,
   type Preview,
   PREVIEW_PAGE,
   previewFiles,
@@ -57,8 +56,6 @@ test("a first page gives the files, the running revision, its tag and the next p
     next: "server.toml",
     problem: null,
   })
-  assert.deepEqual(nextPage(ready()), { limit: 200, after: "server.toml" })
-  assert.equal(nextPage(ready(LAST)), null)
 })
 
 test("a 404 or a 405 is a server that shows no preview, with the detail of the server", () => {

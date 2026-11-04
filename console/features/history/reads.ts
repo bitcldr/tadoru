@@ -1,15 +1,29 @@
 // The list and the rollback of the History page on the cache of queries (07-server-state.md, "What
 // each rule of today becomes"). The list is an infinite query, newest first, with `before` as the
 // page parameter. The rollback is a mutation. Tests give their own fetch as the last parameter.
-import type { InfiniteData, MutationFunctionContext, QueryFunctionContext, QueryKey } from "@tanstack/query-core"
+import type {
+  InfiniteData,
+  MutationFunctionContext,
+  QueryClient,
+  QueryFunctionContext,
+  QueryKey,
+} from "@tanstack/query-core"
 
 import { unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
-import { readRevisions, type Revision, rollBack } from "../../lib/api/revisions.ts"
+import {
+  type Difference,
+  FIRST_PAGE,
+  readDifference,
+  readRevisions,
+  type Revision,
+  REVISIONS_PAGE,
+  rollBack,
+} from "../../lib/api/revisions.ts"
 import type { Settled } from "../../lib/drafts/outcome.ts"
 import { type SaveOutcome, sendGuarded } from "../../lib/drafts/save.ts"
 import { pageBelow } from "../../lib/older-pages.ts"
-import { FIRST_PAGE, REVISIONS_PAGE } from "./paging.ts"
+import { PREVIEW_PAGE } from "./preview.ts"
 import { marksRunning, type PendingRollBack } from "./view.ts"
 
 const number = (revision: Revision) => revision.revision
@@ -31,6 +45,38 @@ export function revisionsQuery(send?: typeof fetch) {
 }
 
 export type RevisionPages = InfiniteData<Revision[], number | undefined>
+
+// The preview of a rollback to the revision: the pages of its difference, with the `next` of a page
+// as the page parameter of the next one, under `["revisions", "difference", revision]`. The key
+// holds the revision as text, and the route takes it as a number.
+export function differenceQuery(revision: number, send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.difference(String(revision)),
+    queryFn: async ({ pageParam, signal }: QueryFunctionContext<QueryKey, string | undefined>) => {
+      const page = pageParam === undefined ? PREVIEW_PAGE : { ...PREVIEW_PAGE, after: pageParam }
+      return unwrap(await readDifference(revision, page, signal, send))
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last: Difference) => last.next ?? undefined,
+  }
+}
+
+// Reads the preview again from its first page alone: on "Try again", and where a page shows that a
+// change landed between two pages (previewOfPages gives "again").
+export function restartPreview(client: QueryClient, revision: number): Promise<void> {
+  return client.resetQueries({ queryKey: keys.difference(String(revision)), exact: true })
+}
+
+// Closing the question stops the read and drops the pages, so a new question about the same
+// revision starts at its first page, with no file of the question before. The question is closed,
+// so its query is not active, and the reset reads nothing.
+export async function closePreview(client: QueryClient, revision: number): Promise<void> {
+  const filters = { queryKey: keys.difference(String(revision)), exact: true }
+  await client.cancelQueries(filters)
+  await client.resetQueries(filters)
+}
 
 // One rollback: the revision, the tag of the running row in If-Match, the key of the pending
 // rollback, the signal of the page, and the step that puts the outcome into the page.
