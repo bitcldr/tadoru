@@ -75,6 +75,8 @@ pub struct Server {
     store_names: bool,
     store_clients: bool,
     retention_days: u32,
+    retention_mib: u32,
+    stats_retention_days: u32,
     zone_defaults: crate::zone_defaults::ZoneDefaults,
 }
 
@@ -400,6 +402,16 @@ impl Server {
         self.retention_days
     }
 
+    /// The most room that the query log and its statistics take, in MiB.
+    pub fn retention_mib(&self) -> u32 {
+        self.retention_mib
+    }
+
+    /// How long the hourly counts are kept.
+    pub fn stats_retention_days(&self) -> u32 {
+        self.stats_retention_days
+    }
+
     /// Milliseconds a resolution can be given. Below 100 nothing finishes, and
     /// above 10000 every client has given up first.
     const DEADLINE_MS: (u64, u64) = (100, 10_000);
@@ -561,6 +573,14 @@ impl Server {
     /// job. Ten years at the top, which is longer than the disk.
     const RETENTION: (u32, u32) = (1, 3650);
 
+    /// The room of the query log, in MiB. 64 at the bottom holds a month of counts in its quarter
+    /// and room for rows beside them. 64 GiB at the top is past any disk that a log should take.
+    const RETENTION_MIB: (u32, u32) = (64, 65_536);
+
+    /// How long the hourly counts are kept, in days. A month at the bottom, which is the longest
+    /// range the console draws, and ten years at the top, as for the rows (ADR-320).
+    const STATS_RETENTION: (u32, u32) = (30, 3650);
+
     /// The rule of each setting of this file, for the schema and for the test of the default file.
     ///
     /// Each limit names the const its check reads, so the two cannot hold two numbers. The test in
@@ -648,6 +668,8 @@ impl Server {
         Rule::of("store_names", &[]),
         Rule::of("store_clients", &[]),
         Rule::of("retention_days", &[between(Self::RETENTION)]),
+        Rule::of("retention_mib", &[between(Self::RETENTION_MIB)]),
+        Rule::of("stats_retention_days", &[between(Self::STATS_RETENTION)]),
         Rule::of("forward", &[Limit::Tables(Self::MAX_FORWARDS)]),
         Rule::of(
             "negative_trust_anchor",
@@ -1263,6 +1285,9 @@ impl Server {
             }
         };
 
+        let (retention_mib, stats_retention_days) =
+            statistics_room(raw.retention_mib, raw.stats_retention_days, file)?;
+
         Ok(Self {
             resolving,
             root_hints,
@@ -1388,10 +1413,70 @@ impl Server {
                     check::in_range(file, "retention_days", days, Self::RETENTION, " days")?
                 }
             },
+            retention_mib,
+            stats_retention_days,
             zone_defaults: crate::zone_defaults::ZoneDefaults::validate(raw.zones, file)?,
         })
     }
 }
+
+/// `retention_mib` and `stats_retention_days`, each in its range, and the counts of the days in a
+/// quarter of the room (ADR-320).
+///
+/// The counts are pruned by age alone, so a room too small for them would leave the rows to give
+/// way until none is left. The refusal names the key that the file writes where it writes one of
+/// the two, so it points at what the operator changed, and `stats_retention_days` where it writes
+/// both. It names both ways out.
+fn statistics_room(
+    written_mib: Option<u32>,
+    written_days: Option<u32>,
+    file: &Path,
+) -> Result<(u32, u32), ConfigError> {
+    let defaults = Server::default();
+    let mib = match written_mib {
+        None => defaults.retention_mib,
+        Some(mib) => check::in_range(file, "retention_mib", mib, Server::RETENTION_MIB, " MiB")?,
+    };
+    let days = match written_days {
+        None => defaults.stats_retention_days,
+        Some(days) => check::in_range(
+            file,
+            "stats_retention_days",
+            days,
+            Server::STATS_RETENTION,
+            " days",
+        )?,
+    };
+    let room = state::telemetry::Retention {
+        max_bytes: u64::from(mib) * MIB,
+        stats_max_age: Duration::from_secs(u64::from(days) * DAY_SECONDS),
+        ..state::telemetry::Retention::default()
+    };
+    if room.counts_fit() {
+        return Ok((mib, days));
+    }
+    let setting = match (written_mib, written_days) {
+        (Some(_), None) => "retention_mib",
+        _ => "stats_retention_days",
+    };
+    let least_mib = room.least_bytes_for_counts().div_ceil(MIB);
+    let most_days = room.most_days_of_counts();
+    Err(ConfigError::invalid(
+        file,
+        setting,
+        format!(
+            "{days} days of hourly counts need a retention_mib of {least_mib} or more, because the \
+             counts may take a quarter of it at 60 KiB a day, and retention_mib is {mib}. Raise \
+             retention_mib to {least_mib}, or lower stats_retention_days to {most_days}"
+        ),
+    ))
+}
+
+/// A mebibyte, the unit of `retention_mib`.
+const MIB: u64 = 1024 * 1024;
+
+/// The seconds of a day, the unit of `stats_retention_days`.
+const DAY_SECONDS: u64 = 24 * 60 * 60;
 
 /// Check every `[[forward]]` entry, and answer with the set a revision runs.
 ///
@@ -1966,6 +2051,8 @@ impl Default for Server {
             store_names: true,
             store_clients: true,
             retention_days: 30,
+            retention_mib: 512,
+            stats_retention_days: 1826,
             zone_defaults: crate::zone_defaults::ZoneDefaults::default(),
         }
     }
@@ -2300,6 +2387,8 @@ impl From<&Server> for raw::Server {
             store_names: Some(server.store_names),
             store_clients: Some(server.store_clients),
             retention_days: Some(server.retention_days),
+            retention_mib: Some(server.retention_mib),
+            stats_retention_days: Some(server.stats_retention_days),
             // Always written, so `GET /api/server` names the defaults a zone gets.
             zones: Some(raw::ZoneDefaults::from(&server.zone_defaults)),
         }
@@ -3795,5 +3884,76 @@ mod tests {
         let source = toml::from_str::<raw::Server>(text).expect_err("a typo");
         let error = ConfigError::unparsable(Path::new("server.toml"), &source, text);
         assert!(error.to_string().contains("forwarder"), "{error}");
+    }
+
+    /// The counts of `stats_retention_days`, at 60 KiB a day, must fit a quarter of
+    /// `retention_mib`. Worked by hand: a quarter of 512 MiB is 134 217 728 bytes, and 2184 days
+    /// take 134 184 960 and 2185 take 134 246 400. A quarter of 64 MiB holds 273 days (16 773 120
+    /// of 16 777 216) and not 274. A quarter of 855 MiB is 224 133 120 bytes, exactly 3648 days,
+    /// and 3650 need 856. A quarter of 427 MiB is short of the 112 189 440 bytes of the default
+    /// 1826 days, and 428 holds them. The refusal names the one key the file writes, and
+    /// `stats_retention_days` where it writes both, and it gives both ways out. Breaks: `<` for
+    /// `<=`, and 3648 days in 855 MiB are refused; 61 KiB a day, and 2184 days in 512 MiB are
+    /// refused; name `stats_retention_days` always, and the file of `retention_mib = 427` names a
+    /// key it does not hold.
+    #[test]
+    fn the_counts_of_the_days_must_fit_a_quarter_of_the_room() {
+        for fits in [
+            "stats_retention_days = 2184",
+            "retention_mib = 64\nstats_retention_days = 273",
+            "retention_mib = 855\nstats_retention_days = 3648",
+            "retention_mib = 856\nstats_retention_days = 3650",
+            "retention_mib = 428",
+        ] {
+            if let Err(error) = parse(fits) {
+                panic!("{fits:?} is refused: {error}");
+            }
+        }
+        for (text, setting, least, most) in [
+            (
+                "stats_retention_days = 2185",
+                "stats_retention_days",
+                513,
+                2184,
+            ),
+            (
+                "retention_mib = 64\nstats_retention_days = 274",
+                "stats_retention_days",
+                65,
+                273,
+            ),
+            (
+                "retention_mib = 855\nstats_retention_days = 3650",
+                "stats_retention_days",
+                856,
+                3648,
+            ),
+            ("retention_mib = 427", "retention_mib", 428, 1821),
+        ] {
+            let error = parse(text).expect_err(text);
+            assert_eq!(error.setting.as_deref(), Some(setting), "{text:?}");
+            let problem = &error.problem;
+            assert!(
+                problem.contains(&format!("Raise retention_mib to {least},"))
+                    && problem.contains(&format!("lower stats_retention_days to {most}")),
+                "{text:?}: {problem}"
+            );
+        }
+    }
+
+    /// Each value reaches its own setting, and goes back out under its own key. Two different
+    /// numbers, so a swap of the two shows. Break: swap the fields in `validate`.
+    #[test]
+    fn the_room_and_the_days_of_the_counts_reach_their_own_settings() {
+        let server = parse("retention_mib = 300\nstats_retention_days = 1000").unwrap();
+        assert_eq!(
+            (server.retention_mib(), server.stats_retention_days()),
+            (300, 1000)
+        );
+        let written = raw::Server::from(&server);
+        assert_eq!(
+            (written.retention_mib, written.stats_retention_days),
+            (Some(300), Some(1000))
+        );
     }
 }

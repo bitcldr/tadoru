@@ -22,6 +22,21 @@ Over the API the same refusal is a 422 with a problem document, and the document
 file, the setting and the line. `tadoru config validate <file>` gives you the same answer
 before the server sees the file.
 
+### Hourly counts that do not fit the room of the query log
+
+```
+tadoru: ./data/config/server.toml, setting stats_retention_days: 2500 days of hourly counts need a retention_mib of 586 or more, because the counts may take a quarter of it at 60 KiB a day, and retention_mib is 512. Raise retention_mib to 586, or lower stats_retention_days to 2184
+```
+
+The hourly counts are kept for `stats_retention_days`, and they may take a quarter of
+`retention_mib`, at about 60 KiB a day. Without the bound they could push every row of the log
+out. Do one of the two things the message says. The message names the setting that the file
+writes, or `stats_retention_days` where it writes both.
+
+Where the log fills its room with counts and lists and has no row left to remove, it says
+`the query log is over its size limit and has no row left to remove` once, and it tries again
+each minute. Raise `retention_mib`, or lower `stats_retention_days`.
+
 ## A file that is too large
 
 A configuration file holds 4 MiB at most, and a master file of a zone, such as `records.zone`,

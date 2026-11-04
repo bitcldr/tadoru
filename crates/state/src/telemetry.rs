@@ -183,12 +183,44 @@ pub struct Retention {
     pub stats_max_age: Duration,
 }
 
+/// The part of [`Retention::max_bytes`] that the lists take at most, and the counts: one in four.
+const SHARE_OF: u64 = 4;
+
 impl Retention {
+    /// About the most that the hourly counts of one day take: 24 buckets with their types and
+    /// codes, at about 2.5 KiB an hour (ADR-320).
+    pub const COUNTS_PER_DAY: u64 = 60 * 1024;
+
     /// A quarter of [`Self::max_bytes`]: the most that the three lists of the hours take
     /// together, and the most that the hourly counts may take. So the rows keep at least half,
     /// which is what an operator reads to find out why a name failed (ADR-320).
     pub const fn share(&self) -> u64 {
-        self.max_bytes / 4
+        self.max_bytes / SHARE_OF
+    }
+
+    /// What the counts of [`Self::stats_max_age`] take at most, at [`Self::COUNTS_PER_DAY`] for
+    /// each day or part of one.
+    pub const fn counts_bytes(&self) -> u64 {
+        self.stats_max_age
+            .as_secs()
+            .div_ceil(24 * 60 * 60)
+            .saturating_mul(Self::COUNTS_PER_DAY)
+    }
+
+    /// Whether the counts fit their share. The configuration refuses bounds where they do not,
+    /// because the counts are pruned by age alone (ADR-320).
+    pub const fn counts_fit(&self) -> bool {
+        self.counts_bytes() <= self.share()
+    }
+
+    /// The least [`Self::max_bytes`] whose share holds the counts of [`Self::stats_max_age`].
+    pub const fn least_bytes_for_counts(&self) -> u64 {
+        self.counts_bytes().saturating_mul(SHARE_OF)
+    }
+
+    /// The most whole days of counts that the share of [`Self::max_bytes`] holds.
+    pub const fn most_days_of_counts(&self) -> u64 {
+        self.share() / Self::COUNTS_PER_DAY
     }
 }
 

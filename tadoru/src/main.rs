@@ -2134,15 +2134,14 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
     }
 }
 
-/// How long the query log keeps a row, from what a generation says.
-///
-/// The size limit is the store's own. An operator who cares about the disk sets the
-/// days, and a server that fills a disk with a query log is one nobody asked for
-/// (`11-query-log.md`).
+/// How long the query log keeps a row and its hourly counts, and how much room it takes, from what
+/// a generation says (`11-query-log.md`, ADR-320).
 fn retention(settings: &config::Server) -> Retention {
+    const DAY: u64 = 24 * 60 * 60;
     Retention {
-        max_age: Duration::from_secs(u64::from(settings.retention_days()) * 24 * 60 * 60),
-        ..Retention::default()
+        max_age: Duration::from_secs(u64::from(settings.retention_days()) * DAY),
+        max_bytes: u64::from(settings.retention_mib()) * 1024 * 1024,
+        stats_max_age: Duration::from_secs(u64::from(settings.stats_retention_days()) * DAY),
     }
 }
 
@@ -3298,6 +3297,25 @@ fn refuse_a_lost_pointer(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A generation's three bounds of the query log reach the store, each in its own unit: 7 days
+    /// of rows, 128 MiB, and 90 days of counts. Three different numbers, so a swap shows. Breaks:
+    /// leave `max_bytes` at the default, and it is 512 MiB; read `retention_days` for the counts.
+    #[test]
+    fn the_bounds_of_the_query_log_come_from_the_generation() {
+        let raw: config::raw::Server =
+            toml::from_str("retention_days = 7\nretention_mib = 128\nstats_retention_days = 90")
+                .unwrap();
+        let settings = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        assert_eq!(
+            retention(&settings),
+            Retention {
+                max_age: Duration::from_secs(7 * 86_400),
+                max_bytes: 134_217_728,
+                stats_max_age: Duration::from_secs(90 * 86_400),
+            }
+        );
+    }
 
     /// A refused adoption says that the files were not adopted, gives the reason, and says that the
     /// next start judges them again (ADR-199).

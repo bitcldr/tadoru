@@ -422,6 +422,14 @@ pub struct Server {
     pub store_clients: Option<bool>,
     /// How long a query log row is kept, in days. 1 to 3650, and 30 by default.
     pub retention_days: Option<u32>,
+    /// The most room that the query log and its statistics take, in MiB: the data and the
+    /// write-ahead log, not the free pages that SQLite reuses. 64 to 65536, and 512 by default.
+    /// The rows give way to it oldest first, after the lists of the hours are held to a quarter of
+    /// it.
+    pub retention_mib: Option<u32>,
+    /// How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.
+    /// At about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.
+    pub stats_retention_days: Option<u32>,
     /// The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at
     /// most, and none by default. Each is a `[[forward]]` table.
     #[serde(rename = "forward", skip_serializing_if = "Option::is_none")]

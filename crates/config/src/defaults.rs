@@ -892,6 +892,22 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # retention_days = 30
 
+#: The most room the query log and its statistics take, in MiB. The data and
+#: its write-ahead log count, not the free pages the file reuses, so the file on
+#: disk can be a little larger. The lists of the hours keep a quarter of it at
+#: most, and the rows give way oldest first after them.
+#:
+#: Between 64 and 65536 MiB.
+
+# retention_mib = 512
+
+#: How long the hourly counts are kept, in days. At about 60 KiB a day they
+#: must fit a quarter of retention_mib, so 2184 days at most at the default.
+#:
+#: Between 30 and 3650 days.
+
+# stats_retention_days = 1826
+
 #: Whether the query log stores the address that asked. With this off, every
 #: query still produces a row, so the totals stay right and only the machine is
 #: removed.
@@ -1651,14 +1667,14 @@ mod tests {
         // 40, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 40);
-        // `root_hints` is not among the 42. Its default is the list built into the server, which
+        // `root_hints` is not among the 44. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`. `zones` is one of the 42, a table, and its own
+        // `raw::the_manual_names_every_setting`. `zones` is one of the 44, a table, and its own
         // keys are counted next: ten, without `name_server`, which has no default either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            42
+            44
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");
