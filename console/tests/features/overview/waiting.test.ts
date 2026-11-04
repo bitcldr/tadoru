@@ -73,7 +73,9 @@ test("the overview keeps each panel a waiting panel, and draws only the panels i
     const parent = new RegExp(`<WaitingPanel [^>]*panel="${panel}">`)
     assert.match(page, DRAWN.includes(panel) ? parent : self, panel)
   }
-  assert.match(page, /note=\{t\("overview\.donut\.waitingParts"\)\}/)
+  // The page takes the donut of "How answered" from howAnswered, with the view of its probe.
+  assert.match(page, /const answerView = probeView\(api, PANEL_PROBES\.answerParts\)/)
+  assert.match(page, /howAnswered\(answerView, hoursData\?\.hours\)/)
   const waiting = readFileSync(new URL("../../../features/overview/waiting-panel.tsx", import.meta.url), "utf8")
   assert.match(waiting, /if \(view === "ready" && children !== undefined\) return children/)
   assert.match(waiting, /view === "loading" \? \([\s\S]*\) : \([\s\S]*t\("overview\.waiting"\)/)

@@ -1125,6 +1125,20 @@
       "counted": "The ring counts {{count, number}} queries.",
       "biggest": "The biggest part is {{part}}, with {{share}}."
     },
+    "parts": {
+      "cached": { "meaning": "Answered from the cache, also past its time to live or from a denial proved before" },
+      "authoritative": { "label": "Authoritative", "meaning": "Answered from a zone of this server" },
+      "resolved": { "label": "Resolved", "meaning": "Walked from the root by this server" },
+      "forwarded": { "label": "Forwarded", "meaning": "Asked of an upstream server" },
+      "written": {
+        "label": "Written by this server",
+        "meaning": "An answer with no zone, such as a refusal of this server"
+      },
+      "failed_one": "{{count, number}} query failed with SERVFAIL.",
+      "failed": "{{count, number}} queries failed with SERVFAIL.",
+      "missing_one": "{{count, number}} query has no source. An older Tadoru release counted it.",
+      "missing": "{{count, number}} queries have no source. An older Tadoru release counted them."
+    },
     "transportParts": {
       "udp": { "label": "UDP", "meaning": "Plain DNS over UDP, which anybody on the network can read" },
       "tcp": { "label": "TCP", "meaning": "Plain DNS over TCP, which anybody on the network can read" },

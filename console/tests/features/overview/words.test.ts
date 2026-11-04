@@ -30,6 +30,7 @@ const BUILT = [
   "overview.donut.",
   "overview.typeParts.",
   "overview.transportParts.",
+  "overview.parts.",
   "overview.devices",
   "overview.qtypes",
   "overview.transports",

@@ -19,8 +19,9 @@ import type { Panel } from "@/lib/polling/panel"
 type DonutProps<Key extends string> = {
   title: string
   panel: Panel<DonutData<Key>>
-  // The words, the meaning and the color of each part, by its key: the parts of the chart for
-  // "How answered" (ADR-018), and the categories of ADR-058 for the others.
+  // The words, the meaning and the color of each part, by its key: the parts by source of "How
+  // answered" (ADR-059), or the parts of the chart on an older server (ADR-018), and the categories
+  // of ADR-058 for the record types and the transports.
   looks: Readonly<Record<Key, PartLook>>
   // The key of the line of the queries that no part counts, `missing` of the donut, under the
   // legend (`missingPhrase`). Where no part has a count, the line takes the place of "No queries
