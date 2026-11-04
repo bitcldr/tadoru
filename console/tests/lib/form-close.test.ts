@@ -6,6 +6,7 @@ import {
   afterGone,
   cancelLook,
   cancelStep,
+  armedLine,
   cancelWord,
   closeByUser,
   type CloseReason,
@@ -57,7 +58,7 @@ test("a Cancel that goes leaves the next Cancel unarmed, also where no blur ende
   const armed = stateAfter(closeStep("escape-key", true, "idle"))
   assert.equal(afterBlur(armed, false), "armed")
   assert.equal(afterGone(), "idle")
-  assert.equal(cancelWord(afterGone(), false), "cancel")
+  assert.equal(cancelWord(afterGone(), "cancel"), "feedback.cancel")
 })
 
 test("each other way to close by the user arms an edited form, and a second one discards", () => {
@@ -145,11 +146,23 @@ test("the armed Cancel is the solid destructive button, and keeps the outline wi
   assert.equal(cancelLook("armed", true), "outlineRed")
 })
 
-test("Cancel says Back in a review, and Discard changes once armed", () => {
-  assert.equal(cancelWord("idle", false), "cancel")
-  assert.equal(cancelWord("idle", true), "back")
-  assert.equal(cancelWord("armed", false), "discardChanges")
-  assert.equal(cancelWord("armed", true), "discardChanges")
+test("Cancel says Back in a review, Close over a new token, and Discard changes once armed", () => {
+  assert.equal(cancelWord("idle", "cancel"), "feedback.cancel")
+  assert.equal(cancelWord("idle", "back"), "feedback.back")
+  assert.equal(cancelWord("idle", "close"), "feedback.close")
+  assert.equal(cancelWord("armed", "cancel"), "feedback.discardChanges")
+  assert.equal(cancelWord("armed", "back"), "feedback.discardChanges")
+  assert.equal(cancelWord("armed", "close"), "feedback.discardChanges")
+})
+
+test("the line beside Cancel shows only once armed, and a view can give its own armed words", () => {
+  const own = { word: "x.word", line: "x.line" }
+  assert.equal(armedLine("idle"), null)
+  assert.equal(armedLine("idle", own), null)
+  assert.equal(armedLine("armed"), "feedback.discardAgain")
+  assert.equal(armedLine("armed", own), "x.line")
+  assert.equal(cancelWord("idle", "close", own), "feedback.close")
+  assert.equal(cancelWord("armed", "close", own), "x.word")
 })
 
 test("Done runs only while the drawer is open, not while it slides out", () => {

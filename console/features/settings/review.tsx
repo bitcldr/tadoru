@@ -183,7 +183,7 @@ export function Review(props: ReviewProps) {
             </div>
           </FormDrawerBody>
           <FormDrawerFooter {...reviewFooter(saving)}>
-            <FormDrawerCancel back />
+            <FormDrawerCancel word="back" />
             <Button
               type="button"
               disabled={saving || !reviewable || !tagged}

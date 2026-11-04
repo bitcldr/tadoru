@@ -20,6 +20,8 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import {
   afterBlur,
   afterGone,
+  armedLine,
+  type ArmedWords,
   cancelLook,
   type CancelState,
   cancelStep,
@@ -28,6 +30,7 @@ import {
   closeByUser,
   closeStep,
   holds,
+  type IdleWord,
   stateAfter,
 } from "@/lib/form-close"
 import { cn } from "@/lib/utils"
@@ -59,8 +62,9 @@ type FooterLink = {
 const FooterContext = createContext<FooterLink | null>(null)
 
 // What Cancel needs of the footer: whether the form sends, when Cancel is
-// off, and whether the action of the form is destructive.
-type CancelLink = { sending: boolean; destructive: boolean }
+// off, whether the action of the form is destructive, and the words of the
+// armed Cancel, if the form gives its own.
+type CancelLink = { sending: boolean; destructive: boolean; armed?: ArmedWords }
 const CancelContext = createContext<CancelLink>({ sending: false, destructive: false })
 
 type FormDrawerProps = {
@@ -215,32 +219,37 @@ export function FormDrawerBody({ className, children }: { className?: string; ch
 // form is destructive, such as "Replace records": the armed Cancel then keeps
 // the outline and only its text turns red, so it does not look like a second
 // destructive action. `onCloseAsked` drops an action that the form waits to
-// run, as the user asks to close.
+// run, as the user asks to close. `armed` gives the words of the armed
+// Cancel and of its line, where a close loses something of its own, such as
+// a new token. Without it, they are "Discard changes" and its line.
 export function FormDrawerFooter({
   edited,
   sending = false,
   destructive = false,
+  armed,
   onCloseAsked,
   children,
 }: {
   edited: boolean
   sending?: boolean
   destructive?: boolean
+  armed?: ArmedWords
   onCloseAsked?: () => void
   children: ReactNode
 }) {
   const { t } = useTranslation()
   const footer = use(FooterContext)
   const formRef = use(FormContext)
+  const line = armedLine(footer?.state ?? "idle", armed)
   useLayoutEffect(() => {
     if (formRef) formRef.current = { edited, sending, onCloseAsked }
   }, [formRef, edited, sending, onCloseAsked])
   return (
     <div className="bg-muted/50 flex shrink-0 flex-col-reverse gap-2 border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:flex-row md:items-center md:justify-end">
-      <CancelContext value={{ sending, destructive }}>{children}</CancelContext>
+      <CancelContext value={{ sending, destructive, armed }}>{children}</CancelContext>
       {/* Stays mounted, so a screen reader reads the line as it comes. */}
       <p aria-live="polite" className="text-muted-foreground text-sm empty:sr-only md:order-first md:mr-auto">
-        {footer?.state === "armed" ? t("feedback.discardAgain") : null}
+        {line === null ? null : t(line)}
       </p>
     </div>
   )
@@ -254,12 +263,13 @@ export function FormDrawerFooter({
 // mounted keeps the arm. It is off while the
 // form sends. In a form whose action is destructive, the armed Cancel keeps
 // the outline, with red text. A review before a save says "Back" in its place
-// (`back`): the review holds no change, so "Back" never arms, and it closes
-// at once.
-export function FormDrawerCancel({ back = false }: { back?: boolean }) {
+// (`word="back"`): the review holds no change, so "Back" never arms, and it
+// closes at once. A view that shows what the server made, such as a new
+// token, says "Close" (`word="close"`).
+export function FormDrawerCancel({ word = "cancel" }: { word?: IdleWord }) {
   const { t } = useTranslation()
   const footer = use(FooterContext)
-  const { sending, destructive } = use(CancelContext)
+  const { sending, destructive, armed } = use(CancelContext)
   const state = footer?.state ?? "idle"
   const look = cancelLook(state, destructive)
   const onGone = footer?.onGone
@@ -275,7 +285,7 @@ export function FormDrawerCancel({ back = false }: { back?: boolean }) {
       onClick={footer?.onCancel}
       onBlur={footer?.onBlur}
     >
-      {t(`feedback.${cancelWord(state, back)}`)}
+      {t(cancelWord(state, word, armed))}
     </Button>
   )
 }
