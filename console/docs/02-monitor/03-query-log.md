@@ -124,8 +124,8 @@ shadcn CLI adds. The maintainer asked for it on 2026-11-03, in place of a text f
 
 - The field has the label "Device", the placeholder "Any device", the mono face and the width
   `w-64`. "Apply" stays at its right.
-- The list offers the 10 busiest devices of the range, as addresses, from
-  `GET /api/stats/top?list=devices` over `logSpan`. Over the items, the label of the group says
+- The list offers the 10 busiest devices of the range, as addresses, from the `ranks` of
+  `GET /api/stats/top?kind=clients` over `logSpan`. Over the items, the label of the group says
   "Busiest devices in this range". The list is only an offer: a failed read leaves it empty.
 - The text of the field is free. The user can type any address, and the list shows only the
   devices whose address holds the text. Where no device matches, the list says "No busy device

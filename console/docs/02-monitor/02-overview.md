@@ -37,8 +37,12 @@ cover a range one hour later than the hours. The next poll reads them all again 
   `true` for the current hour, and for the hour before it until the server folds it, which the
   server counts from the rows of the query log. `hour` is the start of a UTC hour in epoch
   milliseconds. A `from` after `to` answers 400. A query log that does not run answers 503.
-- `GET /api/stats/top` answers `[{ key, queries, blocked }]`, busiest first. One last row with
-  the key `other` sums the rest. The page sends `limit=10`.
+- `GET /api/stats/top` answers `{ ranks, names_since }` since contract 3 (ADR-055). `ranks` is
+  `[{ key, queries, blocked }]`, busiest first. One last row with the key `other` sums the rest.
+  The page sends `limit=10`. `names_since` is the start of the oldest hour of the range whose list
+  names a key, and the server leaves it out where no hour names one. The page does not show it
+  yet. A body without `ranks`, as from a server of contract 2, gives a problem of the type
+  `console/bad-body`.
 - A server that keeps no lists answers 503 to `GET /api/blocking/sources`.
 
 The server on `main` now answers each of these, but the console does not draw them yet. Each one
@@ -60,7 +64,7 @@ encodes the rest.
 - `readHealth(signal?, send?)` in `lib/api/health.ts`.
 - `readHourly({ from, to }, signal?, send?)` and `readTop({ list, from, to, limit }, ...)` in
   `lib/api/stats.ts`. `readTop` takes `list` as `names` or `devices`, and sends it as `domains`
-  or `clients`.
+  or `clients`. It gives the whole answer, `TopRanks`, so the cache keeps `names_since` too.
 - `readBlocklists(signal?, send?)` in `lib/api/blocklists.ts`.
 - `readInfo(signal?, send?)` in `lib/api/info.ts`.
 - The queries: `healthQuery`, `infoQuery` and `sourcesQuery` in `lib/api/`, because other pages
@@ -211,8 +215,9 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 
 ### The top lists and the donut
 
-- `topRows(ranks)` in `lib/top-rows.ts` leaves out the `other` row. The read asks for 10
-  rows, so the server sends no more. Each row has the key, the queries and the blocked queries.
+- `topRows(ranks)` in `lib/top-rows.ts` leaves out the `other` row. The `select` of each list
+  gives it the `ranks` of the answer. The read asks for 10 rows, so the server sends no more.
+  Each row has the key, the queries and the blocked queries.
 - The top tables use TanStack Table. Names and addresses use the mono face. A device links to
   the query log of that device, over the range of the overview. The query log has no range of 30
   days, so 30 days opens all its rows. `deviceHref(address, range)` in `lib/top-rows.ts`
@@ -378,6 +383,13 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
       with their tests, and the node name in the sidebar.
 - [x] Give each part of the donut a tip on the ring, a line in the legend that says what it
       means, and the sum of the parts in the hole, at the request of the maintainer.
+- [x] Read the top list of contract 3, an object with its `ranks`, and support contract 3
+      (ADR-055).
+- [ ] Say under a top list how far back it names keys, from `names_since`. A quiet hour has no
+      list either, so names were lost only in two cases. The range holds an hour with questions,
+      in `GET /api/stats/hourly`, that starts before `names_since`. Or a later hour with questions
+      has no list, which `exact` of `GET /api/stats/top-blocked` covers. The rule is in the schema
+      `TopList` of the manual of the server.
 
 ## Testing
 

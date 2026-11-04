@@ -1744,9 +1744,10 @@ export type Hour = {
      */
     cached: number;
     /**
-     * Whether the counts of the hour come from the query log at the moment of the answer. It is
-     * `true` for the hour that holds now, and for the hour before it where the server counted it
-     * from the query log because rows of it wait for a fold. An hour that reads `false` can
+     * Whether the hour is still being counted. It is `true` for the hour that holds now, and for
+     * the hour before it where rows of it wait for a fold. Such an hour comes from the query log,
+     * up to 10 seconds behind it, or from what was folded of it where the hour holds more than
+     * 30 000 rows or the read waited a second for another count. An hour that reads `false` can
      * still change: a later fold, or a row written late into it, can move its counts.
      */
     counting: boolean;
@@ -4797,13 +4798,21 @@ export type TopBlocked = {
      * name that was 1001st in each of many hours can have the most blocks in the range and still
      * be missing. It is `false` where any hour of the range holds a partial list or none: more
      * than 1000 blocked names in an hour, an hour that an older build counted, an hour counted
-     * with `store_names` off, or an hour whose names a purge of `name` dropped.
+     * with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false`
+     * too for a current hour that the answer took from what was folded of it while rows of it
+     * wait: an hour of more than 30 000 rows, or a read that waited a second for another count.
      */
     exact: boolean;
     /**
      * The most blocked first, then one `other` row for what the answer left out.
      */
     names: Array<BlockedRank>;
+    /**
+     * The start of the oldest hour of the range whose list names a blocked name, in milliseconds
+     * since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names
+     * one.
+     */
+    names_since?: number;
 };
 
 /**
@@ -4814,6 +4823,28 @@ export type TopBlocked = {
  * store having to know about schema documents.
  */
 export type TopKind = 'domains' | 'clients';
+
+/**
+ * The busiest names or clients across a range, and how far back the list names them.
+ */
+export type TopList = {
+    /**
+     * The start of the oldest hour of the range whose list names a key, in milliseconds since
+     * the Unix epoch: a name, or an address for `kind=clients`. An hour before it holds no list,
+     * so its questions are in `other` alone. An hour after it can hold none either. A list goes
+     * for its share of `retention_mib`, oldest hour first, and an hour counted with `store_names`
+     * or `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names
+     * a key. The hour that holds now counts where the answer counted it from the query log. A
+     * quiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows
+     * an hour with questions before it, or a later hour with questions that no list names, which
+     * `exact` of `GET /api/stats/top-blocked` covers.
+     */
+    names_since?: number;
+    /**
+     * The busiest first, then one `other` row for what the answer left out.
+     */
+    ranks: Array<Rank>;
+};
 
 /**
  * One rule of `allow`, a `[[zones.transfer.allow]]` block of `server.toml` or a
@@ -7994,9 +8025,9 @@ export type TopError = TopErrors[keyof TopErrors];
 
 export type TopResponses = {
     /**
-     * The busiest first
+     * The busiest first, and how far back the list names them
      */
-    200: Array<Rank>;
+    200: TopList;
 };
 
 export type TopResponse = TopResponses[keyof TopResponses];

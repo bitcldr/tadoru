@@ -571,7 +571,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** The directory order is no longer the strict work order. `docs/README.md`
   says which phase waits for which server phase.
 
-## ADR-029: The console reads entity tags as opaque (contract 2, supersedes ADR-026.2 and part of ADR-027.3)
+## ADR-029: The console reads entity tags as opaque (contract 2, supersedes ADR-026.2 and part of ADR-027.3, point 1 superseded by ADR-055)
 
 - **Context:** Server ADR-099 makes the `ETag` of a read of a settings file `"<revision>.<record>"`.
   The record is 32 lowercase hexadecimal digits that name the record of the revision. A restore can
@@ -1552,3 +1552,25 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The footer of the form drawer takes the armed words as a prop, with "Discard changes" as the
     default. `cancelWord` and `armedLine` give the keys of `common.json`.
   - A user who copies the token by hand, with no click on "Copy", still gets the arm.
+
+## ADR-055: The console supports contract 3, whose top list is an object (supersedes point 1 of ADR-029)
+
+- **Context:** The server makes the answer of `GET /api/stats/top` an object, `TopList`, with
+  the list in `ranks` and a new `names_since`. Before, the answer was the list alone. This breaks
+  a client of the route, so the server takes the contract of the API from 2 to 3 (server
+  ADR-020). `names_since` comes from server ADR-320: the top lists have a share of the size of
+  the query log, and the oldest hours lose their lists first and keep their counts.
+  `GET /api/stats/top-blocked` gains `names_since` too. The tags of contract 2 stay as ADR-029
+  says.
+- **Decision:**
+  1. The console supports contract 3 alone. `SUPPORTED_CONTRACT` is `"3"`.
+  2. `readTop` gives the whole answer, `TopRanks`. The top lists of the overview and the busiest
+     devices that the device filter of the query log offers read its `ranks`. The cache keeps
+     `names_since`, but no page shows it yet.
+  3. A body without `ranks` gives a problem of the type `console/bad-body`.
+- **Consequences:**
+  - A console of contract 3 shows the contract line against a server of contract 2, and the other
+    way around. Against a server of contract 2, the top lists of the overview show the problem,
+    and the query log offers no busy device.
+  - The fallbacks for an older server of contract 2, such as a history row with no `running`
+    (ADR-034, ADR-035), stay in the code. They cost little, and the contract line already warns.

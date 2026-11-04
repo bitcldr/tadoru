@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "2"
+    "version": "3"
   },
   "paths": {
     "/api/accounts": {
@@ -3386,7 +3386,7 @@
                 },
                 "example": {
                   "build": "c1847881",
-                  "contract": "2",
+                  "contract": "3",
                   "node": "dns1",
                   "started_at": 1789137416,
                   "uptime_seconds": 3600,
@@ -6112,7 +6112,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "What happened, hour by hour.",
-        "description": "From the buckets, which are kept for five years (1826 days) after the hour they count, so they\noutlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in\nthe minutes after it ended, are counted from the query log where the buckets do not hold all of\nit yet, and `counting` marks them. An older hour answers what was folded of it, or is absent,\nuntil the folding reaches it.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
+        "description": "From the buckets, which are kept for five years (1826 days) after the hour they count, so they\noutlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in\nthe minutes after it ended, are counted from the query log where the buckets do not hold all of\nit yet, and `counting` marks them. One count of them answers every read of the statistics for\n10 seconds, so they can be that far behind the log. An older hour answers what was folded of\nit, or is absent, until the folding reaches it.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
         "operationId": "hourly",
         "parameters": [
           {
@@ -6250,7 +6250,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "The busiest names or clients across a range.",
-        "description": "Role: any role.",
+        "description": "From the lists of the hours. The hour that holds now, and the hour before it in the minutes\nafter it ended, come from the query log where the lists do not hold all of it yet, up to 10\nseconds behind it, as `GET /api/stats/hourly` counts them. With `store_names` or\n`store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its\nnew questions.\n\n`names_since` says how far back the lists name anything. The oldest hours lose their lists\nfirst, to the share of `retention_mib` that the lists may take, and keep their counts.\n\nRole: any role.",
         "operationId": "top",
         "parameters": [
           {
@@ -6299,27 +6299,27 @@
         ],
         "responses": {
           "200": {
-            "description": "The busiest first",
+            "description": "The busiest first, and how far back the list names them",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Rank"
-                  }
+                  "$ref": "#/components/schemas/TopList"
                 },
-                "example": [
-                  {
-                    "blocked": 0,
-                    "key": "example.com.",
-                    "queries": 412
-                  },
-                  {
-                    "blocked": 0,
-                    "key": "other",
-                    "queries": 118
-                  }
-                ]
+                "example": {
+                  "names_since": 1789134000000,
+                  "ranks": [
+                    {
+                      "blocked": 0,
+                      "key": "example.com.",
+                      "queries": 412
+                    },
+                    {
+                      "blocked": 0,
+                      "key": "other",
+                      "queries": 118
+                    }
+                  ]
+                }
               }
             }
           },
@@ -6380,7 +6380,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "The names with the most blocked questions across a range.",
-        "description": "Ranked by the blocked questions, so a name that is blocked often and asked less than the\nbusiest names is here, and in the `other` row of `GET /api/stats/top`. From the hours that\nthe folding has counted. `exact` says whether the list is the whole truth.\n\nRole: any role.",
+        "description": "Ranked by the blocked questions, so a name that is blocked often and asked less than the\nbusiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds\nnow, and the hour before it in the minutes after it ended, come from the query log where the\nlists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is\nthe whole truth, and `names_since` how far back it names anything.\n\nRole: any role.",
         "operationId": "top_blocked",
         "parameters": [
           {
@@ -6436,7 +6436,8 @@
                       "blocked": 18,
                       "key": "other"
                     }
-                  ]
+                  ],
+                  "names_since": 1789134000000
                 }
               }
             }
@@ -10806,7 +10807,7 @@
           },
           "counting": {
             "type": "boolean",
-            "description": "Whether the counts of the hour come from the query log at the moment of the answer. It is\n`true` for the hour that holds now, and for the hour before it where the server counted it\nfrom the query log because rows of it wait for a fold. An hour that reads `false` can\nstill change: a later fold, or a row written late into it, can move its counts."
+            "description": "Whether the hour is still being counted. It is `true` for the hour that holds now, and for\nthe hour before it where rows of it wait for a fold. Such an hour comes from the query log,\nup to 10 seconds behind it, or from what was folded of it where the hour holds more than\n30 000 rows or the read waited a second for another count. An hour that reads `false` can\nstill change: a later fold, or a row written late into it, can move its counts."
           },
           "devices": {
             "type": ["integer", "null"],
@@ -14167,7 +14168,7 @@
         "properties": {
           "exact": {
             "type": "boolean",
-            "description": "Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a\nname that was 1001st in each of many hours can have the most blocks in the range and still\nbe missing. It is `false` where any hour of the range holds a partial list or none: more\nthan 1000 blocked names in an hour, an hour that an older build counted, an hour counted\nwith `store_names` off, or an hour whose names a purge of `name` dropped."
+            "description": "Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a\nname that was 1001st in each of many hours can have the most blocks in the range and still\nbe missing. It is `false` where any hour of the range holds a partial list or none: more\nthan 1000 blocked names in an hour, an hour that an older build counted, an hour counted\nwith `store_names` off, or an hour whose names a purge of `name` dropped. It is `false`\ntoo for a current hour that the answer took from what was folded of it while rows of it\nwait: an hour of more than 30 000 rows, or a read that waited a second for another count."
           },
           "names": {
             "type": "array",
@@ -14175,6 +14176,12 @@
               "$ref": "#/components/schemas/BlockedRank"
             },
             "description": "The most blocked first, then one `other` row for what the answer left out."
+          },
+          "names_since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The start of the oldest hour of the range whose list names a blocked name, in milliseconds\nsince the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names\none.",
+            "example": 1789134000000
           }
         }
       },
@@ -14182,6 +14189,26 @@
         "type": "string",
         "description": "Which list `GET /api/stats/top` answers with.\n\nThe schema's vocabulary for the `kind` parameter. The store has its own type for the\nsame choice, and this one is the wire's: the API says what it accepts without the\nstore having to know about schema documents.",
         "enum": ["domains", "clients"]
+      },
+      "TopList": {
+        "type": "object",
+        "description": "The busiest names or clients across a range, and how far back the list names them.",
+        "required": ["ranks"],
+        "properties": {
+          "names_since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The start of the oldest hour of the range whose list names a key, in milliseconds since\nthe Unix epoch: a name, or an address for `kind=clients`. An hour before it holds no list,\nso its questions are in `other` alone. An hour after it can hold none either. A list goes\nfor its share of `retention_mib`, oldest hour first, and an hour counted with `store_names`\nor `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names\na key. The hour that holds now counts where the answer counted it from the query log. A\nquiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows\nan hour with questions before it, or a later hour with questions that no list names, which\n`exact` of `GET /api/stats/top-blocked` covers.",
+            "example": 1789134000000
+          },
+          "ranks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Rank"
+            },
+            "description": "The busiest first, then one `other` row for what the answer left out."
+          }
+        }
       },
       "TransferAllow": {
         "type": "object",

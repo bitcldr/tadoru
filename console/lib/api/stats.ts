@@ -4,9 +4,13 @@
 import { call, type Result } from "./client.ts"
 import { hourly, top } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
+import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 
 export type Hour = Gen.Hour
 export type Rank = Gen.Rank
+// A top list as the server answers it: the ranks, and `names_since`, the start of the oldest hour
+// of the range whose list names a key. The console does not show `names_since` yet.
+export type TopRanks = Gen.TopList
 
 // A time range in milliseconds since the Unix epoch. Both ends are inside.
 export type Range = { from: number; to: number }
@@ -24,12 +28,20 @@ export function readHourly({ from, to }: Range, signal?: AbortSignal, send?: typ
   return call(hourly({ query: { from, to }, signal, fetch: send }))
 }
 
-// GET /api/stats/top. It answers the busiest first. The last row, with the
-// key `other`, sums the rows past the limit.
-export function readTop(
+// GET /api/stats/top. Its `ranks` come busiest first. The last row, with the
+// key `other`, sums the rows past the limit. A server of contract 2 answers
+// the list alone, which gives a problem of the console, not a crash of a
+// caller that reads `ranks`.
+export async function readTop(
   { list, from, to, limit }: Range & { list: TopList; limit?: number },
   signal?: AbortSignal,
   send?: typeof fetch,
-): Promise<Result<Rank[]>> {
-  return call(top({ query: { kind: KINDS[list], from, to, limit }, signal, fetch: send }))
+): Promise<Result<TopRanks>> {
+  const answer = await call(top({ query: { kind: KINDS[list], from, to, limit }, signal, fetch: send }))
+  if (!answer.ok) return answer
+  const { ranks } = (answer.data ?? {}) as { ranks?: unknown }
+  if (!Array.isArray(ranks)) {
+    return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, "the answer holds no ranks") }
+  }
+  return answer
 }

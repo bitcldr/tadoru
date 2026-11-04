@@ -34,7 +34,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | The entity tag of the new revision in `Applied`                            | none    | A form after a save                   |
 | The body key of a refusal of `POST /api/zones`, in `setting`               | none    | The Add zone dialog                   |
 | A read of `dnssec` and `rebind_protection` of a stub                       | none    | The Add zone dialog, a stub page      |
-| The current hour in `GET /api/stats/top`                                   | none    | The overview                          |
 | A comment, an expiry time and a replace flag of a record (11.01)           | none    | Phase 06                              |
 | ipv4hint and ipv6hint of SVCB and HTTPS from the A and AAAA of the target  | none    | The record dialog                     |
 | An upload of a list file (11.02)                                           | C10     | The Blocklists page                   |
@@ -83,8 +82,8 @@ writes the rows of the query log at once. It adds them to the hourly totals at t
 hour. So the overview showed "No queries in this range" for up to one hour, while the query log
 already showed rows. The server main at 4bfd1487 counts the current hour of
 `GET /api/stats/hourly` from the rows of the query log, and marks such an hour with `counting`.
-`GET /api/stats/top` still answers from the hourly totals alone. The row "The current hour" above
-asks the server to count the current hour there too.
+`GET /api/stats/top` then still answered from the hourly totals alone. The server now counts the
+current hour there too, from the rows of the query log, so its row here is gone.
 
 The console finds a later server through probes of the OpenAPI document (ADR-013, ADR-015). Each
 probe guesses a name, because these requests have no design yet. The server can adopt a name as it

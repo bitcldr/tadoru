@@ -17,6 +17,7 @@ import { sourcesQuery } from "@/lib/api/blocklists"
 import { healthQuery } from "@/lib/api/health"
 import { infoQuery } from "@/lib/api/info"
 import { keys } from "@/lib/api/keys"
+import type { TopRanks } from "@/lib/api/stats"
 import { rulesCard } from "@/features/overview/card-data"
 import { answeredDonut } from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
@@ -58,6 +59,10 @@ function RangedOverview() {
   return <OverviewPanels key={range} range={range} control={control} />
 }
 
+// The rows of a top list, from the ranks of its answer. The function is the
+// same at each render, so `select` runs again only for a new answer.
+const rowsOf = (answer: TopRanks) => topRows(answer.ranks)
+
 // Each route is a query, and each poll reads them all again in parallel.
 // Each query fills its own panel, so a failed route fails only its panel.
 // The rows of the top lists come from `select`, so they change only with a
@@ -67,8 +72,8 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const info = useQuery(infoQuery())
   const hourly = useQuery(hourlyQuery(range))
   const sources = useQuery(sourcesQuery())
-  const names = useQuery({ ...topQuery("names", range), select: topRows })
-  const devices = useQuery({ ...topQuery("devices", range), select: topRows })
+  const names = useQuery({ ...topQuery("names", range), select: rowsOf })
+  const devices = useQuery({ ...topQuery("devices", range), select: rowsOf })
   const polling = usePolling({
     keys: [
       keys.health,
