@@ -120,9 +120,11 @@ animate in. Every animation stops under `prefers-reduced-motion`.
 - A question before a destructive action names what it removes.
 - Every value on a page has a label or a heading that says what it is. A bare line of values,
   such as a name, a type and a time side by side, is not enough.
-- A record that shows as a line of a zone file, such as `www 300 IN A 192.0.2.1`, is one value.
-  A heading that names it, such as "New records", is its label, and its parts need no label of
-  their own.
+- A record that shows as a line of a zone file, such as `www 300 IN A 192.0.2.1`, labels each
+  part: "Name", "TTL" with its tip, "Type" with the tip of the type, and "Data" for the whole
+  data. A part that the line does not have has no label. A heading over a list of such lines, such
+  as "New records", does not replace the labels. The maintainer chose this on 2026-11-04, in place
+  of one value under its heading.
 - A code or a short word, such as a response code, a record type or a source, has a plain
   description beside it, or in a tooltip that touch and keyboard can open: "NXDOMAIN, the name
   does not exist". The maintainer

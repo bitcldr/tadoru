@@ -40,19 +40,44 @@ test("the title of a card is the one title at 400", () => {
   assert.equal(source.split(CARD_TITLE).length - 1, 1)
 })
 
-// A record shown as a line of a zone file is one value. The heading of its
-// list is its label (03-design-system.md, "Words"): "New records" on the page
-// of a zone, and the title of the review drawer, with the verb of each line.
-test("the lines of new records keep the heading that names them", () => {
-  const source = sourceOf("features/zones/new-records.tsx")
-  assert.match(source, /<h2 id="new-records"[^>]*>\s*\{t\("zones\.edit\.newTitle"\)\}\s*<\/h2>/)
-  assert.match(source, /<section aria-labelledby="new-records"/)
+// A record shown as a line of a zone file labels each part: the name, the
+// TTL, the type and the data (03-design-system.md, "Words"). The maintainer
+// chose this on 2026-11-04. LabeledRecord draws a label for each part that
+// labeledParts gives (view.test.ts), and each list of records draws it in
+// place of the bare line.
+test("a record shown as a line labels its name, its TTL, its type and its data", () => {
+  const source = sourceOf("features/zones/labeled-record.tsx")
+  assert.match(source, /\{labeledParts\(record\)\.map\(/)
+  assert.ok(source.includes("t(part.key)"), "LabeledRecord draws no label of a part")
+  assert.match(source, /<CodeTip info=\{t\("zones\.ttlInfo"\)\}>\{t\("zones\.ttl"\)\}<\/CodeTip>/)
 })
 
-test("the lines of the review of records keep their title and their verb", () => {
-  const source = sourceOf("features/zones/records-review.tsx")
-  assert.match(source, /title=\{t\("zones\.edit\.reviewTitle", \{ name \}\)\}/)
-  assert.match(source, /<span className="font-medium">\{t\(row\.verb\)\}<\/span>\s*<span[^>]*>\{row\.record\}<\/span>/)
+test("the new records, the new TTLs, the review and the line of the record dialog label each part", () => {
+  const newRecords = sourceOf("features/zones/new-records.tsx")
+  assert.equal(newRecords.split("<LabeledRecord ").length - 1, 2, "new-records.tsx draws a bare record")
+  assert.doesNotMatch(newRecords, />\{edit\.line\}</)
+  assert.doesNotMatch(newRecords, />\s*\{set\}/)
+  const review = sourceOf("features/zones/records-review.tsx")
+  assert.match(
+    review,
+    /<span className="font-medium">\{t\(row\.verb\)\}<\/span>\s*<LabeledRecord record=\{row\.record\} \/>/,
+  )
+  assert.match(
+    review,
+    /<p className=\{`font-medium \$\{className\}`\}>\{note\.text\}<\/p>\s*<LabeledRecord record=\{note\.record\} \/>/,
+  )
+  assert.equal(review.split("<Note ").length - 1, 2, "the review draws a dropped line or an empty set with no labels")
+  // The note of an empty set ends with ":" before the record, and its
+  // instruction comes after the record.
+  assert.match(review, /<LabeledRecord record=\{note\.record\} \/>\s*\{note\.after \?/)
+  const page = sourceOf("features/zones/zone-page.tsx")
+  assert.ok(page.includes('text: t("zones.edit.emptySetLead")'), "the empty set has no short note")
+  assert.ok(page.includes('after: t("zones.edit.emptySetUndo")'), "the empty set has no instruction after it")
+  const dialog = sourceOf("features/zones/record-dialog.tsx")
+  assert.match(
+    dialog,
+    /<p className="text-muted-foreground">\{t\("zones\.fields\.line"\)\}<\/p>\s*<LabeledRecord record=\{preview\} \/>/,
+  )
 })
 
 // The file and the setting of a refusal in the review of a list each have the
@@ -107,8 +132,8 @@ test("the new token has a label on the screen", () => {
 })
 
 // Each new TTL of the zone page says that its number is a TTL, as the
-// review of the records does.
+// review of the records does: LabeledRecord labels it with its tip.
 test("the new TTLs of a zone label their number", () => {
   const source = sourceOf("features/zones/new-records.tsx")
-  assert.match(source, /<CodeTip info=\{t\("zones\.ttlInfo"\)\}>\{t\("zones\.ttl"\)\}<\/CodeTip>/)
+  assert.match(source, /<LabeledRecord record=\{\{ \.\.\.shownSet\(entry, apex\), ttl: String\(entry\.ttl\) \}\}/)
 })

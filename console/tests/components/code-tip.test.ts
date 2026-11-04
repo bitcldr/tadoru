@@ -34,9 +34,11 @@ test("PhoneLabel gives its info to CodeTip", () => {
 })
 
 // The type cells of the cache and of the records of a zone describe the type.
+// The records of a zone, and each record shown as a line, take RecordType of
+// labeled-record.tsx.
 for (const [file, lookup] of [
   ["features/cache/entries.tsx", "recordTypeInfoKey"],
-  ["features/zones/records-table.tsx", "lineTypeInfoKey"],
+  ["features/zones/labeled-record.tsx", "lineTypeInfoKey"],
 ] as const) {
   test(`${file} gives a type its description in CodeTip`, () => {
     const source = sourceOf(file)
@@ -45,6 +47,12 @@ for (const [file, lookup] of [
     assert.match(source, /<CodeTip info=\{key === null \? null : t\(key\)\}/, file)
   })
 }
+
+test("the records of a zone draw the type with RecordType", () => {
+  const source = sourceOf("features/zones/records-table.tsx")
+  assert.ok(source.includes('import { RecordType } from "@/features/zones/labeled-record"'))
+  assert.equal(source.split("<RecordType type={line.type} />").length - 1, 2)
+})
 
 // On a phone the records of a zone have no header row, so the TTL label of
 // each row carries the tip that the header has on a wide screen.
@@ -59,7 +67,7 @@ test("the phone rows of the records of a zone describe TTL", () => {
 const INFO_USES: Readonly<Record<string, Readonly<Record<string, number>>>> = {
   "features/cache/entries.tsx": { "cache.ttlInfo": 3, "cache.dnssecInfo": 2 },
   "features/zones/records-table.tsx": { "zones.ttlInfo": 2 },
-  "features/zones/new-records.tsx": { "zones.ttlInfo": 1 },
+  "features/zones/labeled-record.tsx": { "zones.ttlInfo": 1 },
 }
 
 test("the descriptions of TTL and DNSSEC are only the info of a tip", () => {

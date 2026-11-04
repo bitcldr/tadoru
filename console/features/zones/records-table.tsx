@@ -7,6 +7,7 @@ import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { type DataField, dataView, durationText } from "@/features/zones/data-fields"
+import { RecordType } from "@/features/zones/labeled-record"
 import { RecordActions } from "@/features/zones/record-actions"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"
@@ -21,7 +22,7 @@ import {
   placePhrase,
 } from "@/features/zones/record-pages"
 import { editedData, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
-import { lineTypeInfoKey, type RecordMenuItem, splitRecord } from "@/features/zones/view"
+import { type RecordMenuItem, splitRecord } from "@/features/zones/view"
 
 type Line = ReturnType<typeof splitRecord> & { off: boolean; source: RecordLine }
 
@@ -376,12 +377,4 @@ function Field({ field }: { field: DataField }) {
       </dd>
     </>
   )
-}
-
-// A record type, such as MX or CH TXT, with its plain description where the
-// console has one.
-function RecordType({ type }: { type: string }) {
-  const { t } = useTranslation()
-  const key = lineTypeInfoKey(type)
-  return <CodeTip info={key === null ? null : t(key)}>{type}</CodeTip>
 }

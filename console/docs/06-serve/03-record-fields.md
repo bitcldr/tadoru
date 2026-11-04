@@ -41,11 +41,11 @@ Two needs of this feature wait for the server. Each has a row in
 The dialog keeps Name, Type and TTL as they are. Under them, the data part shows the fields of the
 type. Under the fields, two things follow:
 
-- The line that the dialog puts in the draft, in the mono face, under the words "The line of this
-  record:". It changes as the user types, and it shows once Name has a value. The user sees the
-  text form, and learns it.
+- The line that the dialog puts in the draft, under the words "The line of this record:", with a
+  label on each part. It changes as the user types, and it shows once Name has a value.
 - The button "Write the data as text". It replaces the fields with the Data field of today, filled
-  with the data that the fields build. In the text, the button reads "Use the fields".
+  with the data that the fields build, so the user sees the text form there. In the text, the
+  button reads "Use the fields".
 
 ```
 +---------------------------------------------------+
@@ -65,7 +65,8 @@ type. Under the fields, two things follow:
 | 2BB183AF...4A3C                                   |
 |                                                   |
 | The line of this record:                          |
-| _443._tcp.www.home.arpa. IN TLSA 3 1 1 2BB1...3C  |
+| Name _443._tcp.www.home.arpa.  Type TLSA          |
+| Data 3 1 1 2BB1...3C                              |
 | [Write the data as text]                          |
 |                                   [Cancel] [Add to changes] |
 +---------------------------------------------------+
@@ -416,8 +417,10 @@ with `zones.fields.pemKey`, because a key has no whole certificate.
 - A row of TXT, APL or Parameters is a group, as a server of a stub is. Under the `sm` width, Key
   sits on its own line beside the remove button, and Value under it. From `sm`, Key, Value and the
   button share one line.
-- The line of the record wraps with `wrap-anywhere`. The dialog keeps its height limit and scrolls
-  inside, as today.
+- The line of the record labels each part, "Name", "TTL", "Type" and "Data", as
+  `03-design-system.md` asks (`LabeledRecord`, `newRecordParts`). An empty TTL or empty data has
+  no label. The parts wrap, and each value wraps with `wrap-anywhere`. The dialog keeps its height
+  limit and scrolls inside, as today.
 
 ### Accessibility
 

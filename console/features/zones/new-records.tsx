@@ -1,10 +1,11 @@
 import { useTranslation } from "react-i18next"
 
-import { CodeTip } from "@/components/feedback/code-tip"
 import { Button } from "@/components/ui/button"
 import type { SetTtl } from "@/lib/api/zones"
+import { LabeledRecord } from "@/features/zones/labeled-record"
 import { editId, type RecordEdit, setKey, ttlId } from "@/features/zones/records-draft"
-import { relativeOwner } from "@/features/zones/view"
+import { shownSet } from "@/features/zones/review-rows"
+import { relativeOwner, splitRecord } from "@/features/zones/view"
 
 type NewRecordsProps = {
   edits: readonly RecordEdit[]
@@ -12,7 +13,8 @@ type NewRecordsProps = {
 }
 
 // The records that the draft adds. They are not in the table, because the
-// server gives its order. Each line is the record as the review sends it.
+// server gives its order. Each line has the parts of the record as the
+// review sends it, with the whole name, and a label on each part.
 export function NewRecords({ edits, onUndo }: NewRecordsProps) {
   const { t } = useTranslation()
   const adds = edits.filter((edit): edit is Extract<RecordEdit, { kind: "add" }> => edit.kind === "add")
@@ -25,7 +27,7 @@ export function NewRecords({ edits, onUndo }: NewRecordsProps) {
       <ul className="divide-y rounded-lg border">
         {adds.map((edit) => (
           <li key={editId(edit)} className="flex items-center gap-3 px-3 py-1.5 text-sm">
-            <span className="min-w-0 flex-1 font-mono wrap-anywhere">{edit.line}</span>
+            <LabeledRecord record={splitRecord(edit.line, null)} className="flex-1" />
             <Button
               variant="ghost"
               size="xs"
@@ -51,8 +53,8 @@ type NewTtlsProps = {
 
 // The new TTL of each set that the draft changes. A TTL belongs to the whole
 // set and not to one row, so it has its own "Undo" here. Each row of the set
-// shows it in the table. The label "TTL" says what the number is
-// (03-design-system.md, "Words"), with its description in a tip.
+// shows it in the table. The name, the TTL and the type each have their
+// label (03-design-system.md, "Words").
 export function NewTtls({ ttls, apex, empty, onUndo }: NewTtlsProps) {
   const { t } = useTranslation()
   if (ttls.length === 0) return null
@@ -68,13 +70,7 @@ export function NewTtls({ ttls, apex, empty, onUndo }: NewTtlsProps) {
           const id = ttlId(key)
           return (
             <li key={id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-sm">
-              <span className="min-w-0 flex-1 font-mono wrap-anywhere">
-                {set}{" "}
-                <span className="text-muted-foreground font-sans">
-                  <CodeTip info={t("zones.ttlInfo")}>{t("zones.ttl")}</CodeTip>
-                </span>{" "}
-                <span className="tabular-nums">{entry.ttl}</span>
-              </span>
+              <LabeledRecord record={{ ...shownSet(entry, apex), ttl: String(entry.ttl) }} className="flex-1" />
               <Button
                 variant="ghost"
                 size="xs"
@@ -83,9 +79,7 @@ export function NewTtls({ ttls, apex, empty, onUndo }: NewTtlsProps) {
               >
                 {t("zones.edit.undo")}
               </Button>
-              {empty.has(key) ? (
-                <p className="text-crimson w-full font-medium">{t("zones.edit.emptySet", { set })}</p>
-              ) : null}
+              {empty.has(key) ? <p className="text-crimson w-full font-medium">{t("zones.edit.emptySet")}</p> : null}
             </li>
           )
         })}

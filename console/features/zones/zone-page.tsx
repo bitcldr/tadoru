@@ -48,13 +48,14 @@ import {
   withEdit,
   withoutEdit,
 } from "@/features/zones/records-draft"
-import { reviewRows, shownRecord, shownSet } from "@/features/zones/review-rows"
+import { reviewRows, shownSet } from "@/features/zones/review-rows"
 import { anameLines, stubPanel } from "@/features/zones/stub"
 import {
   canChangeRecords,
   draftWaits,
   type RecordMenuItem,
   recordMenu,
+  splitRecord,
   turnOnToEdit,
   withoutFinalDot,
   zoneGone,
@@ -282,12 +283,16 @@ function ZoneBody({ id }: { id: string }) {
           unknown={save.unknown}
           dropped={save.dropped.map((change) =>
             change.kind === "edit"
-              ? t("zones.edit.droppedOff", { record: shownRecord(change.line, apex) })
-              : t("zones.edit.droppedTtl", { set: shownSet(change.set, apex) }),
+              ? { text: t("zones.edit.droppedOff"), record: splitRecord(change.line, apex) }
+              : { text: t("zones.edit.droppedTtl"), record: shownSet(change.set, apex) },
           )}
           empty={draft.ttls
             .filter((entry) => save.emptySets.includes(setKey(entry.owner, entry.type)))
-            .map((entry) => t("zones.edit.emptySet", { set: shownSet(entry, apex) }))}
+            .map((entry) => ({
+              text: t("zones.edit.emptySetLead"),
+              record: shownSet(entry, apex),
+              after: t("zones.edit.emptySetUndo"),
+            }))}
           onSave={save.save}
         />
       ) : null}

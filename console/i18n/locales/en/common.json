@@ -1886,12 +1886,14 @@
       "waitsFrozen": "These changes wait. Thaw the zone to save them.",
       "waitsOff": "These changes wait. Turn the zone on to save them.",
       "waitsRole": "Your role can no longer change records. Ask an operator.",
-      "droppedOff": "{{record}} was turned off by another change, so its edit is dropped.",
+      "droppedOff": "Another change turned this record off, so its edit is dropped:",
       "newTtlsTitle": "New TTLs",
       "undoTtlLabel": "Undo the TTL of {{set}}",
       "reviewSetTtl": "Set the TTL of",
-      "droppedTtl": "No record of {{set}} is served now, so its new TTL is dropped.",
-      "emptySet": "No record of {{set}} stays, so its new TTL cannot apply. Undo the TTL or a removal.",
+      "droppedTtl": "No record of this name and type is served now, so its new TTL is dropped:",
+      "emptySet": "No record of this name and type stays, so its new TTL cannot apply. Undo the TTL or a removal.",
+      "emptySetLead": "No record of this name and type stays, so its new TTL cannot apply:",
+      "emptySetUndo": "Undo the TTL or a removal.",
       "waitsKind": "These changes wait. This kind of zone takes no change of records."
     },
     "form": {

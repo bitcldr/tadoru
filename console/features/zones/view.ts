@@ -37,8 +37,9 @@ export type ZoneListRow = {
   rawState: ZoneRow["state"]
 }
 
-// The parts of one record line. The owner is relative to the apex, and the
-// type carries a class other than IN, such as "CH TXT".
+// The parts of one record line. The owner is relative to the apex, or whole
+// for a new record, and the type carries a class other than IN, such as
+// "CH TXT". An empty part is not on the line.
 export type RecordParts = { owner: string; ttl: string; type: string; data: string }
 
 // The longest id that the server takes.
@@ -191,21 +192,39 @@ export function oneLabel(name: string, apex: string): string | null {
   return `${label}.${zone}`
 }
 
-const RECORD_LINE = /^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S.*?)\s*$/s
+// owner, an optional TTL, class, type and data. A class and a type start
+// with a letter, so a TTL is never read as a class.
+const RECORD_LINE = /^(\S+)\s+(?:(\d+)\s+)?([A-Za-z]\S*)\s+([A-Za-z]\S*)\s+(\S.*?)\s*$/s
 
 // Splits a master file line into its parts. The data is the rest of the line
-// after the type, as the server wrote it. A line with fewer than five fields
-// gives the whole line as data.
-export function splitRecord(line: string, apex: string): RecordParts {
+// after the type, as the server wrote it. A new record of the draft can have
+// no TTL. With no apex, the name stays whole, so a new record shows the name
+// that the server gets. A line that does not read gives the whole line as
+// data.
+export function splitRecord(line: string, apex: string | null): RecordParts {
   const match = RECORD_LINE.exec(line)
   if (match === null) return { owner: "", ttl: "", type: "", data: line }
   const [, owner = "", ttl = "", recordClass = "", type = "", data = ""] = match
   return {
-    owner: relativeOwner(owner, apex),
+    owner: apex === null ? owner : relativeOwner(owner, apex),
     ttl,
     type: recordClass.toUpperCase() === "IN" ? type : `${recordClass} ${type}`,
     data,
   }
+}
+
+// The label of each part of a record line, in the order of the line, as
+// LabeledRecord draws them. A part that the line does not have is left out.
+export type LabeledPart = { key: "zones.owner" | "zones.ttl" | "zones.type" | "zones.data"; value: string }
+
+export function labeledParts(parts: RecordParts): LabeledPart[] {
+  const all: LabeledPart[] = [
+    { key: "zones.owner", value: parts.owner },
+    { key: "zones.ttl", value: parts.ttl },
+    { key: "zones.type", value: parts.type },
+    { key: "zones.data", value: parts.data },
+  ]
+  return all.filter((part) => part.value !== "")
 }
 
 // The key of the plain description of the type of a record line, or null for

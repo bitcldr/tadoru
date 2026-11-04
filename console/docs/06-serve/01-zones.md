@@ -444,7 +444,7 @@ draft as one request (ADR-038).
 | Primary. Serves its files. Serial 3. 6 records.                            |
 +----------------------------------------------------------------------------+
 | New records                                                                |
-| printer.lab.test. IN A 192.0.2.40                                   Undo   |
+| Name printer.lab.test.  Type A  Data 192.0.2.40                     Undo   |
 +----------------------------------------------------------------------------+
 | Name   Type  TTL   Data                                                    |
 | ns     A     3600  192.0.2.53                      Turning off  Undo  ...  |
@@ -464,10 +464,14 @@ draft as one request (ADR-038).
 - A row with a change shows its word in gray at its end, and "Undo": "Removed", "Changed", "Turning
   off" or "Turning on". A removed row is struck through. An edited row strikes the old data or TTL
   through, and shows the new value under it. Each row of a set whose TTL changes shows the new TTL.
-  A new record is in the list "New records" above the table, as the line that the review sends. A
-  new TTL is in the list "New TTLs", as the set, the label "TTL" with its tip, and the number, with
-  its own "Undo". After "Undo", the focus goes to the menu of the row, or to the heading "New
-  records", or to "Add record" when that list empties.
+  A new record is in the list "New records" above the table, with the parts of the line that the
+  review sends. A new TTL is in the list "New TTLs", as the name, the TTL and the type of its set,
+  with its own "Undo". A line of a record labels each part, "Name", "TTL" with its tip, "Type" with
+  the tip of the type, and "Data" for the whole data, in the interface face before each value
+  (`LabeledRecord`). An empty part has no label. The parts wrap, so a line fits 360 px. The
+  maintainer asked for the labels on 2026-11-04, in place of one value under its heading. After
+  "Undo", the focus goes to the menu of the row, or to the heading "New records", or to "Add record"
+  when that list empties.
 - "Add record" opens the form drawer of ADR-049 with Name, Type, TTL and Data, in the mono face. Type is a select of
   the 21 types that the server writes, SOA left out. An empty TTL takes the TTL of the set, or the
   default of the zone for a new set. `recordFieldErrors` checks for an empty name, a space in the
@@ -485,11 +489,13 @@ draft as one request (ADR-038).
   (`withRowDialog`, `withSetTtl`). The field starts from the entry, else from the server, and the
   TTL of the server clears it. The body sends one `set_ttl` item for each entry, and the review
   shows it once. A read again that shows a row turned off drops the edit of that row, and the review
-  names it with `zones.edit.droppedOff`. After a read of every line, a new TTL of a set that no
-  record serves goes too (`zones.edit.droppedTtl`, `dropStale`). The read can hold every line, with
-  no record of a set with a new TTL that stays served. Then the save waits (`emptySets`,
-  `saveBlock`), with `zones.edit.emptySet` under the entry and in the review. An add at another TTL
-  than the new TTL of its set gets the field error `zones.form.ttlSet`.
+  says so with `zones.edit.droppedOff`, and the record in labeled parts under it. After a read of
+  every line, a new TTL of a set that no record serves goes too (`zones.edit.droppedTtl`,
+  `dropStale`). The read can hold every line, with no record of a set with a new TTL that stays
+  served. Then the save waits (`emptySets`, `saveBlock`), with `zones.edit.emptySet` under the
+  entry. The review shows `zones.edit.emptySetLead`, the set in labeled parts, then
+  `zones.edit.emptySetUndo`. An add at another TTL than the new TTL of its set gets the field error
+  `zones.form.ttlSet`.
 - The save bar of the forms shows the count, "Discard" and "Review and save". `useUnsaved` gets the
   count, so the shell asks before it leaves the page. A zone that froze or went off cannot take the
   draft now. The draft keeps its bar with a line by the reason (`draftWaits`):
@@ -497,11 +503,12 @@ draft as one request (ADR-038).
   "Review and save" waits. After a save with no answer, the bar keeps the line
   `zones.edit.unknownShort` until the next save or a change of the body. "Discard" then reads the
   records again, because the save can have landed.
-- "Review and save" opens the review in the form drawer of ADR-049, beside the records. The
-  review lists each change with its verb and its record, the name relative to the zone. A
-  new record shows its whole name. An edit adds "New data:" and "New TTL of every record of this
-  name and type:". "Save changes" sends `changeRecords`. The review cannot save while the records
-  load, or past 1000 lines. An edit of data takes two lines, a removal and an add.
+- "Review and save" opens the review in the form drawer of ADR-049, beside the records. The review
+  lists each change with its verb and its record in labeled parts, the name relative to the zone. A
+  new record shows its whole name. A change of a TTL shows the name and the type. An edit adds "New
+  data:" and "New TTL of every record of this name and type:". "Save changes" sends `changeRecords`.
+  The review cannot save while the records load, or past 1000 lines. An edit of data takes two
+  lines, a removal and an add.
 - The review opens from the save bar, not from a form, so "Back" (`feedback.back`) in place of
   Cancel closes the drawer and keeps the draft on the page. The review holds no change of its
   own, so "Back", Escape, a click outside, the close button and a swipe close it at once, with no
@@ -513,11 +520,11 @@ draft as one request (ADR-038).
   change its records.", with "Turn on" beside it.
 - The code is in `features/zones/records-draft.ts`, `records-outcome.ts`, `review-rows.ts` and
   `records-save.ts`, `features/zones/use-records-save.ts`, and `features/zones/record-actions.tsx`,
-  `record-dialog.tsx`, `new-records.tsx` and `records-review.tsx`. `records-save.ts` holds the
-  state around a save as pure functions, and the hook runs their effects. The save is the
-  mutation `recordsChange(id)`. The page takes the outcome first, and where the outcome asks for
-  a read, the mutation reads the zone, the list and the first page of the records again. The
-  draft stays.
+  `record-dialog.tsx`, `new-records.tsx`, `records-review.tsx` and `labeled-record.tsx`.
+  `records-save.ts` holds the state around a save as pure functions, and the hook runs their
+  effects. The save is the mutation `recordsChange(id)`. The page takes the outcome first, and where
+  the outcome asks for a read, the mutation reads the zone, the list and the first page of the
+  records again. The draft stays.
 
 `recordsStep(outcome, name, origins)` gives what the page does with each answer. The key rule
 is `recordsPendingAfter` (ADR-038).
@@ -735,12 +742,14 @@ the feature fills it. Another page of one object can use the same slot.
 | `zones.edit.waitsFrozen`       | These changes wait. Thaw the zone to save them.                                                                                                       |
 | `zones.edit.waitsOff`          | These changes wait. Turn the zone on to save them.                                                                                                    |
 | `zones.edit.waitsRole`         | Your role can no longer change records. Ask an operator.                                                                                              |
-| `zones.edit.droppedOff`        | {{record}} was turned off by another change, so its edit is dropped.                                                                                  |
+| `zones.edit.droppedOff`        | Another change turned this record off, so its edit is dropped:                                                                                        |
 | `zones.edit.newTtlsTitle`      | New TTLs                                                                                                                                              |
 | `zones.edit.undoTtlLabel`      | Undo the TTL of {{set}}                                                                                                                               |
 | `zones.edit.reviewSetTtl`      | Set the TTL of                                                                                                                                        |
-| `zones.edit.droppedTtl`        | No record of {{set}} is served now, so its new TTL is dropped.                                                                                        |
-| `zones.edit.emptySet`          | No record of {{set}} stays, so its new TTL cannot apply. Undo the TTL or a removal.                                                                   |
+| `zones.edit.droppedTtl`        | No record of this name and type is served now, so its new TTL is dropped:                                                                             |
+| `zones.edit.emptySet`          | No record of this name and type stays, so its new TTL cannot apply. Undo the TTL or a removal.                                                        |
+| `zones.edit.emptySetLead`      | No record of this name and type stays, so its new TTL cannot apply:                                                                                   |
+| `zones.edit.emptySetUndo`      | Undo the TTL or a removal.                                                                                                                            |
 | `zones.edit.waitsKind`         | These changes wait. This kind of zone takes no change of records.                                                                                     |
 | `zones.form.addTitle`          | Add a record                                                                                                                                          |
 | `zones.form.editTitle`         | Edit a record                                                                                                                                         |
@@ -804,6 +813,9 @@ the feature fills it. Another page of one object can use the same slot.
       last change of each record. The maintainer asked for it on 2026-11-01.
 - [x] The note "name becomes" ends with one dot, not two: `www.home.arpa.home.arpa.`, not
       `www.home.arpa.home.arpa..`. The check of the record dialog in Chrome found it. About 40 lines.
+- [x] Label each part of a record that shows as a line of a zone file: "Name", "TTL", "Type" and
+      "Data", in "New records", "New TTLs", the review and the line of the record dialog. The
+      maintainer asked for it on 2026-11-04.
 
 ## Testing
 
@@ -861,6 +873,12 @@ the feature fills it. Another page of one object can use the same slot.
 - `tests/lib/navigation.test.ts`: `findPage("/zones/home-arpa/")` gives Serve and Zones.
   `oldZoneAddress` gives the id of an old address, and `null` for `/zones/zone/` with no `?id=`.
   `findPage("/account/")` stays `null`, and `/` matches itself alone.
+- `tests/features/zones/view.test.ts` also: `splitRecord` of a line with no TTL, and with no apex,
+  which keeps the whole name. `labeledParts` of a full line, of a line with no TTL, of a set with no
+  data, and of a line that does not read. `tests/features/zones/review-rows.test.ts`: `shownSet`
+  gives the name and the type. `newRecordParts` and `newRecordLine` are in `records-draft.test.ts`.
+  `tests/components/labels.test.ts` finds `LabeledRecord` with its labels in "New records", "New
+  TTLs", the review and the record dialog.
 - `tests/features/zones/words.test.ts`: holds `common.json` to the table above.
 - By hand: add a zone with and without a name server, add one with an id in use, remove one, and
   remove a frozen one. Turn a zone off and on, freeze it, edit its file on the server, and thaw it

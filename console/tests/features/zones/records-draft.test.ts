@@ -20,6 +20,7 @@ import {
   lineCount,
   MAX_RECORD_LINES,
   newRecordLine,
+  newRecordParts,
   type RecordEdit,
   recordFieldErrors,
   type RecordsDraft,
@@ -62,6 +63,22 @@ test("newRecordLine leaves out an empty TTL, and keeps a TTL that the user gave"
   assert.equal(newRecordLine({ ...FIELDS, name: "@", ttl: "600" }, APEX), "home.arpa. 600 IN A 192.168.1.30")
   const txt = { name: "txt", type: "TXT", ttl: "", data: ' "hello  world" ' }
   assert.equal(newRecordLine(txt, APEX), 'txt.home.arpa. IN TXT "hello  world"')
+})
+
+// The record dialog labels each part of the line that the draft gets.
+test("newRecordParts gives the parts of the new line, with no part for an empty TTL or empty data", () => {
+  assert.deepEqual(newRecordParts(FIELDS, APEX), {
+    owner: "www.home.arpa.",
+    ttl: "",
+    type: "A",
+    data: "192.168.1.30",
+  })
+  assert.deepEqual(newRecordParts({ name: "@", type: "MX", ttl: " 600 ", data: "  " }, APEX), {
+    owner: "home.arpa.",
+    ttl: "600",
+    type: "MX",
+    data: "",
+  })
 })
 
 test("recordFieldErrors gives nothing for good fields", () => {

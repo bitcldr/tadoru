@@ -436,8 +436,9 @@ To add a record:
    "Preference" and "Mail server". A name in a field with no final dot goes under the zone, so
    `mail` becomes `mail.home.arpa.`. An IPv6 address goes in the form that the server writes, so
    `2001:DB8:0::10` becomes `2001:db8::10`. Under the fields, "The line of this record" shows the
-   record that goes into your changes.
-6. Click "Add to changes". The record shows under "New records", above the table.
+   record that goes into your changes. Each part has its label: "Name", "TTL", "Type" and "Data".
+6. Click "Add to changes". The record shows under "New records", above the table, with the same
+   labels.
 
 "Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
 swipe down on a phone close it too. If you changed the form, the panel does not close at once.
@@ -610,8 +611,8 @@ actions for www A". The menu has these items:
 - "Edit" opens the same panel, with the name and the type fixed. It shows the data in the fields of
   the type. Data that the fields cannot show opens as text, with a line that says so. Change the
   data, the TTL, or both, and click "Add to changes". A new TTL applies to every record of the same
-  name and type. Each of their rows shows it. It also shows under "New TTLs" with the label "TTL",
-  such as "www A TTL 300", and its own "Undo".
+  name and type. Each of their rows shows it. It also shows under "New TTLs" with the labels
+  "Name", "TTL" and "Type", such as "Name www TTL 300 Type A", and its own "Undo".
   Type the old TTL again to drop it. To change a name or a type, remove the record and add a new
   one. A record that is off has no "Edit". Turn it on first.
 - "Turn off" keeps the record in the zone, and the server stops serving it. "Turn on" serves it
@@ -634,11 +635,11 @@ remove or turn off all of them, the page says so under "New TTLs" and waits: und
 removal. One save sends at most 1000 lines, and an edit of a record takes two.
 
 Click "Review and save" to see the list of your changes. It opens in a panel at the right side of
-the page, beside the records. On a phone, it rises from the bottom. Click "Back" to close the
-panel: your changes stay on the page. Click "Save changes" to send them. The panel stays open
-until the server answers. The toast says "Changes saved to home.arpa, serial 2026102104", and
-the page reads the zone again. If the zone already had every change, the toast says "home.arpa
-already had these records. Nothing changed."
+the page, beside the records. On a phone, it rises from the bottom. Each change shows its record
+with a label on each part. Click "Back" to close the panel: your changes stay on the page. Click
+"Save changes" to send them. The panel stays open until the server answers. The toast says "Changes
+saved to home.arpa, serial 2026102104", and the page reads the zone again. If the zone already had
+every change, the toast says "home.arpa already had these records. Nothing changed."
 
 When the server refuses the changes:
 

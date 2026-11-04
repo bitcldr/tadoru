@@ -237,6 +237,9 @@ in the form of the language, such as "4,120".
 - [x] Show the forwarder whose part of the cache holds the name, and an entry of another forwarder.
 - [x] Name the root "All names" in the breadcrumb and the heading, with a line that says what the
       root is. Give the empty box of a name a line that says how an answer gets in.
+- [ ] Label each part of a record line in "Records": "Name", "TTL", "Type" and "Data", as
+      `03-design-system.md` asks since 2026-11-04 (needs `LabeledRecord` and `lineTypeInfoKey`
+      moved from `features/zones/` to the core first, ADR-048).
 
 ## Testing
 
