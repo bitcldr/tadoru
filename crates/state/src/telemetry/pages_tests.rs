@@ -838,10 +838,11 @@ fn a_migration_that_writes_the_lists_forgets_their_count() {
     }
 }
 
-/// The `VACUUM` of a file without incremental auto-vacuum folds its log in without waiting for a
-/// reader that holds a snapshot, as a measure of the lists on its own thread does: the writer keeps
-/// the busy wait of five seconds of every connection. Break: the checkpoint that waits, and the
-/// prune takes the five seconds.
+/// The prune of a file without incremental auto-vacuum does not wait for a reader that holds a
+/// snapshot, as a measure of the lists on its own thread does: the writer keeps the busy wait of
+/// five seconds of every connection. It takes no `VACUUM` while the reader holds the log, because
+/// the reader would keep every page that the rewrite moves (review R-SD2-001), and takes it once
+/// the reader ends. Break: the checkpoint that waits, and the prune takes the five seconds.
 #[test]
 fn the_vacuum_of_the_prune_does_not_wait_for_a_reader() {
     let log = store(4096, false);
@@ -863,16 +864,26 @@ fn the_vacuum_of_the_prune_does_not_wait_for_a_reader() {
         .unwrap();
 
     let started = std::time::Instant::now();
-    prune(&log.writer, roomy(), &log.path);
+    let swept = prune(&log.writer, roomy(), &log.path);
     let took = started.elapsed();
     reader.execute_batch("COMMIT").unwrap();
     assert!(
         took < crate::open::BUSY_TIMEOUT / 2,
         "the prune waited {took:?} for the reader"
     );
+    assert!(!swept.vacuumed, "a held log took a VACUUM");
+    let held = epoch(&log.writer);
+    assert!(held <= before + 1, "the VACUUM ran between its two forgets");
+
+    let started = std::time::Instant::now();
+    assert!(
+        prune(&log.writer, roomy(), &log.path).vacuumed,
+        "control: the reader ended, and the prune vacuums"
+    );
+    assert!(started.elapsed() < crate::open::BUSY_TIMEOUT / 2);
     assert_eq!(
         epoch(&log.writer),
-        before + 2,
+        held + 2,
         "control: the VACUUM ran, between its two forgets"
     );
 }

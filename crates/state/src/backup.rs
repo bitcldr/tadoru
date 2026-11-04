@@ -2995,6 +2995,104 @@ mod tests {
         );
     }
 
+    /// The query log in `archive`, as bytes.
+    fn query_log_in(archive: &Path) -> Vec<u8> {
+        let staged = tempfile::tempdir().unwrap();
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            std::fs::File::open(archive).unwrap(),
+        ))
+        .unpack(staged.path())
+        .unwrap();
+        std::fs::read(staged.path().join("state").join(crate::telemetry::FILE)).unwrap()
+    }
+
+    /// An archive holds the query log as the backup's copy of it ended, before the archive is
+    /// written: a redaction that commits after that copy and before the archive ends is not in it.
+    /// A backup taken once the scrub after the redaction ended has no row that keeps a cleared
+    /// value and no free page that holds one. A copy in the unused space of a page in use is
+    /// allowed (ADR-324 points 5 and 6, plan pass SD-P-006, review R-SD2-004). Breaks: no chunk in
+    /// the scrub, and the scrub that the second archive waits for never ends; a scrub that ends
+    /// before its chunk, with a redaction at `FAST`, and a free page keeps the path.
+    #[test]
+    fn an_archive_holds_the_query_log_as_the_backup_copied_it() {
+        use crate::telemetry::gate::{Gate, Point};
+        use crate::telemetry::{Column, QueryRow, Source};
+
+        let outer = std::time::Duration::from_secs(60);
+        let (dir, mut what) = a_server();
+        what.telemetry = true;
+        let scrubbed = Gate::hold(&what.state_root, Point::Scrubbed).unwrap();
+        let telemetry = crate::TelemetryStore::open(&what.state_root, Default::default()).unwrap();
+        telemetry.store.reload(Default::default(), true, true);
+        assert!(scrubbed.reached(outer), "the start's scrub never ended");
+        drop(scrubbed);
+        let marker = "zqarchivedpathvx";
+        for _ in 0..10 {
+            telemetry.log.record(QueryRow {
+                name: Some(String::from("zqarchivednamevx.example.")),
+                path: Some(format!("[{{\"zone\":\"{}{marker}\"}}]", "s".repeat(6000))),
+                ..QueryRow::new(1, 1, 0, Source::Forwarded)
+            });
+        }
+        let reader = telemetry.store.reader().unwrap();
+        while reader.count().unwrap() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(reader);
+
+        let scrubbed = Gate::hold(&what.state_root, Point::Scrubbed).unwrap();
+        let log = telemetry.log.clone();
+        AFTER_DATABASES.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                assert_eq!(log.redact(Column::Name, true, "alice", 2).unwrap(), 10);
+            }));
+        });
+        let first = dir.path().join("first.tar.gz");
+        write(&what, &first).unwrap();
+        assert!(
+            in_bytes(&query_log_in(&first), marker.as_bytes()),
+            "the archive lost a value that its copy held before the redaction"
+        );
+
+        assert!(scrubbed.reached(outer), "the scrub never ended");
+        drop(scrubbed);
+        let second = dir.path().join("second.tar.gz");
+        write(&what, &second).unwrap();
+        let copied = query_log_in(&second);
+        let place = tempfile::tempdir().unwrap();
+        let file = place.path().join(crate::telemetry::FILE);
+        std::fs::write(&file, &copied).unwrap();
+        let connection = rusqlite::Connection::open(&file).unwrap();
+        let kept: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM queries WHERE name IS NOT NULL OR instr(path, ?1) > 0",
+                [marker],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 0, "a row of the second archive keeps a cleared value");
+        let in_use = crate::telemetry::scrub_tests::pages_in_use(&connection);
+        let page_size: u64 = connection
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .unwrap();
+        for cleared in [marker, "zqarchivednamevx"] {
+            let free: Vec<u64> =
+                crate::telemetry::scrub_tests::pages_holding(&copied, cleared, page_size)
+                    .into_iter()
+                    .filter(|page| !in_use.contains(page))
+                    .collect();
+            assert!(
+                free.is_empty(),
+                "free pages {free:?} of the second archive hold {cleared}"
+            );
+        }
+        drop(telemetry);
+    }
+
+    fn in_bytes(bytes: &[u8], marker: &[u8]) -> bool {
+        bytes.windows(marker.len()).any(|window| window == marker)
+    }
+
     /// Write an archive again with a manifest of our own, for the damage test.
     fn rewrite_with(from: &Path, to: &Path, manifest: &Manifest) {
         rewrite(from, to, manifest, &[]);

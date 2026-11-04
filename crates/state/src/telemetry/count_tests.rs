@@ -25,6 +25,7 @@ fn redact_names(connection: &Connection, log_live: &Arc<Live>, privacy: &Privacy
             done,
         },
         privacy,
+        &mut scrub::Scrub::owed_at_start(),
         Path::new(connection.path().unwrap_or_default()),
     );
     answer.recv().unwrap().unwrap();
@@ -261,7 +262,13 @@ fn the_writer_voids_before_it_answers() {
             done,
         };
         let path = PathBuf::from(connection.path().unwrap_or_default());
-        do_work(&connection, work, &privacy, &path);
+        do_work(
+            &connection,
+            work,
+            &privacy,
+            &mut scrub::Scrub::owed_at_start(),
+            &path,
+        );
     });
     answer
         .recv_timeout(Duration::from_secs(5))

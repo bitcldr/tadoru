@@ -94,7 +94,7 @@ mod recount_tests;
 mod room;
 mod scrub;
 #[cfg(test)]
-mod scrub_tests;
+pub(crate) mod scrub_tests;
 mod share;
 #[cfg(test)]
 mod start_tests;
@@ -141,6 +141,8 @@ pub(crate) mod gate {
         Commit,
         GiveBack,
         Redacted,
+        ScrubChunk,
+        Scrubbed,
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
@@ -2272,6 +2274,9 @@ fn write_rows(
     // rather than in five minutes: a server catching up on a month of rows would
     // otherwise take days to do it.
     let mut more_to_fold = false;
+    // Owed at the start, so a crash between a redaction and the end of its scrub, or a stop
+    // while a reader held the log, is scrubbed now (ADR-324).
+    let mut scrub = scrub::Scrub::owed_at_start();
 
     loop {
         let deadline = Instant::now() + BATCH_WAIT;
@@ -2290,7 +2295,7 @@ fn write_rows(
                 // recorded ahead of it and would then keep the value.
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     write_and_clear(&connection, &mut batch, dropped, privacy, live);
-                    do_work(&connection, work, privacy, path);
+                    do_work(&connection, work, privacy, &mut scrub, path);
                     pruning.lists_changed();
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
@@ -2347,6 +2352,10 @@ fn write_rows(
             last_fold = Instant::now();
         }
 
+        // After the answer of a redaction, never before it: the answer says that the values are
+        // cleared, and the scrub of the file follows (ADR-324, plan pass SD-P-001).
+        scrub.run(&connection, path);
+
         if stopping.load(Ordering::Relaxed) {
             // Told to stop. Whatever is already on the queue is written first, in
             // batches, until the queue is empty. The first version wrote one batch
@@ -2356,7 +2365,15 @@ fn write_rows(
             // Only what is there now. A sender that keeps sending is not waited
             // for, because a shutdown that waits for the query path is a shutdown
             // that never finishes.
-            drain(&connection, waiting, dropped, privacy, live, path);
+            drain(
+                &connection,
+                waiting,
+                dropped,
+                privacy,
+                live,
+                &mut scrub,
+                path,
+            );
             return;
         }
 
@@ -2510,8 +2527,14 @@ fn write_and_clear(
 
 /// Do one piece of work that is not a row.
 ///
-/// A redaction runs under [`scrub::Redacting`].
-fn do_work(connection: &Connection, work: Work, privacy: &Privacy, path: &Path) {
+/// A redaction runs under [`scrub::Redacting`], and owes a scrub whether it committed or not.
+fn do_work(
+    connection: &Connection,
+    work: Work,
+    privacy: &Privacy,
+    scrub: &mut scrub::Scrub,
+    path: &Path,
+) {
     let (column, purge, who, at, live, done) = match work {
         Work::Fold { done } => {
             let _ = done.send(aggregate(connection, privacy));
@@ -2532,6 +2555,7 @@ fn do_work(connection: &Connection, work: Work, privacy: &Privacy, path: &Path) 
         drop(redacting);
         answer
     });
+    scrub.owe();
     // Before the answer, whether the redaction committed or not, so no read that starts after the
     // caller hears back reuses a count of the rows as they were (`07-hourly-stats.md`).
     live.void();
@@ -2733,6 +2757,7 @@ fn drain(
     dropped: &Arc<Dropped>,
     privacy: &Privacy,
     live: &Live,
+    scrub: &mut scrub::Scrub,
     path: &Path,
 ) {
     for _ in 0..DRAIN_PASSES {
@@ -2754,7 +2779,7 @@ fn drain(
                 // busy".
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     write_and_clear(connection, &mut batch, dropped, privacy, live);
-                    do_work(connection, work, privacy, path);
+                    do_work(connection, work, privacy, scrub, path);
                     empty = false;
                 }
                 Err(_) => break,
@@ -3006,20 +3031,25 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::S
         };
         removed_total += i64::try_from(removed).unwrap_or(0);
 
-        // Pages a deletion freed, back to the filesystem. This is what
-        // `auto_vacuum = INCREMENTAL` at creation is for (`open.rs`), and it is
-        // bounded, unlike the rewrite below. Stepped to its end: `pragma_update`
-        // stepped it once, which freed one page (review CA-02).
-        if let Err(error) = room::incremental_vacuum(connection, 1024) {
-            tracing::debug!(%error, "could not give back the pages a prune freed");
-        }
         // The log holds every deletion until it is folded back in, so a big prune
         // without this trades table space for log space. A reader holding a
         // snapshot stops it, and then the log stays until that reader finishes.
         // Without a wait: one that waited spent the busy wait of five seconds after
         // each thousand rows while a reader pinned the log, and the writer took no row
         // meanwhile (review R-RET3-001). The log that the reader holds still counts.
-        checkpoint_without_waiting(connection, path);
+        //
+        // Pages a deletion freed, back to the filesystem, only where no reader held the log
+        // at that checkpoint: a page that moves while a reader holds it is a frame the reader keeps,
+        // which counts against the size and takes more rows (review R-SD-002). This is what
+        // `auto_vacuum = INCREMENTAL` at creation is for (`open.rs`), and it is bounded,
+        // unlike the rewrite below. Stepped to its end: `pragma_update` stepped it once,
+        // which freed one page (review CA-02).
+        if !room::held_now(connection, path) {
+            if let Err(error) = room::incremental_vacuum(connection, 1024) {
+                tracing::debug!(%error, "could not give back the pages a prune freed");
+            }
+            checkpoint_without_waiting(connection, path);
+        }
     }
 
     // Space back to the filesystem, but only when there is a lot of it. A file
@@ -3035,6 +3065,10 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::S
     if mostly_free(connection) {
         if room::incremental(connection) {
             room::give_back(connection, path, &|| false);
+        } else if room::held_now(connection, path) {
+            // A `VACUUM` writes every page in use to the log, and a reader that holds the log
+            // keeps those frames, which the size prune counts and takes rows for. So no rewrite
+            // while a reader holds it, and the count stays known (review R-SD2-001).
         } else {
             // A `VACUUM` repacks the trees of the lists into fewer pages, past what their count
             // says. So the count is forgotten first, and committed, and a crash in the `VACUUM`
@@ -3046,6 +3080,10 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::S
                 Err(error) => {
                     tracing::warn!(%error, "could not give the query log's free space back");
                 }
+                // A read that began on a cut log does not stop the checkpoint above, which had
+                // nothing to fold. The forget is a commit, so the read stops this one, and the
+                // count stays forgotten until it is measured again.
+                Ok(()) if room::held_now(connection, path) => {}
                 Ok(()) => {
                     #[cfg(test)]
                     recount_tests::before_a_vacuum::run();
@@ -3459,6 +3497,13 @@ pub mod names {
     pub const WRITE_FAILED: &str = "write_failed";
     /// How much disk the query log takes.
     pub const BYTES: &str = "dns_querylog_bytes";
+    /// 1 while the query log owes a scrub of its files after a redaction or a start, and 0 once it
+    /// ended (ADR-324).
+    pub const SCRUB_PENDING: &str = "dns_querylog_scrub_pending";
+    /// Each scrub that ended, by [`OUTCOME`].
+    pub const SCRUBS: &str = "dns_querylog_scrubs_total";
+    /// The label of [`SCRUBS`]: `complete`, or `limited` for a file without auto-vacuum.
+    pub const OUTCOME: &str = "outcome";
     /// Each write of the serial witness that failed: a batch of a writer or of an audited command
     /// that did not commit, or that gave an error after its commit.
     pub const WITNESS_FAILURES: &str = "dns_zone_witness_failures_total";
@@ -4813,6 +4858,7 @@ mod tests {
                 &Arc::default(),
                 &Privacy::default(),
                 &Live::default(),
+                &mut scrub::Scrub::owed_at_start(),
                 &dir.path().join(FILE),
             );
         });
@@ -4837,6 +4883,8 @@ mod tests {
             names::ROWS,
             names::DROPPED,
             names::BYTES,
+            names::SCRUB_PENDING,
+            names::SCRUBS,
             names::WITNESS_FAILURES,
             names::WITNESS_SYNC,
             names::WITNESS_ROWS,
@@ -4850,6 +4898,11 @@ mod tests {
         assert!(names::ROWS.ends_with("_total"), "a counter says so");
         assert!(names::DROPPED.ends_with("_total"), "a counter says so");
         assert!(!names::BYTES.ends_with("_total"), "a gauge does not");
+        assert!(
+            !names::SCRUB_PENDING.ends_with("_total"),
+            "a gauge does not"
+        );
+        assert!(names::SCRUBS.ends_with("_total"), "a counter says so");
         assert!(
             names::WITNESS_FAILURES.ends_with("_total"),
             "a counter says so"

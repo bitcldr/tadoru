@@ -666,6 +666,8 @@ writes the witness first. Look at the disk of the state root then.
 | `dns_querylog_rows_total`      | counter |        | Rows written to the query log                                   |
 | `dns_querylog_dropped_total`   | counter | `reason` | Rows lost: `queue_full` for a full queue, `write_failed` for a batch that did not commit, and `log_off` for a query log that is not running. That is a database that did not open, with the line `the query log could not be opened, so nothing is recorded`, or a writer that ended in a panic, whose message goes to standard error only |
 | `dns_querylog_bytes`           | gauge   |        | The disk space that the query log takes                         |
+| `dns_querylog_scrub_pending`   | gauge   |        | 1 while the query log still scrubs its files after a redaction or a start, and 0 once the scrub ended |
+| `dns_querylog_scrubs_total`    | counter | `outcome` | Scrubs that ended: `complete`, or `limited` for a file without auto-vacuum, whose free pages keep what earlier deletions left |
 | `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `queue_full` for a full queue, `too_large` for a line larger than the queue, `write_failed` for a line that standard output refused, and `writer_gone` for the lines of a thread of the log that ended in a panic. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
 | `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |
 
