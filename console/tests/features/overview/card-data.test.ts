@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
-import { overviewCards, rulesCard, slowestTimes, worstHourTime } from "../../../features/overview/card-data.ts"
+import { overviewCards, rulesCard, slowestTimes, hourTime } from "../../../features/overview/card-data.ts"
 import { withZone } from "../../helpers.ts"
 
 const HOUR_MS = 3_600_000
@@ -121,11 +121,11 @@ test("another failure of the blocklists gives its problem, with the count of the
   assert.deepEqual(rulesCard({ data: SOURCES, error: problem }), { data: 150_500, problem })
 })
 
-test("the worst hour of 24 hours is the time of day, and of a longer range has the date", () => {
+test("an hour of 24 hours is the time of day, and of a longer range has the date", () => {
   withZone("UTC", () => {
     const hour = Date.UTC(2026, 9, 18, 21)
-    assert.equal(worstHourTime(hour, "24h"), "21:00")
-    assert.equal(worstHourTime(hour, "7d"), "2026-10-18 21:00")
-    assert.equal(worstHourTime(hour, "30d"), "2026-10-18 21:00")
+    assert.equal(hourTime(hour, "24h"), "21:00")
+    assert.equal(hourTime(hour, "7d"), "2026-10-18 21:00")
+    assert.equal(hourTime(hour, "30d"), "2026-10-18 21:00")
   })
 })

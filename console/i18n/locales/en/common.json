@@ -1096,7 +1096,9 @@
       "name": "Name",
       "device": "Device",
       "queries": "Queries",
-      "blockedShare": "Blocked"
+      "blockedShare": "Blocked",
+      "reachSince": "The list counts from {{time}} on. Older hours lost their lists to the size of the query log or to the privacy settings.",
+      "reachNone": "This range has no list. Its hours lost their lists to the size of the query log or to the privacy settings."
     },
     "donut": {
       "answered": "How answered",

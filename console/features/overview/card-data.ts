@@ -68,10 +68,10 @@ function slowestCard(hours: readonly Hour[]): SlowestCard | null {
   return { newest: newest.p95_us, newestHour: newest.hour, worst: worst.p95_us, worstHour: worst.hour }
 }
 
-// The start of the newest or the worst hour, in the zone of the browser. A range of 24
-// hours gives the time of day. A longer range has more than one day, so it
-// gives the date too.
-export function worstHourTime(hour: number, range: OverviewRange): string {
+// The start of an hour, such as the newest or the worst one, in the zone of
+// the browser. A range of 24 hours gives the time of day. A longer range has
+// more than one day, so it gives the date too.
+export function hourTime(hour: number, range: OverviewRange): string {
   return range === "24h" ? formatHour(hour) : formatHourOfDate(hour)
 }
 
@@ -79,5 +79,5 @@ export function worstHourTime(hour: number, range: OverviewRange): string {
 // p95 of the newest hour, so its line names the newest hour, which can differ
 // from the worst one.
 export function slowestTimes(slowest: SlowestCard, range: OverviewRange): { newest: string; worst: string } {
-  return { newest: worstHourTime(slowest.newestHour, range), worst: worstHourTime(slowest.worstHour, range) }
+  return { newest: hourTime(slowest.newestHour, range), worst: hourTime(slowest.worstHour, range) }
 }

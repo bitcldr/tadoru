@@ -40,9 +40,9 @@ cover a range one hour later than the hours. The next poll reads them all again 
 - `GET /api/stats/top` answers `{ ranks, names_since }` since contract 3 (ADR-055). `ranks` is
   `[{ key, queries, blocked }]`, busiest first. One last row with the key `other` sums the rest.
   The page sends `limit=10`. `names_since` is the start of the oldest hour of the range whose list
-  names a key, and the server leaves it out where no hour names one. The page does not show it
-  yet. A body without `ranks`, as from a server of contract 2, gives a problem of the type
-  `console/bad-body`.
+  names a key, and the server leaves it out where no hour names one. The page gives a note from
+  it where names were lost ("How far back a list reaches"). A body without `ranks`, as from a
+  server of contract 2, gives a problem of the type `console/bad-body`.
 - A server that keeps no lists answers 503 to `GET /api/blocking/sources`.
 
 The server on `main` now answers each of these, but the console does not draw them yet. Each one
@@ -65,6 +65,7 @@ encodes the rest.
 - `readHourly({ from, to }, signal?, send?)` and `readTop({ list, from, to, limit }, ...)` in
   `lib/api/stats.ts`. `readTop` takes `list` as `names` or `devices`, and sends it as `domains`
   or `clients`. It gives the whole answer, `TopRanks`, so the cache keeps `names_since` too.
+  `topQuery` adds the ends of the range that it asked for, as `TopRead`.
 - `readBlocklists(signal?, send?)` in `lib/api/blocklists.ts`.
 - `readInfo(signal?, send?)` in `lib/api/info.ts`.
 - The queries: `healthQuery`, `infoQuery` and `sourcesQuery` in `lib/api/`, because other pages
@@ -226,7 +227,9 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 - Each table has three columns: the name or the device, the queries, and the blocked share. A
   long name is cut with an ellipsis, and its full text is in the `title` of its cell.
 - One poll cycle reads the two top lists with `limit=10`, beside the other routes. Each list has
-  its own loading and error state. A list with no rows says "No queries in this range".
+  its own loading and error state. A list with no rows says "No queries in this range", or its
+  note where it has one.
+- A list that lost names has a gray note under its rows, as "How far back a list reaches" says.
 - `donutParts(parts)` in `features/overview/donuts.ts` gives every part, biggest first. A part of 0 is
   left out. Each part has its number and its percent for the legend. The percent has one decimal.
   The tenths that rounding leaves go to the parts with the biggest remainders, so the percents of
@@ -299,69 +302,101 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
 - The colors `chart-1` to `chart-5`, for the donuts of record types and transports. Those donuts
   wait for the server.
 
+### How far back a list reaches
+
+The lists of the oldest hours go first, to the share of `retention_mib` that the lists may take,
+and the counts stay (server ADR-320). An hour counted with `store_names` or `store_clients` off,
+or a purge, keeps no list either. So a top list can name less than the cards count.
+
+`names_since` alone does not say that names were lost. A quiet hour has no list too, so a quiet
+night gives a later `names_since` and loses nothing. The schema `TopList` of the server gives the
+rule. `namesNote(hours, read, range)` in `features/overview/names-reach.ts` holds it, with the
+hours of `GET /api/stats/hourly`:
+
+| Case                                               | Note                      |
+| -------------------------------------------------- | ------------------------- |
+| An hour with questions starts before `names_since` | `overview.top.reachSince` |
+| An hour with questions, and no `names_since`       | `overview.top.reachNone`  |
+| None of these, such as a quiet night               | No note                   |
+
+- Only the hours of the read of the list count, from its `from` to its `to`. A poll that crosses
+  the start of an hour can read the hours one hour before the list, and that hour is not part of
+  the list.
+- The time of `reachSince` is the hour of `names_since`, as the slowest card gives its hour: the
+  time of day in the range "24 hours", and the date too in a longer range (`hourTime`).
+- Without the hours, the list has no note. A failed read of the hours fails its own panels.
+- A later hour with questions and no list, such as with `store_names` off after `names_since`,
+  is a loss too. `GET /api/stats/top` has no field that says so, so the note misses it.
+  `docs/99-reference/server-requests.md` asks for one. `exact` of `GET /api/stats/top-blocked`
+  does not fit: it is about the blocked names, and an hour of 1001 blocked names makes it false.
+- The top blocked names wait for their panel. Their `names_since` follows the blocked names, and
+  the hours count all queries, so their note needs its own rule.
+
 ### Words on the screen
 
-| Key                                            | Text                                                                      |
-| ---------------------------------------------- | ------------------------------------------------------------------------- |
-| `overview.range.24h`                           | 24 hours                                                                  |
-| `overview.range.7d`                            | 7 days                                                                    |
-| `overview.range.30d`                           | 30 days                                                                   |
-| `overview.range.label`                         | Time range                                                                |
-| `overview.health.normal`                       | All systems normal                                                        |
-| `overview.health.blocklists`                   | {{failing}} of {{total}} blocklists serve no rules                        |
-| `overview.health.blockingOff`                  | Blocking is off                                                           |
-| `overview.health.blockingTill`                 | Blocking is off until {{time}}                                            |
-| `overview.health.blockingState`                | Blocking is in the state {{state}}                                        |
-| `overview.health.dnssec`                       | DNSSEC validation fails                                                   |
-| `overview.health.clock`                        | The clock of the server is wrong                                          |
-| `overview.health.discovery`                    | Encrypted DNS is not advertised                                           |
-| `overview.health.refused`                      | A change was refused                                                      |
-| `overview.health.restart_one`                  | {{count, number}} saved setting waits for a restart of the server         |
-| `overview.health.restart`                      | {{count, number}} saved settings wait for a restart of the server         |
-| `overview.running`                             | Tadoru {{version}}, running since {{since}}.                              |
-| `overview.runningBuild`                        | Tadoru {{version}} (build {{build}}), running since {{since}}.            |
-| `overview.health.certificate.expired`          | The certificate {{file}} has expired                                      |
-| `overview.health.certificate.expires_soon`     | The certificate {{file}} expires in {{count}} days                        |
-| `overview.health.certificate.expires_soon_one` | The certificate {{file}} expires in {{count}} day                         |
-| `overview.health.certificate.reload_failed`    | The certificate {{file}} could not be read again                          |
-| `overview.health.certificate.renewal_failing`  | The certificate {{file}} could not be renewed                             |
-| `overview.health.certificate.waiting_for_acme` | The certificate {{file}} waits for its first ACME order                   |
-| `overview.health.certificate.other`            | The certificate {{file}} is in the state {{state}}                        |
-| `overview.health.zone`                         | The zone {{zone}} takes no update: {{reason}}                             |
-| `overview.cards.queries`                       | Queries                                                                   |
-| `overview.cards.blocked`                       | Blocked                                                                   |
-| `overview.cards.share`                         | {{share}} of queries                                                      |
-| `overview.cards.cached`                        | Answered from cache                                                       |
-| `overview.cards.rules`                         | Rules on lists                                                            |
-| `overview.cards.noLists`                       | No blocklists                                                             |
-| `overview.cards.slowest`                       | Slowest answers                                                           |
-| `overview.cards.newestAt`                      | 95 of 100 answers in the hour at {{time}} came within this time           |
-| `overview.cards.worstAt`                       | Slowest hour, at {{time}}: {{duration}}                                   |
-| `overview.chart.title`                         | Queries per hour, by answer                                               |
-| `overview.series.cached`                       | Cached                                                                    |
-| `overview.series.answered`                     | Answered                                                                  |
-| `overview.series.blocked`                      | Blocked                                                                   |
-| `overview.series.failed`                       | Failed                                                                    |
-| `overview.top.names`                           | Top names                                                                 |
-| `overview.top.blocked`                         | Top blocked names                                                         |
-| `overview.top.devices`                         | Top devices                                                               |
-| `overview.top.name`                            | Name                                                                      |
-| `overview.top.device`                          | Device                                                                    |
-| `overview.top.queries`                         | Queries                                                                   |
-| `overview.top.blockedShare`                    | Blocked                                                                   |
-| `overview.meaning.cached`                      | Answered from the cache                                                   |
-| `overview.meaning.answered`                    | Answered by another server or a local zone                                |
-| `overview.meaning.blocked`                     | Blocked by a blocklist                                                    |
-| `overview.meaning.failed`                      | SERVFAIL, a timeout, or no upstream that answered                         |
-| `overview.donut.answered`                      | How answered                                                              |
-| `overview.donut.queries_one`                   | query                                                                     |
-| `overview.donut.queries`                       | queries                                                                   |
-| `overview.donut.waitingParts`                  | Authoritative, resolved and forwarded arrive with a later Tadoru release. |
-| `overview.devices`                             | Active devices per hour                                                   |
-| `overview.qtypes`                              | Record types                                                              |
-| `overview.transports`                          | Transports                                                                |
-| `overview.waiting`                             | Arrives with a later Tadoru release                                       |
-| `overview.noQueries`                           | No queries in this range                                                  |
+| Key                                            | Text                                                                                                                    |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `overview.range.24h`                           | 24 hours                                                                                                                |
+| `overview.range.7d`                            | 7 days                                                                                                                  |
+| `overview.range.30d`                           | 30 days                                                                                                                 |
+| `overview.range.label`                         | Time range                                                                                                              |
+| `overview.health.normal`                       | All systems normal                                                                                                      |
+| `overview.health.blocklists`                   | {{failing}} of {{total}} blocklists serve no rules                                                                      |
+| `overview.health.blockingOff`                  | Blocking is off                                                                                                         |
+| `overview.health.blockingTill`                 | Blocking is off until {{time}}                                                                                          |
+| `overview.health.blockingState`                | Blocking is in the state {{state}}                                                                                      |
+| `overview.health.dnssec`                       | DNSSEC validation fails                                                                                                 |
+| `overview.health.clock`                        | The clock of the server is wrong                                                                                        |
+| `overview.health.discovery`                    | Encrypted DNS is not advertised                                                                                         |
+| `overview.health.refused`                      | A change was refused                                                                                                    |
+| `overview.health.restart_one`                  | {{count, number}} saved setting waits for a restart of the server                                                       |
+| `overview.health.restart`                      | {{count, number}} saved settings wait for a restart of the server                                                       |
+| `overview.running`                             | Tadoru {{version}}, running since {{since}}.                                                                            |
+| `overview.runningBuild`                        | Tadoru {{version}} (build {{build}}), running since {{since}}.                                                          |
+| `overview.health.certificate.expired`          | The certificate {{file}} has expired                                                                                    |
+| `overview.health.certificate.expires_soon`     | The certificate {{file}} expires in {{count}} days                                                                      |
+| `overview.health.certificate.expires_soon_one` | The certificate {{file}} expires in {{count}} day                                                                       |
+| `overview.health.certificate.reload_failed`    | The certificate {{file}} could not be read again                                                                        |
+| `overview.health.certificate.renewal_failing`  | The certificate {{file}} could not be renewed                                                                           |
+| `overview.health.certificate.waiting_for_acme` | The certificate {{file}} waits for its first ACME order                                                                 |
+| `overview.health.certificate.other`            | The certificate {{file}} is in the state {{state}}                                                                      |
+| `overview.health.zone`                         | The zone {{zone}} takes no update: {{reason}}                                                                           |
+| `overview.cards.queries`                       | Queries                                                                                                                 |
+| `overview.cards.blocked`                       | Blocked                                                                                                                 |
+| `overview.cards.share`                         | {{share}} of queries                                                                                                    |
+| `overview.cards.cached`                        | Answered from cache                                                                                                     |
+| `overview.cards.rules`                         | Rules on lists                                                                                                          |
+| `overview.cards.noLists`                       | No blocklists                                                                                                           |
+| `overview.cards.slowest`                       | Slowest answers                                                                                                         |
+| `overview.cards.newestAt`                      | 95 of 100 answers in the hour at {{time}} came within this time                                                         |
+| `overview.cards.worstAt`                       | Slowest hour, at {{time}}: {{duration}}                                                                                 |
+| `overview.chart.title`                         | Queries per hour, by answer                                                                                             |
+| `overview.series.cached`                       | Cached                                                                                                                  |
+| `overview.series.answered`                     | Answered                                                                                                                |
+| `overview.series.blocked`                      | Blocked                                                                                                                 |
+| `overview.series.failed`                       | Failed                                                                                                                  |
+| `overview.top.names`                           | Top names                                                                                                               |
+| `overview.top.blocked`                         | Top blocked names                                                                                                       |
+| `overview.top.devices`                         | Top devices                                                                                                             |
+| `overview.top.name`                            | Name                                                                                                                    |
+| `overview.top.device`                          | Device                                                                                                                  |
+| `overview.top.queries`                         | Queries                                                                                                                 |
+| `overview.top.blockedShare`                    | Blocked                                                                                                                 |
+| `overview.top.reachSince`                      | The list counts from {{time}} on. Older hours lost their lists to the size of the query log or to the privacy settings. |
+| `overview.top.reachNone`                       | This range has no list. Its hours lost their lists to the size of the query log or to the privacy settings.             |
+| `overview.meaning.cached`                      | Answered from the cache                                                                                                 |
+| `overview.meaning.answered`                    | Answered by another server or a local zone                                                                              |
+| `overview.meaning.blocked`                     | Blocked by a blocklist                                                                                                  |
+| `overview.meaning.failed`                      | SERVFAIL, a timeout, or no upstream that answered                                                                       |
+| `overview.donut.answered`                      | How answered                                                                                                            |
+| `overview.donut.queries_one`                   | query                                                                                                                   |
+| `overview.donut.queries`                       | queries                                                                                                                 |
+| `overview.donut.waitingParts`                  | Authoritative, resolved and forwarded arrive with a later Tadoru release.                                               |
+| `overview.devices`                             | Active devices per hour                                                                                                 |
+| `overview.qtypes`                              | Record types                                                                                                            |
+| `overview.transports`                          | Transports                                                                                                              |
+| `overview.waiting`                             | Arrives with a later Tadoru release                                                                                     |
+| `overview.noQueries`                           | No queries in this range                                                                                                |
 
 ## Tasks
 
@@ -385,11 +420,14 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
       means, and the sum of the parts in the hole, at the request of the maintainer.
 - [x] Read the top list of contract 3, an object with its `ranks`, and support contract 3
       (ADR-055).
-- [ ] Say under a top list how far back it names keys, from `names_since`. A quiet hour has no
+- [x] Say under a top list how far back it names keys, from `names_since`. A quiet hour has no
       list either, so names were lost only in two cases. The range holds an hour with questions,
       in `GET /api/stats/hourly`, that starts before `names_since`. Or a later hour with questions
       has no list, which `exact` of `GET /api/stats/top-blocked` covers. The rule is in the schema
       `TopList` of the manual of the server.
+- [ ] Give the top blocked names a note of how far back they reach, once their panel is drawn.
+      Their `names_since` follows the blocked names, so the rule counts the blocked questions of
+      the hours, not all of them, and can use `exact`.
 
 ## Testing
 
@@ -404,6 +442,10 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
   uptime, and the restart problem with settings, with none and with no info.
 - `tests/features/overview/reads.test.ts`: the hours and a top list read the ends of the range at
   the time of the read, under a key of the range, and a failed read throws its problem.
+- `tests/features/overview/names-reach.test.ts`: a quiet night gives no note, a cut by the size
+  bound and hours with `store_names` off give the hour where the list starts, a range with no
+  `names_since` gives `reachNone`, a later hour with no list gives no note, and an hour outside
+  the read of the list does not count.
 - `tests/features/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
   point still meet the buckets of the server. It sets the old zone back at the end.
