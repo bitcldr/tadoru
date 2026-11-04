@@ -127,6 +127,17 @@ pub(in crate::command) fn system_time(now: i64) -> SystemTime {
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
+/// Count a move of the serial of a zone past the serial witness for `reason`, in
+/// [`crate::telemetry::SERIAL_MOVES`]. Each line `moved the serial of a zone past the serial it
+/// served` comes with it.
+pub(in crate::command) fn count_move(reason: MoveReason) {
+    metrics::counter!(
+        crate::telemetry::SERIAL_MOVES,
+        crate::telemetry::REASON => reason_word(reason)
+    )
+    .increment(1);
+}
+
 /// The words of a reason of a move, as the log names it.
 pub(in crate::command) fn reason_word(reason: MoveReason) -> &'static str {
     match reason {
@@ -415,9 +426,7 @@ impl ConfigManager {
                     problem: error.to_string(),
                 })
             })?;
-            for row in &gate.writes {
-                held.take_written(row);
-            }
+            held.take_written(&gate.writes);
         }
         for (id, wait) in &gate.waits {
             tracing::info!(zone = %id, reason = %wait.reason, "a zone waits for the serial witness");

@@ -44,7 +44,9 @@ pub use command::{WitnessCommandStop, stop_next_witness_command_for_tests};
 pub use freeze::STOP_FREEZE_UNCERTAIN;
 pub(super) use freeze::{FreezeDoubt, FreezeDoubts, read_of};
 use gate::{Wait, WaitKind};
-pub(super) use gate::{judged_stop_reason, move_reason, reason_word, system_time, witnessed_of};
+pub(super) use gate::{
+    count_move, judged_stop_reason, move_reason, reason_word, system_time, witnessed_of,
+};
 pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
 pub use lines::command_settle_line;
 pub(in crate::command) use lines::{apex_shown, hex, utc_text};
@@ -93,10 +95,17 @@ pub(super) struct Held {
     /// as long as the process runs, and not a zone id, which can serve another apex later
     /// (R-W11-001).
     spent: BTreeMap<Vec<u8>, String>,
+    /// The copy of the first and the last serial of every row, past the bound included, that a
+    /// reader takes with no lock of the witness ([`ConfigManager::witness_serials`]). Each change
+    /// of the rows held stores it again whole, once for the change.
+    serials: Arc<arc_swap::ArcSwapOption<Serials>>,
     /// Stop the seed before the mark, as a crash there leaves it.
     #[cfg(test)]
     crash_before_mark: bool,
 }
+
+/// The first and the last serial of each row of the witness, by its apex in lowercased wire form.
+pub(super) type Serials = BTreeMap<Vec<u8>, (u32, u32)>;
 
 /// Why the start of the witness failed, by the stage that failed. Each message says what the
 /// start left behind, so an operator knows where the history stands.
@@ -189,7 +198,98 @@ pub(super) fn spent_reason(name: &dns_proto::Name<'_>, first: u32, serial: u32) 
 /// The reason of a zone that another stop holds, `stop`, which the serial witness stops too for
 /// `reason`. The start, a generation and the report of a statement compose the two this one way.
 pub(super) fn with_witness_stop(stop: &str, reason: &str) -> String {
-    format!("{stop}. The serial witness stops it too: {reason}")
+    format!("{stop}. {STOPS_TOO}{reason}")
+}
+
+/// The words between the reason of another stop and the reason of the witness in one reason.
+const STOPS_TOO: &str = "The serial witness stops it too: ";
+
+/// The first word of each reason of a stop of the witness, in the order of the labels of
+/// [`crate::telemetry::WITNESS_STOPS`].
+const STOP_WORDS: [&str; 5] = [
+    STOP_BOUND,
+    STOP_FENCED,
+    STOP_HISTORY_LOST,
+    STOP_FREEZE_UNCERTAIN,
+    STOP_WAITS,
+];
+
+/// The stop of the serial witness that `reason`, the reason of a stopped zone, names: the word
+/// that starts it, or that starts the part after [`STOPS_TOO`] where another stop comes first.
+/// `None` where the witness does not stop the zone. A word counts with its colon, so `witness`
+/// does not take a reason that starts with `witness-bound`.
+fn stop_word(reason: &str) -> Option<&'static str> {
+    let named = |text: &str| {
+        STOP_WORDS.into_iter().find(|word| {
+            text.strip_prefix(*word)
+                .is_some_and(|rest| rest.starts_with(':'))
+        })
+    };
+    named(reason).or_else(|| named(reason.split_once(STOPS_TOO)?.1))
+}
+
+/// Set [`crate::telemetry::WITNESS_STOPS`] from `zones`, the zones that serve now: for each of the
+/// [`STOP_WORDS`], the zones of an operator whose stop the witness names with it, 0 included.
+fn set_stop_gauge(zones: &zone::Zones) {
+    let mut counts = [0_u32; STOP_WORDS.len()];
+    let words = zones
+        .iter()
+        // A zone turned off serves nothing whatever the witness holds, and the health report
+        // names it `off`, so it is not counted though it keeps its stop.
+        .filter(|zone| zone.origin() == Origin::Operator && zone.enabled())
+        .filter_map(|zone| stop_word(zone.stopped()?));
+    for word in words {
+        if let Some(at) = STOP_WORDS.iter().position(|known| *known == word) {
+            counts[at] = counts[at].saturating_add(1);
+        }
+    }
+    for (word, count) in STOP_WORDS.into_iter().zip(counts) {
+        metrics::gauge!(
+            crate::telemetry::WITNESS_STOPS,
+            crate::telemetry::REASON => word
+        )
+        .set(f64::from(count));
+    }
+}
+
+/// Fewer serials than this past W inside the bound, and the warning of a spent arc comes: an
+/// eighth of the 2^31 serials of a history.
+const ARC_WARNING: u32 = 1 << 28;
+
+/// How many serials lie past `serial` inside 2^31 from `first`: 0 at the last serial of the
+/// history, and 0 for a serial past it.
+fn arc_left(first: u32, serial: u32) -> u32 {
+    ((1_u32 << 31) - 1).saturating_sub(serial.wrapping_sub(first))
+}
+
+/// The warning of a spent arc where `new`, the row that replaces `old`, has fewer than
+/// [`ARC_WARNING`] serials left, and `old` had more, had another first serial, or was not there.
+fn warn_if_short(old: Option<&WitnessRow>, new: &WitnessRow) {
+    let short = |row: &WitnessRow| arc_left(row.first, row.serial) < ARC_WARNING;
+    if short(new) && !old.is_some_and(|old| old.first == new.first && short(old)) {
+        let apex = dns_proto::Name::parse(&new.apex, 0)
+            .map(|(apex, _)| apex.to_string())
+            .unwrap_or_default();
+        log_arc(
+            new.zone_id.as_deref().unwrap_or_default(),
+            &apex,
+            new.first,
+            new.serial,
+        );
+    }
+}
+
+/// The warning that the history of `apex`, served by zone `zone`, has fewer than
+/// [`ARC_WARNING`] serials left past `serial` inside 2^31 from `first`.
+fn log_arc(zone: &str, apex: &str, first: u32, serial: u32) {
+    tracing::warn!(
+        zone = %zone,
+        apex = %apex,
+        first,
+        serial,
+        left = arc_left(first, serial),
+        "a zone has used most of its serial space"
+    );
 }
 
 /// Whether the witness covers `zone`: a zone of an operator that is turned on. A zone that this
@@ -222,8 +322,21 @@ impl Held {
     /// Take `row`, which the store wrote, into the rows held, with the larger EXPIRE of the row
     /// that it replaces: a write never lowers `max_expire`. The mark of a spent history stays
     /// where W stays, as the store keeps it (ADR-308).
-    fn take_written(&mut self, row: &WitnessRow) {
+    ///
+    /// Where a row brings its history to fewer than [`ARC_WARNING`] serials left, from more or
+    /// from another first serial, it logs the warning of a spent arc once. The copy of the serials
+    /// is stored once, after every row of `rows`.
+    fn take_written<'r>(&mut self, rows: impl IntoIterator<Item = &'r WitnessRow>) {
+        for row in rows {
+            self.take_one(row);
+        }
+        self.publish_serials();
+    }
+
+    /// One row of [`Held::take_written`].
+    fn take_one(&mut self, row: &WitnessRow) {
         let old = self.rows.get(&row.apex);
+        warn_if_short(old, row);
         let kept = old.and_then(|old| old.max_expire);
         let spent = old
             .filter(|old| old.serial == row.serial)
@@ -240,19 +353,42 @@ impl Held {
     /// # Errors
     ///
     /// The read that failed. The rows held then stay as they were.
+    ///
+    /// A row that the failed write committed after all can bring its history past the line of
+    /// [`ARC_WARNING`], so each row read is held to the row before it, as a write is.
     fn reload(&mut self) -> Result<(), state::StoreError> {
         let rows = self.store.read_all()?;
+        let before = std::mem::take(&mut self.rows);
         self.rows = rows
             .rows
             .into_iter()
             .map(|row| (row.apex.clone(), row))
             .collect();
+        for row in self.rows.values() {
+            warn_if_short(before.get(&row.apex), row);
+        }
         self.past_bound = rows
             .past_bound
             .into_iter()
             .map(|row| (row.apex.clone(), row))
             .collect();
+        self.publish_serials();
         Ok(())
+    }
+
+    /// Store the copy of the serials of every row held, past the bound included.
+    fn publish_serials(&self) {
+        let serials: Serials = self
+            .rows
+            .values()
+            .map(|row| (row.apex.clone(), (row.first, row.serial)))
+            .chain(
+                self.past_bound
+                    .values()
+                    .map(|row| (row.apex.clone(), (row.first, row.serial))),
+            )
+            .collect();
+        self.serials.store(Some(Arc::new(serials)));
     }
 
     /// The stop of `zone` that its row gives, with its reason, or `None`.
@@ -423,9 +559,11 @@ impl ConfigManager {
             waits_published: false,
             waits: BTreeMap::new(),
             spent: BTreeMap::new(),
+            serials: Arc::clone(&self.witness_serials),
             #[cfg(test)]
             crash_before_mark: false,
         };
+        held.publish_serials();
         self.hold_whole_zone_times(&quarantine);
         *self.witness_lock() = Some(held);
         Ok(started)
@@ -445,7 +583,7 @@ impl ConfigManager {
         for (id, reason) in self.freeze_stops_of(zones) {
             match stops.iter_mut().find(|(stopped, _)| *stopped == id) {
                 Some((_, stop)) => {
-                    *stop = Arc::from(format!("{stop}. The serial witness stops it too: {reason}"));
+                    *stop = Arc::from(format!("{stop}. {STOPS_TOO}{reason}"));
                 }
                 None => stops.push((id, reason)),
             }
@@ -487,6 +625,38 @@ impl ConfigManager {
                 );
             }
             line.log();
+        }
+    }
+
+    /// At the start, the warning of a spent arc for each zone of `zones` that the witness covers
+    /// and whose row has fewer than [`ARC_WARNING`] serials left inside the bound. A row past the
+    /// bound or with the mark of a spent history gets the line of the bound instead
+    /// ([`ConfigManager::log_spent_at_start`]).
+    pub(super) fn log_arc_at_start(&self, zones: &zone::Zones) {
+        let lines: Vec<(String, String, u32, u32)> = {
+            let held = self.witness_lock();
+            let Some(held) = held.as_ref() else {
+                return;
+            };
+            zones
+                .iter()
+                .filter(|zone| witnessed(zone))
+                .filter_map(|zone| {
+                    let row = held.rows.get(&apex_of(zone))?;
+                    let spent = row.spent_at.is_some();
+                    (!spent && arc_left(row.first, row.serial) < ARC_WARNING).then(|| {
+                        (
+                            zone.id().to_string(),
+                            zone.apex().to_string(),
+                            row.first,
+                            row.serial,
+                        )
+                    })
+                })
+                .collect()
+        };
+        for (zone, apex, first, serial) in lines {
+            log_arc(&zone, &apex, first, serial);
         }
     }
 
@@ -624,6 +794,7 @@ impl ConfigManager {
             }
         }
         held.rows.extend(seeds);
+        held.publish_serials();
         #[cfg(test)]
         if held.crash_before_mark {
             return Err(CommandError::Storage(state::StoreError::Refused {
@@ -658,6 +829,27 @@ impl ConfigManager {
                 .map(|row| (row.first, row.serial))
                 .or_else(|| held.past_bound.get(&key).map(|row| (row.first, row.serial))),
         )
+    }
+
+    /// The first serial and the last served serial of the row of the apex `apex`, for
+    /// `GET /api/zones/{id}`: `None` where this process holds no witness or the apex has no row. A
+    /// fenced row and a row past the bound give theirs too. It reads the copy that each change of
+    /// the rows stores, and takes no lock: a writer holds the lock of the witness through its
+    /// sync, which a reader must not wait for.
+    pub fn witness_serials(&self, apex: &dns_proto::Name<'_>) -> Option<(u32, u32)> {
+        let key = apex.wire().to_ascii_lowercase();
+        self.witness_serials.load().as_ref()?.get(&key).copied()
+    }
+
+    /// Set the gauges of the witness that a publish of the view of `zones` sets: the zones that
+    /// it stops ([`crate::telemetry::WITNESS_STOPS`]), and, where this process holds a witness,
+    /// its rows (`state::telemetry::names::WITNESS_ROWS`) from the copy of their serials.
+    pub(super) fn set_witness_gauges(&self, zones: &zone::Zones) {
+        set_stop_gauge(zones);
+        if let Some(serials) = self.witness_serials.load().as_ref() {
+            metrics::gauge!(state::telemetry::names::WITNESS_ROWS)
+                .set(f64::from(u32::try_from(serials.len()).unwrap_or(u32::MAX)));
+        }
     }
 
     fn witness_lock(&self) -> std::sync::MutexGuard<'_, Option<Held>> {

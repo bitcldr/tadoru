@@ -3001,6 +3001,8 @@ impl ConfigManager {
         // holds the apex, so it stays out of the stops that this process keeps by zone id, and
         // every publish works it out again (R-SP-001).
         self.log_spent_at_start(&snapshot.zones);
+        // A history with little room left gives its warning once at each start (task 19).
+        self.log_arc_at_start(&snapshot.zones);
         let spent = self.witness_spent_of(&snapshot.zones);
         // The zones as the replay leaves them, before the stops take their records: the seed of
         // a first start reads their serials and their digests.

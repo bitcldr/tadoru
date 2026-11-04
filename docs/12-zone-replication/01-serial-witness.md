@@ -1527,10 +1527,19 @@ never a lost one, and a crash of a `SerialMove` makes none.
 
 The reason of a move is `behind`, `same-serial-other-records`, `undefined` or `digest-version`. The
 cause of a freeze that is not certain is `unread`, `gone`, `cut`, `remake`, `older-build` or
-`unknown`. The warning of a spent arc fires where less than an eighth of the arc is left.
+`unknown`. The warning of a spent arc fires where less than an eighth of the arc is left: fewer than
+2^28 serials past W inside 2^31 from F, which `left` counts. It fires once as a row passes that
+line, from more room or from another F, and once at each start for each zone whose row lies past it.
+The read back after a write that fails holds each row read to the row before it the same way, so a
+write that commits and then fails warns too. A row with the mark of a spent history gets the line of
+the bound instead. Each warning on each change of a zone past the line would fill the log of a busy
+zone, which is why it fires once (task 19).
 
 **The health report.** It names each zone that the witness stops, with its reason and its way out.
-It names a zone with a lost journal the same way. It names a lost history.
+It names a zone with a lost journal the same way. It names a lost history. It reads these from the
+stops of the zones that serve, so a lost history shows as the stop `witness-history-lost` of each
+zone with no row, and the mark of the loss, which stays for good, adds no entry once each zone has
+its row again (task 19).
 
 **Metrics.** `manual/observability.md` lists them.
 
@@ -1544,9 +1553,17 @@ It names a zone with a lost journal the same way. It names a lost history.
 
 The store records the last three, below every writer: a failure is each batch of a writer or of an
 audited command that does not commit or fails after its commit, a refusal of the table of
-transitions included. The time runs from the start of the transaction to the end of its commit,
-in buckets from 0.5 milliseconds to 5 seconds that the binary sets where it installs the exporter.
-The rows follow each commit and each read (task 19g).
+transitions included. The time runs from the start of the transaction to the end of its commit, in
+buckets from 0.5 milliseconds to 5 seconds that the binary sets where it installs the exporter. The
+rows follow each commit and each read. `config` records the first two: a move counts with its line,
+and each publish of a new view of the zones sets all five reasons of a stop, 0 included, from the
+first word of the published reason of each stopped zone, or the word after "The serial witness stops
+it too:". It reads the published reason, and not the stops that the witness holds, because a stop of
+a writer (a read back that failed, a row out of reach, a move that failed) goes in the stops of the
+zone by its id with a reason of `witness:`, and the published reason holds every one. The same
+publish sets the rows from the copy of the serials of the rows that the witness keeps, so the gauge
+reaches a recorder that the publish of a start or a reload installs after the start read the witness
+(task 19).
 
 **API.** `GET /api/zones/{id}` gains `served_serial` and `first_serial`, from the row of its apex,
 and the state `stopped` with its reason. `manual/api.md` is generated again. No route is new.
@@ -3587,6 +3604,13 @@ sees. Its line says so with "(ADR-194)".
       the time of each write with its sync in a histogram with bucket edges of its own, and the
       rows. `manual/observability.md`. Tests: a write that lands, one that fails before its commit,
       one that fails after it and one that is refused; the buckets of the exporter.
+- [x] 19h. `config`: the counter of the moves, the gauge of the stops from the published reasons
+      (a zone turned off left out), the warning of a spent arc at its line, at each start and at
+      the read back after a failed write, a `SerialMove` included, and the copy of the serials of
+      the rows, which a new view of the zones counts. `manual/observability.md`,
+      `manual/troubleshooting.md` and `manual/zones.md`. Tests: the line and the counter of one
+      move, the line, the gauge and the health report of one lost witness, a stopped zone turned
+      off, a late recorder, the warning, and the word of each reason of a stop.
 - [ ] 20. Benchmarks of the cost.
       - The update path at the 50th and the 99th percentile and its rate, with and without the sync
         of the witness, on an SSD and on an SD card where one is at hand.

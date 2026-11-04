@@ -18,7 +18,8 @@ use crate::generation::{FileSet, MoveRecord};
 use super::super::updates::GenerationReplay;
 use super::super::{CommandError, ConfigManager, Payload};
 use super::gate::{
-    BoundLine, Wait, WaitKind, move_reason, reason_word, served_row, system_time, witnessed_of,
+    BoundLine, Wait, WaitKind, count_move, move_reason, reason_word, served_row, system_time,
+    witnessed_of,
 };
 use super::{FreezeDoubt, Stop, apex_of, witnessed};
 
@@ -160,6 +161,7 @@ impl MovedLine {
             reason = reason_word(self.reason),
             "moved the serial of a zone past the serial it served"
         );
+        count_move(self.reason);
     }
 }
 
@@ -744,9 +746,7 @@ impl ConfigManager {
             .map(WitnessWrite::Serve)
             .collect();
         let Err(error) = held.store.record(&writes) else {
-            for row in &gate.writes {
-                held.take_written(row);
-            }
+            held.take_written(&gate.writes);
             return Ok(());
         };
         let refusal = CommandError::Storage(state::StoreError::Failed {

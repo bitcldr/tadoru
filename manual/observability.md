@@ -235,6 +235,7 @@ These lines say that a part of the server is not working, while the rest goes on
 | `cannot watch the configuration directory; falling back to the timer`                   | A change to a file takes effect at the next pass, at most 30 seconds later |
 | `a record is too large for a zone transfer`                                             | A record of the zone fits no message, so each transfer of the zone ends with SERVFAIL. Make the record smaller. The line names its owner and its type |
 | `a write of the serial witness failed, so the change of a zone is refused`              | Look at the disk of the state root. The `error` says what failed. [A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) has the rest |
+| `a zone has used most of its serial space`                                              | The serial of the zone has less than an eighth of its room left. [A history near its end](troubleshooting.md#a-history-near-its-end) says what to do |
 
 The first start after an upgrade copies the query log once, and then gives the space of the old
 copy back to the disk, before the log is ready. While much of the file is still free space after
@@ -620,13 +621,25 @@ apex of each zone served. [The serial](zones.md#the-serial) says what it does.
 
 | Metric                            | Type    | Labels             | What it counts                                                    |
 | --------------------------------- | ------- | ------------------ | ----------------------------------------------------------------- |
+| `dns_zone_serial_moves_total`     | counter | `reason`           | Moves of the serial of a zone past the serial that its apex served: `behind`, `same-serial-other-records`, `undefined` or `digest-version` |
+| `dns_zone_witness_stops`          | gauge   | `reason`           | The zones that the witness stops now, by the first word of the reason of the stop: `witness-bound`, `witness-fenced`, `witness-history-lost`, `freeze-uncertain` or `witness` |
 | `dns_zone_witness_failures_total` | counter |                    | Writes of the witness that failed. A write that the store refuses counts, and so does a write that fails after its commit |
 | `dns_zone_witness_sync_seconds`   | histogram |                  | How long each write of the witness took, its sync included        |
 | `dns_zone_witness_rows`           | gauge   |                    | The rows of the witness at its last read or write. A row stays after its zone goes |
 
-Alert on a rise of `dns_zone_witness_failures_total`: a write that fails refuses the change of a
-zone. A sync that takes long makes every change of a zone slow, because each change writes the
-witness first. Look at the disk of the state root then.
+Each move counts with its line, `moved the serial of a zone past the serial it served`. A move is
+not a fault: the server keeps the serial of a zone ahead of what its secondaries hold. Many moves
+of `same-serial-other-records` say that somebody edits the records and keeps the serial.
+
+`dns_zone_witness_stops` is set at each change of the state of the zones, with all five reasons, 0
+included. It counts a zone of yours whose stop the health report shows with a reason of the witness:
+the reason starts with one of the five words, or holds `The serial witness stops it too:` and then
+one of them. A zone that `zone.toml` turns off is not counted, because it serves nothing whatever
+the witness holds. A value above 0 says that a zone answers SERVFAIL. [A zone that the serial
+witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) gives the way out of each
+reason. Alert on it, and on a rise of `dns_zone_witness_failures_total`: a write that fails refuses
+the change of a zone. A sync that takes long makes every change of a zone slow, because each change
+writes the witness first. Look at the disk of the state root then.
 
 ### The query log and the configuration
 

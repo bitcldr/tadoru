@@ -568,6 +568,7 @@ dependencies = [
  "blocklist",
  "dns-proto",
  "metrics",
+ "metrics-exporter-prometheus",
  "notify",
  "rand 0.9.5",
  "rusqlite",

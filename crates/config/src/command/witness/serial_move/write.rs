@@ -12,7 +12,7 @@ use zone::{MovePlan, MoveReason};
 
 use super::super::super::updates::{Append, Applying, Bound, Head, Writing};
 use super::super::super::{Command, ConfigManager, Payload};
-use super::super::gate::{reason_word, served_row};
+use super::super::gate::{count_move, reason_word, served_row};
 use super::MoveOutcome;
 
 /// The step of a move after which a test makes the process crash (task 8e).
@@ -278,6 +278,7 @@ impl ConfigManager {
             steps = places.len(),
             "moved the serial of a zone past the serial it served"
         );
+        count_move(reason);
         MoveOutcome::Moved {
             from,
             to: moved.soa().serial,

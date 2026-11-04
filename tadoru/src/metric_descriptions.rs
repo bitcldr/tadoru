@@ -147,6 +147,7 @@ pub(crate) fn register() {
         pipeline::ACME_ORDERS => "Completed ACME certificate orders, by result: issued, failed, or rate_limited.",
         querylog::ROWS => "Rows written to the query log.",
         querylog::DROPPED => "Query log rows lost before queuing or during writing, by reason: queue_full, write_failed, or log_off.",
+        config::SERIAL_MOVES => "Moves of a zone serial past the last serial that its apex served, by reason: behind, same-serial-other-records, undefined, or digest-version.",
         witness::WITNESS_FAILURES => "Writes of the serial witness that fail, including refused writes and writes that fail after their commit.",
         api::TLS_HANDSHAKE_FAILURES => "Management TLS handshakes that fail, by door (api or console) and reason.",
         api::ATTEMPTS_REFUSED => "HTTP 429 responses after failed authentication attempts, by door (api or console) and class: login or credential.",
@@ -183,6 +184,7 @@ pub(crate) fn register() {
         pipeline::ACME_NEXT_ATTEMPT => "Next planned ACME order or renewal information request, as Unix time in seconds.",
         querylog::BYTES => "Disk space used by the query log, in bytes.",
         pipeline::RUNNING_REVISION => "Revision of the configuration that the server serves now.",
+        config::WITNESS_STOPS => "Zones that the serial witness stops now, by reason: witness-bound, witness-fenced, witness-history-lost, freeze-uncertain, or witness.",
         witness::WITNESS_ROWS => "Rows of the serial witness, including rows past the bound, at its last read or write.",
         api::CONNECTIONS_OPEN => "Management connections open now, including handshakes, by door: api or console.",
     );

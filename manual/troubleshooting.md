@@ -1076,7 +1076,23 @@ The server cannot check the serial that you give `raise`, or the EXPIRE that you
 `--max-expire`. Read the serial from a secondary, for example with `dig soa @secondary <apex>`.
 
 `tadoru zone witness list`, with the server stopped, prints each row, with the first and the last
-serial and whether the history of the apex is spent.
+serial and whether the history of the apex is spent. With the server running, the gauge
+`dns_zone_witness_stops` of [Logs and metrics](observability.md#the-serial-witness) counts the zones
+that the witness stops, by the first word of their reason.
+
+### A history near its end
+
+The serials of the apex of a zone stay inside 2^31 of its first serial. Where less than an eighth of
+that room is left, the server logs `a zone has used most of its serial space` at warning, with the
+zone, its apex, the first serial, the serial and how many serials are `left`. It logs it once when a
+change of the zone passes that line, and once at each start after it. The zone still serves, also at
+the last serial of the history, where `left` is 0. A change that needs a serial past that one stops
+the zone with `witness-bound`.
+
+A serial that grows by the date, such as `2026110401`, takes centuries to get there. A jump of the
+serial by hand, or a scheme that adds a large step, gets there sooner. Plan a new history before the
+room runs out: stop the server, run `tadoru zone witness reset <apex>`, and give each secondary of
+the zone a fresh transfer of the whole zone, as the command prints.
 
 ### A lost witness
 
@@ -1114,7 +1130,9 @@ cannot prune the entries of the witness, the message says so. Neither changes a 
 witness.
 
 The serial witness holds for the commands of this server alone. Do not copy, edit or roll back
-`serials.sqlite` by hand. Use `tadoru backup` and `tadoru restore`, which carry it and merge it.
+`serials.sqlite` by hand. Use `tadoru backup` and `tadoru restore`, which carry it and merge it. A
+snapshot of the whole state root put back, by a VM or by a file system such as ZFS, goes round it
+too: each zone serves its old serial again, and nothing logs it.
 
 ### The first start of the witness
 

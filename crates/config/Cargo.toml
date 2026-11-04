@@ -22,7 +22,9 @@ toml.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true
 # The counter of the lists of differences that start empty, beside the line that says each
-# (`docs/12-zone-replication/03-ixfr.md`, "Metrics"). The binary installs the recorder.
+# (`docs/12-zone-replication/03-ixfr.md`, "Metrics"), and the moves of a serial past the serial
+# witness and the zones that it stops (`12-zone-replication/01-serial-witness.md`, "What an operator
+# sees"). The binary installs the recorder.
 metrics.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
@@ -81,6 +83,9 @@ rusqlite.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 # The test that holds a zone warning to the log captures the log.
 tracing-subscriber.workspace = true
+# The tests of the metrics of the serial witness read what a move and a stop record, as
+# `/metrics` serves it.
+metrics-exporter-prometheus.workspace = true
 
 [lints]
 workspace = true
