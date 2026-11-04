@@ -23,6 +23,8 @@
   --series-answered: #b0b0b0;
   --series-blocked: #d9707f;
   --series-failed: var(--crimson);
+  /* The one series of the chart of devices, a gray of its own (ADR-057). */
+  --series-devices: #525252;
 
   --radius: 0.625rem;
   --background: oklch(1 0 0);
@@ -66,6 +68,7 @@
 
   --series-answered: #5e5e5e;
   --series-blocked: #fbc6cc;
+  --series-devices: #d4d4d4;
 
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
@@ -113,6 +116,7 @@
   --color-series-answered: var(--series-answered);
   --color-series-blocked: var(--series-blocked);
   --color-series-failed: var(--series-failed);
+  --color-series-devices: var(--series-devices);
 
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);

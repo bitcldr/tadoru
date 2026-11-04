@@ -23,7 +23,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | Routes that forward a per-node request to another node (14.09)             | none    | Phase 05                              |
 | Which list or rule blocks a name for a device (10.05)                      | E6      | Search lists                          |
 | `names_missing` on `TopBlocked`, as on `TopList`                           | none    | The note of the top blocked names     |
-| Active devices per hour                                                    | D8      | The overview                          |
 | Queries per hour by record type                                            | D9      | The overview                          |
 | Queries per hour by transport: UDP, TCP, DoT, DoH, DoQ                     | none    | The overview                          |
 | Queries per hour by source: authoritative, resolved, forwarded             | none    | The overview                          |
@@ -101,8 +100,8 @@ that the probes look for.
 | By transport           | Field `transports` of the schema `Hour` | `features/overview/waiting.ts` |
 | By source              | Field `forwarded` of the schema `Hour`  | `features/overview/waiting.ts` |
 
-The filter by group of D4 has no probe yet. The top blocked names of D7 draw where their probe
-is ready. The other panels of the overview keep their waiting line, also with a ready probe,
+The filter by group of D4 has no probe yet. The top blocked names of D7 and the devices per hour
+of D8 draw where their probe is ready. The other panels of the overview keep their waiting line, also with a ready probe,
 until the console draws them. A filter of D4 keeps its waiting chip, because its shape is not
 known. A change of the console follows each server change.
 

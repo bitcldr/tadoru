@@ -96,8 +96,8 @@ notices first.
 
 - Queries per hour, as stacked bars by how each was answered. One axis.
 - Active devices per hour is a second chart with the same time axis. It cannot share the first
-  chart, because two scales on one chart mislead (a dual axis). The server has no count of devices
-  per hour yet.
+  chart, because two scales on one chart mislead (a dual axis). It comes from `devices` of
+  `/api/stats/hourly` (D8).
 
 ### The tables
 

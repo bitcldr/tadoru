@@ -31,7 +31,6 @@ const SKIPPED = ["components/ui/", "app/fonts.css"]
 // with the weight 500. This list is temporary: an entry goes when its file
 // takes 400 or 600, and the test fails until it goes.
 const WAITING: Readonly<Record<string, number>> = {
-  "features/overview/queries-chart.tsx": 1,
   "features/overview/donut.tsx": 1,
 }
 

@@ -4,7 +4,8 @@
 
 The overview is the first screen. A status icon beside the title says whether the server is
 healthy, and its popup names each problem. Five cards
-give the counts of the time range. A chart shows the queries per hour by how each was answered.
+give the counts of the time range. A chart shows the queries per hour by how each was answered,
+and a chart under it shows the active devices per hour.
 Three top lists show the busiest names, the most blocked names and the busiest devices, and a
 donut shows how the queries were answered. Panels that wait for the server keep their place and
 say so (ADR-013). The page polls with `01-polling.md`.
@@ -25,7 +26,7 @@ cover a range one hour later than the hours. The next poll reads them all again 
 | Route                        | Role     | What the page does with the answer                                     |
 | ---------------------------- | -------- | ---------------------------------------------------------------------- |
 | `GET /api/health`            | Open     | Gives the problems of the status icon                                  |
-| `GET /api/stats/hourly`      | Any role | Gives the cards and the chart. `from` and `to` are epoch milliseconds  |
+| `GET /api/stats/hourly`      | Any role | Gives the cards and the charts. `from` and `to` are epoch milliseconds |
 | `GET /api/stats/top`         | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)      |
 | `GET /api/stats/top-blocked` | Any role | Gives the top blocked names, where the OpenAPI document has the route  |
 | `GET /api/blocking/sources`  | Any role | Gives the card "Rules on lists", the sum of `serving.rules`            |
@@ -56,7 +57,6 @@ cover a range one hour later than the hours. The next poll reads them all again 
 The server on `main` now answers each of these, but the console does not draw them yet. Each one
 keeps its row in `docs/99-reference/server-requests.md` until a release of the console uses it:
 
-- Active devices per hour (D8).
 - Queries per hour by record type (D9).
 - Queries per hour by transport, and by source: authoritative, resolved and forwarded.
 
@@ -237,6 +237,38 @@ would do nothing.
 - Recharts sets its styles through the DOM, which the policy allows. The build has one
   `index.html` with no page in it, so no style attribute of a page reaches the HTML (ADR-045).
 
+### The chart of devices
+
+- `deviceSeries(hours, from, to)` in `features/overview/device-series.ts` gives one point per
+  hour, as `hourlySeries` does, with `devices` of the hour. An hour without a bucket, or with no
+  query, gives 0, because no device asked.
+- An hour with queries and no `devices` gives `null`. The server leaves the field out for an hour
+  that an older build counted, an hour first counted with `store_clients` off, and an hour where
+  no question names a client. Such an hour has no bar. A faint band in `muted` fills its whole
+  height, so it looks different from an hour with no device. `uncountedSpans(points)` gives each
+  run of such hours, and each run is one `ReferenceArea`. Its tip says "Not counted", and
+  `devicesNote(points)` gives a gray line under the chart.
+- The chart is bars with one axis, under the chart of queries, because two scales on one chart
+  mislead. `timeAxis(points, range, lang)` in `features/overview/series.ts` gives the time axis of
+  both charts, and both axes of counts are `Y_AXIS_WIDTH` (60 px) wide, so their hours line up.
+  The chart is 10rem high.
+- The bars take `series-devices`, a gray of their own (ADR-057), because a device count is not a
+  state and `muted-foreground` is the color of Cached. The legend in the title row names the bars,
+  "Devices", and the band, "Not counted", where the range has such an hour.
+- The tip of an hour gives its hour and its devices, or "Not counted". Recharts drops an entry with
+  a null value from its tip and then hides the tip, so the chart sets `filterNull` to `false`, and
+  `pointAt(points, label)` takes the point from the label of the active hour.
+- A device that `clients.toml` names counts once. A device with no name counts once for each
+  address, so a phone with temporary IPv6 addresses can count more than once.
+- The chart has the title of the panel as its name, in the `title` of the chart. A line for a
+  screen reader only gives `devicesSummary(points, range)`: the busiest hour with its devices, and
+  how many hours were not counted.
+- `devicesEmpty(points)` gives the line in place of the chart where no hour has a count above 0:
+  "No queries in this range", or the note where hours with queries have no count.
+- The page draws the chart where the probe of its panel is ready. The hours come from the read of
+  `GET /api/stats/hourly`, so the chart shares the loading and error state of the chart of
+  queries.
+
 The page map says "resolved" for a part of the bars and of the donut. The console says
 "Answered", because the server cannot split resolved from forwarded yet.
 
@@ -330,7 +362,7 @@ waiting line. The filters of the query log use the same function. A document tha
 cannot read keeps the panel waiting. A panel that the console draws gives its content as the
 children of `WaitingPanel`, which shows them in place of the waiting line where the probe is
 ready. A panel without children keeps its waiting line, also with a ready probe. The top blocked
-names draw. The other panels wait for their tasks.
+names and the active devices per hour draw. The other panels wait for their tasks.
 
 ### Deferred
 
@@ -478,6 +510,12 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 | `overview.donut.queries`                       | queries                                                                                                                                              |
 | `overview.donut.waitingParts`                  | Authoritative, resolved and forwarded arrive with a later Tadoru release.                                                                            |
 | `overview.devices`                             | Active devices per hour                                                                                                                              |
+| `overview.devicesCount`                        | Devices                                                                                                                                              |
+| `overview.devicesUnknown`                      | Not counted                                                                                                                                          |
+| `overview.devicesSummary`                      | The most devices in one hour: {{devices, number}}, at {{time}}.                                                                                      |
+| `overview.devicesUncounted_one`                | {{count, number}} hour was not counted.                                                                                                              |
+| `overview.devicesUncounted`                    | {{count, number}} hours were not counted.                                                                                                            |
+| `overview.devicesNote`                         | Some hours with queries have no count of devices. An older Tadoru release or the privacy settings left it out.                                       |
 | `overview.qtypes`                              | Record types                                                                                                                                         |
 | `overview.transports`                          | Transports                                                                                                                                           |
 | `overview.waiting`                             | Arrives with a later Tadoru release                                                                                                                  |
@@ -524,6 +562,11 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 - [x] Give the top blocked names a note of how far back they reach, once their panel is drawn.
       Their `names_since` follows the blocked names, so the rule counts the blocked questions of
       the hours, not all of them, and can use `exact`. Its notes name an older Tadoru release too.
+- [x] Draw the active devices per hour from `devices` of `GET /api/stats/hourly`, where the probe
+      of the panel is ready, with the time axis of the chart of queries and a band for an hour
+      that has no count.
+- [ ] Give the chart of queries the title of its panel as its name, and a line for a screen
+      reader that sums it up, as the chart of devices has.
 
 ## Testing
 
@@ -535,8 +578,9 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 - `tests/lib/api/capabilities.test.ts` and `tests/features/overview/waiting.test.ts`: each probe
   answers "ready" for the fixture, and "waiting" for a copy of the fixture without its route or
   field. `panelReady` is false while the document loads, for a document that failed and for a
-  server without the route. From the source: only the top blocked names give `WaitingPanel` their
-  content, and their read waits for `panelReady`.
+  server without the route. From the source: only the top blocked names and the active devices per
+  hour give `WaitingPanel` their content, and the read of the top blocked names waits for
+  `panelReady`.
 - `tests/features/overview/info.test.ts`: the start from the uptime, with and without a build, and
   the restart problem with settings, with none and with no info.
 - `tests/features/overview/health-status.test.ts`: the summary of each level, and from the source:
@@ -556,6 +600,13 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
   blocked queries before `names_since` gives `blockedSince` alone, no `names_since` gives
   `blockedNone`, and `exact` false gives `blockedInexact`, also without the hours. The words of
   the first two name an older Tadoru release, and the third names no cause.
+- `tests/features/overview/device-series.test.ts`: one point per hour, 0 for an hour with no
+  query, `null` for an hour with queries and no count, the note, the line in place of the chart,
+  the runs of hours that were not counted, the point of the label of the tip with a hour that was
+  not counted, the summary, and the ticks of the time axis. From the source: the tip keeps the
+  entry of a null hour, both charts take `timeAxis` and `Y_AXIS_WIDTH`, the bars take
+  `series-devices`, the legend, the bands, the name and the line for a screen reader, and the page
+  gives the chart to its `WaitingPanel`.
 - `tests/features/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
   point still meet the buckets of the server. It sets the old zone back at the end.

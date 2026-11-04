@@ -1599,3 +1599,22 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** The first glance still answers "is it healthy" (ADR-006), with the icon at the
   start of the page. A problem is a color and a shape, and its words take one more step: a
   pointer that rests, a tap or a key. Every page shows the version, not only the overview.
+
+## ADR-057: The chart of devices has a gray of its own (extends ADR-018)
+
+- **Context:** The chart "Active devices per hour" has one series, under the chart of queries.
+  ADR-018 gives the tokens of the parts of the chart of queries, and keeps `chart-1` to `chart-5`
+  for the donuts. `muted-foreground` is the color of Cached. A count of devices is not a state, so
+  a state color does not fit. The review of the panel found that a bar of devices in the color of
+  Cached says "cached" to a reader who moves between the two charts.
+- **Decision:**
+  1. One token in `app/globals.css`: `--series-devices`, `#525252` in the light theme and `#d4d4d4`
+     in the dark theme. Tailwind gives it as `bg-series-devices`. It is a step darker than Cached in
+     the light theme, and a step lighter in the dark theme.
+  2. An hour that was not counted has a band in `muted` over its whole height, and no bar. The
+     legend names the bars "Devices" and the band "Not counted".
+  3. The legend sits in the title row, as on the chart of queries, though the chart has one series.
+- **Consequences:** The palette check of the `dataviz` skill passes the separation of the bars and
+  the band in both themes. It names both as grays with no hue, by design, as ADR-018 does. The
+  band is below 3:1 against the page, on purpose: it is a faint background, and the legend and the
+  tip name it.

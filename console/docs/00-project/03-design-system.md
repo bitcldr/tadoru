@@ -34,7 +34,8 @@ not edit those parts, so `destructive` keeps its shadcn value.
 
 The parts of the chart of queries, and of the donut "How answered", have four tokens of their own
 (ADR-018). The normal mass is two steps of gray, and the parts that went wrong are two steps of
-crimson.
+crimson. The one series of the chart "Active devices per hour" has a gray of its own (ADR-057),
+and an hour that was not counted has a band in `muted`.
 
 | Token             | Light              | Dark               | Use                    |
 | ----------------- | ------------------ | ------------------ | ---------------------- |
@@ -42,6 +43,7 @@ crimson.
 | `series-answered` | `#b0b0b0`          | `#5e5e5e`          | Answered from a source |
 | `series-blocked`  | `#d9707f`          | `#fbc6cc`          | Blocked                |
 | `series-failed`   | `crimson`          | `crimson`          | Failed                 |
+| `series-devices`  | `#525252`          | `#d4d4d4`          | Devices (ADR-057)      |
 
 Each chart also has a legend with words, so a part of a chart is never named by its color alone.
 
