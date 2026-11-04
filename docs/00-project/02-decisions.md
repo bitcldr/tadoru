@@ -9069,6 +9069,83 @@ the lists in `10-web-console/07-hourly-stats.md`.
     transaction across two files is not atomic across a crash); a measure again on a timer (the
     stall again).
 
+## ADR-324: A redaction of the query log clears its values and zeroes the pages that it frees, and a scrub of the free pages and the write-ahead log follows it
+
+Decided 2026-11-04 by Zeus overnight, for the maintainer to confirm (lane E, plan pass SD-P-001 to
+SD-P-008, review R-SD-001 to R-SD-003 and A-SD-001 to A-SD-010, overnight decision 27), with the
+task of `10-web-console/06-query-log.md`, "Follow-up hardening".
+
+- **Context:**
+  - A redaction set the cleared columns to `NULL`, and SQLite left their bytes where they were: in
+    the free space of each page that the update changed, in the overflow pages of the long paths
+    that it freed, and in older copies of its pages in the main file and in the write-ahead log,
+    until the log was cut. A backup copies free pages as they are, so an archive held them too.
+    `state` set no `PRAGMA secure_delete`.
+  - In the bundled SQLite 3.50.2, `secure_delete = FAST` zeroes the cell that a delete or an
+    update drops and adds no write. It leaves a page that goes to the free list as it was, so it
+    misses the overflow pages of a path. `ON` zeroes those too, at one more write for each page
+    that it frees.
+  - Neither zeroes all of the unused space inside a page that stays in use. A balance rebuilds a
+    page and leaves gaps of old bytes in it, a free page that becomes a trunk of the free list
+    keeps its old bytes, and an overflow page that a new row reuses keeps the tail that the new
+    row does not fill (review R-SD-001 and A-SD-001, `sqlite3.c` `rebuildPage`,
+    `allocateBtreePage` and `fillInCell`). Only a rewrite of the whole file clears that space.
+  - The rows of a path go past a page of 4 KiB, because `MAX_PATH_TEXT` is 8192.
+- **Decision:**
+  1. The answer of `POST /api/queries/redact` means that the values are cleared from every row, and
+     that the clearing is on the disk: its commit runs with `synchronous = FULL`. The route does not
+     change.
+  2. The transaction of a redaction runs with `secure_delete = ON`, so the cells that it drops and
+     the pages that it frees are zeroed in that commit. Every other write of the query log runs
+     with `secure_delete = FAST`, set before the migrations at each open. An open that cannot set
+     it fails the log. The guard of the redaction sets back what the writer had, so a change to
+     `ON` for every write is the setting of the open alone.
+  3. After the answer, the writer scrubs the file: it gives back every free page with
+     `incremental_vacuum`, 4 MiB at a time, and folds and cuts the write-ahead log. It runs between
+     the batches of rows, up to 0.1 s of each pass. No page moves while a checkpoint without a
+     wait finds a reader that holds the log, in the scrub, in the prune, in the give-back of the
+     free pages and in the `VACUUM` of a file without auto-vacuum, so a read that holds the log delays the scrub and the size prune deletes no row for
+     moved pages. A read that begins on a log that was just cut does not show at that checkpoint,
+     so it can get one chunk of moved pages; after that, no page moves until it ends. A step that
+     fails waits a minute. The scrub is owed in memory, after each redaction, failed or not, and at each start, so
+     a crash before its end is scrubbed at the next start.
+  4. The scrub ends with a log line, `dns_querylog_scrub_pending` at 0, and a count in
+     `dns_querylog_scrubs_total`. `complete` means that the file has no free page and that the
+     write-ahead log is cut. Where the file has no auto-vacuum, it ends `limited`: its free pages
+     keep what earlier deletions left, and it says so.
+  5. An archive holds the query log as the backup's copy of it ended, before the archive is
+     written. The copy starts again when the log changes under it, so a copy that a redaction
+     overtakes ends with the cleared log. A copy that ended before the redaction keeps the values,
+     and a restore of it brings them back.
+  6. Out of reach: the unused space inside pages still in use, which can keep copies of what a
+     redaction or a prune cleared, in this build too (the third point of the context), and which a
+     prune after the scrub can free with those copies in it; the blocks
+     of the disk (a cut write-ahead log, a deleted staging copy, a snapshot of the file system, the
+     remapping of an SSD, swap); and the temporary files of SQLite. The first one needs a rewrite of
+     the log with the server stopped, which is an open task.
+  7. `auth.sqlite` and the other stores keep the default of SQLite for now. Their deletions are an
+     open task.
+- **Consequences:**
+  - The writer adds no write in its steady state. A redaction writes each page that it frees once
+    more, and its scrub moves the free pages to the end of the file and cuts them off, so the file
+    shrinks after it. `99-reference/benchmarks.md` has the measures.
+  - The scrub at each start gives back the whole free list too, which the prune by age leaves for
+    the rows to reuse. A start then writes about the free list once, and the file grows again with
+    the rows.
+  - The scrub runs on the one writer. A checkpoint after a long read can copy what that read held,
+    as the checkpoint of the prune does today, and rows wait in the queue meanwhile.
+  - While a read holds the log, the prune by size deletes rows and gives no page back, so the file
+    keeps its free pages until the read ends.
+  - The redaction has no check of its room. A full disk fails it, nothing changes, and the scrub
+    cuts the log that it left. The check is an open task.
+  - Rejected: `ON` for every write (each prune would write each page that it frees once more, and
+    the unused space inside pages in use would stay all the same); `FAST` and a scrub without `ON`
+    (a backup between the commit and the end of the scrub copies the freed paths); a full `VACUUM`
+    after each redaction (room for a second copy, and the writer held for the rewrite); a field in
+    the answer that says whether the scrub ended (the route changes, and it needs a second read
+    anyway); a checkpoint on a second connection (a `TRUNCATE` checkpoint holds the writer anyway,
+    and a second writer breaks `03-config-store-and-api/08-state-stores.md`).
+
 ## ADR-326: A log line is dropped rather than hold the server where standard output does not take it (adds to ADR-083 to ADR-085)
 
 Decided 2026-11-04 by the maintainer (decision 129), for the open line of review R-NTS-001 in

@@ -780,6 +780,28 @@ The privacy is enforced twice, as for every other column
 The redaction of `client` clears `client_group`, and the redaction of `name` clears `path` and
 `upstream`. `carrying` counts each column that a redaction clears.
 
+#### The bytes of a redaction
+
+A cleared column left its bytes in the file: in the free space of each page that the update
+changed, in the overflow pages of the long paths that it freed, and in older copies of its pages
+in the main file and in the write-ahead log, until the log was cut. A backup copies free pages as
+they are. ADR-324 decides what a redaction clears from the file, and what it does not: the unused
+space inside pages still in use can keep copies, in this build too.
+
+- `open.rs` opens the query log with `Freed::ZeroedInPlace`, which sets `secure_delete = FAST`
+  before the migrations. Every write zeroes the cell that it drops, at no extra write. The other
+  stores open with `Freed::Left`, as before.
+- `scrub::Redacting` runs the transaction of a redaction with `secure_delete = ON`, which zeroes
+  the pages that it frees too, and with `synchronous = FULL`, so the answer is on the disk. It is
+  set before the `BEGIN`, because SQLite refuses a change of `synchronous` inside a transaction,
+  and its drop sets back the two settings that the writer had. So `ON` for every write is a change
+  of `Freed` alone. SQLite reads a number for `secure_delete` as a boolean, so the drop sets it by
+  its word.
+- The tests claim what ADR-324 claims: no row of a backup at the commit keeps a cleared value, and
+  no free page of it holds one. A copy in a page in use is allowed, and the tests say why.
+
+The scrub of the file after the answer is the next commit of the task.
+
 ### `GET /api/queries`, whole
 
 - **Role:** `reader`, any role. The socket proves nobody, as today.

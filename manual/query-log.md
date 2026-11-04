@@ -465,6 +465,29 @@ The clearing is written down in the query log's own record: when, which column, 
 rows, and who asked. Clearing a column is a thing somebody did, so it is a thing the record
 holds.
 
+### What a redaction clears from the file
+
+The answer of a redaction means that the values are cleared from every row, and that the change is
+on the disk. The cells that it dropped and the pages that it freed are zeroed in the same commit.
+Every other write of the log zeroes the cell that it drops too, a row that the prune removes
+included.
+
+Some bytes stay in the files after the answer: the pages that earlier prunes freed, and older
+copies of the changed pages, in the main file and in the write-ahead log, `telemetry.sqlite-wal`,
+until the log is cut.
+
+A redaction cannot reach these:
+
+- a backup archive, or any copy of the file, made before it
+- the blocks of the disk itself: a file that was cut or deleted, a snapshot of the file system, the
+  way an SSD moves its blocks, and swap
+- the temporary files that SQLite writes while it works
+- the unused space inside pages that are still in use. SQLite can leave copies of old rows there
+  when it rebuilds a page, or reuses a free page and does not fill it, in this release too. A
+  release before this one left more there: rows that it pruned, columns that it cleared, and the old
+  spelling of names that the upgrade to lower case rewrote. Only a rewrite of the whole file clears
+  that space, with the server stopped, and the server has no command for it yet
+
 Only an operator or an administrator clears a column.
 
 ## How long a row is kept

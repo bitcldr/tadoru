@@ -53,6 +53,9 @@ pub enum Point {
     /// In the give-back of the free pages after the copy, after each chunk and before its
     /// checkpoint. The chunk has committed.
     GiveBack,
+    /// After the transaction of a redaction ended, committed or not, and before its answer
+    /// (`telemetry/scrub.rs`).
+    Redacted,
 }
 
 impl Point {
@@ -62,6 +65,7 @@ impl Point {
             Self::InStep => "in-step",
             Self::Commit => "commit",
             Self::GiveBack => "give-back",
+            Self::Redacted => "redacted",
         }
     }
 
@@ -72,6 +76,7 @@ impl Point {
             "in-step" => Some(Self::InStep),
             "commit" => Some(Self::Commit),
             "give-back" => Some(Self::GiveBack),
+            "redacted" => Some(Self::Redacted),
             _ => None,
         }
     }
