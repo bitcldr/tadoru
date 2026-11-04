@@ -38,6 +38,7 @@ mod filter;
 mod hourly_tests;
 #[cfg(test)]
 mod lists_tests;
+mod live;
 #[cfg(test)]
 mod live_tests;
 
@@ -135,6 +136,8 @@ pub(crate) mod gate {
 }
 
 pub use filter::{Filter, MAX_VALUES, NameFilter, Values};
+pub use live::LIVE_ROWS;
+use live::Live;
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
 
 /// The file name inside the state root.
@@ -1193,6 +1196,8 @@ pub struct TelemetryStore {
     privacy: Arc<Privacy>,
     /// Whether the database is open yet. A read before it is answers `Starting`.
     stage: Arc<Stage>,
+    /// What the live read shares: its bound, and the newest row that the writer wrote per hour.
+    live: Arc<Live>,
 }
 
 /// Where the query log's database is.
@@ -1846,6 +1851,7 @@ impl TelemetryStore {
         let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let limits = Arc::new(Limits::new(retention));
         let privacy = Arc::new(Privacy::default());
+        let live = Arc::new(Live::default());
         let stage = Arc::new(Stage::new(match opened {
             Opened::Now(_) => Lifecycle::Ready,
             Opened::InThread => Lifecycle::Opening,
@@ -1856,6 +1862,7 @@ impl TelemetryStore {
             let stopping = Arc::clone(&stopping);
             let limits = Arc::clone(&limits);
             let privacy = Arc::clone(&privacy);
+            let live = Arc::clone(&live);
             let stage = Arc::clone(&stage);
             let path = path.clone();
             std::thread::Builder::new()
@@ -1873,7 +1880,7 @@ impl TelemetryStore {
                         },
                     };
                     write_rows(
-                        connection, &waiting, &dropped, &limits, &privacy, &path, &stopping,
+                        connection, &waiting, &dropped, &limits, &privacy, &live, &path, &stopping,
                     );
                 })
         };
@@ -1896,6 +1903,7 @@ impl TelemetryStore {
                 limits,
                 privacy,
                 stage: Arc::clone(&stage),
+                live,
             },
             writer: Writer {
                 thread,
@@ -2013,6 +2021,7 @@ impl TelemetryStore {
         Ok(Reader {
             connection,
             privacy: Arc::clone(&self.privacy),
+            live: Arc::clone(&self.live),
         })
     }
 }
@@ -2022,6 +2031,8 @@ pub struct Reader {
     connection: Connection,
     /// The switches of the writer, so a live read of an hour follows them as the folding does.
     privacy: Arc<Privacy>,
+    /// What the live read shares with the writer and the other readers of the store.
+    live: Arc<Live>,
 }
 
 impl Reader {
@@ -2177,12 +2188,16 @@ fn dropped_in(connection: &Connection, from: i64, to: i64) -> Result<u64, StoreE
 ///
 /// It owns the connection for its whole life, which is what makes "one writer"
 /// true by construction rather than by agreement.
+// One more than the lint allows: the live read needs the rows that the writer writes, and each
+// argument is a part of the store of its own.
+#[allow(clippy::too_many_arguments)]
 fn write_rows(
     connection: Connection,
     waiting: &std::sync::mpsc::Receiver<Work>,
     dropped: &Arc<Dropped>,
     retention: &Arc<Limits>,
     privacy: &Arc<Privacy>,
+    live: &Live,
     path: &Path,
     stopping: &Arc<std::sync::atomic::AtomicBool>,
 ) {
@@ -2215,7 +2230,7 @@ fn write_rows(
                 // The batch first, so a redaction never runs before rows that were
                 // recorded ahead of it and would then keep the value.
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
-                    write_and_clear(&connection, &mut batch, dropped, privacy);
+                    write_and_clear(&connection, &mut batch, dropped, privacy, live);
                     do_work(&connection, work, privacy);
                     pruning.lists_changed();
                 }
@@ -2227,7 +2242,7 @@ fn write_rows(
             }
         }
 
-        write_and_clear(&connection, &mut batch, dropped, privacy);
+        write_and_clear(&connection, &mut batch, dropped, privacy, live);
 
         // Whatever the query path dropped since the last pass, written down once
         // rather than per row: the row that was dropped is gone, and what a reader
@@ -2282,7 +2297,7 @@ fn write_rows(
             // Only what is there now. A sender that keeps sending is not waited
             // for, because a shutdown that waits for the query path is a shutdown
             // that never finishes.
-            drain(&connection, waiting, dropped, privacy);
+            drain(&connection, waiting, dropped, privacy, live);
             return;
         }
 
@@ -2407,12 +2422,13 @@ fn write_and_clear(
     batch: &mut Vec<QueryRow>,
     dropped: &Arc<Dropped>,
     privacy: &Privacy,
+    live: &Live,
 ) {
     if batch.is_empty() {
         return;
     }
     let count = batch.len();
-    match write_batch(connection, batch, privacy) {
+    match write_batch(connection, batch, privacy, live) {
         Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
         Err(error) => {
             tracing::error!(%error, rows = count, "could not write query log rows");
@@ -2599,6 +2615,7 @@ fn drain(
     waiting: &std::sync::mpsc::Receiver<Work>,
     dropped: &Arc<Dropped>,
     privacy: &Privacy,
+    live: &Live,
 ) {
     for _ in 0..DRAIN_PASSES {
         let mut batch = Vec::with_capacity(BATCH);
@@ -2618,7 +2635,7 @@ fn drain(
                 // somebody asking for a value to go does not mean "unless you are
                 // busy".
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
-                    write_and_clear(connection, &mut batch, dropped, privacy);
+                    write_and_clear(connection, &mut batch, dropped, privacy, live);
                     do_work(connection, work, privacy);
                     empty = false;
                 }
@@ -2633,7 +2650,7 @@ fn drain(
         }
 
         let count = batch.len();
-        match write_batch(connection, &batch, privacy) {
+        match write_batch(connection, &batch, privacy, live) {
             Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
             Err(error) => {
                 tracing::error!(%error, rows = count, "could not write query log rows at shutdown");
@@ -2653,10 +2670,16 @@ fn drain(
 const DRAIN_PASSES: usize = QUEUE_DEPTH / BATCH + 4;
 
 /// One batch, in one transaction.
+///
+/// Each row is written down in `live` before the commit, so a reader whose snapshot holds the
+/// row finds it there (`10-web-console/07-hourly-stats.md`, "The work of a live read is
+/// bounded"). A batch that does not commit puts back what was written down before it, as the next
+/// batch takes its ids again.
 fn write_batch(
     connection: &Connection,
     rows: &[QueryRow],
     privacy: &Privacy,
+    live: &Live,
 ) -> Result<(), StoreError> {
     let write = |connection: &Connection| -> rusqlite::Result<()> {
         let mut statement = connection.prepare_cached(
@@ -2744,14 +2767,19 @@ fn write_batch(
                 row.transport.filter(|_| clients).map(Transport::label),
                 row.authoritative,
             ])?;
+            live.wrote(
+                row.at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS),
+                connection.last_insert_rowid(),
+            );
         }
         Ok(())
     };
 
+    let noted = live.noted();
     connection
         .execute_batch("BEGIN")
         .map_err(|error| StoreError::failed("starting a query log batch", &error))?;
-    match write(connection) {
+    let written = match write(connection) {
         Ok(()) => connection
             .execute_batch("COMMIT")
             .map_err(|error| StoreError::failed("writing a query log batch", &error)),
@@ -2759,7 +2787,11 @@ fn write_batch(
             let _ = connection.execute_batch("ROLLBACK");
             Err(StoreError::failed("writing a query log batch", &error))
         }
+    };
+    if written.is_err() {
+        live.put_back(noted);
     }
+    written
 }
 
 /// A name as `queries` holds it: the ASCII letters in lower case, and every other byte as it is.
@@ -3758,6 +3790,7 @@ mod tests {
             limits: Arc::new(Limits::new(Retention::default())),
             privacy: Arc::new(Privacy::default()),
             stage: Arc::new(Stage::new(Lifecycle::Ready)),
+            live: Arc::default(),
         };
         let reader = store.reader().unwrap();
         assert_eq!(reader.count().unwrap(), 50, "rows in flight were lost");
@@ -4581,6 +4614,7 @@ mod tests {
                 &mut batch,
                 &Arc::default(),
                 &Privacy::default(),
+                &Live::default(),
             );
             assert!(batch.is_empty(), "the batch is spent either way");
         });
@@ -4611,7 +4645,13 @@ mod tests {
         }
 
         metrics::with_local_recorder(&tally, || {
-            drain(&connection, &waiting, &Arc::default(), &Privacy::default());
+            drain(
+                &connection,
+                &waiting,
+                &Arc::default(),
+                &Privacy::default(),
+                &Live::default(),
+            );
         });
 
         assert_eq!(
@@ -6193,9 +6233,11 @@ pub struct Hourly {
     pub qtypes: Option<Vec<Tallied>>,
     /// The response codes the same way.
     pub rcodes: Option<Vec<Tallied>>,
-    /// Whether the answer counted the hour from the rows: it is the hour that holds now, or it
-    /// held rows past the watermark. An hour that reads `false` can still change, where a later
-    /// fold or a row written late into it moves its counts.
+    /// Whether the hour is still being counted: it is the hour that holds now, or one of the two
+    /// clock hours of [`LIVE_HOURS`] with rows past the watermark. Such an hour comes from its
+    /// rows, or from its bucket where the read did not count them, past [`LIVE_ROWS`]. An hour
+    /// that reads `false` can still change, where a later fold or a row written late into it
+    /// moves its counts.
     pub counting: bool,
 }
 
@@ -6317,25 +6359,14 @@ const HOURS_PER_PASS: usize = 24;
 /// (`10-web-console/07-hourly-stats.md`, "The current hour").
 pub const LIVE_HOURS: usize = 2;
 
-/// The hours between two moments that hold a row past the watermark, the newest first.
-///
-/// A range of the primary key: the rows past the watermark, a few minutes of them. `+at` keeps the
-/// time index out of the walk, which would read every row of the two hours instead. The walk starts
-/// at the smallest `id` of the two hours, from the time index, where that is past the watermark, so
-/// a watermark far behind, after a restore or folds that fail, does not walk the whole log. Review
-/// found it. With no row in the two hours, the bound is NULL and the walk reads nothing.
-const HOURS_PAST_THE_WATERMARK: &str = "SELECT at / ?1 * ?1 AS hour FROM queries
-     WHERE id > MAX(?2, (SELECT MIN(id) - 1 FROM queries WHERE at >= ?3 AND at < ?4))
-       AND +at >= ?3 AND +at < ?4
-     GROUP BY hour ORDER BY hour DESC LIMIT ?5";
-
 impl Reader {
     /// The hours in a range, oldest first.
     ///
     /// From the buckets, which is what lets a question about a year be answered after the rows
-    /// for it were pruned. The hours of [`LIVE_HOURS`] that hold rows past the watermark are
-    /// counted from those rows, with the code of the folding, in place of their buckets. An older
-    /// hour past the watermark is its bucket, or absent, until the folding reaches it.
+    /// for it were pruned. The two clock hours of [`LIVE_HOURS`] that hold rows past the watermark
+    /// are counted from those rows, with the code of the folding, in place of their buckets. An
+    /// hour past [`LIVE_ROWS`] answers its bucket. An older hour past the watermark is its bucket,
+    /// or absent, until the folding reaches it.
     ///
     /// One snapshot holds the buckets, their lists of types and codes, the watermark and the rows,
     /// so a fold that commits during the read cannot give an old bucket beside a watermark that
@@ -6346,112 +6377,75 @@ impl Reader {
 
     /// [`Reader::hourly`] at a moment that the caller gives, so a test can choose the clock hours.
     fn hourly_at(&self, from: i64, to: i64, now: i64) -> Result<Vec<Hourly>, StoreError> {
-        const FAILED: &str = "reading the hourly buckets";
-        let reading = self.privacy.reading();
-        // A guard rather than a bare `BEGIN`, as in `between`: it rolls back however the read
-        // ends, so no snapshot stays open to pin the log.
-        let snapshot = self
-            .connection
-            .unchecked_transaction()
-            .map_err(|error| StoreError::failed(FAILED, &error))?;
-        let mut hours = self.buckets(from, to)?;
-        #[cfg(test)]
-        between_reads::run();
-        let mut qtypes = self.tallies(Tally::Types, from, to)?;
-        let mut rcodes = self.tallies(Tally::Codes, from, to)?;
-        let mut counted = Vec::new();
-        for hour in self.live_hours(now)? {
-            if hour < from || hour > to {
-                continue;
+        self.with_live(from, to, now, |seen| {
+            let mut hours = self.buckets(from, to)?;
+            #[cfg(test)]
+            between_reads::run();
+            let mut qtypes = self.tallies(Tally::Types, from, to)?;
+            let mut rcodes = self.tallies(Tally::Codes, from, to)?;
+            for hour in &mut hours {
+                hour.qtypes = qtypes.remove(&hour.hour);
+                hour.rcodes = rcodes.remove(&hour.hour);
             }
-            let bucket = bucket_of(&self.connection, hour, reading)?;
-            let types = tally_of(&self.connection, hour, Tally::Types)?;
-            let codes = tally_of(&self.connection, hour, Tally::Codes)?;
-            counted.push((hour, bucket, types, codes));
-        }
-        drop(snapshot);
-        for hour in &mut hours {
-            hour.qtypes = qtypes.remove(&hour.hour);
-            hour.rcodes = rcodes.remove(&hour.hour);
-        }
 
-        // Each hour as the next fold leaves it.
-        for (hour, bucket, types, codes) in counted {
-            let at = hours.partition_point(|held| held.hour < hour);
-            let held = hours.get(at).filter(|held| held.hour == hour);
-            // An hour of updates alone has no bucket, and the fold deletes one that is there.
-            if bucket.queries == 0 {
-                if held.is_some() {
-                    hours.remove(at);
+            // Each hour as the next fold leaves it.
+            for live in seen
+                .hours
+                .iter()
+                .filter(|live| (from..=to).contains(&live.hour))
+            {
+                let at = hours.partition_point(|held| held.hour < live.hour);
+                let held = hours.get(at).filter(|held| held.hour == live.hour);
+                let count = match &live.state {
+                    live::HourState::Folded => continue,
+                    live::HourState::Uncounted => {
+                        if held.is_some() {
+                            hours[at].counting = true;
+                        }
+                        continue;
+                    }
+                    live::HourState::Counted(count) => count,
+                };
+                let bucket = count.bucket;
+                // An hour of updates alone has no bucket, and the fold deletes one that is there.
+                if bucket.queries == 0 {
+                    if held.is_some() {
+                        hours.remove(at);
+                    }
+                    continue;
                 }
-                continue;
+                // With `store_clients` off, the fold keeps the count of devices that the bucket
+                // holds.
+                let devices = match seen.reading.clients {
+                    true => bucket.devices.map(i64::unsigned_abs),
+                    false => held.and_then(|held| held.devices),
+                };
+                let counted = Hourly {
+                    hour: live.hour,
+                    queries: bucket.queries.unsigned_abs(),
+                    blocked: bucket.blocked.unsigned_abs(),
+                    cached: bucket.cached.unsigned_abs(),
+                    failed: bucket.failed.unsigned_abs(),
+                    p50_us: bucket.p50_us.unsigned_abs(),
+                    p95_us: bucket.p95_us.unsigned_abs(),
+                    p99_us: bucket.p99_us.unsigned_abs(),
+                    devices,
+                    breakdown: Some(bucket.breakdown),
+                    qtypes: Some(count.types.clone()),
+                    rcodes: Some(count.codes.clone()),
+                    counting: true,
+                };
+                match held.is_some() {
+                    true => hours[at] = counted,
+                    false => hours.insert(at, counted),
+                }
             }
-            // With `store_clients` off, the fold keeps the count of devices that the bucket holds.
-            let devices = match reading.clients {
-                true => bucket.devices.map(i64::unsigned_abs),
-                false => held.and_then(|held| held.devices),
-            };
-            let live = Hourly {
-                hour,
-                queries: bucket.queries.unsigned_abs(),
-                blocked: bucket.blocked.unsigned_abs(),
-                cached: bucket.cached.unsigned_abs(),
-                failed: bucket.failed.unsigned_abs(),
-                p50_us: bucket.p50_us.unsigned_abs(),
-                p95_us: bucket.p95_us.unsigned_abs(),
-                p99_us: bucket.p99_us.unsigned_abs(),
-                devices,
-                breakdown: Some(bucket.breakdown),
-                qtypes: Some(types),
-                rcodes: Some(codes),
-                counting: true,
-            };
-            match held.is_some() {
-                true => hours[at] = live,
-                false => hours.insert(at, live),
+            let current = now.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
+            for hour in &mut hours {
+                hour.counting |= hour.hour == current;
             }
-        }
-        let current = now.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
-        for hour in &mut hours {
-            hour.counting |= hour.hour == current;
-        }
-        Ok(hours)
-    }
-
-    /// The hours of [`LIVE_HOURS`], the hour of `now` and the one before it, that hold a row past
-    /// the watermark, the newest first. Inside the snapshot of the caller.
-    fn live_hours(&self, now: i64) -> Result<Vec<i64>, StoreError> {
-        const FAILED: &str = "looking for the hours that the folding has not reached";
-        let watermark: i64 = self
-            .connection
-            .query_row(
-                "SELECT folded_rowid FROM stats_watermark WHERE id = 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| StoreError::failed(FAILED, &error))?
-            .unwrap_or(0);
-        let hours = i64::try_from(LIVE_HOURS).unwrap_or(i64::MAX);
-        let last = now
-            .div_euclid(HOUR_MS)
-            .saturating_add(1)
-            .saturating_mul(HOUR_MS);
-        let first = last.saturating_sub(hours.saturating_mul(HOUR_MS));
-        let mut statement = self
-            .connection
-            .prepare(HOURS_PAST_THE_WATERMARK)
-            .map_err(|error| StoreError::failed(FAILED, &error))?;
-        let found = statement
-            .query_map(params![HOUR_MS, watermark, first, last, hours], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map_err(|error| StoreError::failed(FAILED, &error))?;
-        let mut live = Vec::new();
-        for hour in found {
-            live.push(hour.map_err(|error| StoreError::failed(FAILED, &error))?);
-        }
-        Ok(live)
+            Ok(hours)
+        })
     }
 
     /// The lists of types or codes of the hours in a range, by hour, each most frequent first.

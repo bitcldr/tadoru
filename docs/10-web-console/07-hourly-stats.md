@@ -316,9 +316,8 @@ the same switches.
 The steps:
 
 1. Read the buckets of the range.
-2. Read the watermark, and the hours of the rows with `id` past it, newest first, at most
-   `LIVE_HOURS` of them. `id` is the identifier of `06-query-log.md`, so the read is a range of the
-   primary key.
+2. Read the watermark, and which of the `LIVE_HOURS` clock hours hold rows with `id` past it.
+   `id` is the identifier of `06-query-log.md`. The probe of each hour has a bound, below.
 3. For each of those hours that is in the range, compute the hour with `bucket_of` and `top_of`,
    and use that in place of its bucket.
 4. Mark `counting` on each hour that was counted from the rows, and on the hour that holds now.
@@ -330,12 +329,42 @@ list of the hour as the last fold left it, as the next fold leaves it too.
 #### The work of a live read is bounded
 
 `LIVE_HOURS` is 2: the current hour, and the hour before it in the minutes after it ended. Time is
-not work, so three more bounds hold:
+not work, so these bounds hold:
 
-- **Rows.** A live hour whose span of `id` holds more than `LIVE_ROWS`, 200 000 rows, is not counted
-  from the rows. The read takes its bucket and marks it `counting`. The span runs from the smallest
-  to the largest `id` of the hour. It takes two reads of the time index, and it is never less than
-  the count of rows.
+- **Rows.** A live hour with more than `LIVE_ROWS`, 200 000 rows, is not counted from the rows. The
+  read takes its bucket and marks it `counting`. Rows of dynamic updates count too, because they
+  cost the walk as much. One probe per clock hour finds both whether the hour is live and whether
+  it is too large:
+  1. `MAX(id)` of the log, one seek. Where it is not past the watermark, every clock hour is
+     folded, and no probe runs. So a log that is folded to its newest row costs one seek, however
+     busy its hours.
+  2. Per clock hour, the count and the largest `id` of at most `LIVE_ROWS` + 1 entries of the time
+     index. Within the bound, the hour is live where that `id` is past the watermark.
+  3. Past the bound, the read asks `Live`, which the store shares with the writer. The writer
+     writes down the runs of ids that it wrote in each of the latest eight hours, before each
+     commit, so a snapshot that holds a row finds it there. A batch that does not commit puts
+     back what was written down before it, as the next batch takes its ids again. The read looks
+     for a row of each run past the watermark in its own snapshot, one seek per run, at most 64
+     runs an hour. A run can be ahead of the snapshot, before its commit, or a prune can have
+     taken its rows, so the note alone proves nothing. The hour is live where a run holds a row,
+     and folded where none does, or where the hour has no row from this process.
+  4. Where `Live` does not know, because a row past the watermark came before this process, one
+     walk of at most `LIVE_ROWS` rows of the primary key past the watermark looks, with `+at` to
+     keep the time index out. Where it finds a row of the hour, or the log goes on past the walk,
+     the hour answers its bucket as one that waits. Otherwise it is folded.
+
+  So the probe of a clock hour reads at most `LIVE_ROWS` + 1 entries of the time index and
+  `LIVE_ROWS` rows of the primary key, however large the hours and however far behind the
+  watermark. The first plan measured the span of `id` of each hour, and the walk of the first build
+  of the live read took the smallest `id` of the two hours. Both read every entry of the time index
+  of the two hours before any bound held. The plan pass of this task found it (LT-P-001), and a
+  test counts the steps of SQLite. The first build of the probe called an hour past the bound
+  waiting wherever more rows waited in other hours than one walk reads, though the folding had
+  reached all of it. The review found it (R-LT-001), and the record of the writer settles it,
+  with no new index. The time index cannot answer it: it orders the rows of an hour by `at`, not
+  by `id`. The first record held the newest `id` of each hour alone, and took it as a row that
+  waits. A note ahead of a snapshot, a batch that did not commit and a pruned row each made a
+  folded hour read as waiting (R-LT2-001).
 - **One at a time.** `TelemetryStore` holds `Live`, the result of the last live count: the hours,
   their buckets and their three top lists. Its key is the watermark, the largest `id`, the
   `Reading`, and `epoch`. A read takes the lock of `Live` with `try_lock`. Where another read holds
@@ -438,9 +467,19 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         hour of updates alone is absent, its bucket too. `hourly_at` takes the moment, so the tests
         choose the clock hours, and they run with no writer thread, so no pass of the writer folds
         an hour that a test reads from its rows.
-- [ ] The live read in `top` and `top-blocked`, `Live`, `LIVE_ROWS`, `LIVE_EVERY` and `epoch`, with
-      the test of a purge and the live `exact`. (#350) `Live` is stored only where the epoch still
-      matches, and the test of the merge runs the statement of `top`.
+- [x] The bound of the live read: `LIVE_ROWS`, one probe per clock hour, and the runs of ids of
+      each hour that the writer writes down, in `hourly`. (#350)
+      - What it built, beyond the line. The three lines of #350 were one line, which the review
+        split, so that each commit holds less than about 400 lines of code (R-LT-006).
+        `Reader::with_live` reads in one snapshot what it knows of the two clock hours: folded,
+        counted, or not counted. `Live` is the state that the store shares for the live read, and
+        the writer gets it too: `write_batch` writes down each row before the commit, and puts
+        back what it wrote down where the batch fails.
+        `HOURS_PAST_THE_WATERMARK` and its two tests went, with the walk that they held.
+- [ ] One count of the live hours for `LIVE_EVERY`, the wait of `LIVE_WAIT`, and `epoch`, in
+      `hourly`. (#350) `Live` is stored only where the epoch still matches.
+- [ ] The live read in `top` and `top-blocked`, with the test of a purge and the live `exact`.
+      (#350) The test of the merge runs the statement of `top`.
 - [x] One pass of the prune, from one reading of `Retention`, and none before the first reload, so
       the bounds that the store opens with delete nothing that the configuration keeps. A store
       with no row left to remove leaves the loop of the prune, with one warning (plan pass RET-P-001
@@ -546,8 +585,11 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
   hook in the test, does not change the answer: the read sees the database of its start.
 - **A live read follows the switch.** With `store_names` off, `top` for the live hour answers the
   list that the last fold left for the hour. It builds no list from the rows.
-- **The bounds hold.** A live hour with more rows than `LIVE_ROWS` answers its bucket. Two reads at
-  once count the rows once. Two reads ten seconds apart with no new row count once.
+- **The bounds hold.** A live hour with more rows than `LIVE_ROWS` answers its bucket, and one with
+  `LIVE_ROWS` is counted. The steps of SQLite of a read stay under a bound with 5000 rows in the
+  hour and 20 000 past a watermark of 0. An hour past the bound that the folding reached reads as
+  folded, with more rows waiting in another hour than one walk reads. Two reads at once count the
+  rows once. Two reads ten seconds apart with no new row count once.
 - **A live read writes nothing.** The file and the watermark do not move across a read.
 - **An old bucket keeps NULL.** A bucket from before migration 15, with no new row in its hour,
   answers no `forwarded`, and its `queries` is unchanged.

@@ -4939,10 +4939,11 @@ pub struct Hour {
     /// counted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rcodes: Option<BTreeMap<String, u64>>,
-    /// Whether the counts of the hour come from the query log at the moment of the answer. It is
-    /// `true` for the hour that holds now, and for the hour before it where the server counted it
-    /// from the query log because rows of it wait for a fold. An hour that reads `false` can
-    /// still change: a later fold, or a row written late into it, can move its counts.
+    /// Whether the hour is still being counted. It is `true` for the hour that holds now, and for
+    /// the hour before it where rows of it wait for a fold. Such an hour comes from the query log,
+    /// or from what was folded of it where the hour holds more than 200 000 rows. An hour that
+    /// reads `false` can still change: a later fold, or a row written late into it, can move its
+    /// counts.
     pub counting: bool,
 }
 

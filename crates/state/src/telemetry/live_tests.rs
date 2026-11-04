@@ -5,55 +5,68 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use super::live::Known;
 use super::*;
 
 /// The start of the hour of the tests, in milliseconds since the Unix epoch.
-const HOUR: i64 = 400 * 24 * HOUR_MS;
+pub(super) const HOUR: i64 = 400 * 24 * HOUR_MS;
 
 /// A moment half way through [`HOUR`].
-const NOW: i64 = HOUR + HOUR_MS / 2;
+pub(super) const NOW: i64 = HOUR + HOUR_MS / 2;
 
 /// A query log with no writer thread: a connection that writes and folds as the writer does, and a
-/// reader on its own connection that shares the switches.
-struct Log {
+/// reader on its own connection that shares the switches and the live state of the store.
+pub(super) struct Log {
     _dir: tempfile::TempDir,
-    path: PathBuf,
-    writer: Connection,
-    privacy: Arc<Privacy>,
-    reader: Reader,
+    pub(super) path: PathBuf,
+    pub(super) writer: Connection,
+    pub(super) privacy: Arc<Privacy>,
+    pub(super) live: Arc<Live>,
+    pub(super) reader: Reader,
 }
 
-fn log() -> Log {
+pub(super) fn log() -> Log {
+    log_with(Live::default())
+}
+
+pub(super) fn log_with(live: Live) -> Log {
     let dir = tempfile::tempdir().unwrap();
     let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
     let path = telemetry.store.path().to_path_buf();
     drop(telemetry);
     let privacy = Arc::new(Privacy::default());
     privacy.set(true, true);
+    let live = Arc::new(live);
     let reader = Reader {
         connection: Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap(),
         privacy: Arc::clone(&privacy),
+        live: Arc::clone(&live),
     };
     Log {
         _dir: dir,
         writer: Connection::open(&path).unwrap(),
         path,
         privacy,
+        live,
         reader,
     }
 }
 
 impl Log {
-    fn write(&self, rows: &[QueryRow]) {
-        write_batch(&self.writer, rows, &self.privacy).unwrap();
+    pub(super) fn write(&self, rows: &[QueryRow]) {
+        self.try_write(rows).unwrap();
     }
 
-    fn fold(&self) {
+    pub(super) fn try_write(&self, rows: &[QueryRow]) -> Result<(), StoreError> {
+        write_batch(&self.writer, rows, &self.privacy, &self.live)
+    }
+
+    pub(super) fn fold(&self) {
         aggregate(&self.writer, &self.privacy).unwrap();
     }
 
-    fn watermark(&self) -> Option<i64> {
+    pub(super) fn watermark(&self) -> Option<i64> {
         self.writer
             .query_row(
                 "SELECT folded_rowid FROM stats_watermark WHERE id = 1",
@@ -64,7 +77,7 @@ impl Log {
             .unwrap()
     }
 
-    fn buckets(&self) -> i64 {
+    pub(super) fn buckets(&self) -> i64 {
         self.writer
             .query_row("SELECT COUNT(*) FROM stats_hourly", [], |row| row.get(0))
             .unwrap()
@@ -72,7 +85,7 @@ impl Log {
 }
 
 /// A question at `at` from `client`, of `qtype`, answered by `source` with `rcode` over UDP.
-fn asked(at: i64, client: u8, qtype: u16, rcode: u16, source: Source) -> QueryRow {
+pub(super) fn asked(at: i64, client: u8, qtype: u16, rcode: u16, source: Source) -> QueryRow {
     QueryRow {
         client: Some(IpAddr::from([192, 0, 2, client])),
         name: Some(format!("host{client}.example.")),
@@ -229,76 +242,6 @@ fn a_live_hour_of_updates_alone_is_absent() {
     assert_eq!(log.buckets(), 0, "control: the fold deletes the bucket");
 }
 
-/// The read of the live hours walks the rows past the watermark by the primary key, and not every
-/// row of the two hours by the time index. The time index gives only the start of the walk, in a
-/// subquery. Break: leave out the `+` of `+at`, and the walk reads the time index.
-#[test]
-fn the_live_hours_are_a_range_of_the_primary_key() {
-    let log = log();
-    let plan: Vec<String> = log
-        .reader
-        .connection
-        .prepare(&format!("EXPLAIN QUERY PLAN {HOURS_PAST_THE_WATERMARK}"))
-        .unwrap()
-        .query_map(params![HOUR_MS, 0, HOUR, HOUR + HOUR_MS, 2], |row| {
-            row.get::<_, String>(3)
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let reads: Vec<&str> = plan
-        .iter()
-        .map(String::as_str)
-        .filter(|step| step.contains(" queries "))
-        .collect();
-    assert_eq!(
-        reads,
-        [
-            "SEARCH queries USING INTEGER PRIMARY KEY (rowid>?)",
-            "SEARCH queries USING COVERING INDEX queries_by_time (at>? AND at<?)",
-        ],
-        "{plan:?}"
-    );
-}
-
-/// A watermark far behind does not walk the whole log: the walk starts at the first row of the two
-/// clock hours. Twenty thousand older rows wait past a watermark of 0, as after a restore or a
-/// run of folds that fail, and the read takes about as many steps as with none. Break: drop the
-/// lower bound from the time index, and the walk steps over every older row.
-#[test]
-fn a_watermark_far_behind_does_not_walk_the_whole_log() {
-    let log = log();
-    log.writer
-        .execute(
-            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999)
-             INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source)
-             SELECT ?1 + i, 1, 0, 0, 0, 'forwarded' FROM n",
-            params![HOUR - 5 * HOUR_MS],
-        )
-        .unwrap();
-    log.write(&[
-        asked(HOUR - HOUR_MS + 1, 1, 1, 0, Source::Forwarded),
-        asked(HOUR + 1, 1, 1, 0, Source::Forwarded),
-    ]);
-    assert_eq!(log.watermark(), None, "control: nothing is folded");
-    let mut statement = log
-        .reader
-        .connection
-        .prepare(HOURS_PAST_THE_WATERMARK)
-        .unwrap();
-    let hours: Vec<i64> = statement
-        .query_map(
-            params![HOUR_MS, 0, HOUR - HOUR_MS, HOUR + HOUR_MS, 2],
-            |row| row.get(0),
-        )
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(hours, [HOUR, HOUR - HOUR_MS]);
-    let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
-    assert!(steps < 1000, "the walk took {steps} steps");
-}
-
 /// A row written late into an hour that a fold has reached makes the hour live again: the read
 /// counts it from the rows, and marks it `counting`. So `false` means that the answer read the
 /// bucket, not that the hour cannot change. Break: count only the hour of now, and the late row is
@@ -320,4 +263,297 @@ fn a_late_row_makes_a_folded_hour_live_again() {
     assert_eq!(seen(&log), [(1, false)]);
     log.write(&[asked(before + 2, 2, 1, 0, Source::Forwarded)]);
     assert_eq!(seen(&log), [(2, true)]);
+}
+
+/// The hour, the questions and `counting` of each hour of a read.
+pub(super) fn seen(reader: &Reader, from: i64, to: i64, now: i64) -> Vec<(i64, u64, bool)> {
+    reader
+        .hourly_at(from, to, now)
+        .unwrap()
+        .iter()
+        .map(|hour| (hour.hour, hour.queries, hour.counting))
+        .collect()
+}
+
+/// `n` questions in [`HOUR`], one millisecond apart from `start`.
+pub(super) fn questions(log: &Log, start: i64, n: usize) {
+    let rows: Vec<QueryRow> = (0..n)
+        .map(|at| {
+            asked(
+                HOUR + start + i64::try_from(at).unwrap(),
+                1,
+                1,
+                0,
+                Source::Forwarded,
+            )
+        })
+        .collect();
+    log.write(&rows);
+}
+
+/// The rows of an hour are counted up to [`LIVE_ROWS`] and no further: at the bound less one and at
+/// the bound the hour comes from its rows, and past it from its bucket of three folded rows,
+/// marked `counting`. Break: `>=` for `>` in the check, and the hour at the bound answers 3.
+#[test]
+fn the_bound_holds_at_its_edge() {
+    for (rows, answered) in [(9, 9), (10, 10), (11, 3)] {
+        let log = log_with(Live::bounded(10));
+        questions(&log, 1, 3);
+        log.fold();
+        questions(&log, 10, rows - 3);
+        assert_eq!(
+            seen(&log.reader, HOUR, HOUR, NOW),
+            [(HOUR, answered, true)],
+            "{rows} rows"
+        );
+    }
+}
+
+/// The steps of SQLite that one read takes, through the progress handler.
+fn steps(log: &Log, now: i64) -> (Vec<(i64, u64, bool)>, usize) {
+    let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&steps);
+    log.reader.connection.progress_handler(
+        1,
+        Some(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        }),
+    );
+    let answer = seen(&log.reader, HOUR - HOUR_MS, HOUR, now);
+    log.reader
+        .connection
+        .progress_handler(1, None::<fn() -> bool>);
+    (answer, steps.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The work of a read does not grow with the rows of a live hour past the bound, folded or not,
+/// nor with older rows past a watermark of 0. 5000 rows in the hour of now and a bound of 100: a
+/// read that walked them would take tens of thousands of steps. The rows go in past the writer, so
+/// the store knows none of them, as after a restart. Break: drop the `LIMIT` of the probe, and
+/// every case takes more. A second: drop the bound of the walk of the key, and the case of the
+/// watermark at 0 does.
+#[test]
+fn the_work_of_a_read_has_a_bound() {
+    let many = |log: &Log, first: i64, n: i64| {
+        log.writer
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
+                 INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source)
+                 SELECT ?1 + i, 1, 0, 0, 0, 'forwarded' FROM n",
+                params![first, n],
+            )
+            .unwrap();
+    };
+    let bound = 2_000;
+
+    // Past the watermark at 0: 20 000 older rows, then 5000 in the hour of now.
+    let log = log_with(Live::bounded(100));
+    many(&log, HOUR - 5 * HOUR_MS, 20_000);
+    many(&log, HOUR + 1, 5_000);
+    let (answer, taken) = steps(&log, NOW);
+    assert_eq!(answer, [], "control: no bucket, and too many rows to count");
+    assert!(taken < bound, "a watermark at 0 took {taken} steps");
+
+    // Folded to the last row, and folded with one row waiting.
+    log.fold();
+    let (answer, taken) = steps(&log, NOW);
+    assert_eq!(answer, [(HOUR, 5_000, true)]);
+    assert!(taken < bound, "a folded log took {taken} steps");
+    log.write(&[asked(HOUR + 9_000, 1, 1, 0, Source::Forwarded)]);
+    let (answer, taken) = steps(&log, NOW);
+    assert_eq!(
+        answer,
+        [(HOUR, 5_000, true)],
+        "the bucket, short of its row"
+    );
+    assert!(taken < bound, "an hour past the bound took {taken} steps");
+}
+
+/// An hour past the bound that the folding has reached reads as folded, though more rows wait in
+/// another hour than one walk of the bound reads (Codex R-LT-001). The hour before the hour of now
+/// holds 11 folded rows with a bound of 10, and 11 rows wait in an older hour: the writer wrote
+/// down that none of them is in the hour. A store that starts again knows none of it, and the hour
+/// answers as one that may wait, which is the control. Break: answer `None` from what the writer
+/// wrote down, and the hour reads `counting`.
+#[test]
+fn an_hour_past_the_bound_that_is_folded_reads_as_folded() {
+    let before = HOUR - HOUR_MS;
+    let rows = |start: i64| -> Vec<QueryRow> {
+        (0..11)
+            .map(|at| asked(start + at, 1, 1, 0, Source::Blocked))
+            .collect()
+    };
+    let log = log_with(Live::bounded(10));
+    log.write(&rows(before + 1));
+    log.fold();
+    log.write(&rows(HOUR - 5 * HOUR_MS));
+    assert_eq!(
+        seen(&log.reader, before, before, NOW),
+        [(before, 11, false)]
+    );
+
+    let again = Reader {
+        connection: Connection::open_with_flags(
+            &log.path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap(),
+        privacy: Arc::clone(&log.privacy),
+        live: Arc::new(Live::bounded(10)),
+    };
+    assert_eq!(
+        seen(&again, before, before, NOW),
+        [(before, 11, true)],
+        "control: after a restart"
+    );
+}
+
+/// What the writer writes down: the runs of ids of each hour, for the rows of this process alone,
+/// for its latest eight hours and for the latest 64 runs of an hour. Before any row, for a row
+/// before the first of this process, for an hour let go and for a run let go, nothing is known.
+/// Break: keep a ninth hour, and the oldest is known. A second: forget the first row, and a
+/// watermark before it is known. A third: keep a 65th run, and the first run is known.
+#[test]
+fn the_writer_writes_down_the_runs_of_each_hour() {
+    let live = Live::default();
+    let second = HOUR + HOUR_MS;
+    let third = HOUR + 2 * HOUR_MS;
+    assert_eq!(live.waits(HOUR, 0), Known::Unknown, "nothing written yet");
+    for hour in 0..9 {
+        live.wrote(HOUR + hour * HOUR_MS, 100 + hour);
+    }
+    live.wrote(second, 120);
+    live.wrote(second, 121);
+    assert_eq!(
+        live.waits(HOUR, 99),
+        Known::Unknown,
+        "the oldest hour was let go"
+    );
+    assert_eq!(
+        live.waits(second, 100),
+        Known::Runs(vec![(101, 101), (120, 121)])
+    );
+    assert_eq!(live.waits(second, 120), Known::Runs(vec![(121, 121)]));
+    assert_eq!(live.waits(second, 121), Known::Nothing);
+    assert_eq!(
+        live.waits(HOUR + 20 * HOUR_MS, 99),
+        Known::Nothing,
+        "an hour with no row"
+    );
+    assert_eq!(
+        live.waits(second, 98),
+        Known::Unknown,
+        "a row of an earlier process waits"
+    );
+
+    // 64 more runs of the third hour, each apart from the one before: its first run goes.
+    for run in 0..64 {
+        live.wrote(third, 200 + 2 * run);
+    }
+    assert_eq!(live.waits(third, 101), Known::Unknown, "a run was let go");
+    assert!(matches!(live.waits(third, 102), Known::Runs(runs) if runs.len() == 64));
+}
+
+/// The previous clock hour with 11 folded rows and a bound of 10. One row of an older hour waits,
+/// so the probe runs, and each case is something that the writer wrote down of the hour that the
+/// snapshot does not hold. The hour reads as folded each time. Writes go through `write_batch`.
+fn a_folded_hour_with(case: impl FnOnce(&Log, i64)) -> Vec<(i64, u64, bool)> {
+    let before = HOUR - HOUR_MS;
+    let log = log_with(Live::bounded(10));
+    let rows: Vec<QueryRow> = (0..11)
+        .map(|at| asked(before + 1 + at, 1, 1, 0, Source::Blocked))
+        .collect();
+    log.write(&rows);
+    log.fold();
+    case(&log, before);
+    seen(&log.reader, before, before, NOW)
+}
+
+/// A row of an older hour that waits.
+fn older(at: i64) -> QueryRow {
+    asked(HOUR - 5 * HOUR_MS + at, 2, 1, 0, Source::Forwarded)
+}
+
+/// A row of the hour that the writer wrote down before its commit, which the snapshot does not hold
+/// yet (Codex R-LT2-001). Break: take a run that the writer wrote down past the watermark as a row
+/// that waits, with no look at the snapshot, and the hour reads `counting`.
+#[test]
+fn a_row_written_down_before_its_commit_is_not_in_the_snapshot() {
+    let read = a_folded_hour_with(|log, before| {
+        log.write(&[older(1)]);
+        log.live.wrote(before, 13);
+    });
+    assert_eq!(read, [(HOUR - HOUR_MS, 11, false)]);
+}
+
+/// A batch of rows of the hour that does not commit puts back what the writer wrote down: the next
+/// batch takes its ids again for rows of another hour, and a fold passes the first of them. Break:
+/// keep what the failed batch wrote down, and the row of the older hour reads as one of the hour.
+#[test]
+fn a_batch_that_does_not_commit_puts_back_what_it_wrote_down() {
+    let read = a_folded_hour_with(|log, before| {
+        log.writer
+            .execute_batch(
+                "CREATE TEMP TRIGGER refused BEFORE INSERT ON queries WHEN NEW.at = 7
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+        let rows: Vec<QueryRow> = (0..3)
+            .map(|at| asked(before + 100 + at, 1, 1, 0, Source::Blocked))
+            .chain([asked(7, 1, 1, 0, Source::Blocked)])
+            .collect();
+        assert!(log.try_write(&rows).is_err(), "control: the batch failed");
+        log.writer.execute_batch("DROP TRIGGER refused").unwrap();
+        log.write(&[older(1)]);
+        log.fold();
+        assert_eq!(log.watermark(), Some(12), "control: the ids came again");
+        log.write(&[older(2)]);
+    });
+    assert_eq!(read, [(HOUR - HOUR_MS, 11, false)]);
+}
+
+/// A row of the hour that waits, which a prune removed before the fold reached it. Break: take a
+/// run that the writer wrote down past the watermark as a row that waits, and the hour reads
+/// `counting`.
+#[test]
+fn a_pruned_row_that_the_writer_wrote_down_does_not_wait() {
+    let read = a_folded_hour_with(|log, before| {
+        log.write(&[asked(before + 100, 1, 1, 0, Source::Blocked)]);
+        log.writer
+            .execute("DELETE FROM queries WHERE id = 12", [])
+            .unwrap();
+        log.write(&[older(1)]);
+    });
+    assert_eq!(read, [(HOUR - HOUR_MS, 11, false)]);
+}
+
+/// A read writes nothing, though it counts: the bytes of the file and of its log, the watermark
+/// and the buckets are the same after three reads. The reader opens the file for
+/// writing here, so a write would not fail. Break: write and commit in the count, and the bytes
+/// move.
+#[test]
+fn a_live_read_writes_nothing() {
+    let log = log();
+    questions(&log, 1, 3);
+    log.fold();
+    questions(&log, 10, 2);
+    let reader = Reader {
+        connection: Connection::open(&log.path).unwrap(),
+        privacy: Arc::clone(&log.privacy),
+        live: Arc::clone(&log.live),
+    };
+    let files = || -> Vec<Vec<u8>> {
+        let mut wal = log.path.clone().into_os_string();
+        wal.push("-wal");
+        [log.path.clone().into_os_string(), wal]
+            .iter()
+            .map(|file| std::fs::read(file).unwrap_or_default())
+            .collect()
+    };
+    let before = (files(), log.watermark(), log.buckets());
+    for later in [0, 1, 2] {
+        assert_eq!(seen(&reader, HOUR, HOUR, NOW + later), [(HOUR, 5, true)]);
+    }
+    assert_eq!((files(), log.watermark(), log.buckets()), before);
 }
