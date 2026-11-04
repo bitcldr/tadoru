@@ -198,6 +198,130 @@ fn the_fingerprint_of_version_2_covers_the_stated_expire_and_the_quarantine_row(
     assert_eq!(rows.quarantine[0].command, [3; 16]);
 }
 
+/// An audit row of version 2, as the build before version 3 left it at `received`, reads back with
+/// no arc and settles by its own fingerprint: `applied` with the entry that the older build wrote.
+/// Its control: the same row read as version 3 no longer gives its fingerprint, so the read refuses
+/// it. Break: read a row of version 2 as one of version 3, and it fails to read.
+#[test]
+fn an_audit_row_of_version_2_settles_by_its_own_fingerprint() {
+    let root = root();
+    let writes = raise(40, EXPIRE);
+    let mut intent = root
+        .witness
+        .intent_of(WitnessCommandKind::Raise, &writes, NOW)
+        .unwrap();
+    intent.version = IntentVersion::Two;
+    for row in &mut intent.rows {
+        row.quarantine = row.quarantine.map(|written| IntendedQuarantine {
+            old: None,
+            new: QuarantineContent {
+                old: None,
+                ..written.new
+            },
+        });
+    }
+    let file = root.witness.file().unwrap();
+    root.control
+        .record_witness_command([1; 16], &intent, "uid:1000", &file, NOW)
+        .unwrap();
+    // Step 2 of the older build: its entry holds the fingerprint of version 2.
+    by_hand(&root.dir)
+        .execute(
+            "INSERT INTO applied (command, lineage, fingerprint, at, settled, settled_at)
+             VALUES (?1, ?2, ?3, ?4, 'open', NULL)",
+            params![
+                [1u8; 16].as_slice(),
+                file.lineage.as_slice(),
+                intent.fingerprint().as_slice(),
+                NOW
+            ],
+        )
+        .unwrap();
+    let read = root.control.witness_command([1; 16]).unwrap().unwrap();
+    assert_eq!(read.intent, intent);
+    let entry = root.witness.applied([1; 16]).unwrap();
+    assert_eq!(settle_of(&read, &file, entry.as_ref()), AuditState::Applied);
+
+    rusqlite::Connection::open(root.dir.path().join(crate::control::FILE))
+        .unwrap()
+        .execute("UPDATE witness_commands SET intent_version = 3", [])
+        .unwrap();
+    assert!(matches!(
+        root.control.witness_command([1; 16]),
+        Err(crate::StoreError::Unreadable { .. })
+    ));
+}
+
+/// The fingerprint of version 3 changes with the stated arc and with the arc of each side of the
+/// quarantine row (ADR-322 point 8). The control: version 2 changes with none of them. Break:
+/// leave the arcs out of the hash, and the cases compare equal.
+#[test]
+fn the_fingerprint_of_version_3_covers_the_arcs_of_old_serials() {
+    let root = root();
+    let base = root
+        .witness
+        .intent_of(WitnessCommandKind::Raise, &raise(40, EXPIRE), NOW)
+        .unwrap();
+    assert_eq!(base.version, IntentVersion::Three);
+    let written = base.rows[0].quarantine.unwrap();
+    assert_eq!(
+        written.new.old,
+        Some(OldSerials::EVERY),
+        "a raise with no statement"
+    );
+    let with = |change: &dyn Fn(&mut IntendedRow)| {
+        let mut intent = base.clone();
+        change(&mut intent.rows[0]);
+        intent
+    };
+    let arc = OldSerials::new(10, 20);
+    let cases = [
+        with(&|row| row.stated_old = Some(arc)),
+        with(&|row| {
+            row.quarantine = Some(IntendedQuarantine {
+                new: QuarantineContent {
+                    old: Some(arc),
+                    ..written.new
+                },
+                ..written
+            });
+        }),
+        with(&|row| {
+            row.quarantine = Some(IntendedQuarantine {
+                new: QuarantineContent {
+                    old: None,
+                    ..written.new
+                },
+                ..written
+            });
+        }),
+    ];
+    let with_old = |old: OldSerials| {
+        with(&|row| {
+            row.quarantine = Some(IntendedQuarantine {
+                old: Some(QuarantineContent {
+                    old: Some(old),
+                    ..written.new
+                }),
+                ..written
+            });
+        })
+    };
+    assert_ne!(
+        with_old(arc).fingerprint(),
+        with_old(OldSerials::one(10)).fingerprint(),
+        "the arc of the row before"
+    );
+    for case in &cases {
+        assert_ne!(case.fingerprint(), base.fingerprint(), "{case:?}");
+        let mut older = case.clone();
+        older.version = IntentVersion::Two;
+        let mut base_older = base.clone();
+        base_older.version = IntentVersion::Two;
+        assert_eq!(older.fingerprint(), base_older.fingerprint(), "{case:?}");
+    }
+}
+
 /// A quarantine row that changes between the read of the intent and step 2 refuses step 2, and
 /// nothing of the command lands. The control: with no change, step 2 lands. Break: leave the
 /// quarantine row out of the fingerprint, and the step 2 of the changed case lands.

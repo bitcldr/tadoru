@@ -702,7 +702,7 @@ impl SerialWitness {
         let intent = kind.map(|kind| WitnessIntent {
             kind,
             rows,
-            version: IntentVersion::Two,
+            version: IntentVersion::Three,
         });
         if added {
             let rows: i64 = transaction

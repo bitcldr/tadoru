@@ -134,18 +134,27 @@ pub(crate) fn summary(intent: &WitnessIntent) -> String {
             .stated
             .map(|stated| format!(", stated expire {stated}"))
             .unwrap_or_default();
+        let stated_old = row
+            .stated_old
+            .map(|arc| format!(", stated old serials {arc}"))
+            .unwrap_or_default();
         let quarantine = row
             .quarantine
             .map(|written| {
+                let past = written
+                    .new
+                    .old
+                    .map(|arc| format!(" and past {arc}"))
+                    .unwrap_or_default();
                 format!(
-                    ", whole zone until {} counting expire {}",
+                    ", whole zone until {} counting expire {}{past}",
                     written.new.until,
                     expire(written.new.max_expire)
                 )
             })
             .unwrap_or_default();
         let line = format!(
-            "; {}: {} -> {}{stated}{quarantine}",
+            "; {}: {} -> {}{stated}{stated_old}{quarantine}",
             apex_text(&row.apex).unwrap_or_else(|| hex(&row.apex)),
             side(&row.old),
             side(&row.new)
