@@ -104,10 +104,10 @@ words show in red in the review.
 
 - If the words are about one name, they show under the line of that name. Click "Back". The page
   opens the tab of the name and shows its row, with the words under it. The tab shows a red mark.
-- Any other refusal shows above the tabs, such as a name that the server cannot read, or a list
-  over the size that the server accepts. In the review, it shows above the changes, with the file
-  and the setting that the server names, under "File" and "Setting", such as `blocking.toml` and
-  `block`.
+- Any other refusal shows above the changes in the review, such as a name that the server cannot
+  read, or a list over the size that the server accepts. The file and the setting that the server
+  names show under it, under "File" and "Setting", such as `blocking.toml` and `block`. If such
+  words come after "Save changes", they also show above the tabs after you click "Back".
 
 Change what the words name, then click "Review and save" again.
 

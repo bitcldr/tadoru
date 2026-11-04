@@ -180,8 +180,11 @@ change, the review stays open and shows the words of the server. When the words 
 also show under its row after you click "Back", with a red line at its left edge. Words that name
 no list show above the changes, with the file and the setting that the server names, under "File"
 and "Setting". For example, if a group still names a list that you removed, the review shows
-"File" `clients.toml` and "Setting" `group.kids.sources`. Here `kids` is the group. Your next
-change of the lists clears the words. If another change of the configuration came first, the page reads
+"File" `clients.toml` and "Setting" `group.kids.sources`. Here `kids` is the group. If the server
+refused "Save changes", these words show above the table after you click "Back", with the same
+file and setting. For a refusal of
+`clients.toml`, a link under them says "Open the Devices page". Your next change of the lists
+clears the words. If another change of the configuration came first, the page reads
 `blocking.toml` again and keeps your changes. If the other change also changed the lists, a line
 above the table asks you to pick: "Keep your list" or "Take the list of revision 43". Until you
 pick, the table shows the lists as you last read them, and "Review and save" waits.

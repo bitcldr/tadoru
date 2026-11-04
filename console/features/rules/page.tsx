@@ -7,7 +7,7 @@ import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/sta
 import { NameDialog } from "@/components/forms/name-dialog"
 import { PatternDialog } from "@/features/rules/pattern-dialog"
 import { RuleRows, type RowTarget, type TargetOutcome } from "@/features/rules/rule-list"
-import { EntryMenu, ListsReview } from "@/components/forms/list-parts"
+import { EntryMenu, ListsReview, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
 import { TabMarkIcon } from "@/components/forms/tab-mark"
 import { PageTab } from "@/components/shell/page-tab"
@@ -33,7 +33,7 @@ import { nextShown, type Shown } from "@/lib/form-close"
 import { canWrite } from "@/lib/session/store"
 import { historyHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
-import { draftOf, type ListsState, type Row, rowsOf, waitingLists } from "@/lib/drafts/lists-draft"
+import { draftOf, type ListsState, refusalAbove, type Row, rowsOf, waitingLists } from "@/lib/drafts/lists-draft"
 
 // The add button of each tab.
 const ADD: Record<RuleList, string> = { block: "rules.addBlock", allow: "rules.addAllow", regex: "rules.addRegex" }
@@ -163,7 +163,8 @@ export function Rules() {
       />
     )
   }
-  const refusal = state.refusal
+  // A refusal that names no row shows above the tabs (refusalAbove).
+  const above = refusalAbove(state)
   const removed = removing === null ? null : rowsOf(state, removing.list).find((row) => row.key === removing.key)
   // The question keeps its last name while it closes, so its words do not
   // change during the animation.
@@ -185,9 +186,7 @@ export function Rules() {
         ) : null}
       </header>
       {edit.panel.problem && state.loaded ? <ProblemLines problem={edit.panel.problem} /> : null}
-      {refusal !== null && (refusal.key === null || listOfKey(state, refusal.key) === null) ? (
-        <ProblemLines problem={refusal.problem} />
-      ) : null}
+      {above !== null ? <RefusalLines problem={above.problem} /> : null}
       {body}
       {writer && edit.count > 0 ? (
         <SaveBar

@@ -19,6 +19,7 @@ import {
   listsCheckOf,
   moveEntry,
   pickList,
+  refusalAbove,
   removeEntry,
   rowsOf,
   startListsCheck,
@@ -538,6 +539,19 @@ test("a refusal at a place in the second list marks the entry of that list", () 
   assert.ok(check)
   const answer = listsCheckOf(check, { ok: false, problem: { ...problem, setting: "block[0].name" } })
   assert.equal(answer.key, "k-2")
+})
+
+test("refusalAbove gives a refusal that names no row of any list, and null for one under a row", () => {
+  // k-1 and k-2 are the rows of block, and k-3 is the row of allow.
+  const state = removeEntry(readTwo(), "block", "k-1")
+  const problem = { type: "/problems/invalid-configuration", title: "No", status: 422 }
+  const above = (key: string | null) => refusalAbove({ ...state, refusal: { problem, key } })
+  assert.equal(refusalAbove(state), null)
+  assert.deepEqual(above(null), { problem, key: null })
+  assert.equal(above("k-2"), null, "a row of the first list shows it")
+  assert.equal(above("k-3"), null, "a row of the second list shows it")
+  assert.equal(above("k-1"), null, "a removed row shows it too")
+  assert.deepEqual(above("gone"), { problem, key: "gone" }, "no row shows it, so it shows above")
 })
 
 test("a read of two lists that changed over an edit of one is a conflict of that list only", () => {

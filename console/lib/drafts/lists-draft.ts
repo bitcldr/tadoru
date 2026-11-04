@@ -288,6 +288,19 @@ export function rowsOf(state: ListsState, name: string): Row[] {
   return rows
 }
 
+// The refusal that the page shows above its lists, or null. A refusal whose
+// key names a row of a list shows under that row, so it does not show above
+// too. A key that names no row, such as after "Take the list of revision N"
+// of its list, shows above, so the words of the server stay in view
+// (ADR-040.6).
+export function refusalAbove(state: ListsState): ListRefusal | null {
+  const refusal = state.refusal
+  if (refusal === null || refusal.key === null) return refusal
+  const key = refusal.key
+  const named = state.specs.some((spec) => rowsOf(state, spec.name).some((row) => row.key === key))
+  return named ? null : refusal
+}
+
 // The save that "Save changes" starts, or null where the draft cannot save:
 // no change, no tag, or a conflict that waits for a pick.
 export function startListsSave(state: ListsState, random?: Random): ListsSave | null {

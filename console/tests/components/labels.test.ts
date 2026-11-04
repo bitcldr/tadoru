@@ -64,6 +64,25 @@ test("the file and the setting of a refusal in the review keep their labels", ()
   assert.match(source, /<dt[^>]*>\{t\(place\.label\)\}<\/dt>\s*<dd[^>]*>\{place\.value\}<\/dd>/)
 })
 
+// A refusal that names no row shows above the table of Blocklists and above
+// the tabs of Rules, with the file and the setting of RefusalLines. A refusal
+// that names a row shows under the row alone, so refusalAbove picks it.
+test("the Blocklists and Rules pages show a refusal that names no row with its file and its setting", () => {
+  assert.match(sourceOf("components/forms/list-parts.tsx"), /^export function RefusalLines\(/m)
+  for (const file of ["features/blocklists/page.tsx", "features/rules/page.tsx"]) {
+    const source = sourceOf(file)
+    assert.ok(source.includes("const above = refusalAbove(state)"), `${file} does not pick the refusal above`)
+    assert.ok(source.includes("<RefusalLines problem={above.problem} />"), `${file} draws no RefusalLines`)
+    assert.doesNotMatch(source, /<ProblemLines problem=\{[^}]*refusal/, `${file} draws a refusal without its place`)
+  }
+  // The link to the Devices page stays under a refusal of clients.toml.
+  const blocklists = sourceOf("features/blocklists/page.tsx")
+  assert.match(
+    blocklists,
+    /<RefusalLines problem=\{above\.problem\} \/>\s*\{aboutDevices\(above\) \? \(\s*<NavLink to="\/devices\/"/,
+  )
+})
+
 // Under 640 px the blocking switch hides its words, so "on" and every other
 // state differ in the icon, not in the color alone (03-design-system.md,
 // "Color").

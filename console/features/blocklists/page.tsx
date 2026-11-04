@@ -9,7 +9,7 @@ import { SourceDialog } from "@/features/blocklists/source-dialog"
 import { BlocklistTable } from "@/features/blocklists/table"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
-import { ListsReview } from "@/components/forms/list-parts"
+import { ListsReview, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
@@ -24,7 +24,7 @@ import { nextShown, type Shown, takesDone } from "@/lib/form-close"
 import { canWrite } from "@/lib/session/store"
 import { historyHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
-import { draftOf, entryChanges, rowsOf } from "@/lib/drafts/lists-draft"
+import { draftOf, entryChanges, refusalAbove, rowsOf } from "@/lib/drafts/lists-draft"
 
 const SOURCES = [SOURCE]
 
@@ -86,6 +86,8 @@ export function Blocklists() {
   const sources = query.data ?? null
   const rows = joinRows(rowsOf(state, "source"), sources)
   const changes = entryChanges(state, "source")
+  // A refusal that names no row shows above the table (refusalAbove).
+  const above = refusalAbove(state)
   // The source that the form edits, or null. A source that went away, such
   // as by a pick of the other list, closes its form.
   const editing =
@@ -216,10 +218,10 @@ export function Blocklists() {
           </Button>
         </div>
       ) : null}
-      {state.refusal !== null && state.refusal.key === null ? (
-        <div className="flex flex-col gap-1">
-          <ProblemLines problem={state.refusal.problem} />
-          {aboutDevices(state.refusal) ? (
+      {above !== null ? (
+        <div className="flex flex-col gap-2">
+          <RefusalLines problem={above.problem} />
+          {aboutDevices(above) ? (
             <NavLink to="/devices/" className="text-sm font-medium underline underline-offset-4">
               {t("blocklists.toDevices")}
             </NavLink>
