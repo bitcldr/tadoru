@@ -151,9 +151,11 @@ impl EmptiedLists {
 
     /// The line of each list that started empty: a debug line for each reason, and a warning for
     /// another content at the serial of the list, which the serial witness never lets through
-    /// (`03-ixfr.md`, "Log lines").
+    /// (`03-ixfr.md`, "Log lines"). Each counts in `dns_zone_differences_emptied_total`.
     pub(in crate::command) fn log(&self) {
         for (id, apex, serial, reason) in &self.0 {
+            metrics::counter!(crate::telemetry::DIFFERENCES_EMPTIED, "reason" => reason.label())
+                .increment(1);
             match reason {
                 Emptied::Digest => tracing::warn!(
                     zone = %id,
@@ -171,6 +173,30 @@ impl EmptiedLists {
             }
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the next publish of lists on this thread is refused, as `Zones::with_published`
+    /// refuses a publish that names a zone twice, so a test reaches the way out of a refused
+    /// publish (A-IX15-004 of the review).
+    pub(super) static REFUSE_NEXT_PUBLISH: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
+}
+
+/// [`Zones::with_published`], which a test can refuse once.
+fn published(
+    after: &Zones,
+    before: &Zones,
+    named: &[Published<'_>],
+) -> Result<zone::Publishing, zone::PublishError> {
+    #[cfg(test)]
+    if REFUSE_NEXT_PUBLISH.with(|refuse| refuse.replace(false))
+        && let Some(first) = named.first()
+    {
+        return Err(zone::PublishError::Twice(first.id.clone()));
+    }
+    after.with_published(before, named)
 }
 
 impl ConfigManager {
@@ -248,36 +274,61 @@ impl ConfigManager {
                     })
             })
         };
+        // Each zone that waits, for a publish that its lists cannot take (A-IX15-004).
+        let mut waiting = Vec::new();
         // A zone that serves already, the same `Arc`, with its list inside the whole-zone time,
         // keeps that list through its own `Publish`: rule 3 keeps it with no walk, and no line
         // says again that it starts empty (R-IX15A-002 of the review).
         let named: Vec<Published<'_>> = after
             .iter()
             .filter(|zone| zone.origin() == Origin::Operator)
-            .map(|zone| Published {
-                id: zone.id(),
-                how: match waits(zone) && !before.zones.in_whole_zone_time(zone) {
-                    true => Publish::Fresh(Fresh::WholeZoneTime),
-                    false => how.of(zone, &before.zones, &owners),
-                },
+            .map(|zone| {
+                let waits = waits(zone);
+                if waits {
+                    waiting.push(zone.id());
+                }
+                Published {
+                    id: zone.id(),
+                    how: match waits && !before.zones.in_whole_zone_time(zone) {
+                        true => Publish::Fresh(Fresh::WholeZoneTime),
+                        false => how.of(zone, &before.zones, &owners),
+                    },
+                }
             })
             .collect();
         drop(deadlines);
-        match after.with_published(&before.zones, &named) {
-            Ok(publishing) => {
-                let emptied = EmptiedLists::of(&publishing.zones, publishing.emptied);
-                Some(Listed {
-                    zones: publishing.zones,
-                    emptied,
-                })
-            }
+        let publishing = match published(after, &before.zones, &named) {
+            Ok(publishing) => publishing,
             // The names come from the set after, each zone once, so no publish is refused. Where
-            // one is all the same, the set goes in force without the lists that it names.
+            // one is all the same, the zones that wait still start their lists empty for their
+            // whole-zone time, so none of them sends differences, nor the SOA to a client at its
+            // serial, and every other zone keeps what the set after holds for it (A-IX15-004 of
+            // the review).
             Err(error) => {
                 tracing::error!(%error, "the differences of a publish were refused, and its zones publish without them");
-                None
+                let named: Vec<Published<'_>> = waiting
+                    .into_iter()
+                    .map(|id| Published {
+                        id,
+                        how: Publish::Fresh(Fresh::WholeZoneTime),
+                    })
+                    .collect();
+                match after.with_published(&before.zones, &named) {
+                    Ok(publishing) => publishing,
+                    // No path reaches it: the names come from the set after, one for each zone
+                    // that waits. Where one did, the set would go in force with no list.
+                    Err(error) => {
+                        tracing::error!(%error, "the whole-zone times of a publish were refused too");
+                        return None;
+                    }
+                }
             }
-        }
+        };
+        let emptied = EmptiedLists::of(&publishing.zones, publishing.emptied);
+        Some(Listed {
+            zones: publishing.zones,
+            emptied,
+        })
     }
 
     /// [`ConfigManager::with_lists`] for a caller that publishes `after` either way: the set to

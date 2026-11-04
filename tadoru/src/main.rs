@@ -2548,6 +2548,8 @@ impl Reload {
                 let _ = self.metrics.set(address);
                 // The stores of sessions served before the recorder ran, so they show again.
                 self.listeners.publish_sessions();
+                // And the gauges of the lists of differences of the zones in force.
+                self.service.note_differences();
             }
         }
 

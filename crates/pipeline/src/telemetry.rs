@@ -97,6 +97,18 @@ pub const TRANSFERS_IN_FLIGHT: &str = "dns_transfers_in_flight";
 /// The octets of every message of every zone transfer.
 pub const TRANSFER_BYTES: &str = "dns_transfer_bytes_total";
 
+/// IXFR answers, by `transport` (`tcp` or `udp`), `kind` (`ixfr-incremental`, `ixfr-whole`,
+/// `ixfr-current` or `ixfr-over-tcp`) and `reason` (why the whole zone goes, or `none`): the form
+/// that the decision chose, once admitted. It does not prove that a stream ended
+/// (`12-zone-replication/03-ixfr.md`).
+pub const IXFR_ANSWERS: &str = "dns_ixfr_answers_total";
+
+/// The differences that the lists of the zones in force hold. A gauge.
+pub const ZONE_DIFFERENCES: &str = "dns_zone_differences";
+
+/// The memory of those lists, by `heap_size`, against the budget of 64 MiB. A gauge.
+pub const ZONE_DIFFERENCES_BYTES: &str = "dns_zone_differences_bytes";
+
 /// NOTIFY rounds that ended, by `outcome`: `answered`, `notimp`, `refused`, `unanswered`,
 /// `unreachable`, `failed`, `dropped` past the REFRESH of the zone, or `cancelled` where the zone
 /// or the target left (`12-zone-replication/04-notify.md`). The binary records it, in its task of
@@ -429,6 +441,9 @@ mod tests {
         TRANSFERS,
         TRANSFERS_IN_FLIGHT,
         TRANSFER_BYTES,
+        IXFR_ANSWERS,
+        ZONE_DIFFERENCES,
+        ZONE_DIFFERENCES_BYTES,
         NOTIFY_ROUNDS,
         NOTIFY_MESSAGES,
         NOTIFY_WAITING,
@@ -487,6 +502,7 @@ mod tests {
         REFUSED,
         TRANSFERS,
         TRANSFER_BYTES,
+        IXFR_ANSWERS,
         NOTIFY_ROUNDS,
         NOTIFY_MESSAGES,
         FORWARD_FAILURES,

@@ -36,7 +36,7 @@ use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
 
 use cache::{Cache, TtlLimits};
-use metrics::{counter, histogram};
+use metrics::{counter, gauge, histogram};
 use resolver::{Admitted, InFlight, Request, Resolution, UpstreamHealth, assemble, cacheable};
 use state::telemetry::Source;
 use tadoru_core::cached;
@@ -2463,6 +2463,13 @@ impl RouteWalk {
     }
 }
 
+/// The gauges of the lists of differences of `zones`, against the budget of 64 MiB
+/// (`12-zone-replication/03-ixfr.md`, "Metrics").
+fn note_differences(zones: &zone::Zones) {
+    gauge!(telemetry::ZONE_DIFFERENCES).set(zones.differences_count() as f64);
+    gauge!(telemetry::ZONE_DIFFERENCES_BYTES).set(zones.differences_heap_size() as f64);
+}
+
 /// The stub routes of `policy`, as the report of the routes in force gives them.
 fn stubs_in_force_of(policy: &Policy) -> zone::StubsInForce {
     zone::StubsInForce {
@@ -4134,8 +4141,19 @@ impl DnsService {
     /// answer of DNS (review ZS2-001).
     fn put_in_force(&self, policy: Policy) {
         let in_force = stubs_in_force_of(&policy);
+        // The lists of differences of the very set that goes in force. Every path that puts a set
+        // in force comes here, a reload and the publish of an update alike, and the binary runs
+        // them in series, so the gauges follow the order of the publishes (`03-ixfr.md`).
+        note_differences(&policy.settings.zones);
         self.policy.store(Arc::new(policy));
         self.in_force.store(Arc::new(in_force));
+    }
+
+    /// Set the gauges of the lists of differences from the set of zones in force. The binary calls
+    /// it once it installs the recorder of the metrics, which can come after the first publish:
+    /// a gauge set before that goes nowhere (R-IX15-001 of the review).
+    pub fn note_differences(&self) {
+        note_differences(&self.policy.load().settings.zones);
     }
 
     /// The stub routes of the policy in force, as the query path built them: which stubs are
@@ -37134,9 +37152,24 @@ mod tests {
             counts: std::sync::Mutex<
                 std::collections::HashMap<String, Arc<std::sync::atomic::AtomicU64>>,
             >,
+            /// Each gauge by its name, as the bits of its value.
+            gauges: std::sync::Mutex<
+                std::collections::HashMap<String, Arc<std::sync::atomic::AtomicU64>>,
+            >,
         }
 
         impl Tally {
+            /// The value of the gauge `name`, which has no label, or `None` where nothing set it.
+            /// For the tests of the IXFR answers, which build with debug assertions alone.
+            #[cfg(debug_assertions)]
+            pub(crate) fn gauge(&self, name: &str) -> Option<f64> {
+                self.gauges
+                    .lock()
+                    .unwrap()
+                    .get(name)
+                    .map(|bits| f64::from_bits(bits.load(Ordering::Relaxed)))
+            }
+
             /// The sum of every series of `name`, whatever its labels.
             pub(crate) fn total(&self, name: &str) -> u64 {
                 let labelled = format!("{name}{{");
@@ -37221,10 +37254,12 @@ mod tests {
 
             fn register_gauge(
                 &self,
-                _key: &metrics::Key,
+                key: &metrics::Key,
                 _metadata: &metrics::Metadata<'_>,
             ) -> metrics::Gauge {
-                metrics::Gauge::noop()
+                let mut gauges = self.gauges.lock().unwrap();
+                let gauge = gauges.entry(key.name().to_string()).or_default();
+                metrics::Gauge::from_arc(Arc::clone(gauge))
             }
 
             fn register_histogram(

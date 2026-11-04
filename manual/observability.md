@@ -356,9 +356,13 @@ seconds.
 | `dns_malformed_packets_total`    | counter   | `transport`           | Packets that do not read. A query gets no answer, and an update gets the header alone |
 | `dns_truncated_responses_total`  | counter   |                       | Answers too large for UDP, sent with the TC bit                 |
 | `dns_refused_total`              | counter   | `reason`              | Queries the server refuses to serve: `recursion` for a client outside `allow_recursion`, `zone` for a client outside `query_from`, `rebinding` for an answer that points at a private address, and `transfer` for a zone transfer refused, or answered NOTAUTH |
-| `dns_transfers_total`            | counter   | `kind`, `outcome`     | Zone transfers, by `axfr` or `ixfr`, and by `sent` whole, `cut` before their last message, `busy` past a limit, or `failed` at a stopped zone |
+| `dns_transfers_total`            | counter   | `kind`, `outcome`     | Zone transfers, by `axfr` or `ixfr`, and by `sent` whole, `cut` before their last message, `busy` past a limit, or `failed` at a stopped zone. An IXFR over TCP answered with the SOA alone counts as `ixfr` and `sent` too |
 | `dns_transfers_in_flight`        | gauge     |                       | Zone transfers that stream now |
 | `dns_transfer_bytes_total`       | counter   |                       | The octets of every message of every zone transfer |
+| `dns_ixfr_answers_total`         | counter   | `transport`, `kind`, `reason` | IXFR answers, over `tcp` or `udp`, by the form that the server chose: `ixfr-incremental` for the changes alone, `ixfr-whole` for the whole zone, `ixfr-current` for the SOA where the secondary holds the serial, and `ixfr-over-tcp` for the answer over UDP that sends the secondary to TCP. `reason` says why the whole zone goes, or is `none`. A refusal or a failure is no answer here, and a count does not mean that the stream ended |
+| `dns_zone_differences`           | gauge     |                       | The changes of the zones that the server keeps in memory to answer IXFR |
+| `dns_zone_differences_bytes`     | gauge     |                       | The memory of those changes, which stays under 64 MiB |
+| `dns_zone_differences_emptied_total` | counter | `reason`            | Each time the kept changes of a zone started again with none: `start`, `served-nothing`, `move`, `apex`, `whole-zone-time`, `bound`, `budget`, `refused` or `digest` |
 | `dns_notify_rounds_total`        | counter   | `outcome`             | NOTIFY sent to a secondary that ended: `answered`, `notimp`, `refused`, `unanswered`, `unreachable`, `failed`, `dropped` past the refresh time of the zone, or `cancelled` where a revision took the zone or the secondary out |
 | `dns_notify_messages_total`      | counter   |                       | NOTIFY datagrams that went out, each copy counted |
 | `dns_notify_waiting`             | gauge     |                       | NOTIFY that wait for their turn or run now |
