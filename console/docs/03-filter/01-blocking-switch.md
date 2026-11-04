@@ -112,7 +112,7 @@ The choices are data, in the order of the page map:
 - When a timed off ends, the switch calls `readNow`. So the state comes from the server, not from
   the clock of the browser alone.
 - `useNow(active)` in `hooks/use-now.ts` gives the time of the browser. It renders again each
-  second while `active` is true. The switch and the health line of the overview use it, and only
+  second while `active` is true. The switch and the status icon of the overview use it, and only
   while a timed off runs. While no timed off runs, its time stops and can be old. So each of the
   two takes the later of `useNow` and `answeredAt`, and a new timed off never shows from an old time.
 
@@ -152,23 +152,23 @@ The choices are data, in the order of the page map:
   told by its color alone, which "Color" of `03-design-system.md` does not allow: a state has a
   word or an icon. The review of the labels audit found this on 2026-11-04.
 
-### The health line
+### The status icon
 
 - `healthProblems(health, now, current)` in `features/overview/health.ts` takes a `Switch` or null.
   With a `Switch`, the problem of blocking comes from it, and the console does not use
   `blocking_disabled`. With null, nothing changes.
 - The overview keeps the health answer in its panel, with the time of its read, and builds the
   problems at each render. If the provider has a `Switch`, the overview passes it. So a change of
-  the switch shows in the health line at once, with no read of `/api/health`.
+  the switch shows in the status icon at once, with no read of `/api/health`.
 - `lineProblems(read, clock, current)` in `features/overview/health.ts` gives the problems at a
   render. It takes the later of the clock and the time of the read. With no `Switch`, the end of a
-  timed off in `blocking_disabled` counts from the time of the read. The clock of the line ticks
+  timed off in `blocking_disabled` counts from the time of the read. The clock of the icon ticks
   only while a timed off runs, which `needsClock(read, current)` tells. While a timed off runs,
-  the line renders again each second, so the problem goes away at its end.
+  the icon renders again each second, so the problem goes away at its end.
 - Both reads poll every 15 seconds. So the console does not compare the times of the two reads.
-- "Blocking is off" in the health line has no link, because the switch is in the top bar of the
+- "Blocking is off" in the popup of the status icon has no link, because the switch is in the top bar of the
   same page. ADR-020 records this deviation from ADR-014.
-- The health line uses the keys `overview.health.blockingOff`, `overview.health.blockingTill`
+- The status icon uses the keys `overview.health.blockingOff`, `overview.health.blockingTill`
   and `overview.health.blockingState` of phase 02.
 
 ### Words on the screen

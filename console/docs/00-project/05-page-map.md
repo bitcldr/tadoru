@@ -58,7 +58,7 @@ each point of a chart is one hour.
 
 ```
 +--------------------------------------------------------------------------+
-| [All systems normal]     or     [2 problems: certificate ends in 6 days] |
+| Overview (o)   (o) is the status icon, and its popup names each problem  |
 +--------------------------------------------------------------------------+
 | Queries      | Blocked            | Answered from cache | Rules on lists |
 | 48 210       | 8 690  (18.0 %)    | 61 %                | 412 930        |
@@ -74,11 +74,11 @@ each point of a chart is one hour.
 +--------------------------------------------------------------------------+
 ```
 
-### The health line
+### The status icon
 
-One line above the cards. It says "All systems normal", or it names each problem with a link to
-the page that fixes it. It comes from `/api/health`. This keeps ADR-006: the first glance answers
-"is it healthy". (ADR-014)
+One icon beside the title. Its popup says "All systems normal", or it names each problem with a
+link to the page that fixes it. It comes from `/api/health`. This keeps ADR-006: the first glance
+answers "is it healthy". (ADR-014, ADR-056)
 
 ### The cards
 

@@ -14,7 +14,8 @@ phase puts its pages inside this frame.
 
 ## Routes
 
-The shell calls one route of its own, `GET /api/info`, for the node name of the sidebar. It
+The shell calls one route of its own, `GET /api/info`, for the node name of the top bar and the
+version of the sidebar. It
 also reads two things that other features supply:
 
 - The session context of `03-session.md`. It gives the identity and the role of the user.
@@ -91,6 +92,13 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   the link does not ask "Leave this page?". The login and setup pages have no sidebar, and no
   link. The content security policy limits what a page loads, not where a link goes, so it lets
   the link through.
+- Under "Help", in the same group, a line in small gray type gives the version of the server:
+  "Version 0.1.0 (build c1847881)" (`VersionLine` in `components/shell/version-line.tsx`). The
+  build is the first 8 characters of the commit, and a server that did not know its commit gives
+  no build (`versionPhrase` in `lib/version.ts`). The line reads `infoQuery`, which reads again
+  at each move to another page (`useNodeName`) and on the poll of the overview. Before the answer,
+  the line keeps its height and shows nothing, so "Help" does not move. A failed read, or an older
+  server with no route, shows no version. ADR-056 says why the version sits beside the help.
 - The user menu is a shadcn `dropdown-menu` with three items: Your account, the theme, and Log out.
   Above them, a line says when the server ends the session, as "Logged in until 16:32" (ADR-030).
   An end on another day comes with its date, as "Logged in until 2026-10-24 04:30".
@@ -110,7 +118,7 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   no name shows nothing there. The name takes only the room that the page name and the switch
   leave, at most 16rem, so in a full bar it gives up its width first and ends in an ellipsis. The
   page name ends in an ellipsis too, if the switch alone fills the bar. The keyboard and a tap
-  reach the name, and its tooltip holds the whole text. `useNodeName` reads `GET /api/info`
+  reach the name, and its tooltip holds the whole text. `useNodeName` reads `infoQuery` again
   at each move to another page, and after each save of `node.toml` (`nodeSaved`), so a new name
   shows at once. A failed read keeps the last name. The node selector arrives in phase 05, in the
   place of the name (ADR-005).
@@ -201,6 +209,8 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `nav.history`           | History                                                                                                                  |
 | `shell.toggleSidebar`   | Show or hide the sidebar                                                                                                 |
 | `shell.node`            | Node {{node}}                                                                                                            |
+| `shell.version`         | Version {{version}}                                                                                                      |
+| `shell.versionBuild`    | Version {{version}} (build {{build}})                                                                                    |
 | `shell.help`            | Help                                                                                                                     |
 | `shell.newTab`          | (opens in a new tab)                                                                                                     |
 | `shell.unreachable`     | Tadoru does not answer                                                                                                   |
@@ -313,6 +323,8 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
   the words table, and the tagline marks the word in Japanese.
 - `tests/lib/help.test.ts`: the help link opens `HELP_URL` in a new tab with
   `rel="noopener noreferrer"`, and its words match the words table.
+- `tests/lib/version.test.ts`: `versionPhrase` with and without a build, its words match the words
+  table, and the version line sits under the help link and reads the info query.
 - `tests/lib/query-rows.test.ts`: `recordTypeInfoKey` gives the key of a type by its name, in
   any case.
 - `tests/components/phone-label.test.ts`: each table that hides its header row on a phone, or

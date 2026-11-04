@@ -7,7 +7,7 @@ asked and what was blocked.
 
 ## Exit criteria
 
-- [x] The overview shows the health line, the query rate and the blocked share, and the top lists.
+- [x] The overview shows the health, the query rate and the blocked share, and the top lists.
 - [x] The query log reads page by page, filters by time and device, and draws the path of one
       answer.
 - [x] The cache page browses entries and flushes them.
@@ -16,6 +16,6 @@ asked and what was blocked.
 ## Features
 
 1. `01-polling.md` - the hook that reads again while the tab is visible.
-2. `02-overview.md` - the health line, the cards, the charts, the top lists (ADR-014).
+2. `02-overview.md` - the status icon, the cards, the charts, the top lists (ADR-014).
 3. `03-query-log.md` - the table, the filters, the path of one answer.
 4. `04-cache.md` - browse and flush.

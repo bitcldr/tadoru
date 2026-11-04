@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next"
 import { type Retry } from "@/components/feedback/states"
 import { Cards } from "@/features/overview/cards"
 import { Donut } from "@/features/overview/donut"
-import { HealthLine } from "@/features/overview/health-line"
+import { HealthStatus } from "@/features/overview/health-status"
 import { QueriesChart } from "@/features/overview/queries-chart"
 import { TopTable } from "@/features/overview/top-table"
 import { WaitingPanel } from "@/features/overview/waiting-panel"
@@ -27,14 +27,12 @@ import { hourlySeries } from "@/features/overview/series"
 import { topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
-// The overview: the range control, the poll bar, the health line, the cards,
-// the chart, the top lists and the donuts. The design is in
+// The overview: the title with the status icon, the range control, the poll
+// bar, the cards, the chart, the top lists and the donuts. The design is in
 // docs/02-monitor/02-overview.md.
 export function Overview() {
-  const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <h1 className="text-2xl font-semibold">{t("nav.overview")}</h1>
       <RangedOverview />
     </div>
   )
@@ -86,7 +84,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
     ],
   })
 
-  // The panel keeps the answer, not the problems. The health line builds
+  // The panel keeps the answer, not the problems. The status icon builds
   // them at each render, with the switch of the top bar (ADR-020). The query
   // of the info keeps its last answer after a failed read, so a short failure
   // does not hide a restart that still waits.
@@ -112,13 +110,17 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
 
   return (
     <>
+      {/* The status icon of the health sits beside the title (ADR-056). */}
+      <div className="flex items-center gap-2">
+        <h1 className="text-2xl font-semibold">{t("nav.overview")}</h1>
+        <HealthStatus panel={health} retry={retry} />
+      </div>
       {/* One row on a wide screen: the range at the left, the poll bar at
           the right. On a narrow screen, the poll bar goes under the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         {control}
         <PollBar polling={polling} failure={pollFailure([health, hours, rules, topNames, topDevices])} />
       </div>
-      <HealthLine panel={health} retry={retry} />
       <Cards hours={hours} rules={rules} range={range} retry={retry} />
       <QueriesChart panel={series} range={range} retry={retry} />
       <WaitingPanel title={t("overview.devices")} panel="devicesPerHour" />

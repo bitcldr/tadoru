@@ -2,7 +2,8 @@
 
 ## What
 
-The overview is the first screen. A health line says whether the server is healthy. Five cards
+The overview is the first screen. A status icon beside the title says whether the server is
+healthy, and its popup names each problem. Five cards
 give the counts of the time range. A chart shows the queries per hour by how each was answered.
 Two top lists show the busiest names and devices, and a donut shows how the queries were
 answered. Panels that wait for the server keep their place and say so (ADR-013). The page polls
@@ -21,13 +22,13 @@ the range, and each read takes the ends of the range from the clock when it star
 (`features/overview/reads.ts`). So when one poll crosses the start of a UTC hour, a top list can
 cover a range one hour later than the hours. The next poll reads them all again and heals it.
 
-| Route                       | Role     | What the page does with the answer                                    |
-| --------------------------- | -------- | --------------------------------------------------------------------- |
-| `GET /api/health`           | Open     | Gives the problems of the health line                                 |
-| `GET /api/stats/hourly`     | Any role | Gives the cards and the chart. `from` and `to` are epoch milliseconds |
-| `GET /api/stats/top`        | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)     |
-| `GET /api/blocking/sources` | Any role | Gives the card "Rules on lists", the sum of `serving.rules`           |
-| `GET /api/info`             | Any role | Gives the version line and the settings that wait for a restart       |
+| Route                       | Role     | What the page does with the answer                                     |
+| --------------------------- | -------- | ---------------------------------------------------------------------- |
+| `GET /api/health`           | Open     | Gives the problems of the status icon                                  |
+| `GET /api/stats/hourly`     | Any role | Gives the cards and the chart. `from` and `to` are epoch milliseconds  |
+| `GET /api/stats/top`        | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)      |
+| `GET /api/blocking/sources` | Any role | Gives the card "Rules on lists", the sum of `serving.rules`            |
+| `GET /api/info`             | Any role | Gives the start of the server and the settings that wait for a restart |
 
 - `GET /api/health` answers `live`, `revision`, `listen` and `upstreams`, and the optional parts
   `last_failure`, `blocking`, `blocking_disabled`, `dnssec`, `clock`, `certificates`,
@@ -103,7 +104,7 @@ goes to the panels as a prop, because the poll bar belongs to the poll of the pa
 UTC hour, as each `hour` of the server is. The local `startOfHour` of `date-fns` is not used. In
 a time zone such as UTC+5:30, it misses every bucket.
 
-### The health line
+### The status icon
 
 `healthProblems(health, now)` in `features/overview/health.ts` gives a list of
 `{ key, level, values, href? }`. An empty list means "All systems normal". `now` is the clock of
@@ -127,7 +128,7 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
   `renewal_failing` and `waiting_for_acme` are degraded.
 - A certificate gives its `file`, and `count`, the whole days left, when `expires_at` is known.
   When the server says why the certificate failed, in `problem`, the problem gives those words in
-  `detail`. The line shows them under the words of the console.
+  `detail`. The popup shows them under the words of the console.
   The key names its state, such as `overview.health.certificate.expired`. A state that the
   console does not know gives `overview.health.certificate.other` with the `state`, and is
   degraded.
@@ -138,27 +139,43 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
 - If `remaining_seconds` of `blocking_disabled` is `null`, blocking is off with no end, and the
   line has no end time. An end time on another day gives the date too: "2026-10-19 17:00".
 - A state of `blocking_disabled` other than `on` and `off` comes from a newer server. Blocking may
-  not work, so it is degraded, and the line names the state.
+  not work, so it is degraded, and the popup names the state.
 - Since phase 03, the problem of blocking comes from the blocking switch in the top bar, when
   the switch has a state (ADR-020). The overview keeps the health answer with the time of its
   read. At each render, `lineProblems(read, clock, current)` gives the problems with the switch.
-  So a change of the switch shows in the line at once. The design is in
+  So a change of the switch shows in the icon at once. The design is in
   `docs/03-filter/01-blocking-switch.md`.
-- The line takes the color of the worst level: `crimson` for failing, `ochre` for degraded,
-  `pine` for normal. It always has an icon and words too.
+- The icon takes the color and the shape of the worst level: a cross in `crimson` for failing, a
+  warning sign in `ochre` for degraded, and a check mark in `pine` for normal (ADR-056).
+- The icon sits beside the title "Overview", in place of the health line above the cards.
+- The icon is a button. Its name is "Health of the server:" and the summary of
+  `healthSummary(problems)`: "All systems normal", "2 problems need your attention", or "1 part of
+  the server fails", which counts the problems that fail. A pointer that rests on it for 300 ms
+  opens its popup. A tap, a click, Enter and Space open it too. It is a popover, as for `CodeTip`,
+  because the hover card of shadcn does not open on a tap, and the keyboard cannot reach its links.
+- The popup has the summary as its title, with the icon. Under it are the problems, each on its
+  own row, and then the line "Running since 2026-10-24 08:11". It is 20rem wide, and never wider
+  than the screen, so it fits at 360 px.
+- Before the first read, the icon is a gray circle. If the first read fails, the icon is a
+  question mark in `crimson`, the color of an error. Its popup says "The health of the server is
+  not known", names the problem, and has "Try again". A polite live line beside the icon says
+  "Reading the health of the server", and then the words of a failure, so a screen reader hears
+  both. After a "Try again" that works, the popup stays open with the answer, and the focus goes
+  to its title. A later failure keeps the last state, and the poll bar names it.
 
 ### What runs
 
 `GET /api/info` gives the version, the build, the start time and the node name. The
 overview reads it with the health answer, and keeps it in `HealthRead` as `info`. A failed read
 keeps the info of the read before, so a short failure does not hide a restart that waits. On an
-older server with no route, `info` stays `null`, and the line shows no more than before.
+older server with no route, `info` stays `null`, and the popup shows no more than before.
 
-- `runningPhrase(info, readAt)` in `features/overview/info.ts` gives the small line under the
-  problems: "Tadoru 0.1.0 (build c1847881), running since 2026-10-24 08:11.". The build is the
-  first 8 characters of the commit. A server that did not know its commit gives no build. The
-  start is the time of the read minus `uptime_seconds`, not `started_at`. A machine with no clock
-  of its own can start at a wrong time, and the uptime does not move with a clock correction.
+- `runningPhrase(info, readAt)` in `features/overview/info.ts` gives the last line of the popup:
+  "Running since 2026-10-24 08:11". The start is the time of the read minus `uptime_seconds`, not
+  `started_at`. A machine with no clock of its own can start at a wrong time, and the uptime does
+  not move with a clock correction.
+- The version and the build are under "Help" in the sidebar since 2026-11-04 (ADR-056,
+  `docs/01-foundation/01-shell.md`).
 - `restartProblem(info)` gives one degraded problem when `waits_for_restart` is not empty: "1
   saved setting waits for a restart of the server", with a link to `/settings/node/`.
   `lineProblems` puts it last.
@@ -340,7 +357,14 @@ hours of `GET /api/stats/hourly`:
 | `overview.range.7d`                            | 7 days                                                                                                                  |
 | `overview.range.30d`                           | 30 days                                                                                                                 |
 | `overview.range.label`                         | Time range                                                                                                              |
+| `overview.health.label`                        | Health of the server: {{summary}}                                                                                       |
+| `overview.health.loading`                      | Reading the health of the server                                                                                        |
+| `overview.health.unknown`                      | The health of the server is not known                                                                                   |
 | `overview.health.normal`                       | All systems normal                                                                                                      |
+| `overview.health.degraded_one`                 | {{count, number}} problem needs your attention                                                                          |
+| `overview.health.degraded`                     | {{count, number}} problems need your attention                                                                          |
+| `overview.health.failing_one`                  | {{count, number}} part of the server fails                                                                              |
+| `overview.health.failing`                      | {{count, number}} parts of the server fail                                                                              |
 | `overview.health.blocklists`                   | {{failing}} of {{total}} blocklists serve no rules                                                                      |
 | `overview.health.blockingOff`                  | Blocking is off                                                                                                         |
 | `overview.health.blockingTill`                 | Blocking is off until {{time}}                                                                                          |
@@ -351,8 +375,7 @@ hours of `GET /api/stats/hourly`:
 | `overview.health.refused`                      | A change was refused                                                                                                    |
 | `overview.health.restart_one`                  | {{count, number}} saved setting waits for a restart of the server                                                       |
 | `overview.health.restart`                      | {{count, number}} saved settings wait for a restart of the server                                                       |
-| `overview.running`                             | Tadoru {{version}}, running since {{since}}.                                                                            |
-| `overview.runningBuild`                        | Tadoru {{version}} (build {{build}}), running since {{since}}.                                                          |
+| `overview.running`                             | Running since {{since}}                                                                                                 |
 | `overview.health.certificate.expired`          | The certificate {{file}} has expired                                                                                    |
 | `overview.health.certificate.expires_soon`     | The certificate {{file}} expires in {{count}} days                                                                      |
 | `overview.health.certificate.expires_soon_one` | The certificate {{file}} expires in {{count}} day                                                                       |
@@ -425,6 +448,12 @@ hours of `GET /api/stats/hourly`:
       in `GET /api/stats/hourly`, that starts before `names_since`. Or a later hour with questions
       has no list, which `exact` of `GET /api/stats/top-blocked` covers. The rule is in the schema
       `TopList` of the manual of the server.
+- [x] Show the health as one icon beside the title, with a popup that opens on a resting pointer,
+      a tap and a key, and move the version to the sidebar, under "Help", at the request of the
+      maintainer (ADR-056).
+- [ ] Take the screenshots, in both themes, at 360 px and wide, of every state, and of the popup
+      opened by hover, tap and keyboard. Check the keyboard and touch paths by hand. This needs a
+      browser.
 - [ ] Give the top blocked names a note of how far back they reach, once their panel is drawn.
       Their `names_since` follows the blocked names, so the rule counts the blocked questions of
       the hours, not all of them, and can use `exact`.
@@ -438,8 +467,12 @@ hours of `GET /api/stats/hourly`:
   its method and path, and gives the data or the problem of the answer.
 - `tests/lib/api/capabilities.test.ts` and `tests/features/overview/waiting.test.ts`: each probe
   answers "waiting" for the fixture, and "ready" for a copy of the fixture with its probe added.
-- `tests/features/overview/info.test.ts`: the line with and without a build, the start from the
-  uptime, and the restart problem with settings, with none and with no info.
+- `tests/features/overview/info.test.ts`: the start from the uptime, with and without a build, and
+  the restart problem with settings, with none and with no info.
+- `tests/features/overview/health-status.test.ts`: the summary of each level, and from the source:
+  an icon of its own shape and color for each level, the popup that a resting pointer, a tap and
+  a key open, its title and its width at 360 px, the problems and the start, the gray circle
+  before the first read, the question mark of a failed read, and the icon beside the title.
 - `tests/features/overview/reads.test.ts`: the hours and a top list read the ends of the range at
   the time of the read, under a key of the range, and a failed read throws its problem.
 - `tests/features/overview/names-reach.test.ts`: a quiet night gives no note, a cut by the size

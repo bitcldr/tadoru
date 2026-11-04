@@ -189,7 +189,7 @@ A page that polls (ADR-009) reads its routes again 15 seconds after the end of t
   `usePolling` (ADR-020). Its poll has no pause and no poll bar. The rules of each read and each
   change are in `lib/blocking/state.ts`. `useNow` in `hooks/use-now.ts` renders the countdown of
   the switch again each second, only while a timed off runs.
-- The health line of the overview takes the state of the switch through `lineProblems` in
+- The status icon of the overview takes the state of the switch through `lineProblems` in
   `features/overview/health.ts`. Its time is the later of `useNow` and the time of the read. So a clock
   that stopped never moves the days left of a certificate back.
 - The blocklists page and the devices page do not poll. Each page reads on open and on "Read

@@ -15,12 +15,13 @@ type BlockingState = NonNullable<Health["blocking_disabled"]>["state"]
 
 const FEATURE = "docs/02-monitor/02-overview.md"
 
-// The parts of the page that are built: the range control, the health line,
+// The parts of the page that are built: the range control, the status icon,
 // the cards, the chart, the top lists, the donuts, the waiting panels and the
 // line of a panel with no queries.
 const BUILT = [
   "overview.range.",
   "overview.health.",
+  "overview.running",
   "overview.cards.",
   "overview.chart.",
   "overview.series.",

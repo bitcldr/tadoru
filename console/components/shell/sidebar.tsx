@@ -38,6 +38,7 @@ import { HelpLink } from "./help-link"
 import { LogoMark } from "./logo"
 import { SIDEBAR_TOGGLE_ID } from "./top-bar"
 import { UserMenu } from "./user-menu"
+import { VersionLine } from "./version-line"
 
 // The icon of each page, by path. Icons stay out of lib/navigation.ts, so
 // the tests of the navigation do not load React. The type needs one icon for
@@ -58,8 +59,8 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
 }
 
 // The sidebar: the name of the console and its tagline at the top, the
-// groups and pages that the role can see, the link to the help low in the
-// list, and the user menu at the bottom. It is the inset sidebar of shadcn:
+// groups and pages that the role can see, the link to the help and the
+// version low in the list, and the user menu at the bottom. It is the inset sidebar of shadcn:
 // it sits on the gray of the sidebar, and the page sits beside it in a
 // rounded panel (SidebarInset in dashboard-frame.tsx). On a wide screen it
 // hides fully, and the panel takes the whole width. On a narrow screen it
@@ -165,11 +166,13 @@ export function ShellSidebar({ session }: { session: Session }) {
             </SidebarGroupContent>
           </SidebarGroup>
         ))}
-        {/* The secondary group: links that are not pages of the console.
-            mt-auto keeps it at the bottom of the list, above the user menu. */}
+        {/* The secondary group: links that are not pages of the console,
+            and the version of the server under them. mt-auto keeps it at the
+            bottom of the list, above the user menu. */}
         <SidebarGroup className="mt-auto">
           <SidebarGroupContent>
             <HelpLink />
+            <VersionLine />
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>

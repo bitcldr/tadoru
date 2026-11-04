@@ -157,7 +157,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** The console needs one helper that answers "does the server have this route or
   field" from the OpenAPI document. A test holds each waiting panel to that answer.
 
-## ADR-014: A health line replaces the status cards of the overview (supersedes part of ADR-010)
+## ADR-014: A health line replaces the status cards of the overview (supersedes part of ADR-010, the line superseded by ADR-056)
 
 - **Context:** ADR-010 opened the overview with five status cards. The maintainer then chose cards
   of numbers: queries, blocked, and more. A card for each healthy part is noise on a normal day.
@@ -1574,3 +1574,28 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     and the query log offers no busy device.
   - The fallbacks for an older server of contract 2, such as a history row with no `running`
     (ADR-034, ADR-035), stay in the code. They cost little, and the contract line already warns.
+
+## ADR-056: A status icon beside the title replaces the health line, and the version moves to the sidebar (supersedes the line of ADR-014)
+
+- **Context:** The health line of ADR-014 took a box above the cards on every visit, also on a
+  normal day. Under its problems, it gave the version, the build and the start of the server. On
+  2026-11-04 the maintainer asked for one icon with a hover card in its place, and for the
+  version in the shell: under "Help", at the bottom of the sidebar, or beside "Tadoru".
+- **Decision:**
+  1. One icon beside the title of the overview gives the health. A check mark in `pine` is
+     normal, a warning sign in `ochre` is degraded, and a cross in `crimson` is failing. Its name
+     gives the summary, such as "Health of the server: All systems normal".
+  2. Its popup gives the summary, each problem with its link, and "Running since 2026-10-24
+     08:11". A resting pointer opens it, as a hover card does, and a tap, a click, Enter and Space
+     open it too. It is a popover with `openOnHover`, as `CodeTip` is. The hover card of shadcn
+     (the preview card of Base UI) does not open on a tap, and its content is out of reach of the
+     keyboard and of a screen reader, so the links of the problems would be lost.
+  3. Before the first read, the icon is a gray circle. A failed first read gives a question mark
+     in `crimson`, the color of an error, and a polite live line beside the icon says it to a
+     screen reader. Its popup names the problem and has "Try again".
+  4. The version and the build go under "Help" in the sidebar, in small gray type: "Version 0.1.0
+     (build c1847881)". The version is fine print beside the help. Beside "Tadoru", it would be
+     part of the name of the link to the overview.
+- **Consequences:** The first glance still answers "is it healthy" (ADR-006), with the icon at the
+  start of the page. A problem is a color and a shape, and its words take one more step: a
+  pointer that rests, a tap or a key. Every page shows the version, not only the overview.

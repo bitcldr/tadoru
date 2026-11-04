@@ -50,7 +50,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | A catalog of public forwarders (11.05)                                     | none    | The forwarders field                  |
 | The new settings of features 04 to 09 in the schema (11.04 to 11.09)       | none    | The settings forms                    |
 | A write of a secret setting: a PKCS #12 or a proxy password (11.07, 11.08) | none    | The This node page                    |
-| The newest release that the update check found (11.09)                     | none    | The health line                       |
+| The newest release that the update check found (11.09)                     | none    | The status icon                       |
 | TSIG keys (12.05), and catalog and secondary zones (12.07, 12.09)          | none    | Phase 06                              |
 | The warnings of a revision in the answers of a check and of a save         | none    | The reviews of the settings forms     |
 | A dry run of a change of `zone.toml`, as `POST /api/server/check` does     | none    | The review of the transfers of a zone |

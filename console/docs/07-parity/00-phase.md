@@ -61,7 +61,7 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
    server filters by level and by time, and the console never filters the loaded lines in the
    browser (ADR-015). The page polls while the tab is visible (ADR-009).
 6. `06-update-notice.md` - the update check of server feature 11.09. While the check is on and
-   a newer release exists, the health line names it, with a link to its release notes.
+   a newer release exists, the popup of the status icon names it, with a link to its release notes.
 
 ## Where each function goes
 
@@ -94,7 +94,7 @@ the other page.
 | One port for plain DoH and HTTP-01, and the help page of DoH                                       | This node, Encryption and Listening tabs     | 11.07        |
 | HTTP/3 for the console                                                                             | This node, Disk and API tab                  | 11.07        |
 | The outbound proxy and its bypass list, Tor, the hidden resolver                                   | This node, Listening tab, "Outbound proxy"   | 11.08        |
-| The update check                                                                                   | This node, Disk and API tab, the health line | 11.09        |
+| The update check                                                                                   | This node, Disk and API tab, the status icon | 11.09        |
 
 The server refuses some functions of the reference server on purpose, so they have no page. They are a pool of
 UDP sockets and a share of limited queries answered with TC. A plain HTTP port for the console and

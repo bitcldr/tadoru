@@ -181,7 +181,7 @@ do not.
 - A context or a page keeps its rules in a pure file (`lib/` or `features/<feature>/`) too, and
   only wires them. Examples: `switchQuery`
   and `switchChange` in `lib/blocking/state.ts` for `BlockingProvider`, `lineProblems` in
-  `features/overview/health.ts` for the health line, and `afterPass` in `features/blocklists/view.ts` for
+  `features/overview/health.ts` for the status icon, and `afterPass` in `features/blocklists/view.ts` for
   the blocklists page.
 - A sequence of requests takes the request function as a parameter, so a test gives a stub.
   Example: `refreshAll(page, { refresh, read, signal, ... })` in `features/blocklists/refresh-run.ts`.
