@@ -58,7 +58,7 @@ function ThawForm({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{t("zones.thawTitle", { name })}</DialogTitle>
+        <DialogTitle className="font-semibold">{t("zones.thawTitle", { name })}</DialogTitle>
         <DialogDescription>{t("zones.thawDescription")}</DialogDescription>
       </DialogHeader>
       <ProblemLines problem={problem} id={problemId} />

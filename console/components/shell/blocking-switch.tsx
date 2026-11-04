@@ -1,4 +1,4 @@
-import { RiArrowDownSLine, RiErrorWarningLine, RiShieldLine } from "@remixicon/react"
+import { RiArrowDownSLine, RiErrorWarningLine, RiShieldCrossLine, RiShieldLine } from "@remixicon/react"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -199,7 +199,10 @@ function SwitchOff({
     <div className="ml-auto flex items-center gap-2 text-sm">
       {stale}
       <span className="flex items-center gap-1.5">
-        <RiShieldLine aria-hidden="true" className="text-ochre size-4 shrink-0" />
+        {/* Under 640 px the word is gone, so the icon differs from the
+            shield of "on" in its shape too, not in its color alone
+            (03-design-system.md, "Color"). */}
+        <RiShieldCrossLine aria-hidden="true" className="text-ochre size-4 shrink-0" />
         <span className="text-ochre font-medium max-sm:sr-only">{word}</span>
       </span>
       {end !== null ? <EndTime end={end} now={now} /> : null}

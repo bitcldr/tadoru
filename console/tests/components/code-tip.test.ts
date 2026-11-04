@@ -59,6 +59,7 @@ test("the phone rows of the records of a zone describe TTL", () => {
 const INFO_USES: Readonly<Record<string, Readonly<Record<string, number>>>> = {
   "features/cache/entries.tsx": { "cache.ttlInfo": 3, "cache.dnssecInfo": 2 },
   "features/zones/records-table.tsx": { "zones.ttlInfo": 2 },
+  "features/zones/new-records.tsx": { "zones.ttlInfo": 1 },
 }
 
 test("the descriptions of TTL and DNSSEC are only the info of a tip", () => {

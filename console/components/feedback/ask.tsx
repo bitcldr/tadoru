@@ -44,7 +44,7 @@ export function Ask({ open, onOpenChange, question, description, action, onConfi
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent initialFocus={cancelRef} finalFocus={finalFocus}>
         <AlertDialogHeader>
-          <AlertDialogTitle>{question}</AlertDialogTitle>
+          <AlertDialogTitle className="font-semibold">{question}</AlertDialogTitle>
           {description ? <AlertDialogDescription>{description}</AlertDialogDescription> : null}
         </AlertDialogHeader>
         {children}

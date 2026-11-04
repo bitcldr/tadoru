@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next"
 
+import { CodeTip } from "@/components/feedback/code-tip"
 import { Button } from "@/components/ui/button"
 import type { SetTtl } from "@/lib/api/zones"
 import { editId, type RecordEdit, setKey, ttlId } from "@/features/zones/records-draft"
@@ -50,7 +51,8 @@ type NewTtlsProps = {
 
 // The new TTL of each set that the draft changes. A TTL belongs to the whole
 // set and not to one row, so it has its own "Undo" here. Each row of the set
-// shows it in the table.
+// shows it in the table. The label "TTL" says what the number is
+// (03-design-system.md, "Words"), with its description in a tip.
 export function NewTtls({ ttls, apex, empty, onUndo }: NewTtlsProps) {
   const { t } = useTranslation()
   if (ttls.length === 0) return null
@@ -67,7 +69,11 @@ export function NewTtls({ ttls, apex, empty, onUndo }: NewTtlsProps) {
           return (
             <li key={id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-sm">
               <span className="min-w-0 flex-1 font-mono wrap-anywhere">
-                {set} <span className="tabular-nums">{entry.ttl}</span>
+                {set}{" "}
+                <span className="text-muted-foreground font-sans">
+                  <CodeTip info={t("zones.ttlInfo")}>{t("zones.ttl")}</CodeTip>
+                </span>{" "}
+                <span className="tabular-nums">{entry.ttl}</span>
               </span>
               <Button
                 variant="ghost"

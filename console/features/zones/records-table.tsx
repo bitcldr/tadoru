@@ -242,6 +242,7 @@ function Rows({
                   type={line.type}
                   apex={apex}
                   data={line.data}
+                  labeled={phone}
                   className={next.data ? "text-muted-foreground line-through" : struck}
                 />
                 {next.data ? <DataValue type={line.type} apex={apex} data={next.data} /> : null}
@@ -326,20 +327,34 @@ function Seconds({ value, className = "" }: { value: string; className?: string 
 }
 
 // The data of one record: labeled fields where its type has them, or one
-// value. The labels use the interface face, and the values the mono face.
+// value. The labels use the interface face, and the values the mono face. A
+// phone row has no header, so its one value takes the label "Data"
+// (`labeled`). The new value of an edit sits under it, with no second label.
 function DataValue({
   type,
   apex,
   data,
+  labeled = false,
   className = "",
 }: {
   type: string
   apex: string
   data: string
+  labeled?: boolean
   className?: string
 }) {
+  const { t } = useTranslation()
   const view = dataView(type, data, apex)
-  if (view.kind === "plain") return <span className={`wrap-anywhere ${className}`}>{view.value}</span>
+  if (view.kind === "plain") {
+    const value = <span className={`wrap-anywhere ${className}`}>{view.value}</span>
+    if (!labeled) return value
+    return (
+      <span className="wrap-anywhere">
+        <PhoneLabel text={t("zones.data")} />
+        {value}
+      </span>
+    )
+  }
   return (
     <dl className={`grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 ${className}`}>
       {view.fields.map((field) => (

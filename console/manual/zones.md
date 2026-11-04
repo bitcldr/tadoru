@@ -385,8 +385,8 @@ The table has one row for each record, in the order of the zone:
 
 A record that is turned off shows in gray, with the word "Off" at the end of its row. The table has
 no filter. On a phone, each record has two lines: the name and the type, then the TTL and the data.
-The page does not scroll sideways. The label "TTL" of each record opens its description, as the
-header does on a wider screen.
+The type, the TTL and the data each have a label. The page does not scroll sideways. The label
+"TTL" of each record opens its description, as the header does on a wider screen.
 
 The table shows 10 records at a time. If the zone has more, a line under the table says where you
 are, such as "11–20 of 230", with "Rows per page" and the buttons "Previous" and "Next". Click
@@ -596,7 +596,8 @@ actions for www A". The menu has these items:
 - "Edit" opens the same panel, with the name and the type fixed. It shows the data in the fields of
   the type. Data that the fields cannot show opens as text, with a line that says so. Change the
   data, the TTL, or both, and click "Add to changes". A new TTL applies to every record of the same
-  name and type. Each of their rows shows it, and it shows under "New TTLs" with its own "Undo".
+  name and type. Each of their rows shows it. It also shows under "New TTLs" with the label "TTL",
+  such as "www A TTL 300", and its own "Undo".
   Type the old TTL again to drop it. To change a name or a type, remove the record and add a new
   one. A record that is off has no "Edit". Turn it on first.
 - "Turn off" keeps the record in the zone, and the server stops serving it. "Turn on" serves it
