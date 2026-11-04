@@ -120,6 +120,7 @@ test("each key of the table belongs to one family", () => {
     keys.session,
     keys.hourly("day"),
     keys.top("names", "day"),
+    keys.logDevices("24h"),
     keys.blockingState,
     keys.queryPage({ client: "a" }),
     keys.cacheName("example.com."),

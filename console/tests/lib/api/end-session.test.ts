@@ -8,10 +8,11 @@ import { QueryObserver } from "@tanstack/query-core"
 import { setUnauthorizedHandler, unwrap } from "../../../lib/api/client.ts"
 import { forgetAnswers, leaveSession } from "../../../lib/api/end-session.ts"
 import { readHealth } from "../../../lib/api/health.ts"
+import { setupQuery } from "../../../lib/api/setup.ts"
 import { keys, startChange } from "../../../lib/api/keys.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import * as session from "../../../lib/session/store.ts"
-import { problem, stubFetch } from "../../helpers.ts"
+import { json, problem, stubFetch } from "../../helpers.ts"
 
 const ADMIN = { identity: { id: "1", user: "ada", role: "admin" as const }, csrf: "token-1" }
 const EXPIRED = { type: "/problems/unauthorized", title: "Unauthorized", detail: "the session ended" }
@@ -100,20 +101,20 @@ test("forgetAnswers keeps the session, drops the answers that no page watches an
 test("a watched query with a read in flight reads again after forgetAnswers, and does not stay loading", async () => {
   const client = makeQueryClient()
   let reads = 0
-  const setup = new QueryObserver(client, {
-    queryKey: keys.setup,
+  const page = new QueryObserver(client, {
+    queryKey: keys.info,
     queryFn: () => (++reads === 1 ? new Promise<string>(() => {}) : Promise.resolve("new")),
   })
-  const stop = setup.subscribe(() => undefined)
+  const stop = page.subscribe(() => undefined)
   await pause()
-  assert.equal(setup.getCurrentResult().status, "pending")
+  assert.equal(page.getCurrentResult().status, "pending")
 
   forgetAnswers(client)
   await pause()
 
   assert.equal(reads, 2)
-  assert.equal(setup.getCurrentResult().status, "success")
-  assert.equal(setup.getCurrentResult().data, "new")
+  assert.equal(page.getCurrentResult().status, "success")
+  assert.equal(page.getCurrentResult().data, "new")
   stop()
 })
 
@@ -139,4 +140,46 @@ test("a change that answers after the end of a session changes no answer", async
 
   assert.equal(client.getQueryData(keys.blockingState), "of the server")
   stop()
+})
+
+// GET /api/setup is open, so its answer belongs to no session. The login page that a login leaves
+// still watches it, and must not read it again.
+test("forgetAnswers keeps the setup state that a page watches, with no read and no reading state", async () => {
+  const client = makeQueryClient()
+  const { calls, send } = stubFetch(() => json({ needed: false }))
+  const page = new QueryObserver(client, setupQuery(send))
+  const states: string[] = []
+  const stop = page.subscribe((result) => states.push(`${result.status}/${result.fetchStatus}`))
+  await pause()
+  const before = states.length
+  forgetAnswers(client)
+  await pause()
+  assert.equal(calls.length, 1)
+  assert.deepEqual(states.slice(before), [])
+  assert.deepEqual(page.getCurrentResult().data, { needed: false })
+  stop()
+})
+
+// After a setup, the setup page moves to the login page first, and only then drops the answers. So
+// the setup page reads nothing more, and the login page reads the new state once.
+test("after a setup, the setup state reads once on the setup page and once on the login page", async () => {
+  const client = makeQueryClient()
+  let reads = 0
+  const { send } = stubFetch(() => json({ needed: ++reads === 1 }))
+  const setupPage = new QueryObserver(client, setupQuery(send))
+  const setupStates: string[] = []
+  const stopSetup = setupPage.subscribe((result) => setupStates.push(`${result.status}/${result.fetchStatus}`))
+  await pause()
+  const before = setupStates.length
+  const loginPage = new QueryObserver(client, setupQuery(send))
+  let stopLogin = () => {}
+  await leaveSession(client, async () => {
+    stopSetup()
+    stopLogin = loginPage.subscribe(() => undefined)
+  })
+  await pause()
+  assert.equal(reads, 2)
+  assert.deepEqual(setupStates.slice(before), [])
+  assert.deepEqual(loginPage.getCurrentResult().data, { needed: false })
+  stopLogin()
 })

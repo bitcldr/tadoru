@@ -214,8 +214,10 @@ shows "Thaw the zone first." as a disabled menu item.
   action is "Remove zone".
 - A frozen zone has no "Remove zone". Its menu shows the line "Thaw the zone first." in its place.
 - "Remove zone" in the list first reads the zone with `GET /api/zones/{id}`, because the list has
-  no tag. The question then opens with that zone. A 404 of that read gives the toast "home.arpa
-  is gone. Another change removed it.", and the list reads again.
+  no tag. `askRemoval` of `features/zones/reads.ts` reads it through `zoneQuery(id)` at each ask.
+  The question then opens with that zone. A 404 of that read gives the toast "home.arpa is gone.
+  Another change removed it.", and the list reads again. A read that the page or the cache
+  cancels shows nothing.
 - The removal sends `removeZone` with the key and the tag of the read of the zone in `If-Match`.
   From the list, that is the read before the question. From the page of the zone, it is the read
   that the page shows. The toast says "Zone home.arpa removed" and links to the revision.

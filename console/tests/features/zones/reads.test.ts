@@ -7,6 +7,7 @@ import { InfiniteQueryObserver, MutationObserver, QueryObserver } from "@tanstac
 import { recordsMoved } from "../../../features/zones/paging.ts"
 import { PAGE_SIZES, pagePlace, pagerShows, placePhrase } from "../../../features/zones/record-pages.ts"
 import {
+  askRemoval,
   changeOf,
   exportChange,
   loadNextRecords,
@@ -24,7 +25,7 @@ import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import type { RecordLine, ZoneRow } from "../../../lib/api/zones.ts"
 import * as session from "../../../lib/session/store.ts"
-import { json, problem, stubFetch } from "../../helpers.ts"
+import { heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const ROW = { id: "home", name: "home.arpa.", kind: "primary", state: "loaded" } as unknown as ZoneRow
 
@@ -412,4 +413,53 @@ test("a replace keeps no text of its file in the cache once the page takes its o
   assert.equal(client.getMutationCache().getAll().length, 0)
   watching()
   stop()
+})
+
+// "Remove zone" on the list reads the zone for its tag through the query of one zone, before the
+// question.
+test("the removal reads the zone under its key for its tag at each ask, and asks", async () => {
+  const { calls, send } = stubFetch(() => json(ROW, 200, { etag: '"7.a"' }))
+  const client = makeQueryClient()
+  assert.deepEqual(await askRemoval(client, "home", "home.arpa", undefined, send), { kind: "ask", tag: '"7.a"' })
+  assert.deepEqual(await askRemoval(client, "home", "home.arpa", undefined, send), { kind: "ask", tag: '"7.a"' })
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    ["/api/zones/home", "/api/zones/home"],
+  )
+})
+
+test("a zone that is gone before the question says so and reads the list again, and a failure toasts", async () => {
+  const gone = stubFetch(() => problem(404, { type: "/problems/zone-not-found", title: "Gone" }))
+  assert.deepEqual(await askRemoval(makeQueryClient(), "home", "home.arpa", undefined, gone.send), {
+    kind: "toast",
+    notice: { kind: "info", phrase: { key: "zones.gone", values: { name: "home.arpa" } } },
+    reload: true,
+  })
+  const down = stubFetch(() => problem(500, { type: "about:blank", title: "Down" }))
+  const failed = await askRemoval(makeQueryClient(), "home", "home.arpa", undefined, down.send)
+  assert.equal(failed?.kind === "toast" && failed.notice.kind, "failed")
+  const untagged = stubFetch(() => json(ROW))
+  const noTag = await askRemoval(makeQueryClient(), "home", "home.arpa", undefined, untagged.send)
+  assert.equal(noTag?.kind === "toast" && noTag.notice.kind, "failed")
+})
+
+test("a page that closes while the zone reads stops the read and shows nothing", async () => {
+  const { send, nextCall } = heldFetch()
+  const controller = new AbortController()
+  const asked = askRemoval(makeQueryClient(), "home", "home.arpa", controller.signal, send)
+  const call = await nextCall()
+  controller.abort()
+  assert.equal(await asked, null)
+  assert.equal(call.init.signal?.aborted, true)
+})
+
+// A cancel that is not the close of the page, such as the end of a session, also shows nothing, and
+// is no problem to show.
+test("a read of the zone that the cache cancels shows nothing", async () => {
+  const { send, nextCall } = heldFetch()
+  const client = makeQueryClient()
+  const asked = askRemoval(client, "home", "home.arpa", undefined, send)
+  await nextCall()
+  await client.cancelQueries({ queryKey: ["zones", "one", "home"] })
+  assert.equal(await asked, null)
 })

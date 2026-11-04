@@ -5,16 +5,18 @@ import type { QueryClient } from "@tanstack/query-core"
 
 import { keys } from "./keys.ts"
 
-const isSession = (key: readonly unknown[]) => key.length === 1 && key[0] === keys.session[0]
+// The session itself, and the setup state: GET /api/setup is open, so its answer belongs to no
+// session. The login page that a login leaves still watches it, and must not read it again.
+const isKept = (key: readonly unknown[]) => key.length === 1 && (key[0] === keys.session[0] || key[0] === keys.setup[0])
 
-// Drops every answer of the old session but the session itself, and every change. A query that no
+// Drops every answer of the old session but the session and the setup state, and every change. A query that no
 // component watches goes. A query that a component still watches, such as the OpenAPI document of
 // ApiProvider, is reset: its old answer goes, and it reads again at once. A removed query would
 // stay on its observer with no read until the component draws again, so it could stay loading.
 // Every read in flight stops first, so no answer of the old session lands. A change in flight still
 // answers, and applyActions of keys.ts drops its actions.
 export function forgetAnswers(client: QueryClient): void {
-  const old = { predicate: (query: { queryKey: readonly unknown[] }) => !isSession(query.queryKey) }
+  const old = { predicate: (query: { queryKey: readonly unknown[] }) => !isKept(query.queryKey) }
   void client.cancelQueries(old)
   client.removeQueries({ predicate: (query) => old.predicate(query) && query.getObserversCount() === 0 })
   void client.resetQueries(old)

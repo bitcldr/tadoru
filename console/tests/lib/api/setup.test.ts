@@ -3,7 +3,8 @@ import { test } from "node:test"
 
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { readSetup } from "../../../lib/api/setup.ts"
+import { makeQueryClient } from "../../../lib/api/query-client.ts"
+import { readSetup, setupQuery } from "../../../lib/api/setup.ts"
 import { json, problem, stubFetch } from "../../helpers.ts"
 
 test("readSetup sends GET /api/setup and gives the state", async () => {
@@ -51,4 +52,16 @@ test("readSetup answers a 401 without running the 401 handler", async () => {
   } finally {
     setUnauthorizedHandler(null)
   }
+})
+
+test("the setup state reads under its key, and a failed read throws its problem", async () => {
+  const { calls, send } = stubFetch(() => json({ needed: true }))
+  const query = setupQuery(send)
+  assert.deepEqual(query.queryKey, ["setup"])
+  assert.deepEqual(await makeQueryClient().query(query), { needed: true })
+  assert.equal(calls[0]?.url, "/api/setup")
+  const failing = stubFetch(() => problem(500, { type: "about:blank", title: "Down" }))
+  await assert.rejects(makeQueryClient().query(setupQuery(failing.send)), (error: { status: number }) => {
+    return error.status === 500
+  })
 })

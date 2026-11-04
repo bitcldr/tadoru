@@ -1,5 +1,4 @@
 // What the login and setup pages show about setup, from GET /api/setup.
-import type { Result } from "../../lib/api/client.ts"
 import type { SetupState } from "../../lib/api/setup.ts"
 
 // "reading": the answer has not come. "unknown": the read failed, or the
@@ -9,9 +8,18 @@ import type { SetupState } from "../../lib/api/setup.ts"
 // administrator can log in.
 export type SetupView = "reading" | "unknown" | "needed" | "new-token" | "done"
 
-export function setupView(answer: Result<SetupState> | undefined): SetupView {
-  if (answer === undefined) return "reading"
-  if (!answer.ok) return "unknown"
-  if (!answer.data.needed) return "done"
-  return answer.data.token_usable === false ? "new-token" : "needed"
+// `read` is the state of the query of `setupQuery`. While a read runs, the page shows "reading",
+// also over an answer in the cache: the setup page that the login page opens meets the answer of
+// the login page, and shows its own read.
+export type SetupRead = {
+  status: "pending" | "error" | "success"
+  fetchStatus: "fetching" | "paused" | "idle"
+  data?: SetupState
+}
+
+export function setupView(read: SetupRead): SetupView {
+  if (read.status === "pending" || read.fetchStatus === "fetching") return "reading"
+  if (read.status === "error" || read.data === undefined) return "unknown"
+  if (!read.data.needed) return "done"
+  return read.data.token_usable === false ? "new-token" : "needed"
 }

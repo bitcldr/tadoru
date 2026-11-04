@@ -313,7 +313,9 @@ session and gets a 401.
 1. The frame moves to the login page first, with `ignoreBlocker: true`. The dashboard and its
    queries unmount.
 2. Then `forgetAnswers` of `lib/api/end-session.ts` stops every read in flight with
-   `cancelQueries`, so no answer of the old session lands. It leaves `["session"]` alone.
+   `cancelQueries`, so no answer of the old session lands. It leaves `["session"]` and `["setup"]`
+   alone. `GET /api/setup` is open, so its answer belongs to no session, and the login page that a
+   login leaves still watches it.
 3. It removes each query that no component watches, with `removeQueries`.
 4. It resets each query that a component still watches, with `resetQueries`. The old answer goes,
    and the query reads again at once. The OpenAPI document of `ApiProvider` is such a query. A
@@ -329,8 +331,10 @@ answer of an old change never reaches the cache of the next session. Every mutat
 `onMutate`. The blocking switch of task 5 is the first caller. `applyActions` needs the
 generation, so the type check refuses a hook that does not pass it.
 
-After a login, the same step runs before the move to `next`. After a setup, it runs before the
-move to the login page. `leaveSession` runs the move and then the step. `tests/lib/api/end-session.test.ts`
+After a login, the same step runs before the move to `next`, while no page of the dashboard
+watches a query yet. After a setup, it runs after the move to the login page, so the setup page
+reads nothing more, and the login page reads the new setup state once. `leaveSession` runs the
+move and then the step. `tests/lib/api/end-session.test.ts`
 mounts a `QueryObserver` of `@tanstack/query-core`, which needs no React. It runs the end of a
 session, and makes sure that a page that unmounts reads nothing after it. A page that stays
 mounted reads once more and ends nothing more, so no loop of 401 answers starts. A watched query
@@ -347,6 +351,7 @@ family of its routes.
 | `GET /api/session`, `GET /api/setup`                                        | `["session"]`, `["setup"]`                                       | no               |
 | `GET /api/health`, `GET /api/info`                                          | `["health"]`, `["info"]`                                         | no               |
 | `GET /api/stats/hourly`, the top lists                                      | `["stats", "hourly", span]`, `["stats", "top", list, span]`      | no               |
+| The busiest devices that the query log offers                               | `["stats", "top", "devices", "log", range]`                      | no               |
 | `GET /api/blocking/state`                                                   | `["blocking", "state"]`                                          | no               |
 | `GET /api/blocking/sources`                                                 | `["blocking", "sources"]`                                        | no               |
 | `GET /api/queries`                                                          | `["queries", filters]`                                           | no               |
@@ -637,8 +642,9 @@ gives the new path of each file.
       (about 300)
 - [x] Move the save and the dry run of the lists of `blocking.toml` onto mutations with
       `afterChange`.
-- [ ] Move the read of the setup state, `readSetup` in `features/session/use-setup-view.ts`, onto
-      a query under `["setup"]`.
+- [x] Move the read of the setup state, `readSetup` in `features/session/use-setup-view.ts`, onto
+      a query under `["setup"]`. `setupQuery` of `lib/api/setup.ts` holds it, and `setupView`
+      takes the state of the query.
 - [ ] Move the read of the revisions of a settings form, `readRevisions` in
       `features/settings/use-settings-form.ts`, onto `revisionsQuery()` of
       `features/history/reads.ts` through `useInfiniteQuery`, and read `pages[0]`. The History
@@ -652,12 +658,16 @@ gives the new path of each file.
       parameter. In the same task, make the family `["revisions", "difference"]` of
       `lib/api/keys.ts` a family of pages in place of a plain one. `keys.difference` takes the
       revision as a string, and `readDifference` takes it as a number, so the query converts once.
-- [ ] Move the read of the devices that the query log offers, `readTop` in
+- [x] Move the read of the devices that the query log offers, `readTop` in
       `features/query-log/filters.tsx`, onto a query under a key of its own in the family
       `["stats"]`, such as `["stats", "top", "devices", "log", range]`, with its row in "Query
       keys". The key of the overview, `["stats", "top", list, span]`, has a span of other ends.
-- [ ] Move the read of a zone before its removal, `readZone` in
-      `features/zones/use-remove-zone.ts`, onto `zoneQuery(id)`.
+      `offeredQuery(range)` of `features/query-log/reads.ts` holds it. A new range keeps the offer
+      of the range before until its own read comes.
+- [x] Move the read of a zone before its removal, `readZone` in
+      `features/zones/use-remove-zone.ts`, onto `zoneQuery(id)`. `askRemoval` of
+      `features/zones/reads.ts` reads it at each ask. A page that closes cancels the read, and a
+      read that the cache cancels shows nothing too.
 - [ ] Move the login, `logIn` in `features/session/login-page.tsx`, onto a mutation.
 - [ ] Move the setup, `setUp` in `features/session/setup-page.tsx`, onto a mutation.
 - [ ] Move the log out, `logOut` in `components/shell/user-menu.tsx`, onto a mutation.
@@ -695,6 +705,18 @@ gives the new path of each file.
   with `from` is read after the save. A save that asks for a read reads the zone and the first page of the records again after
   the page takes the outcome. One that asks for none, or that answers after the end of the
   session, reads nothing.
+- `tests/features/zones/reads.test.ts`: `askRemoval` reads the zone under its key at each ask and
+  asks with its tag, a zone that is gone reads the list again, a failure and an answer with no tag
+  toast, and a page that closes or a cancel of the cache stops the read and gets nothing.
+- `tests/features/query-log/reads.test.ts`: the offered devices read the ten busiest devices of
+  the range under their own key, and the top list of the overview keeps a second entry for the
+  same range. The offer of "1h" stays while "24h" reads, a failed read of "24h" offers none, and
+  a failed read throws.
+- `tests/features/session/setup-view.test.ts`: an observer of `setupQuery` shows "reading", then
+  the view of each answer, and "unknown" for a failed read or a body without `needed`. A page
+  that opens right after the other shows "reading" until its own read.
+- `tests/lib/api/end-session.test.ts`: `forgetAnswers` keeps a watched `["setup"]` with no read,
+  and after a setup the setup state reads once on each page.
 - `tests/features/zones/reads.test.ts` holds the actions of a zone too: each reads once what it
   changed (a turn the zone and the list, a thaw the records too, a removal the list), a refusal
   and an answer that never came read too, a zone that is gone and a closed page read nothing, and

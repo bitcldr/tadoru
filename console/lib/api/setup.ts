@@ -1,8 +1,11 @@
 // GET /api/setup: whether the server still needs its first administrator.
 // The route is open, so the login and setup pages read it with no session.
 // Tests give their own fetch as the last parameter.
-import { call, type Result } from "./client.ts"
+import type { QueryFunctionContext } from "@tanstack/query-core"
+
+import { call, type Result, unwrap } from "./client.ts"
 import { setupState } from "./gen/sdk.gen.ts"
+import { keys } from "./keys.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 import type * as Gen from "./gen/types.gen.ts"
 
@@ -37,5 +40,15 @@ export async function readSetup(
     ok: true,
     data: typeof tokenUsable === "boolean" ? { needed, token_usable: tokenUsable } : { needed },
     etag: undefined,
+  }
+}
+
+// The setup state under `["setup"]`. The login and setup pages each watch it, so each open reads it.
+export function setupQuery(send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.setup,
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readSetup(signal, send)),
   }
 }

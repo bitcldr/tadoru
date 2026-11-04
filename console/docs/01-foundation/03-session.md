@@ -273,8 +273,8 @@ the login page opens, and after the login the same address opens again.
   empty. `logOut` takes a 403 that refuses the forgery token as done.
 - `tests/lib/api/setup.test.ts`: `readSetup` sends `GET /api/setup` and gives the state. It drops
   a `token_usable` that is not a boolean, and refuses a body without a boolean `needed`.
-- `tests/features/session/setup-view.test.ts`: each answer gives its view, and a failed read gives
-  `unknown`.
+- `tests/features/session/setup-view.test.ts`: an observer of `setupQuery` under `["setup"]`
+  shows `reading`, then the view of each answer, and a failed read gives `unknown`.
 - `tests/lib/session/login-address.test.ts`: the address holds the current path and query string
   in `next`, and has no `next` after a logout. For each page, with and without a query string,
   `next` comes back through `nextPath` as the same page.
