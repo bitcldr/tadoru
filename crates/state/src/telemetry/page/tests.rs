@@ -46,6 +46,7 @@ fn log() -> Log {
     privacy.set(true, true);
     let reader = Reader {
         connection: Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap(),
+        privacy: std::sync::Arc::default(),
     };
     Log {
         writer: Connection::open(&path).unwrap(),

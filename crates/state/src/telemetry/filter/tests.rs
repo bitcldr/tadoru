@@ -18,7 +18,13 @@ fn written(rows: &[QueryRow]) -> (tempfile::TempDir, Reader) {
     privacy.set(true, true);
     write_batch(&Connection::open(&path).unwrap(), rows, &privacy).unwrap();
     let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    (dir, Reader { connection })
+    (
+        dir,
+        Reader {
+            connection,
+            privacy: std::sync::Arc::default(),
+        },
+    )
 }
 
 /// The ids that `filter` matches, the same along the older walk and the newer one.

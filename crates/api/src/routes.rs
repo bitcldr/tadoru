@@ -4939,6 +4939,11 @@ pub struct Hour {
     /// counted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rcodes: Option<BTreeMap<String, u64>>,
+    /// Whether the counts of the hour come from the query log at the moment of the answer. It is
+    /// `true` for the hour that holds now, and for the hour before it where the server counted it
+    /// from the query log because rows of it wait for a fold. An hour that reads `false` can
+    /// still change: a later fold, or a row written late into it, can move its counts.
+    pub counting: bool,
 }
 
 /// The key of the counts of `qtypes` and `rcodes` that the hour leaves out.
@@ -5017,6 +5022,7 @@ impl From<state::telemetry::Hourly> for Hour {
             }),
             qtypes: hour.qtypes.as_deref().map(|list| named(list, type_name)),
             rcodes: hour.rcodes.as_deref().map(|list| named(list, code_name)),
+            counting: hour.counting,
         }
     }
 }
@@ -5096,8 +5102,11 @@ pub const MAX_RANKED: usize = 1000;
 
 /// What happened, hour by hour.
 ///
-/// From the buckets and never from the rows. A bucket is kept for 400 days after the
-/// hour it counts, so it outlives the rows it was folded from (`13-stats.md`).
+/// From the buckets, which are kept for 400 days after the hour they count, so they outlive the
+/// rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
+/// the minutes after it ended, are counted from the query log where the buckets do not hold all of
+/// it yet, and `counting` marks them. An older hour answers what was folded of it, or is absent,
+/// until the folding reaches it.
 ///
 /// One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
 /// range in parts, and start each part at the start of the hour after the hour of the `to` of
@@ -5110,7 +5119,7 @@ pub const MAX_RANKED: usize = 1000;
     tag = "statistics",
     params(Hours),
     responses(
-        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 60, "quic": 0}, "qtypes": {"A": 1020, "AAAA": 690, "HTTPS": 110, "PTR": 21, "other": 1}, "rcodes": {"NOERROR": 1700, "NXDOMAIN": 136, "SERVFAIL": 3, "REFUSED": 3}}])),
+        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 60, "quic": 0}, "qtypes": {"A": 1020, "AAAA": 690, "HTTPS": 110, "PTR": 21, "other": 1}, "rcodes": {"NOERROR": 1700, "NXDOMAIN": 136, "SERVFAIL": 3, "REFUSED": 3}, "counting": false}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read, or one that holds more than 744 hours (`range-too-long`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -14639,6 +14648,48 @@ mod tests {
         drop(writer);
     }
 
+    /// The hour that holds now is in the answer from the rows, before any fold, and `counting`
+    /// says so. The writer folds at its first pass and then every five
+    /// minutes, so the rows come after its first pass, and no fold reaches them during the test.
+    /// Break: answer no live hour, and the hour is absent.
+    #[tokio::test]
+    async fn the_hour_that_holds_now_is_counting() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        let log = state.query_log.clone().expect("a writer");
+        let router = crate::testing::router(state, crate::Door::Socket);
+        wait_for_rows(&router, 2).await;
+        tokio::time::sleep(state::telemetry::BATCH_WAIT * 2).await;
+        let now = now_seconds().saturating_mul(1000);
+        for _ in 0..3 {
+            log.record(state::QueryRow::new(
+                now,
+                1,
+                0,
+                state::telemetry::Source::Forwarded,
+            ));
+        }
+        wait_for_rows(&router, 5).await;
+
+        let (status, body) = call(&router, get("/api/stats/hourly")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // An hour that ended between the rows and the read is no longer the hour of now, and a fold
+        // of it reads as a bucket. That proves nothing either way.
+        if now_seconds().saturating_mul(1000) / HOUR_MS != now / HOUR_MS {
+            return;
+        }
+        let hours: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let hour = now / HOUR_MS * HOUR_MS;
+        let held = hours
+            .as_array()
+            .expect("hours")
+            .iter()
+            .find(|held| held["hour"] == hour)
+            .unwrap_or_else(|| panic!("no hour {hour}: {body}"));
+        assert_eq!(held["queries"], 3, "{body}");
+        assert_eq!(held["counting"], true, "{body}");
+        drop(writer);
+    }
+
     /// A query of `GET /api/stats/top` or `GET /api/stats/hourly` that does not read is the problem
     /// document that its OpenAPI text names, not the plain text 400 of the extractor, and a caller
     /// with no credentials gets the 401 first. Break: take `Query<TopOf>` as it was, and the answer
@@ -14868,6 +14919,7 @@ mod tests {
             breakdown: None,
             qtypes: None,
             rcodes: None,
+            counting: false,
         };
         let answered = serde_json::to_value(Hour::from(old.clone())).unwrap();
         let mut fields: Vec<&str> = answered
@@ -14880,7 +14932,8 @@ mod tests {
         assert_eq!(
             fields,
             [
-                "blocked", "cached", "failed", "hour", "p50_us", "p95_us", "p99_us", "queries"
+                "blocked", "cached", "counting", "failed", "hour", "p50_us", "p95_us", "p99_us",
+                "queries"
             ],
             "{answered}"
         );
