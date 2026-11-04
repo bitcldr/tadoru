@@ -8,6 +8,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 
+use super::pages::ListPages;
 use super::{PRUNE_ROWS, Retention, StoreError, checkpoint_without_waiting, room};
 
 /// The three lists of an hour, which ADR-320 holds to [`Retention::share`] together. The record
@@ -162,22 +163,35 @@ fn rows_of(connection: &Connection, hour: i64) -> Result<u64, StoreError> {
 }
 
 /// Delete the three lists of every hour up to `last`, in one transaction, so a crash or an error
-/// never leaves an hour with one list of the three.
+/// never leaves an hour with one list of the three. The count of their pages follows, in the same
+/// transaction.
 fn drop_lists_through(connection: &Connection, last: i64) -> Result<(), StoreError> {
     connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| StoreError::failed("starting the cut of the lists", &error))?;
-    for table in LISTS {
-        if let Err(error) = connection.execute(
-            &format!("DELETE FROM {table} WHERE hour <= ?1"),
-            params![last],
-        ) {
-            let _ = connection.execute_batch("ROLLBACK");
-            return Err(StoreError::failed("cutting the lists of the hours", &error));
-        }
+    if let Err(error) = delete_lists_through(connection, last) {
+        let _ = connection.execute_batch("ROLLBACK");
+        return Err(error);
     }
     connection.execute_batch("COMMIT").map_err(|error| {
         let _ = connection.execute_batch("ROLLBACK");
         StoreError::failed("finishing the cut of the lists", &error)
     })
+}
+
+/// The deletes of [`drop_lists_through`], in its transaction.
+fn delete_lists_through(connection: &Connection, last: i64) -> Result<(), StoreError> {
+    let mut pages = ListPages::begin(connection)?;
+    for table in LISTS {
+        pages.measure(connection, || {
+            connection
+                .execute(
+                    &format!("DELETE FROM {table} WHERE hour <= ?1"),
+                    params![last],
+                )
+                .map(drop)
+                .map_err(|error| StoreError::failed("cutting the lists of the hours", &error))
+        })?;
+    }
+    pages.record(connection)
 }

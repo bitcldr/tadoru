@@ -80,6 +80,9 @@ mod migration_tests;
 #[cfg(test)]
 mod names_since_tests;
 mod page;
+mod pages;
+#[cfg(test)]
+mod pages_tests;
 mod prune;
 #[cfg(test)]
 mod prune_tests;
@@ -1186,6 +1189,24 @@ const MIGRATIONS: &[Migration] = &[
             blocked INTEGER NOT NULL,
             PRIMARY KEY (hour, name)
         ) STRICT;
+    ",
+    },
+    Migration {
+        version: 17,
+        statements: "
+        -- The count of the pages of the three lists of the hours, which each write of them keeps
+        -- in its own transaction, so the share of the lists is known without reading their pages
+        -- (ADR-323, `telemetry/pages.rs`). Not known until a measure sets it: `pages` sums the
+        -- changes meanwhile, and the measure adds what it lacked. `epoch` moves at each forget,
+        -- so a measure from before it is not added after it. A later migration that writes a
+        -- list table forgets the count in the same migration.
+        CREATE TABLE stats_lists_pages (
+            id    INTEGER PRIMARY KEY CHECK (id = 1),
+            pages INTEGER NOT NULL,
+            known INTEGER NOT NULL CHECK (known IN (0, 1)),
+            epoch INTEGER NOT NULL
+        ) STRICT;
+        INSERT INTO stats_lists_pages (id, pages, known, epoch) VALUES (1, 0, 0, 0);
     ",
     },
 ];
@@ -2608,17 +2629,9 @@ fn redact_column(
     //
     // A purge of `name` drops the blocked names too. The types and the codes name nothing, so no
     // purge drops them.
-    if purge {
-        let tables: &[&str] = match column {
-            Column::Name => &["stats_domains", "stats_blocked"],
-            Column::Client => &["stats_clients"],
-        };
-        for table in tables {
-            if let Err(error) = connection.execute(&format!("DELETE FROM {table}"), []) {
-                let _ = connection.execute_batch("ROLLBACK");
-                return Err(StoreError::failed("dropping the aggregates", &error));
-            }
-        }
+    if purge && let Err(error) = purge_lists(connection, column) {
+        let _ = connection.execute_batch("ROLLBACK");
+        return Err(error);
     }
 
     if let Err(error) = connection.execute(
@@ -2636,6 +2649,25 @@ fn redact_column(
         return Err(StoreError::failed("finishing a redaction", &error));
     }
     Ok(cleared)
+}
+
+/// The lists that a purge of `column` drops, in the transaction of the redaction. They count the
+/// pages they give back.
+fn purge_lists(connection: &Connection, column: Column) -> Result<(), StoreError> {
+    let tables: &[&str] = match column {
+        Column::Name => &["stats_domains", "stats_blocked"],
+        Column::Client => &["stats_clients"],
+    };
+    let mut pages = pages::ListPages::begin(connection)?;
+    for table in tables {
+        pages.measure(connection, || {
+            connection
+                .execute(&format!("DELETE FROM {table}"), [])
+                .map(drop)
+                .map_err(|error| StoreError::failed("dropping the aggregates", &error))
+        })?;
+    }
+    pages.record(connection)
 }
 
 /// Keep the device and transport counts of each hour whose rows a redaction of `client` is about
@@ -2979,10 +3011,31 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::P
         if room::incremental(connection) {
             room::give_back(connection, path, &|| false);
         } else {
-            if let Err(error) = connection.execute_batch("VACUUM") {
-                tracing::warn!(%error, "could not give the query log's free space back");
+            // A `VACUUM` repacks the trees of the lists into fewer pages, past what their count
+            // says. So the count is forgotten first, and committed, and a crash in the `VACUUM`
+            // leaves it to be measured again. Where it cannot be forgotten, no `VACUUM` runs. It
+            // is forgotten again when the `VACUUM` returns, whether it worked or not, so a measure
+            // taken between the two, of the pages before the `VACUUM`, is of an epoch that has
+            // passed (review A-LM-001).
+            match pages::forget(connection) {
+                Err(error) => {
+                    tracing::warn!(%error, "could not give the query log's free space back");
+                }
+                Ok(()) => {
+                    if let Err(error) = connection.execute_batch("VACUUM") {
+                        tracing::warn!(%error, "could not give the query log's free space back");
+                    }
+                    if let Err(error) = pages::forget(connection) {
+                        tracing::warn!(
+                            %error,
+                            "could not forget the count of the hourly lists after a VACUUM"
+                        );
+                    }
+                }
             }
-            checkpoint(connection);
+            // Without waiting for a reader that pins the log, as after a prune of the rows: a
+            // reader can hold its snapshot for minutes (review R-LM-001).
+            checkpoint_without_waiting(connection, path);
         }
     }
 
@@ -3006,6 +3059,7 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::P
 /// reader finishes. The result says so, and it is logged rather than dropped: a
 /// size limit that a long reader can defeat is worth a line in the log. Found by
 /// review.
+#[cfg(test)]
 fn checkpoint(connection: &Connection) {
     let outcome: rusqlite::Result<i64> =
         connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0));
@@ -7715,6 +7769,7 @@ fn fold_hours(
     privacy: &Privacy,
 ) -> Result<(), StoreError> {
     let reading = privacy.reading();
+    let mut pages = pages::ListPages::begin(connection)?;
     for &hour in hours {
         let bucket = bucket_of(connection, hour, reading)?;
 
@@ -7723,21 +7778,20 @@ fn fold_hours(
         // lists of the hour, so a bucket always stands for the questions of its hour. The hour is
         // still in the list, so the watermark below moves past its updates.
         if bucket.queries == 0 {
-            for table in [
-                "stats_hourly",
-                "stats_domains",
-                "stats_clients",
-                "stats_kept",
-                "stats_qtypes",
-                "stats_rcodes",
-                "stats_blocked",
-            ] {
+            let clear = |table: &str| {
                 connection
                     .execute(
                         &format!("DELETE FROM {table} WHERE hour = ?1"),
                         params![hour],
                     )
-                    .map_err(|error| StoreError::failed("clearing an empty hour", &error))?;
+                    .map(drop)
+                    .map_err(|error| StoreError::failed("clearing an empty hour", &error))
+            };
+            for table in ["stats_hourly", "stats_kept", "stats_qtypes", "stats_rcodes"] {
+                clear(table)?;
+            }
+            for table in share::LISTS {
+                pages.measure(connection, || clear(table))?;
             }
             continue;
         }
@@ -7804,18 +7858,26 @@ fn fold_hours(
         // The top lists, and only for what is stored. A list built from older rows
         // after the setting was turned off would put back what the setting removed
         // (`12-privacy-levels.md`), so a switch that is off leaves the list as it is.
+        //
+        // Each counts the pages that it takes and gives back. Its read of the rows takes no page of
+        // the file, so only the writes of the list move the count.
         if reading.names {
-            write_top(connection, hour, Top::Domains, reading)?;
-            write_blocked(connection, hour, reading)?;
+            pages.measure(connection, || {
+                write_top(connection, hour, Top::Domains, reading)
+            })?;
+            pages.measure(connection, || write_blocked(connection, hour, reading))?;
         }
         if reading.clients {
-            write_top(connection, hour, Top::Clients, reading)?;
+            pages.measure(connection, || {
+                write_top(connection, hour, Top::Clients, reading)
+            })?;
         }
         // The types and the codes follow no switch, so every fold rebuilds them.
         write_tally(connection, hour, Tally::Types)?;
         write_tally(connection, hour, Tally::Codes)?;
     }
 
+    pages.record(connection)?;
     connection
         .execute(
             "INSERT INTO stats_watermark (id, folded_rowid) VALUES (1, ?1)
@@ -7917,30 +7979,35 @@ fn prune_buckets_before(connection: &Connection, cutoff: i64) -> Result<usize, S
     connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| StoreError::failed("starting the prune of the buckets", &error))?;
-    let mut removed = 0;
-    for table in [
-        "stats_hourly",
-        "stats_clients",
-        "stats_domains",
-        "stats_kept",
-        "stats_qtypes",
-        "stats_rcodes",
-        "stats_blocked",
-    ] {
-        match connection.execute(
-            &format!("DELETE FROM {table} WHERE hour < ?1"),
-            params![cutoff],
-        ) {
-            Ok(rows) => removed += rows,
-            Err(error) => {
-                let _ = connection.execute_batch("ROLLBACK");
-                return Err(StoreError::failed("pruning the buckets", &error));
-            }
-        }
-    }
+    let removed = prune_tables_before(connection, cutoff).inspect_err(|_| {
+        let _ = connection.execute_batch("ROLLBACK");
+    })?;
     connection.execute_batch("COMMIT").map_err(|error| {
         let _ = connection.execute_batch("ROLLBACK");
         StoreError::failed("finishing the prune of the buckets", &error)
     })?;
+    Ok(removed)
+}
+
+/// The deletes of [`prune_buckets_before`], in its transaction. The lists count the pages they
+/// give back.
+fn prune_tables_before(connection: &Connection, cutoff: i64) -> Result<usize, StoreError> {
+    let delete = |table: &str| {
+        connection
+            .execute(
+                &format!("DELETE FROM {table} WHERE hour < ?1"),
+                params![cutoff],
+            )
+            .map_err(|error| StoreError::failed("pruning the buckets", &error))
+    };
+    let mut removed = 0;
+    for table in ["stats_hourly", "stats_kept", "stats_qtypes", "stats_rcodes"] {
+        removed += delete(table)?;
+    }
+    let mut pages = pages::ListPages::begin(connection)?;
+    for table in share::LISTS {
+        removed += pages.measure(connection, || delete(table))?;
+    }
+    pages.record(connection)?;
     Ok(removed)
 }

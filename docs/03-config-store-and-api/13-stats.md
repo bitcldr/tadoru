@@ -38,6 +38,7 @@ One row per hour per counted thing:
 | `stats_qtypes`   | hour, qtype                | Queries per record type: the 32 most frequent, and -1 for the rest (since migration 16, `10-web-console/07-hourly-stats.md`) |
 | `stats_rcodes`   | hour, rcode                | Queries per response code: the 16 most frequent, and -1 for the rest |
 | `stats_blocked`  | hour, name                 | Blocked queries, per name: the 1000 most blocked, and `other` for the rest |
+| `stats_lists_pages` | one row                 | The pages of `stats_domains`, `stats_clients` and `stats_blocked`, which each write of them counts (since migration 17) |
 
 The hour is the truncated timestamp, so a bucket is addressable rather than
 found by a range.
@@ -157,6 +158,23 @@ the size protects the machine. The bucket of an hour whose lists went, and its t
 counts and loses its names. `names_since` of both top lists says how far back the names reach
 (`10-web-console/07-hourly-stats.md`, "How far back the names reach"). The rows keep at least half
 of the size, because they are what an operator reads to find out why a name failed (ADR-320, `10-web-console/07-hourly-stats.md`).
+
+Each write of a list counts the pages that it takes and gives back, in `stats_lists_pages`, so the
+size of the lists can be known without `dbstat`. A page that keeps one row stays, so the count is of
+pages, as `dbstat` counts them. Inside a transaction of the writer, `page_count` less
+`freelist_count` less the pointer-map pages and the lock-byte page is the pages of every b-tree of
+the file, and both pragmas read only the header. A statement that writes one list table changes
+the pages of its own two trees alone. So each write of a list adds the change of that number to the
+count, in its transaction, and a rollback or a crash takes the count back with the write. The
+writers are the fold, the fold of an hour with no question, a purge, the prune by age and the cut.
+The pointer-map pages come every `usable / 5 + 1` pages, where the usable size is the page size less
+the bytes that the header reserves at the end of each page. A `VACUUM` repacks the trees, so the
+prune forgets the count before one, and again when it returns. The count is not known after the
+migration that adds it, and it still sums the changes then, so a measure can add what it lacks.
+`epoch` moves at each forget. A count that a write takes below zero lost a change, and is
+forgotten. A count that lost a change the other way stays too high, and nothing in a running
+server finds it: the tests do, by comparing the count with `dbstat` after every write
+(`telemetry/pages.rs`).
 
 One answer of `GET /api/stats/hourly` holds 744 hours at most, so a year is read in parts, each starting at the start of the hour after the hour of the last `to`
 (`10-web-console/07-hourly-stats.md`, "`GET /api/stats/hourly`, whole").

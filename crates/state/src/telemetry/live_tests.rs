@@ -33,7 +33,11 @@ pub(super) fn log() -> Log {
 }
 
 pub(super) fn log_with(live: Live) -> Log {
-    let dir = tempfile::tempdir().unwrap();
+    log_in(tempfile::tempdir().unwrap(), live)
+}
+
+/// [`log_with`] in `dir`, where a test can make the file first, of its own page size.
+pub(super) fn log_in(dir: tempfile::TempDir, live: Live) -> Log {
     let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
     let path = telemetry.store.path().to_path_buf();
     drop(telemetry);
@@ -327,8 +331,15 @@ fn the_bound_holds_at_its_edge() {
     }
 }
 
-/// The steps of SQLite that one read takes, through the progress handler.
+/// The steps of SQLite that one read takes, through the progress handler. The schema is read
+/// first, so its steps, which grow with each table of a migration, are not the read's.
 fn steps(log: &Log, now: i64) -> (Vec<(i64, u64, bool)>, usize) {
+    log.reader
+        .connection
+        .query_row("SELECT COUNT(*) FROM sqlite_schema", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
     let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = Arc::clone(&steps);
     log.reader.connection.progress_handler(
