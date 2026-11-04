@@ -8,6 +8,7 @@
 // design is in docs/04-server/02-dns.md, under "Lists of tables", and in
 // docs/06-serve/04-zone-replication.md, under "The DNS page".
 
+import { inputsEdited } from "../form-close.ts"
 import { formatHourOfDate } from "../format.ts"
 import type { Phrase } from "../phrase.ts"
 
@@ -86,6 +87,19 @@ export function entryInputs(table: TableKey, entry: Entry = {}): EntryInputs {
 }
 
 export type Built = { ok: true; entry: Entry } | { ok: false; errors: Record<string, Phrase> }
+
+// True when the form hides the note: a forward that is validated takes no
+// note, so "Done" sends it with an empty note.
+export function hidesNote(table: TableKey, inputs: EntryInputs): boolean {
+  return table === "forward" && inputs.dnssec === "validate"
+}
+
+// True when the entry form holds a change that "Done" puts in the entry, so
+// a close asks first (ADR-049). A note that the form hides does not count:
+// "Done" does not send it.
+export function entryEdited(table: TableKey, opened: EntryInputs, inputs: EntryInputs): boolean {
+  return inputsEdited(opened, hidesNote(table, inputs) ? { ...inputs, note: opened.note ?? "" } : inputs)
+}
 
 // The entry of the inputs. It starts from the entry that the dialog opened,
 // so a member that the console does not know stays. An empty text or list
