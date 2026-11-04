@@ -63,8 +63,8 @@ Our conventions (no RFC):
   log, and a collector reads the JSON from there.
 - Both forms write into one bounded queue, `logging::Pipe` (`tadoru/src/logging/pipe.rs`,
   ADR-326), and the thread `log` alone writes standard output, through a descriptor of its own
-  with no buffer. A thread that logs formats its event, and hands its bytes over with `try_send`,
-  so it never waits. A full queue drops the new line whole and counts it.
+  with no buffer. A thread that logs formats its event, reserves its bytes, and hands them over
+  with `try_send`, so it never waits. A full queue drops the new line whole and counts it.
   A stop drains the queue for 2 seconds, and a second signal for 500 milliseconds. A thread that
   cannot start fails the start.
 - The log starts before the first revision, so it reads `log_level` and

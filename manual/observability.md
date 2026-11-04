@@ -21,13 +21,13 @@ the journal or to the container runtime. No line holds a password or a private k
 of the first start goes to a terminal alone, and never to the journal or to `docker logs`.
 
 Each line is best effort, at every level, at the start, at the stop and for errors. The lines wait
-in a queue of 16 384 lines, and one thread writes them to standard output. A reader that stops
-reading, such as a paused terminal or a stuck log collector, holds that thread alone. The server
-goes on answering, and a stop still ends. Where the queue is full, a new line is dropped whole, and
-is not written later. A stop gives the queue 2 seconds, and a second signal gives it half a second.
-Lines that still wait then are lost, and no counter counts them. The users and the changes of the
-configuration are not log lines: `auth.sqlite` and the command ledger keep them whatever happens to
-the log.
+in a queue of 16 384 lines and 8 MiB, which takes up to about 9 MiB of memory, and one thread
+writes them to standard output. A reader that stops reading, such as a paused terminal or a stuck
+log collector, holds that thread alone. The server goes on answering, and a stop still ends. Where
+the queue is full, a new line is dropped whole, and is not written later. A stop gives the queue 2
+seconds, and a second signal gives it half a second. Lines that still wait then are lost, and no
+counter counts them. The users and the changes of the configuration are not log lines:
+`auth.sqlite` and the command ledger keep them whatever happens to the log.
 
 Standard error is outside the queue. A panic message and the last error of a start that fails go
 to it at once, and a reader that does not read standard error can still hold the process at that
