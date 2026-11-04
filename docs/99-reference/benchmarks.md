@@ -2069,3 +2069,101 @@ The time grows in step with the rows, about 10 µs a row. A read that finds a co
 it `LIVE_WAIT`, 1 s, at most, so a count must end well before that. `LIVE_ROWS` is 30,000: about
 0.3 s here. An hour with more rows answers its bucket until the folding reaches it. The first design
 said 200,000, which takes 2.6 s.
+
+## The live read at the default size, the fold of the busiest hour, and the lists by `dbstat`
+
+Measured 2026-11-04 in release mode, on the code of the commit that records it, on top of
+`62c1b457`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory,
+local NVMe disk). The load average was 2 to 25 from other builds, and each figure says where it
+matters. The tests are in `crates/state/src/telemetry/measure_tests.rs`, and both are ignored.
+
+### The live read and the fold, at 512 MiB of rows
+
+`TADORU_QUERIES_MIB=512 cargo test --release -p state --lib -- --ignored
+the_live_read_at_the_size_of_the_log --nocapture`. It writes rows of 20,000 an hour into old hours
+until the file holds 512 MiB of data pages (the last chunk of ten hours takes it to 525 MiB: 2.6
+million rows in 130 hours, about 200 bytes a row), folds them, and then:
+
+1. writes `TADORU_BUSY_ROWS` rows (1,000,000) into one hour, 100,000 names and 1000 clients, and
+   times the fold of that hour alone;
+2. writes `LIVE_ROWS` (30,000) rows into each of the two clock hours, and times one read of
+   `top`, which counts both hours, and one of `hourly` after the count is voided, so that `hourly`
+   makes a count of its own (the test checks the number of counts after each read, and that `top`
+   counted both hours);
+3. reads the size of the counts and the lists of the buckets by `dbstat`.
+
+The rows of an hour go in the order of their time, as the writer writes them. A first try
+scrambled the times within an hour, which made the count read the table at random: the same read
+took 0.6 s and the fold of the busiest hour 45 s. The numbers below are of the fixture that
+matches the log.
+
+| What                                                    | Run 1        | Run 2        |
+| ------------------------------------------------------- | ------------ | ------------ |
+| The live read of `top`, two hours of 30,000 rows        | 0.294 s      | 0.293 s      |
+| The live read of `hourly`, the same hours, own count    | 0.289 s      | 0.290 s      |
+| The same count of `top` on a store with no old rows (a) | 0.299 s      | 0.305 s      |
+| The fold of the busiest hour, 1,000,000 rows            | 11.5 s       | 16.0 s       |
+| The fold of 130 hours of 20,000 rows (6 passes)         | 19.7 s       | 21.4 s       |
+| The measure of the lists, 131 hours, 27 MiB             | 28 ms        | 28 ms        |
+
+(a) `the_time_of_one_count` in `crates/state/src/telemetry/live_top_tests.rs`: `TADORU_LIVE_ROWS=30000
+cargo test --release -p state --lib -- --ignored the_time_of_one_count --nocapture`, run on the
+same day. A first try timed `hourly` straight after `top` and read 72 µs, because `hourly` reused
+the count of `top`; the figure above is of a count of its own.
+
+Both runs ran at a load average of 15 to 25.
+
+The size of an hour. In this fixture an hour of counts (`stats_hourly`, `stats_kept`,
+`stats_qtypes`, `stats_rcodes`) holds 175 bytes of data, because the fixture has three record
+types and one response code. That is not the worst case, which is 32 types and 16 codes at about
+2.5 KiB (`Retention::COUNTS_PER_DAY`), and the test does not measure it. Four small trees take
+four pages, so a store with few hours reads as 12 KiB; the figure of an hour is its data. An hour
+of lists, with 1000 names, 1000 clients and 1000 blocked names, took 217,000 bytes in pages here
+(the file said "about 200 KiB" before), and 307,000 bytes in the lists test below, whose names are
+longer.
+
+What it means. A store at the default size costs the live read nothing: the count walks the rows
+of the two clock hours by the index of the time, and the old rows are not read. The read is
+10 µs a row, as above. The fold is the cost that the size of the hour sets: about 11 to 16 µs a row
+at 1,000,000 rows in an hour, 100,000 names. That is 11 to 16 s in one transaction, in which the
+writer does not write rows. The fold rebuilds each hour that has a new row from all the rows of
+that hour, so a busy hour that is still current pays it again at each pass of five minutes, and the
+stall comes back as long as the hour grows. At 20,000 rows an hour the fold of an hour takes 0.15 s. Such an hour
+(278 queries a second for an hour) is far past the 30,000 rows of `LIVE_ROWS`, so its live read
+answers the bucket until the fold reaches it.
+
+### The measure of the lists, up to the top of `retention_mib`
+
+`TADORU_LISTS_MIB=N cargo test --release -p state --lib -- --ignored the_measure_of_the_lists
+--nocapture`. It writes the three lists of N MiB straight into their tables, as the fold writes
+them: 1000 names, 1000 clients, 1000 blocked names and their `other` rows an hour, then times
+`lists_bytes` three times, and `hold_lists` with a share 10 percent under the lists, which cuts one
+pass of the oldest rows. The share is a quarter of `retention_mib`, so 16 GiB of lists is the
+share at the top, 65536 MiB. Each size was built in the same process, so a part of the file is
+still in the cache of the system when the measure starts.
+
+| The lists          | Built in | `lists_bytes`, runs 1, 2, 3         | `hold_lists` |
+| ------------------ | -------- | ----------------------------------- | ------------ |
+| 552 MiB (1800 h)   | 11 s     | 0.48 s, 0.52 s, 0.49 s              | 0.71 s       |
+| 2.1 GiB (6800 h)   | 41 s     | 1.82 s, 1.96 s, 1.82 s              | 2.5 s        |
+| 16 GiB (52,000 h)  | 342 s    | 114 s, 164 s, 27 s                  | 19.6 s (a)   |
+
+(a) `hold_lists` measures the lists first, a whole `lists_bytes`, so 19.6 s is a fourth run of
+the measure with the cut inside it: the measure took about 20 s when most of the file was warm.
+
+The 16 GiB case was built and measured whole, so nothing here is extrapolated. It took 11 minutes
+and 20 GB of disk with the write-ahead log. Up to 2 GiB the measure is linear: 0.9 s for each
+GiB, because `dbstat` reads every page of the three trees. At 16 GiB it is not. The three runs
+differ by a factor of six, and the file is larger than the memory that the system keeps for its
+cache, so the time depends on how much of the file the cache holds: 27 s and about 20 s with most of it warm,
+114 s and 164 s with much of it read from disk. About 7 to 10 s a GiB cold, in this run, with
+other builds on the machine.
+
+What it means for `retention_mib`. At the default 512 MiB the share is 128 MiB and the measure
+takes about 0.1 s, once a pass at most. That is an estimate from the run at 552 MiB, 0.5 s for
+4.3 times the pages, and not a run of its own. At 4096 MiB (1 GiB of lists) it takes about 1 s. At
+65536 MiB it takes about 20 s to nearly three minutes (20 to 164 s), in the first pass after each fold,
+because a fold makes the lists unmeasured. The pass runs on the writer thread, so the writer does
+not write rows for that time, and the queue of 4096 rows (`QUEUE_DEPTH`) drops rows after a few
+seconds of a busy log. Where the lists really reach their share, they are there because hours of
+names have piled up for years, and such a store pays this at each fold.

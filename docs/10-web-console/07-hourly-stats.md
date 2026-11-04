@@ -454,8 +454,9 @@ that case (`13-stats.md`).
 `LIVE_ROWS` is measured. One count of two clock hours of 200 000 rows each, with every list of the
 top reads, took 2.6 s, so a read that waited for it would wait past `LIVE_WAIT`. Two hours of 30 000
 rows take about 0.3 s (`docs/99-reference/benchmarks.md`), and the bound came down to that from the
-200 000 of the first design (review A-LT-006). A task still measures the live read on a database at
-the default bound of 512 MiB, over its busiest hour.
+200 000 of the first design (review A-LT-006). The live read on a database at the default size of
+512 MiB takes the same 0.3 s, and the fold of the busiest hour is measured too
+(`docs/99-reference/benchmarks.md`).
 
 ## Tasks
 
@@ -630,12 +631,27 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         reach" says what it is in each state. `Reader::top` answers `RankedTop`, and `BlockedTop`
         gains the field. A test reads the plan of the walk for each of the three tables.
         `CONTRACT_VERSION` goes from 2 to 3, as ADR-020 asks for a change that breaks a client.
-- [ ] The measure of the live read at 512 MiB, recorded in `docs/99-reference/benchmarks.md`, with the
+- [x] The measure of the live read at 512 MiB, recorded in `docs/99-reference/benchmarks.md`, with the
       cost of the fold of the busiest hour, the measure of the lists by `dbstat`, and the size of an
       hour of counts. `03-config-store-and-api/13-stats.md` names the new tables and the live hours.
       The measure of the lists also at the top of `retention_mib`: at 65536 MiB the lists can take
       16 GiB, and one measure reads every page of them, in the first pass after each fold
       (reviews A-RET-004 and R-RET2-002).
+      - What it built, beyond the line. Two ignored tests, `the_live_read_at_the_size_of_the_log`
+        and `the_measure_of_the_lists`, in `telemetry/measure_tests.rs`. The live read at 512 MiB
+        takes 0.3 s, as on an empty store, so `LIVE_ROWS` stays at 30 000. The fold of an hour of
+        1,000,000 rows takes 11 to 16 s in one transaction of the writer. The measure of the lists
+        was built and measured at 16 GiB: about 20 to 164 s, so at the top of `retention_mib` the first
+        pass after a fold stops the writer for that long. The page of the measures says what that
+        means, and does not change a bound.
+- [ ] The measure of the lists does not stop the writer for long at the top of `retention_mib`
+      (measure of 2026-11-04: about 20 to 164 s at 16 GiB, in the first pass after each fold). It
+      must still count the pages of the lists, as the share does. One way is a running byte count
+      at each fold and prune, in place of `dbstat`.
+- [ ] A busy hour does not stop the writer at each pass (measure of 2026-11-04: 11 to 16 s for
+      1,000,000 rows, and the fold rebuilds a current hour from all its rows at each pass of five
+      minutes). A reader must still see one bucket whole, and the percentiles stay exact. One way
+      is to fold the hour in steps.
 - [ ] The console fills its five waiting panels from the fields, and the pin of
       `01-console-listener.md` moves to a console release that has them (needs the release
       workflow).

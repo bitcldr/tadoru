@@ -42,6 +42,35 @@ One row per hour per counted thing:
 The hour is the truncated timestamp, so a bucket is addressable rather than
 found by a range.
 
+### The live hours
+
+The folding runs every five minutes, so the newest hour has no bucket, or a short one. A read of a
+range counts the clock hours that the folding has not reached from the rows, and marks each
+`counting`. It writes nothing, and it counts an hour only up
+to `LIVE_ROWS` (30,000 rows). `LIVE_WAIT` (1 s) is how long a read waits for the count that another
+read is making; a count is not stopped by it. Past either, the bucket answers
+(`10-web-console/07-hourly-stats.md`, "The current hour"). `stats_qtypes`, `stats_rcodes` and
+`stats_blocked` are written by the same fold as the rest of the bucket, in its transaction, and the
+live count builds the same three lists from the rows.
+
+### What the buckets weigh, and what the folding costs
+
+Measured at the default size, 512 MiB of rows (`99-reference/benchmarks.md`, "The live read at the
+default size"):
+
+- The count of two live hours of 30,000 rows takes 0.3 s, for `top` and for `hourly` alike, about 10 µs a row, and the old rows do
+  not slow it.
+- The fold of an hour of 1,000,000 rows and 100,000 names takes 11 to 16 s in one transaction.
+  An hour of 20,000 rows takes 0.15 s. The fold rebuilds an hour that has a new row from all its
+  rows, so a busy hour that is still current pays this again at each pass of five minutes.
+- An hour of lists, with 1000 names, 1000 clients and 1000 blocked names, takes 217 to 307 KB
+  of pages, by the length of the names. An hour of counts takes 175 bytes in a log with three record
+  types and one code, and 2.5 KiB at most.
+- The measure of the lists by `dbstat` reads every page of the three tables: about 0.1 s at the
+  default share of 128 MiB (an estimate from the run at 552 MiB), 1.8 s at 2 GiB of lists, and from
+  about 20 s to 164 s at 16 GiB, the share at the top
+  of `retention_mib` (65536 MiB). It runs on the writer thread in the first pass after a fold.
+
 ### Aggregation is a job, not a trigger
 
 A task runs every five minutes and folds the rows since the last watermark into
