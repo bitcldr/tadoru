@@ -5022,7 +5022,10 @@ impl From<state::telemetry::Hourly> for Hour {
 }
 
 /// What a range of hours asks for.
+///
+/// Of the query: the handler takes it as a `Result`, which hides from the document where it is.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct Hours {
     /// From this moment, in milliseconds since the Unix epoch. Left out, it means the 744 hours
     /// (31 days) that end with the hour of `to`. A range that holds more than 744 hours is
@@ -5051,7 +5054,10 @@ pub enum TopKind {
 }
 
 /// What a top list asks for.
+///
+/// Of the query: the handler takes it as a `Result`, which hides from the document where it is.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct TopOf {
     /// Which list: `domains` for the names asked for, `clients` for the addresses that
     /// asked. `domains` by default.
@@ -5116,11 +5122,17 @@ async fn hourly(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
-    axum::extract::Query(asked): axum::extract::Query<Hours>,
+    asked: Result<axum::extract::Query<Hours>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
     if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
         return problem.into_response();
     }
+    // A query that does not read, such as a `from` that is not a number, is a problem document,
+    // as on the top lists, and it comes after the credentials.
+    let Ok(axum::extract::Query(asked)) = asked else {
+        return Problem::bad_request("from and to come once each, and are whole numbers")
+            .into_response();
+    };
     let Some(store) = state.queries.clone() else {
         return no_stats().into_response();
     };
@@ -5165,11 +5177,20 @@ async fn top(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
-    axum::extract::Query(asked): axum::extract::Query<TopOf>,
+    asked: Result<axum::extract::Query<TopOf>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
     if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
         return problem.into_response();
     }
+    // A query that does not read, such as a `limit` that is not a number, is a problem document,
+    // as on `top-blocked`, and it comes after the credentials.
+    let Ok(axum::extract::Query(asked)) = asked else {
+        return Problem::bad_request(
+            "kind, from, to and limit come once each. from and to are whole numbers, and limit \
+             is a whole number from 0",
+        )
+        .into_response();
+    };
     let Some(store) = state.queries.clone() else {
         return no_stats().into_response();
     };
@@ -5212,7 +5233,10 @@ async fn top(
 }
 
 /// What a list of the most blocked names asks for.
+///
+/// Of the query: the handler takes it as a `Result`, which hides from the document where it is.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct TopBlockedOf {
     /// From this moment, in milliseconds since the Unix epoch. Left out, it means every
     /// hour the buckets still hold.
@@ -5282,8 +5306,11 @@ async fn top_blocked(
     // A query that does not read, such as a `limit` that is not a number, is a problem document
     // too, and it comes after the credentials.
     let Ok(axum::extract::Query(asked)) = asked else {
-        return Problem::bad_request("from, to and limit come once each, and are numbers")
-            .into_response();
+        return Problem::bad_request(
+            "from, to and limit come once each. from and to are whole numbers, and limit is a \
+             whole number from 0",
+        )
+        .into_response();
     };
     let Some(store) = state.queries.clone() else {
         return no_stats().into_response();
@@ -14610,6 +14637,88 @@ mod tests {
         let (status, body) = call(&router, get("/api/stats/hourly?from=2000&to=1000")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         drop(writer);
+    }
+
+    /// A query of `GET /api/stats/top` or `GET /api/stats/hourly` that does not read is the problem
+    /// document that its OpenAPI text names, not the plain text 400 of the extractor, and a caller
+    /// with no credentials gets the 401 first. Break: take `Query<TopOf>` as it was, and the answer
+    /// is `text/plain`. A second: `Query<Hours>` as it was, the same.
+    #[tokio::test]
+    async fn a_bad_query_of_top_is_a_problem() {
+        let (_dir, router, _) = served();
+        for path in [
+            "/api/stats/top?limit=abc",
+            "/api/stats/top?limit=-1",
+            "/api/stats/top?from=x",
+            "/api/stats/top?to=1.5",
+            "/api/stats/top?limit=1&limit=2",
+            "/api/stats/top?kind=domains&kind=clients",
+            "/api/stats/hourly?from=x",
+            "/api/stats/hourly?to=1.5",
+            "/api/stats/hourly?from=1&from=2",
+        ] {
+            let response = router.clone().oneshot(get(path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "application/problem+json",
+                "{path}"
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem["type"], "/problems/bad-request", "{path}");
+        }
+        for path in ["/api/stats/top?limit=abc", "/api/stats/hourly?from=x"] {
+            let bare = Request::builder().uri(path).body(Body::empty()).unwrap();
+            assert_eq!(
+                call(&router, bare).await.0,
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+    }
+
+    /// The document puts each parameter where the route reads it: a parameter of the path is a
+    /// placeholder of the path, and the rest are of the query. A route that takes its query as a
+    /// `Result`, to answer a problem document, hides from the document where the parameters are,
+    /// so its type names it. Break: leave `parameter_in` out of `TopOf`, and `kind` is a required
+    /// parameter of a path that has no placeholder for it.
+    #[test]
+    fn every_parameter_of_a_path_is_a_placeholder_of_it() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(ApiDoc::openapi()).unwrap();
+        let paths = document["paths"].as_object().unwrap();
+        for (path, operations) in paths {
+            for (method, operation) in operations.as_object().unwrap() {
+                let Some(parameters) = operation["parameters"].as_array() else {
+                    continue;
+                };
+                for parameter in parameters {
+                    if parameter["in"] == "path" {
+                        let name = parameter["name"].as_str().unwrap();
+                        assert!(
+                            path.contains(&format!("{{{name}}}")),
+                            "{method} {path}: {parameter}"
+                        );
+                    }
+                }
+            }
+        }
+        for path in [
+            "/api/stats/hourly",
+            "/api/stats/top",
+            "/api/stats/top-blocked",
+        ] {
+            for parameter in document["paths"][path]["get"]["parameters"]
+                .as_array()
+                .unwrap()
+            {
+                assert_eq!(parameter["in"], "query", "{path}: {parameter}");
+                assert_eq!(parameter["required"], false, "{path}: {parameter}");
+            }
+        }
     }
 
     /// Each count of an hour that migration 15 added reaches the answer under its own name, from a

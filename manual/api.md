@@ -2846,9 +2846,9 @@ Role: any role.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| path | `from` | integer | yes | From this moment, in milliseconds since the Unix epoch. Left out, it means every hour the buckets still hold. |
-| path | `to` | integer | yes | To this moment, in milliseconds since the Unix epoch. The default is now. |
-| path | `limit` | integer | yes | How many names at most, and a thousand at the very most. A hundred by default, and the blocked questions the list leaves out are summed into one `other` row. |
+| query | `from` | integer | no | From this moment, in milliseconds since the Unix epoch. Left out, it means every hour the buckets still hold. |
+| query | `to` | integer | no | To this moment, in milliseconds since the Unix epoch. The default is now. |
+| query | `limit` | integer | no | How many names at most, and a thousand at the very most. A hundred by default, and the blocked questions the list leaves out are summed into one `other` row. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -2861,7 +2861,7 @@ Role: any role.
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
-  http://localhost/api/stats/top-blocked
+  "http://localhost/api/stats/top-blocked?from=1789134000000&to=1789137600000&limit=20"
 ```
 
 ```json
