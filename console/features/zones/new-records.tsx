@@ -2,10 +2,10 @@ import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
 import type { SetTtl } from "@/lib/api/zones"
-import { LabeledRecord } from "@/features/zones/labeled-record"
+import { LabeledRecord } from "@/components/records/labeled-record"
 import { editId, type RecordEdit, setKey, ttlId } from "@/features/zones/records-draft"
 import { shownSet } from "@/features/zones/review-rows"
-import { relativeOwner, splitRecord } from "@/features/zones/view"
+import { relativeOwner, splitRecord } from "@/lib/record-line"
 
 type NewRecordsProps = {
   edits: readonly RecordEdit[]
@@ -27,7 +27,7 @@ export function NewRecords({ edits, onUndo }: NewRecordsProps) {
       <ul className="divide-y rounded-lg border">
         {adds.map((edit) => (
           <li key={editId(edit)} className="flex items-center gap-3 px-3 py-1.5 text-sm">
-            <LabeledRecord record={splitRecord(edit.line, null)} className="flex-1" />
+            <LabeledRecord record={splitRecord(edit.line, null)} ttlInfo={t("zones.ttlInfo")} className="flex-1" />
             <Button
               variant="ghost"
               size="xs"
@@ -70,7 +70,11 @@ export function NewTtls({ ttls, apex, empty, onUndo }: NewTtlsProps) {
           const id = ttlId(key)
           return (
             <li key={id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-sm">
-              <LabeledRecord record={{ ...shownSet(entry, apex), ttl: String(entry.ttl) }} className="flex-1" />
+              <LabeledRecord
+                record={{ ...shownSet(entry, apex), ttl: String(entry.ttl) }}
+                ttlInfo={t("zones.ttlInfo")}
+                className="flex-1"
+              />
               <Button
                 variant="ghost"
                 size="xs"

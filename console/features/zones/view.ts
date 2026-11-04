@@ -8,7 +8,7 @@ import type { Problem } from "../../lib/api/problem.ts"
 import type { RecordLine, ZoneRow } from "../../lib/api/zones.ts"
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import { recordTypeInfoKey } from "../../lib/query-rows.ts"
+import { splitRecord, withoutFinalDot } from "../../lib/record-line.ts"
 import { canWrite, type Role } from "../../lib/session/store.ts"
 
 // The word of a state. A state that the console does not know gets the key
@@ -37,18 +37,8 @@ export type ZoneListRow = {
   rawState: ZoneRow["state"]
 }
 
-// The parts of one record line. The owner is relative to the apex, or whole
-// for a new record, and the type carries a class other than IN, such as
-// "CH TXT". An empty part is not on the line.
-export type RecordParts = { owner: string; ttl: string; type: string; data: string }
-
 // The longest id that the server takes.
 const ID_LENGTH = 40
-
-// The name of the zone without its final dot.
-export function withoutFinalDot(name: string): string {
-  return name.endsWith(".") ? name.slice(0, -1) : name
-}
 
 // The rows sorted by name. The server sorts by id, and the user looks for a
 // name. `lang` shapes the time of a freeze.
@@ -190,59 +180,6 @@ export function oneLabel(name: string, apex: string): string | null {
   const zone = withoutFinalDot(apex.trim())
   if (!HOST_LABEL.test(label) || zone === "" || label.toLowerCase() === zone.toLowerCase()) return null
   return `${label}.${zone}`
-}
-
-// owner, an optional TTL, class, type and data. A class and a type start
-// with a letter, so a TTL is never read as a class.
-const RECORD_LINE = /^(\S+)\s+(?:(\d+)\s+)?([A-Za-z]\S*)\s+([A-Za-z]\S*)\s+(\S.*?)\s*$/s
-
-// Splits a master file line into its parts. The data is the rest of the line
-// after the type, as the server wrote it. A new record of the draft can have
-// no TTL. With no apex, the name stays whole, so a new record shows the name
-// that the server gets. A line that does not read gives the whole line as
-// data.
-export function splitRecord(line: string, apex: string | null): RecordParts {
-  const match = RECORD_LINE.exec(line)
-  if (match === null) return { owner: "", ttl: "", type: "", data: line }
-  const [, owner = "", ttl = "", recordClass = "", type = "", data = ""] = match
-  return {
-    owner: apex === null ? owner : relativeOwner(owner, apex),
-    ttl,
-    type: recordClass.toUpperCase() === "IN" ? type : `${recordClass} ${type}`,
-    data,
-  }
-}
-
-// The label of each part of a record line, in the order of the line, as
-// LabeledRecord draws them. A part that the line does not have is left out.
-export type LabeledPart = { key: "zones.owner" | "zones.ttl" | "zones.type" | "zones.data"; value: string }
-
-export function labeledParts(parts: RecordParts): LabeledPart[] {
-  const all: LabeledPart[] = [
-    { key: "zones.owner", value: parts.owner },
-    { key: "zones.ttl", value: parts.ttl },
-    { key: "zones.type", value: parts.type },
-    { key: "zones.data", value: parts.data },
-  ]
-  return all.filter((part) => part.value !== "")
-}
-
-// The key of the plain description of the type of a record line, or null for
-// a type with none. A class other than IN comes before the type, as in
-// "CH TXT" (splitRecord), so the type is the last word.
-export function lineTypeInfoKey(type: string): string | null {
-  return recordTypeInfoKey(type.split(" ").at(-1) ?? "")
-}
-
-// "@" for the apex, "ns" for ns.home.arpa. in home.arpa. A name outside the
-// zone stays absolute.
-export function relativeOwner(owner: string, apex: string): string {
-  const bare = withoutFinalDot(owner)
-  const name = bare.toLowerCase()
-  const zone = withoutFinalDot(apex).toLowerCase()
-  if (name === zone) return "@"
-  if (name.endsWith(`.${zone}`)) return bare.slice(0, bare.length - zone.length - 1)
-  return owner
 }
 
 // "Remove zone", "Turn off" and "Turn on" are for an `operator` or an `admin`

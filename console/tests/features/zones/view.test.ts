@@ -14,11 +14,8 @@ import {
   forgottenFreeze,
   idFromName,
   insideZone,
-  lineTypeInfoKey,
   needsAddresses,
   oneLabel,
-  labeledParts,
-  splitRecord,
   zoneRows,
   zoneState,
 } from "../../../features/zones/view.ts"
@@ -134,12 +131,6 @@ test("zoneRows sorts by name whatever its case, and names a kind that a newer se
   assert.deepEqual(rows[0]?.kind, { key: "zones.kindWord.other", values: { kind: "secondary" } })
 })
 
-test("splitRecord makes the owner relative to an apex without its final dot too", () => {
-  assert.equal(splitRecord("home.arpa. 300 IN NS ns.home.arpa.", "home.arpa").owner, "@")
-  assert.equal(splitRecord("www.home.arpa. 300 IN A 192.168.1.10", "home.arpa").owner, "www")
-  assert.equal(splitRecord("WWW.Home.Arpa. 300 IN A 192.168.1.10", "home.arpa.").owner, "WWW")
-})
-
 test("a freeze of 23 hours has no line and one of 25 hours has the line of a forgotten freeze", () => {
   assert.equal(forgottenFreeze(frozenAgo(23 * HOUR_MS), NOW), false)
   assert.equal(forgottenFreeze(frozenAgo(25 * HOUR_MS), NOW), true)
@@ -234,101 +225,6 @@ test("needsAddresses for a name server outside the zone", () => {
   assert.equal(needsAddresses("home.arpa", "myhome.arpa"), false)
   assert.equal(needsAddresses("home.arpa", "ns.example.com."), false)
   assert.equal(needsAddresses("", "ns.example.com"), false)
-})
-
-test("splitRecord of the apex, of a name in the zone and of a name outside it", () => {
-  assert.deepEqual(splitRecord("home.arpa. 300 IN NS ns.home.arpa.", "home.arpa."), {
-    owner: "@",
-    ttl: "300",
-    type: "NS",
-    data: "ns.home.arpa.",
-  })
-  assert.deepEqual(splitRecord("www.home.arpa. 300 IN A 192.168.1.10", "home.arpa."), {
-    owner: "www",
-    ttl: "300",
-    type: "A",
-    data: "192.168.1.10",
-  })
-  assert.equal(splitRecord("a.b.home.arpa. 300 IN A 192.168.1.10", "home.arpa.").owner, "a.b")
-  assert.equal(splitRecord("www.other.test. 300 IN A 192.168.1.10", "home.arpa.").owner, "www.other.test.")
-  assert.equal(splitRecord("www.myhome.arpa. 300 IN A 192.168.1.10", "home.arpa.").owner, "www.myhome.arpa.")
-})
-
-test("splitRecord keeps the data of an SOA line as it is", () => {
-  const parts = splitRecord(
-    "home.arpa. 3600 IN SOA ns.home.arpa. hostmaster.home.arpa. 2026102103 7200 900 1209600 3600",
-    "home.arpa.",
-  )
-  assert.equal(parts.type, "SOA")
-  assert.equal(parts.data, "ns.home.arpa. hostmaster.home.arpa. 2026102103 7200 900 1209600 3600")
-})
-
-test("splitRecord keeps the quotes and the spaces of a TXT line", () => {
-  const parts = splitRecord('txt.home.arpa. 60 IN TXT "v=spf1  a mx" "two  parts"', "home.arpa.")
-  assert.equal(parts.owner, "txt")
-  assert.equal(parts.data, '"v=spf1  a mx" "two  parts"')
-})
-
-test("splitRecord of a generic line of RFC 3597", () => {
-  const parts = splitRecord("x.home.arpa. 300 IN TYPE65280 \\# 4 0a000001", "home.arpa.")
-  assert.equal(parts.type, "TYPE65280")
-  assert.equal(parts.data, "\\# 4 0a000001")
-})
-
-test("splitRecord keeps a class other than IN in the type", () => {
-  const parts = splitRecord('version.bind. 0 CH TXT "tadoru"', "home.arpa.")
-  assert.equal(parts.type, "CH TXT")
-  assert.equal(parts.data, '"tadoru"')
-})
-
-test("splitRecord of a line with fewer than five fields gives the whole line as data", () => {
-  assert.deepEqual(splitRecord("www.home.arpa. 300 IN A", "home.arpa."), {
-    owner: "",
-    ttl: "",
-    type: "",
-    data: "www.home.arpa. 300 IN A",
-  })
-  assert.equal(splitRecord("", "home.arpa.").data, "")
-})
-
-// A new record of the draft can have no TTL, and shows its whole name.
-test("splitRecord reads a line with no TTL, and keeps the whole name with no apex", () => {
-  assert.deepEqual(splitRecord('home.arpa. IN TXT "a  b"', "home.arpa."), {
-    owner: "@",
-    ttl: "",
-    type: "TXT",
-    data: '"a  b"',
-  })
-  assert.deepEqual(splitRecord("www.home.arpa.home.arpa. CH TXT x", null), {
-    owner: "www.home.arpa.home.arpa.",
-    ttl: "",
-    type: "CH TXT",
-    data: "x",
-  })
-  assert.equal(splitRecord("www.home.arpa. 300 IN A 192.168.1.10", null).owner, "www.home.arpa.")
-})
-
-// Each part of a record line takes its label, in the order of the line
-// (03-design-system.md, "Words").
-test("labeledParts gives the label and the value of each part in line order, with no empty part", () => {
-  const full = splitRecord("www.home.arpa. 300 IN MX 10 mx.home.arpa.", "home.arpa.")
-  assert.deepEqual(labeledParts(full), [
-    { key: "zones.owner", value: "www" },
-    { key: "zones.ttl", value: "300" },
-    { key: "zones.type", value: "MX" },
-    { key: "zones.data", value: "10 mx.home.arpa." },
-  ])
-  assert.deepEqual(labeledParts(splitRecord("www.home.arpa. IN A 192.168.1.10", "home.arpa.")), [
-    { key: "zones.owner", value: "www" },
-    { key: "zones.type", value: "A" },
-    { key: "zones.data", value: "192.168.1.10" },
-  ])
-  assert.deepEqual(labeledParts({ owner: "www", ttl: "600", type: "A", data: "" }), [
-    { key: "zones.owner", value: "www" },
-    { key: "zones.ttl", value: "600" },
-    { key: "zones.type", value: "A" },
-  ])
-  assert.deepEqual(labeledParts(splitRecord("broken", "home.arpa.")), [{ key: "zones.data", value: "broken" }])
 })
 
 test("canChangeZone is for an operator and an admin on a primary zone that is not frozen", () => {
@@ -472,18 +368,4 @@ test("draftWaits gives the reason why changes wait: the role, a freeze, or a zon
 test("draftWaits gives its own reason for a zone that is not primary", () => {
   assert.equal(draftWaits(zone({ kind: "secondary" } as unknown as Partial<ZoneRow>), "admin", 1), "kind")
   assert.equal(draftWaits(zone({ kind: "stub", state: "static" }), "admin", 1), "kind")
-})
-
-// A class other than IN comes before the type, as in "CH TXT". The type keeps
-// its description.
-test("lineTypeInfoKey describes the type of a line, also after a class other than IN", () => {
-  assert.equal(
-    lineTypeInfoKey(splitRecord("mail.home.arpa. 300 IN MX 10 mx.home.arpa.", "home.arpa").type),
-    "queries.path.typeInfo.MX",
-  )
-  const chaos = splitRecord('version.bind. 0 CH TXT "tadoru"', "home.arpa").type
-  assert.equal(chaos, "CH TXT")
-  assert.equal(lineTypeInfoKey(chaos), "queries.path.typeInfo.TXT")
-  assert.equal(lineTypeInfoKey("TYPE65534"), null)
-  assert.equal(lineTypeInfoKey(""), null)
 })

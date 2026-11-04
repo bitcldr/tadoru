@@ -1328,6 +1328,12 @@
       "stillClearing": "The server still clears the rows. Reload in a minute."
     }
   },
+  "recordLine": {
+    "owner": "Name",
+    "ttl": "TTL",
+    "type": "Type",
+    "data": "Data"
+  },
   "cache": {
     "title": "Cache",
     "totals": "{{count, number}} names",
@@ -1353,6 +1359,7 @@
     "what": "What",
     "ttl": "TTL",
     "ttlInfo": "Time to live: how long the answer stays in the cache",
+    "staleTtlInfo": "The TTL that a client gets with a stale answer",
     "seconds": "{{ttl, number}} s",
     "timeLeft": "Time left",
     "soa": "Record of the zone (SOA)",

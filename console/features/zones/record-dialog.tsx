@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { RecordInput } from "@/features/zones/fields/parts"
-import { LabeledRecord } from "@/features/zones/labeled-record"
+import { LabeledRecord } from "@/components/records/labeled-record"
 import { RecordFormFields } from "@/features/zones/record-fields"
 import type { RecordLine } from "@/lib/api/zones"
 import { nextShown, type Shown } from "@/lib/form-close"
@@ -271,7 +271,7 @@ function DialogForm({
             {preview === null ? null : (
               <div className="flex flex-col gap-1 text-sm">
                 <p className="text-muted-foreground">{t("zones.fields.line")}</p>
-                <LabeledRecord record={preview} />
+                <LabeledRecord record={preview} ttlInfo={t("zones.ttlInfo")} />
               </div>
             )}
           </>

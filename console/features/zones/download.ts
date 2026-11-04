@@ -1,6 +1,6 @@
 // The name of the file that "Download zone file" saves. The design is in
 // docs/06-serve/01-zones.md.
-import { withoutFinalDot } from "./view.ts"
+import { withoutFinalDot } from "../../lib/record-line.ts"
 
 // A character that a file name cannot hold on some system, or that is a
 // control character.

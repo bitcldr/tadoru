@@ -8,6 +8,7 @@ import { test } from "node:test"
 
 import type { CacheView } from "../../../lib/api/cache.ts"
 import { entryWhat, flushQuestion, flushSummary, toAsciiName, validationOf } from "../../../features/cache/view.ts"
+import { labeledParts, splitRecord } from "../../../lib/record-line.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/02-monitor/04-cache.md"
@@ -75,9 +76,23 @@ test("the labels of the values use keys of the table", () => {
     "cache.staleSent",
     "cache.ttl",
     "cache.ttlInfo",
+    "cache.staleTtlInfo",
     "cache.dnssecInfo",
   ]) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
     assert.ok(table.has(key), `the words table has no ${key}`)
+  }
+})
+
+// The labels of a record line come from labeledParts of the core. The words
+// of the core are in the table of 01-foundation/01-shell.md, because the
+// Cache and the Zones pages both use them.
+test("each label of a record line is in the table of the shell", () => {
+  const table = new Map(wordsTable("docs/01-foundation/01-shell.md"))
+  const parts = labeledParts(splitRecord("example.com. 212 IN A 93.184.215.14", null))
+  assert.equal(parts.length, 4)
+  for (const { key } of parts) {
+    assert.ok(table.has(key), `the words table of the shell has no ${key}`)
+    assert.equal(english(key), table.get(key), key)
   }
 })

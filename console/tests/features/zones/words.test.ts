@@ -114,7 +114,6 @@ test("the page and the table use the keys of the table", () => {
     ),
     "features/zones/new-records.tsx",
     "features/zones/records-review.tsx",
-    "features/zones/labeled-record.tsx",
     "features/zones/view.ts",
     "features/zones/use-records-save.ts",
     "features/zones/review-rows.ts",

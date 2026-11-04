@@ -7,7 +7,8 @@ import type { AnameRow, StubRow } from "../../lib/api/zones.ts"
 import { formatDateTime } from "../../lib/format.ts"
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import { relativeOwner, type StateWord } from "./view.ts"
+import { relativeOwner } from "../../lib/record-line.ts"
+import type { StateWord } from "./view.ts"
 
 // One timer of the last refresh: the key of its label and its span, such as
 // "6 hours".

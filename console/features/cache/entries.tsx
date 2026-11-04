@@ -4,9 +4,11 @@ import { Trans, useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { Empty } from "@/components/feedback/states"
+import { LabeledRecord } from "@/components/records/labeled-record"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
 import { entryPart, entryWhat, ROOT, rootHelp, validationOf, type ValidationWord } from "@/features/cache/view"
 import { recordTypeInfoKey } from "@/lib/query-rows"
+import { splitRecord } from "@/lib/record-line"
 
 const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, string>> = {
   pine: "text-pine",
@@ -75,10 +77,14 @@ export function Entries({ view }: { view: CacheView }) {
               <Validation state={denial.validation} />
             </span>
           </p>
-          <p className="break-all">
+          <div className="flex flex-wrap items-baseline">
             <Label text={t("cache.soa")} />
-            <span className="text-muted-foreground font-mono">{denial.soa}</span>
-          </p>
+            <LabeledRecord
+              record={splitRecord(denial.soa, null)}
+              ttlInfo={denial.stale ? t("cache.staleTtlInfo") : t("cache.ttlInfo")}
+              className="text-muted-foreground"
+            />
+          </div>
         </div>
       ) : null}
       {entries.length > 0 ? <EntryTable view={view} /> : null}
@@ -124,14 +130,30 @@ function Validation({ state }: { state: ValidationState }) {
   return <span className={word.color ? VALIDATION_CLASS[word.color] : undefined}>{t(word.key, word.values)}</span>
 }
 
-// The records of an entry, one master file line each, in the mono face. An
-// entry with no records shows the SOA that came with the denial.
+// The records of an entry. An entry with no records shows the SOA that came
+// with the denial, in gray.
 function RecordLines({ entry }: { entry: CacheEntry }) {
   const lines = entry.kind === "records" ? (entry.records ?? []) : entry.soa ? [entry.soa] : []
+  return <RecordList lines={lines} muted={entry.kind !== "records"} stale={entry.stale} />
+}
+
+type RecordListProps = { lines: readonly string[]; muted?: boolean; stale?: boolean }
+
+// Master file lines, one record each, with a label on each part
+// (03-design-system.md, "Words"). The cache names no zone, so each name stays
+// whole. The TTL of a line is the time to live that is left. A stale value
+// goes out with the TTL of a stale answer, so its lines carry that TTL, and
+// the tip says so.
+function RecordList({ lines, muted = false, stale = false }: RecordListProps) {
+  const { t } = useTranslation()
   return (
-    <div className={`font-mono break-all ${entry.kind === "records" ? "" : "text-muted-foreground"}`}>
+    <div className={`flex flex-col gap-1 ${muted ? "text-muted-foreground" : ""}`}>
       {lines.map((line, index) => (
-        <div key={index}>{line}</div>
+        <LabeledRecord
+          key={index}
+          record={splitRecord(line, null)}
+          ttlInfo={stale ? t("cache.staleTtlInfo") : t("cache.ttlInfo")}
+        />
       ))}
     </div>
   )
@@ -254,11 +276,7 @@ function Tailored({ view }: { view: CacheView }) {
                 {t("cache.seconds", { ttl: answer.ttl })}
               </span>
             </p>
-            <div className="font-mono break-all">
-              {answer.records.map((line, lineIndex) => (
-                <div key={lineIndex}>{line}</div>
-              ))}
-            </div>
+            <RecordList lines={answer.records} />
           </li>
         ))}
       </ul>

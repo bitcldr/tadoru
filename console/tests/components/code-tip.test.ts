@@ -35,10 +35,10 @@ test("PhoneLabel gives its info to CodeTip", () => {
 
 // The type cells of the cache and of the records of a zone describe the type.
 // The records of a zone, and each record shown as a line, take RecordType of
-// labeled-record.tsx.
+// components/records/labeled-record.tsx.
 for (const [file, lookup] of [
   ["features/cache/entries.tsx", "recordTypeInfoKey"],
-  ["features/zones/labeled-record.tsx", "lineTypeInfoKey"],
+  ["components/records/labeled-record.tsx", "lineTypeInfoKey"],
 ] as const) {
   test(`${file} gives a type its description in CodeTip`, () => {
     const source = sourceOf(file)
@@ -50,7 +50,7 @@ for (const [file, lookup] of [
 
 test("the records of a zone draw the type with RecordType", () => {
   const source = sourceOf("features/zones/records-table.tsx")
-  assert.ok(source.includes('import { RecordType } from "@/features/zones/labeled-record"'))
+  assert.ok(source.includes('import { RecordType } from "@/components/records/labeled-record"'))
   assert.equal(source.split("<RecordType type={line.type} />").length - 1, 2)
 })
 
@@ -63,11 +63,15 @@ test("the phone rows of the records of a zone describe TTL", () => {
 })
 
 // A description is only ever the info of a tip, never text of its own. Each
-// file uses each of its descriptions as often as it has tips for it.
+// file uses each of its descriptions as often as it has tips for it. The
+// `ttlInfo` of LabeledRecord is the info of its TTL tip, also where a
+// condition picks one of two descriptions.
 const INFO_USES: Readonly<Record<string, Readonly<Record<string, number>>>> = {
-  "features/cache/entries.tsx": { "cache.ttlInfo": 3, "cache.dnssecInfo": 2 },
+  "features/cache/entries.tsx": { "cache.ttlInfo": 5, "cache.staleTtlInfo": 2, "cache.dnssecInfo": 2 },
   "features/zones/records-table.tsx": { "zones.ttlInfo": 2 },
-  "features/zones/labeled-record.tsx": { "zones.ttlInfo": 1 },
+  "features/zones/new-records.tsx": { "zones.ttlInfo": 2 },
+  "features/zones/records-review.tsx": { "zones.ttlInfo": 2 },
+  "features/zones/record-dialog.tsx": { "zones.ttlInfo": 1 },
 }
 
 test("the descriptions of TTL and DNSSEC are only the info of a tip", () => {
@@ -77,7 +81,8 @@ test("the descriptions of TTL and DNSSEC are only the info of a tip", () => {
     const source = readFileSync(path, "utf8")
     for (const key of keys) {
       const all = source.split(`t("${key}")`).length - 1
-      const tips = source.split(`info={t("${key}")}`).length - 1
+      const picked = [...source.matchAll(/ttlInfo=\{([^{}]*)\}/g)].map((match) => match[1] ?? "").join("\n")
+      const tips = source.split(`info={t("${key}")}`).length - 1 + picked.split(`t("${key}")`).length - 1
       assert.equal(tips, all, `${file}: ${key} outside the info of a tip`)
       assert.equal(all, INFO_USES[file]?.[key] ?? 0, `${file}: ${key}`)
     }

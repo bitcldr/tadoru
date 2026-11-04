@@ -7,7 +7,7 @@ import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { type DataField, dataView, durationText } from "@/features/zones/data-fields"
-import { RecordType } from "@/features/zones/labeled-record"
+import { RecordType } from "@/components/records/labeled-record"
 import { RecordActions } from "@/features/zones/record-actions"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"
@@ -22,7 +22,8 @@ import {
   placePhrase,
 } from "@/features/zones/record-pages"
 import { editedData, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
-import { type RecordMenuItem, splitRecord } from "@/features/zones/view"
+import type { RecordMenuItem } from "@/features/zones/view"
+import { splitRecord } from "@/lib/record-line"
 
 type Line = ReturnType<typeof splitRecord> & { off: boolean; source: RecordLine }
 
