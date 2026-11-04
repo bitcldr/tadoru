@@ -17,6 +17,10 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
 
+mod pipe;
+
+pub(crate) use pipe::{DRAIN, DRAIN_AGAIN, Pipe};
+
 /// The environment variable that chooses what the server logs, in the syntax of `RUST_LOG`. It
 /// carries the name of the product, because many Rust programs of a host or a container read
 /// `RUST_LOG`, and a value meant for another one would change what this server logs.

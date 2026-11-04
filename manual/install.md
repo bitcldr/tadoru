@@ -424,9 +424,14 @@ one warning, and then waits on with no bound:
 - `the stop waits for the watcher to finish a pass`
 - `the stop waits for a change of the configuration to finish`
 
-A second `SIGTERM` or `SIGINT` during the stop ends the process at once, with the warning `asked
-again to stop, so the stop ends here`. The writer that the stop waited for is cut off then, so send
+A second `SIGTERM` or `SIGINT` during the stop ends the process within half a second, with the
+warning `asked again to stop, so the stop ends here`. The stop goes on in that half second, while
+the log writes the lines that wait. The writer that the stop waited for is cut off then, so send
 it only to a stop that does not end.
+
+A reader of the log that stops reading does not hold the stop. At its end, the stop gives the lines
+that wait 2 seconds to reach standard output. After a second signal they get half a second, and the
+process ends with exit status 1. Lines that still wait then are lost, and no counter counts them.
 
 A signal that comes while the server starts stops it before the management API serves anybody and
 before any NOTIFY goes out, with the line `stopping before the start ends`. A request that waited
@@ -441,10 +446,10 @@ such as the replay of the journals of the zones, the moves of the serial witness
 that step finish, and the start then stops with the line `stopping before the start ends` and exit
 status 0. Each of those steps writes, and a step cut half way would leave the next start a repair
 to make. The load of the blocklists writes nothing, so a signal cuts it. A second signal during
-the start cuts the step that runs, and ends the process at once with exit status 1 and the
-warning `asked again to stop, so the stop ends here`. Send it only to a step that does not end. A
-signal in the first moments, before the log is up, still ends the process where it stands, before
-the server has opened any of its stores.
+the start cuts the step that runs, and ends the process within half a second with exit status 1
+and the warning `asked again to stop, so the stop ends here`. Send it only to a step that does not
+end. A signal in the first moments, before the log is up, still ends the process where it stands,
+before the server has opened any of its stores.
 
 A writer cut off half way is what the stop exists to avoid. The queries in flight then get up to
 five seconds, and the stop abandons them after that. A stop that never finishes is worse than one

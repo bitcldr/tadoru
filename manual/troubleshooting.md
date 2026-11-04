@@ -4080,3 +4080,18 @@ makes the directory again for the next copy.
 A copy is made with a hard link and two flushes of directories, so the filesystem of the state
 root has to keep hard links and flush durably. A volatile overlay of a container does not: the
 image keeps the state root in the `/data` volume, which does.
+
+## A log with lines missing, or a log that cannot start
+
+The log drops a line rather than wait for a reader of standard output that does not read. Look at
+what reads standard output then: the journal, the log driver of the container, or a terminal that is
+paused or scrolled back.
+
+A start that cannot start the thread of the log stops at once, before it binds a socket or writes
+a file, with exit status 1:
+
+```
+tadoru: the log cannot start its writer: <error>
+```
+
+The error is the reason that the system gave, usually a limit of threads or of memory.

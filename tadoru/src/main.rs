@@ -648,6 +648,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let old_name =
         std::env::var_os(logging::LEVEL_ENV).is_none() && std::env::var_os("RUST_LOG").is_some();
     let warned = level_warning.is_some() || format_warning.is_some() || old_name;
+    // Each line goes through a bounded queue to standard output, so a reader that stops reading
+    // holds no thread of the server (ADR-326). A queue that cannot start fails the start here,
+    // before anything binds or writes.
+    let pipe = logging::Pipe::start()
+        .map_err(|error| format!("the log cannot start its writer: {error}"))?;
     let (subscriber, log) = logging::build_from(
         level,
         format,
@@ -655,11 +660,13 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             warned,
             logging::on_disk(&roots.config.path, &roots.state.path),
         ),
-        std::io::stdout,
+        pipe.clone(),
     );
     // `try_init` and not `set_global_default`: it also installs the bridge for the `log` crate,
     // whose records rustls, notify and mio write.
     tracing_subscriber::util::SubscriberInitExt::try_init(subscriber)?;
+    // Declared first, so it drops last: each way out of the start gives the queue 2 seconds.
+    let _drained = pipe.drain_at_drop(logging::DRAIN);
     for warning in [level_warning, format_warning].into_iter().flatten() {
         tracing::warn!("{warning}");
     }
@@ -686,7 +693,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // what the recovery of the next start has to settle. The load of the blocklists writes nothing,
     // so a signal cuts it. A second signal ends the process at once. The look for the last time is
     // in `run`, before anything serves.
-    let mut stops = Stops::listen();
+    let mut stops = Stops::listen(pipe.clone());
 
     // The directories first, because everything needs them. The default files
     // come after the generation store is open, so that a config file deleted
@@ -2935,8 +2942,9 @@ impl Said {
 }
 
 impl Stops {
-    /// Listen for both signals from now on, on a thread of its own.
-    fn listen() -> Self {
+    /// Listen for both signals from now on, on a thread of its own. A second signal gives the
+    /// queue of `log` half a second before the process ends.
+    fn listen(log: logging::Pipe) -> Self {
         let (first, asked) = tokio::sync::watch::channel(None);
         let said = Arc::new(Said {
             first,
@@ -2976,6 +2984,7 @@ impl Stops {
                         let ending = shared.ending.load(std::sync::atomic::Ordering::SeqCst);
                         if before || (ending && !recorded) {
                             tracing::warn!(%signal, "asked again to stop, so the stop ends here");
+                            let _ = log.drain(logging::DRAIN_AGAIN);
                             std::process::exit(1);
                         }
                         before = true;
