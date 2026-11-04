@@ -125,6 +125,9 @@
       "byActor": "Running revision {{revision}}, by {{actor}}: {{summary}}",
       "byFile": "Running revision {{revision}}, edited in the file on the server: {{summary}}",
       "byCluster": "Running revision {{revision}}, from the cluster: {{summary}}",
+      "byUpdate": "Running revision {{revision}}, from a dynamic update: {{summary}}",
+      "byAcme": "Running revision {{revision}}, from a certificate order (ACME): {{summary}}",
+      "byWitness": "Running revision {{revision}}, by the serial witness: {{summary}}",
       "byOther": "Running revision {{revision}}, {{origin}}: {{summary}}"
     },
     "tabs": "Groups of settings",
@@ -951,6 +954,8 @@
     "origin": {
       "filesystem": "On the server",
       "cluster": "From the cluster",
+      "dynamic-update": "Dynamic update",
+      "acme": "Certificate order (ACME)",
       "witness": "Serial witness",
       "other": "{{origin}}"
     },

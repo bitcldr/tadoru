@@ -271,7 +271,9 @@ time, and `withRules` puts them on the field (ADR-031):
 - The `ETag` of `/api/server` can be a revision that changed only `node.toml`. So the line says
   "running revision", not "saved". The summary of the server names the file of that revision.
 - The who follows `origin`: "by dana" for `api`, "edited in the file on the server" for
-  `filesystem`, "from the cluster" for `cluster`, and the word of the server otherwise.
+  `filesystem`, "from the cluster" for `cluster`, "from a dynamic update" for `dynamic-update`,
+  "from a certificate order (ACME)" for `acme`, "by the serial witness" for `witness`
+  (`06-serve/04-zone-replication.md`), and the word of the server otherwise.
 - The sections are one column under the tabs. Each section has a heading and an id. "The tabs"
   below gives the rules of the tabs.
 - The form is a container (`@container`). When it is 56rem wide or more (`@4xl`), each setting

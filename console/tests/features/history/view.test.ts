@@ -91,6 +91,19 @@ test("revisionRows names the origin of a row from the serial witness", () => {
   })
 })
 
+// The server gives the zone as the actor of these origins. The page shows the
+// word of the origin, as it does for the serial witness.
+test("revisionRows names the origin of a row from a dynamic update and from ACME", () => {
+  assert.deepEqual(onlyRow({ origin: "dynamic-update", actor: "example.com" }).who, {
+    key: "revisions.origin.dynamic-update",
+    values: {},
+  })
+  assert.deepEqual(onlyRow({ origin: "acme", actor: "example.com" }).who, {
+    key: "revisions.origin.acme",
+    values: {},
+  })
+})
+
 test("revisionRows gives the word of the server for an unknown origin", () => {
   assert.deepEqual(onlyRow({ origin: laterWord("replica") }).who, {
     key: "revisions.origin.other",

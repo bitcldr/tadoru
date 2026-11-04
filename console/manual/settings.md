@@ -21,10 +21,12 @@ read again by itself.
 
 The header gives the name of the page and the file that the page shows. The line under it gives
 the running revision, who made it and what changed, for example "Running revision 41, by dana:
-set max_retries to 4 in server.toml". A revision is one saved version of all the settings files of
-the server. The number goes up by one at each change. The running revision is the one that the
-server uses now. A change of any settings file makes a new revision. So the number can change
-after a change of another file.
+set max_retries to 4 in server.toml". If nobody made the change in the console or through the
+API, the line names where it came from: "edited in the file on the server", "from the cluster",
+"from a dynamic update", "from a certificate order (ACME)" or "by the serial witness". A revision
+is one saved version of all the settings files of the server. The number goes up by one at each
+change. The running revision is the one that the server uses now. A change of any settings file
+makes a new revision. So the number can change after a change of another file.
 
 On the right is "Read again". Click it to read the file again, for example after somebody changed
 it on the server.

@@ -113,8 +113,9 @@ The design stays small, so a change after the review is cheap.
   Each row has the revision, the time, the words of who, the summary of the server, what
   changed, and the state. Each text is a `Phrase`.
 - Who: the `actor` for `api`, "On the server" for `filesystem`, "From the cluster" for `cluster`,
-  "Serial witness" for `witness` (`06-serve/04-zone-replication.md`), and the word of the server
-  otherwise. An actor such as `uid:998` stays as it is.
+  "Dynamic update" for `dynamic-update`, "Certificate order (ACME)" for `acme`, "Serial witness"
+  for `witness` (`06-serve/04-zone-replication.md`), and the word of the server otherwise. An
+  actor such as `uid:998` stays as it is.
 - The state: `activated` is "Applied" in `pine`, and `failed` is "Refused" in `crimson`. `staged`
   and `received` are "Interrupted" in `ochre`. Another state shows the word of the server in
   `ochre`.

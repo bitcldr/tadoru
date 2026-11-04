@@ -17,5 +17,8 @@ export function headerPhrase(revision: number, revisions: readonly Revision[]): 
   }
   if (origin === "filesystem") return { key: "settings.header.byFile", values: { revision, summary } }
   if (origin === "cluster") return { key: "settings.header.byCluster", values: { revision, summary } }
+  if (origin === "dynamic-update") return { key: "settings.header.byUpdate", values: { revision, summary } }
+  if (origin === "acme") return { key: "settings.header.byAcme", values: { revision, summary } }
+  if (origin === "witness") return { key: "settings.header.byWitness", values: { revision, summary } }
   return { key: "settings.header.byOther", values: { revision, origin, summary } }
 }

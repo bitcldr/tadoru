@@ -356,6 +356,16 @@ place of the word of the server. The serial witness makes such a revision: it wr
 serial into the files of a zone. `revisions.origin.witness` holds the word, and `whoOf` of
 `features/history/view.ts` gives it, as for `filesystem` and `cluster`.
 
+Two more origins with nobody behind them have a word too. A revision with the origin
+`dynamic-update` says "Dynamic update": a DNS message changed the records of a zone (RFC 2136).
+A revision with the origin `acme` says "Certificate order (ACME)": the server wrote the record of
+a DNS check into a zone, to get its own certificate. For these three origins, the server gives the
+zone as the `actor`, and the page shows the word in its place.
+
+The header line of a settings form names the same three origins. `headerPhrase` of
+`features/settings/header.ts` gives `settings.header.byUpdate`, `settings.header.byAcme` and
+`settings.header.byWitness`, as it gives `settings.header.byCluster` for `cluster`.
+
 ### The states
 
 - The DNS page has the loading, error and conflict states of the settings form (`01-forms.md`).
@@ -423,6 +433,11 @@ serial into the files of a zone. `revisions.origin.witness` holds the word, and 
 | `zones.transfers.saved`                                | Transfers of {{name}} saved as revision {{revision}}                                                                                                                                                                                       |
 | `zones.transfers.moved`                                | Another change came first. The review now compares your values with revision {{revision}}.                                                                                                                                                 |
 | `revisions.origin.witness`                             | Serial witness                                                                                                                                                                                                                             |
+| `revisions.origin.dynamic-update`                      | Dynamic update                                                                                                                                                                                                                             |
+| `revisions.origin.acme`                                | Certificate order (ACME)                                                                                                                                                                                                                   |
+| `settings.header.byUpdate`                             | Running revision {{revision}}, from a dynamic update: {{summary}}                                                                                                                                                                          |
+| `settings.header.byAcme`                               | Running revision {{revision}}, from a certificate order (ACME): {{summary}}                                                                                                                                                                |
+| `settings.header.byWitness`                            | Running revision {{revision}}, by the serial witness: {{summary}}                                                                                                                                                                          |
 
 The keys `zones.thawFirst`, `zones.gone`, `feedback.back`, `settings.showInHistory`,
 `settings.table.editLabel` and `settings.table.removeLabel` exist already. `{{suffix}}` of the table
@@ -502,7 +517,7 @@ Five lines that this design found, and that it does not change:
       TSIG keys, the secondary zones and the conversion of a zone still give the numbers of server
       phase 12 from before server ADR-191. The TSIG keys are now 12.05, the secondary zones 12.07
       and 12.09, and the conversion 12.09.
-- [ ] The History page shows the words of the server for the origins `dynamic-update` and `acme`.
+- [x] The History page shows the words of the server for the origins `dynamic-update` and `acme`.
       Give each a word, as task 3 does for `witness`. The header line of a settings form
       (`headerPhrase` of `features/settings/header.ts`) shows the word of the server for
       `witness`, `dynamic-update` and `acme`. Give each its line there too.
