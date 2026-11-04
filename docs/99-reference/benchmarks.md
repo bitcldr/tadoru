@@ -2167,3 +2167,49 @@ because a fold makes the lists unmeasured. The pass runs on the writer thread, s
 not write rows for that time, and the queue of 4096 rows (`QUEUE_DEPTH`) drops rows after a few
 seconds of a busy log. Where the lists really reach their share, they are there because hours of
 names have piled up for years, and such a store pays this at each fold.
+
+## The count of the pages of the lists, and the first measure off the writer
+
+Measured 2026-11-04 in release mode, on the code of the commit that records it, on top of
+`451958bd`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory,
+local NVMe disk). The load average was 1 to 2. The pass now reads the count of
+the pages of the lists that each write keeps (ADR-323), and the first measure after the upgrade
+runs on a thread of its own, on a read snapshot.
+
+`TADORU_LISTS_MIB=N cargo test --release -p state --lib -- --ignored the_measure_of_the_lists
+--nocapture`, in `crates/state/src/telemetry/measure_tests.rs`. It writes the lists of N MiB into a
+log of migration 16, straight into their tables as the fold writes them (1000 names, 1000 clients
+and 1000 blocked names and their `other` rows an hour), and opens it at the newest version, so the
+count is not known, as after the upgrade. Then:
+
+1. the first measure on its own snapshot, with the folds of the writer meanwhile: up to five folds
+   of an hour of 20,000 rows, each timed. The first run follows the build of the file, with most
+   of the file in the cache of the system. Then the count is forgotten, `dd iflag=nocache` drops
+   the file from the cache (`fincore` shows 0 bytes cached), and the measure runs again from the
+   disk;
+2. `dbstat` on the writer, as each pass after a fold did before, once, with the file in the cache;
+3. the step of a pass with the count known, three times, without the check of the tests that
+   compares the count with `dbstat`;
+4. the step with a share 10 percent under the lists, which cuts one pass of the oldest hours.
+
+| The lists         | First measure, cached | From the disk | Folds meanwhile    | `dbstat` on the writer | Step, count known | One cut |
+| ----------------- | --------------------- | ------------- | ------------------ | ---------------------- | ----------------- | ------- |
+| 552 MiB (1800 h)  | 0.97 s                | 6.2 s         | 0.13 to 1.47 s     | 0.60 s                 | 89 to 186 µs      | 57 ms   |
+| 2.1 GiB (7000 h)  | 3.7 s                 | 23.4 s        | 0.12 to 1.70 s     | 2.25 s                 | 91 to 241 µs      | 70 ms   |
+| 16 GiB (52,000 h) | 74.1 s (a)            | 185.6 s       | 0.09 to 1.89 s     | 16.9 s                 | 70 to 203 µs      | 75 ms   |
+
+(a) The build of 16 GiB had just written the file, so the system was still writing it to the disk
+while this run read it. The time lies between a read from the cache and one from the disk.
+The `dbstat` on the writer ran after the run from the disk had read the whole file into the cache.
+
+What it means. The pass no longer stops the writer to measure the lists: the step reads one row,
+in well under a millisecond at every size, where `dbstat` took 0.6 s at 552 MiB and 17 s to nearly
+three minutes at 16 GiB, in the first pass after each fold. One pass of the cut takes 57 to 75 ms,
+because it reads only the rows that it deletes. The first measure after the upgrade, or after a
+`VACUUM`, still reads every page of the lists, about 3 minutes at 16 GiB from the disk, but on its
+own thread, a row a page, so a writer that stops can cancel it. The folds of the writer meanwhile
+take 0.1 to 1.9 s, the cost of a fold of 20,000 rows on a disk that the measure keeps busy, where
+before they would have waited for the whole measure.
+Until it ends, the rows give way by age and not by size. A file with at most 128 MiB of data is
+still measured on the writer, once: about 0.1 s from the cache and about 1.5 s from the disk, by
+the rows of 552 MiB above.

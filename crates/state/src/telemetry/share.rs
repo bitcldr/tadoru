@@ -53,13 +53,16 @@ pub(super) fn hold_lists(
         return Ok(Lists::Counting);
     };
     // Every test that reaches here checks the count against `dbstat`, so a write of the lists that
-    // skips the count fails the tests of its own feature.
+    // skips the count fails the tests of its own feature. The measure of the time of a pass skips
+    // it.
     #[cfg(test)]
-    assert_eq!(
-        pages,
-        lists_bytes(connection)? / page_size,
-        "the count of the pages of the lists is not what dbstat reads"
-    );
+    if measures::checked() {
+        assert_eq!(
+            pages,
+            lists_bytes(connection)? / page_size,
+            "the count of the pages of the lists is not what dbstat reads"
+        );
+    }
     let share = retention.share() / page_size;
     if pages <= share {
         return Ok(Lists::Within);
@@ -209,6 +212,17 @@ pub(super) mod measures {
 
     thread_local! {
         static MEASURES: Cell<u64> = const { Cell::new(0) };
+        static UNCHECKED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Leave out the check of the count against `dbstat` in the step, on this thread, so a
+    /// measure of the time of a pass does not time a `dbstat` with it.
+    pub(crate) fn uncheck() {
+        UNCHECKED.with(|unchecked| unchecked.set(true));
+    }
+
+    pub(super) fn checked() -> bool {
+        !UNCHECKED.with(Cell::get)
     }
 
     pub(in crate::telemetry) fn add() {

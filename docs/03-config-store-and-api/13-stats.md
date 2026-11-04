@@ -71,7 +71,10 @@ default size"):
   default share of 128 MiB (an estimate from the run at 552 MiB), 1.8 s at 2 GiB of lists, and from
   about 20 s to 164 s at 16 GiB, the share at the top
   of `retention_mib` (65536 MiB). So the pass reads the count of the pages of the lists in its
-  place (ADR-323), and `dbstat` measures them only where the count is not known.
+  place (ADR-323): under a millisecond at every size, and a cut of one pass takes about 70 ms. Where
+  the count is not known, a thread of its own measures them: up to about 3 minutes at 16 GiB from
+  the disk, while the writer folds (`99-reference/benchmarks.md`, "The count of the pages of the
+  lists").
 
 ### Aggregation is a job, not a trigger
 
