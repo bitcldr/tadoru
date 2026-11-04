@@ -1128,9 +1128,8 @@ Each deviation, plainly:
     transfers on one connection, and leaves the number to local policy.
 
 The status column of `docs/00-project/03-rfc-index.md` changed in the task that opens transfers:
-both RFCs are `partial`, with this file as their owner. RFC 1995 is `partial` in the part above:
-the gate `Settings::ixfr` stays `Whole` in the binary until task 15 of `03-ixfr.md`, so no IXFR
-answer sends the changes alone yet.
+both RFCs are `partial`, with this file as their owner. RFC 1995 is `partial`, with `03-ixfr.md` as
+its owner. Task 15 of that file opened the gate `Settings::ixfr` for one node.
 
 ## Decisions
 

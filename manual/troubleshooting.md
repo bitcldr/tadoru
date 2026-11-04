@@ -603,6 +603,25 @@ the reason and the count of records sent so far. The counter `dns_transfers_tota
 A revision warns of a record too large for a transfer before any secondary asks, as
 [Configuration](configuration.md) says.
 
+### A secondary that gets the whole zone for an IXFR
+
+An IXFR that gets the whole zone is no fault. The secondary ends up with the right zone, and it
+costs more octets. The counter `dns_ixfr_answers_total` counts it with `kind="ixfr-whole"`, and
+`reason` says why. The line `sent a zone transfer` carries the same `reason`. [Zones](zones.md#zone-transfers)
+says when the server keeps changes.
+
+| `reason`          | Why                                                                                          | What to change                                                                         |
+| ----------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `empty`           | The zone keeps no change. The server started just now, the zone started again with none, or the zone is too small to keep any, such as a zone of an SOA, one NS and one A record | Nothing. A zone of a fair size keeps the next change |
+| `not-held`        | The zone keeps changes, and none starts at the serial of the secondary. They were dropped at 1,000 changes or at the limits of the kept changes (64 MiB for all zones), or a change was larger than the zone, or the secondary holds a serial that this server never served | Nothing for one answer. If it repeats, check that the secondary follows one primary alone |
+| `whole-zone-time` | An apex sends whole zones after `tadoru zone witness reset`, `accept` or `raise`. Over UDP the count is `kind="ixfr-over-tcp"` | Wait until both bounds that `tadoru zone witness list` names are past and the zone changes once more. Some cases need `raise --old-serials`, as [Zones](zones.md#zone-transfers) says |
+| `budget`          | Running transfers hold most of their 256 MiB of versions, so the changes do not fit, and the whole zone goes in their place | Nothing. It passes when the other transfers end, as the limit `budget` above says |
+| `undefined`       | The serial of the secondary and that of the zone are exactly 2^31 apart, so neither is ahead | Nothing. This is a rare serial |
+| `stale`, `child`  | The kept changes do not match the zone, or a zone below it refuses the client. Neither is expected | Nothing for the secondary. Report it |
+
+A secondary that gets the whole zone at every change with the reason `not-held` has a serial that
+this server did not serve. That is the case where two primaries feed it. Give the zone one primary.
+
 ## A hand edit of a zone that takes updates
 
 A zone with an `[[update.allow]]` rule keeps its newest records in its journal, and `records.zone`

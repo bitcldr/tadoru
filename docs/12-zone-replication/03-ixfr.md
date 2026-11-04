@@ -6,8 +6,7 @@ Tracked in [#501](https://github.com/TadoruDNS/tadoru/issues/501).
 
 This server answers an IXFR query with the changes since the serial of the client. That is an
 incremental zone transfer, IXFR ([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995)). Where
-it holds no changes from that serial, it sends the whole zone. `02-axfr.md` does that for every IXFR
-today.
+it holds no changes from that serial, it sends the whole zone.
 
 The changes come from what a zone publishes while the server runs. Each change that a zone
 publishes becomes one difference sequence, which the server keeps in memory beside the zone. The
@@ -1591,11 +1590,16 @@ A task that needs an ADR says so.
         prints no header for an IXFR over UDP, so the tests read the TC bit from the answer
         itself, and dig asks over TCP alone (A-IX15-005 of the review). The move test runs in a
         build with debug assertions, which the hand-written row needs (A-IX15-001).
-- [ ] 16. The manual and the RFC index.
+- [x] 16. The manual and the RFC index.
       - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
         `manual/query-log.md` and `manual/rfcs.md`. The row of RFC 1995 names this file.
         Deviations 3 and 4 of `02-axfr.md` close in its text.
       - Tests: the manual tests pass.
+      - What it built. Task 15b had already written the one-primary rule, the restart fallback, the
+        whole-zone time, the choice of TC, and the closed deviations in `manual/zones.md`,
+        `manual/observability.md`, `manual/query-log.md` and `manual/rfcs.md`. This task added
+        the table of `reason` to `manual/troubleshooting.md`. The RFC index keeps RFC 1995 at
+        `partial`, with this file as its owner: the client side waits for `09-secondary-zone-types.md`.
 - [ ] 17. The differential test over IXFR, `differential/run.sh --secondary`.
       - After the first transfer, the run sends updates to a dynamic zone of the fixture and edits a
         static zone by hand. It calls `rndc refresh` for each.
