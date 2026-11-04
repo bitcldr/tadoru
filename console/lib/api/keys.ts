@@ -46,7 +46,7 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: keys.info, kind: "plain" },
   { key: keys.stats, kind: "plain" },
   { key: keys.blocking, kind: "plain" },
-  // The poll of the log merges its newer rows into the first page (ADR-019).
+  // A page of the log reads with a cursor, and its poll merges a count into the newest page (ADR-053).
   { key: keys.queries, kind: "pages" },
   { key: keys.cache, kind: "pages" },
   { key: ["settings"], kind: "plain" },

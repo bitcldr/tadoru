@@ -3,8 +3,8 @@
 The query log lists the DNS queries that the server answered, newest first. Use it to find out
 what a device asked, and what answer it got. To open it, click "Query log" in the sidebar.
 
-From top to bottom, the page shows the time range, the filter bar and the rows. The poll bar is
-at the right end of the filter bar. On a narrow screen, such as a phone, the poll bar goes under
+From top to bottom, the page shows the time range, the filter bar, the rows and the pager. The
+poll bar is at the right end of the filter bar. On a narrow screen, such as a phone, the poll bar goes under
 the filters.
 
 ## Choose the time range
@@ -13,9 +13,8 @@ Above the filter bar are four buttons: "Last hour", "Last 24 hours", "Last 7 day
 "Everything". The page starts with "Last hour". Click a button to show the queries of that time
 range. The button of the range that is open is shaded.
 
-The page first shows the newest 100 queries of the range. To see more, use "Load older
-queries" under the rows. To read 50 or 250 queries at a time, pick the count in "Rows per page"
-under the rows. The address of the page keeps it, for example `/queries/?size=250`.
+The page shows the queries of the range one page at a time, the newest 100 first. See "Pages"
+below.
 
 ## Show the queries of one device
 
@@ -63,8 +62,7 @@ Each row is one query, and the newest query is at the top. The columns are:
 - "Result": what the server did, in one word. See "The result words" below.
 - "Time taken": how long the server took to answer.
 
-The rows scroll in their own box, and the column names stay at the top of the box. The box can
-hold many thousands of rows and still scroll smoothly.
+The rows scroll in their own box, and the column names stay at the top of the box.
 
 A privacy setting of the server can stop it from keeping the name or the address of a query. The
 row then says "Hidden by privacy settings" in that column.
@@ -86,19 +84,19 @@ device keeps the sort.
 
 In an order other than newest first:
 
-- The button under the rows is "Load more queries". It adds the next rows in the same order, as
-  many as "Rows per page" says.
+- The buttons under the rows are "Back to the first page", "Previous" and "Next". They move
+  through the pages of the order, as "Pages" below says.
 - New queries do not go into the rows, because their place in the order can be anywhere. A line
-  above the rows counts them, for example "3 new queries since this sort. Sort again". Click it
-  to read the first page of the order again.
+  above the rows counts them, for example "3 new queries. Sort again". Click it to read the first
+  page of the order again.
 
 On a phone, the table has no column names, so you cannot change the sort there. A link with
 `?sort=` still opens that order. A line above the rows then names it, for example "Sorted by time
 taken, slowest first.". Click "Show newest first" to go back. The same line shows on a wide screen
 when the sorted page has no rows.
 
-If the server no longer knows the place of the sort, for example after a restore of the query log,
-the page reads the first page of the sort again.
+If the server no longer knows the place of a page, for example after a restore of the query log,
+the page goes back to the first page and reads it again.
 
 ## Clear names or devices
 
@@ -229,23 +227,44 @@ example "Device laptop", "Type AAAA" and "Time 18:56:07". The table has no colum
 
 The panel "Path of this answer" takes the whole width of the screen.
 
-## Older queries
+## Pages
 
-Under the rows is the button "Load older queries". Click it to add the next page of older queries
-of the range under the rows. When no older query is left in the range, the button goes away.
+The page shows one page of queries at a time. The pager under the rows moves through the pages:
+
+- "Older" shows the next page, with older queries.
+- "Newer" shows the page before, with newer queries. A page that you saw shows again at once.
+- "Back to newest" goes back to the newest page, and reads it again.
+
+On the newest page, "Newer" and "Back to newest" are gray, and you cannot click them. On the last
+page of the range, "Older" is gray. The pages have no numbers.
+
+After each move, the focus goes to the rows of the new page. A screen reader then reads them.
+
+To choose how many queries a page shows, pick 50, 100 or 250 in "Rows per page". The page starts
+with 100. A new count opens the newest page. The address of the page keeps the count, for example
+`/queries/?size=250`.
+
+A new time range, device or sort also opens the newest page. So does a reload of the page.
+
+If a page has no query, the page says why:
+
+- "No queries in this time range.": the range has no query at all.
+- "No queries on this page. Try the next page.": the server stopped before it found a query.
+  Click "Older" to read on. This can happen with a device that sent few queries.
+- "No more queries in this time range.": you went past the oldest query of the range.
 
 ## New queries
 
-At each read, the page asks the server for the queries that came after the newest row.
+At each read, the page asks the server for the queries that came in since the newest page.
 
-- If the top row is in view, the new queries go on top of the rows at once. The queries that are
-  older than the time range go from the bottom of the rows.
-- If you scrolled down, the rows do not move. A line above the rows says how many new queries
-  wait, for example "3 new queries. Show them". Click the line to put them on top and go to the
-  top of the rows.
-- If more new queries came in than "Rows per page" says, the line says for example "More than 100
-  new queries. Show the newest". Click it to read the newest queries again. They take the place of the rows. Until
-  you click it, the page does not read new queries.
+- If the newest page shows and its top row is in view, the page reads the newest page again. The
+  new queries come on top. The oldest rows of the page go to the next page, where "Older" finds
+  them.
+- If you scrolled down, or an older page shows, the rows do not move. A line above the rows says
+  how many new queries came in, for example "3 new queries. Show the newest". Click it to go to the
+  newest page and read it again.
+- If more than a page of new queries came in, the line says for example "More than 100 new
+  queries. Show the newest". Until you click it, the page does not count new queries.
 
 ## Dropped queries
 
@@ -272,8 +291,8 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
   again.
 - If a later read fails, the page keeps the last rows. The poll bar then says "The last read
   failed:" and names the problem.
-- If "Load older queries" or "Show the newest" fails, a message at the edge of the screen names
-  the problem. The rows stay as they were.
+- If the read of an older page fails, the page names the problem and shows "Try again". "Newer"
+  and "Back to newest" still work.
 - "The server is busy. Try again soon." The usual cause is a query log of the server that does
   not run. The line under it gives the words of the server.
 - "The server cannot read this request." The server refused the time range or the address. Choose
