@@ -1003,9 +1003,9 @@ they must pass the rules of the zones, such as no MX target at an alias. `tadoru
 zone turned off, and `tadoru zone list` shows it with `off` and the reason.
 
 With the server running, `tadoru zone disable home-arpa` sets `enabled = false` for you, as one
-revision, and `tadoru zone enable home-arpa` turns the zone on again. Neither changes a stub zone:
-send `PATCH /api/zones/{id}` with `{"enabled": false}` to turn it off, or with `{"enabled": true}`
-to turn it on. An edit of a stub's files by hand is refused while the stub runs. [The command line](cli.md) has both commands.
+revision, and `tadoru zone enable home-arpa` turns the zone on again. Both turn a stub zone off
+and on too, as `PATCH /api/zones/{id}` with `{"enabled": false}` or `{"enabled": true}` does. An edit
+of a stub's files by hand is refused while the stub runs. [The command line](cli.md) has both commands.
 
 ## Turning a record off
 
@@ -1117,11 +1117,11 @@ yours, or inside one at a name that is no cut. A stub at a cut of your zone, or 
 A dynamic update that deletes such a cut is refused, and a cut that an update added holds a stub
 as a cut in the file does.
 `tadoru zone list` shows a stub with the kind `stub`, and no serial or count of records.
-`tadoru zone delete` deletes a stub as it deletes a zone. The other commands of `tadoru zone` act on
-primary zones alone. `records`, and `export` with the server running, answer that the id is a stub
+`tadoru zone delete` deletes a stub as it deletes a zone, and `enable` and `disable` turn a stub on
+and off. `records`, `export`, `import`, `change`, `create`, `checkpoint`, `freeze`, `thaw`, `journal`
+and `witness` act on primary zones alone. `records`, and `export` with the server running, answer that the id is a stub
 zone, which holds no records. With the server stopped, `export` answers that the revision holds no
-zone of that id. `enable` and `disable` refuse a stub, and `PATCH /api/zones/{id}` changes its
-settings. A refusal of `create` says that the id can name a stub zone. [When something is refused](troubleshooting.md) has the messages.
+zone of that id. `PATCH /api/zones/{id}` changes the other settings of a stub. A refusal of `create` says that the id can name a stub zone. [When something is refused](troubleshooting.md) has the messages.
 
 ## A stub zone that learns its servers
 

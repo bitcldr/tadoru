@@ -1452,6 +1452,9 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         that does not read as a zone with records, and a rollback and a restore keep their own
         checks: the change does not reach them. `name` and `kind` stay refused on the route, so a
         `PATCH` keeps a stub a stub.
+      - `tadoru zone enable` and `tadoru zone disable` send that `PATCH` for a stub zone too, as
+        for a primary, and give the words of a refusal (review A-SN-002). They refused a stub before
+        they sent anything, and told the operator to edit `zone.toml`, which a running stub refuses.
       - Tests: `crates/config/src/command/updates/tests/stub_patch.rs` (a `Set` and an `Unset` of a
         learned and a static stub land; each trace refuses both and the deletion lands; a change
         that does not build meets the traces first; a stub over a frozen journal in the process,
