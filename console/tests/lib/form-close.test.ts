@@ -12,7 +12,9 @@ import {
   closeAction,
   closeStep,
   holds,
+  inputsEdited,
   nextShown,
+  reviewFooter,
   type Shown,
   stateAfter,
   takesDone,
@@ -153,4 +155,27 @@ test("Cancel says Back in a review, and Discard changes once armed", () => {
 test("Done runs only while the drawer is open, not while it slides out", () => {
   assert.equal(takesDone(true), true)
   assert.equal(takesDone(false), false)
+})
+
+test("Back of a review closes at once and keeps no armed state, and the review holds while the save sends", () => {
+  const idle = reviewFooter(false)
+  assert.deepEqual(idle, { edited: false, sending: false })
+  assert.equal(cancelStep(idle.edited, "idle", idle.sending), "close")
+  for (const reason of BY_USER) assert.equal(closeStep(reason, idle.edited, "idle", idle.sending), "close", reason)
+  const sending = reviewFooter(true)
+  assert.deepEqual(sending, { edited: false, sending: true })
+  assert.equal(cancelStep(sending.edited, "idle", sending.sending), "hold")
+  for (const reason of BY_USER) assert.equal(closeStep(reason, sending.edited, "idle", sending.sending), "hold", reason)
+})
+
+test("a form of flat inputs is edited only while an input differs from what it opened with", () => {
+  const opened = { id: "", where: "url", origin: "https://lists.example/ads.txt", subtree: true }
+  assert.equal(inputsEdited(opened, { ...opened }), false)
+  assert.equal(inputsEdited(opened, { ...opened, origin: "https://lists.example/other.txt" }), true)
+  assert.equal(inputsEdited(opened, { ...opened, subtree: false }), true)
+  assert.equal(inputsEdited(opened, { ...opened, where: "path" }), true)
+  // An input that the form did not open with counts as empty.
+  assert.equal(inputsEdited(opened, { ...opened, note: "" }), false)
+  assert.equal(inputsEdited(opened, { ...opened, note: "home" }), true)
+  assert.equal(inputsEdited({ ...opened, note: "" }, opened), false)
 })

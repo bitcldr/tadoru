@@ -107,6 +107,27 @@ export function afterGone(): CancelState {
   return "idle"
 }
 
+// The flags of the footer of a review before a save, which opens from the
+// save bar of a page, such as the review of the records of a zone or of the
+// lists of the Blocklists page. The review holds no change of its own, so it
+// is never edited: "Back" and each close by the user close it at once, and
+// the draft stays on the page. While the save sends, nothing closes it.
+export function reviewFooter(saving: boolean): { edited: false; sending: boolean } {
+  return { edited: false, sending: saving }
+}
+
+// True when a form of flat inputs, such as the form of a source or of an
+// entry of a list of tables, holds something other than what it opened with,
+// so a close asks first (ADR-049). A change that the user takes back is no
+// change, and an input that the form did not open with counts as empty.
+export function inputsEdited(
+  opened: Readonly<Record<string, string | boolean>>,
+  now: Readonly<Record<string, string | boolean>>,
+): boolean {
+  const keys = new Set([...Object.keys(opened), ...Object.keys(now)])
+  return [...keys].some((key) => (opened[key] ?? "") !== (now[key] ?? ""))
+}
+
 // Whether "Done" or the action of a form runs. It runs only while the drawer
 // is open. While the drawer slides out, its popup still takes a click, and
 // that click does nothing: it adds no entry and sends no save.

@@ -20,11 +20,18 @@ import { aboutDevices, joinRows, type JoinedRow, SOURCE, takenIds } from "@/feat
 import { isNotRunning, totalsOf } from "@/features/blocklists/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
+import { nextShown, type Shown, takesDone } from "@/lib/form-close"
 import { canWrite } from "@/lib/session/store"
 import { historyHref } from "@/lib/drafts/form"
+import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, rowsOf } from "@/lib/drafts/lists-draft"
 
 const SOURCES = [SOURCE]
+
+// The open form of a source: the key of its row, or "new", and the entry
+// that it edits as it opened. The drawer keeps it while it slides out, so
+// its title does not change.
+type Opened = { key: string; entry?: Entry }
 
 // The blocklists page: the header line with the totals, "Read again", and
 // the table of the sources of blocking.toml, each with its state. The design
@@ -44,8 +51,8 @@ export function Blocklists() {
   const reading = query.isFetching
   const readAgain = () => void query.refetch()
   const edit = useListsEdit(SOURCES, "source")
-  // The dialog of a source: the key of the row, or "new".
-  const [dialog, setDialog] = useState<string | null>(null)
+  // The form of a source, or null.
+  const [dialog, setDialog] = useState<Opened | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
 
   // The server runs one pass at a time, and answers a second one with a 409.
@@ -79,11 +86,24 @@ export function Blocklists() {
   const sources = query.data ?? null
   const rows = joinRows(rowsOf(state, "source"), sources)
   const changes = entryChanges(state, "source")
-  // The dialog: "new", the source that it edits, or null. A source that went
-  // away, such as by a pick of the other list, closes its dialog.
-  const editing = dialog === null || dialog === "new" ? null : (draft.list.find((item) => item.key === dialog) ?? null)
-  const open = dialog === "new" ? "new" : editing
-  if (dialog !== null && dialog !== "new" && editing === null) setDialog(null)
+  // The source that the form edits, or null. A source that went away, such
+  // as by a pick of the other list, closes its form.
+  const editing =
+    dialog === null || dialog.key === "new" ? null : (draft.list.find((item) => item.key === dialog.key) ?? null)
+  if (dialog !== null && dialog.key !== "new" && editing === null) setDialog(null)
+  const open = dialog !== null && (dialog.key === "new" || editing !== null) ? dialog : null
+  // The drawer keeps its last form while it slides out (nextShown).
+  const [shown, setShown] = useState<Shown<Opened>>(null)
+  const next = nextShown(shown, open)
+  if (next !== shown) setShown(next)
+  // "Done" adds or edits only while the form is open (takesDone).
+  function done(entry: Entry) {
+    const form = takesDone(open !== null) ? open : null
+    if (form === null) return
+    if (form.key === "new") edit.add("source", entry)
+    else edit.edit("source", form.key, entry)
+    setDialog(null)
+  }
 
   const actions = (row: JoinedRow) => {
     if (row.mark === "removed") {
@@ -118,7 +138,7 @@ export function Blocklists() {
           id={String(row.entry.id)}
           up={place > 0}
           down={place < draft.list.length - 1}
-          onEdit={() => setDialog(row.key)}
+          onEdit={() => setDialog({ key: row.key, entry: row.entry })}
           onMove={(step) => edit.move("source", row.key, step)}
           onRemove={() => {
             asked.current = row.key
@@ -175,7 +195,7 @@ export function Blocklists() {
             />
           ) : null}
           {writer && state.loaded ? (
-            <Button size="sm" onClick={() => setDialog("new")}>
+            <Button size="sm" onClick={() => setDialog({ key: "new" })}>
               {t("blocklists.add")}
             </Button>
           ) : null}
@@ -255,19 +275,16 @@ export function Blocklists() {
           }
         />
       ) : null}
-      {open !== null ? (
+      {shown === null ? null : (
         <SourceDialog
-          entry={open === "new" ? undefined : open.entry}
-          added={open !== "new" && draft.added.includes(open.key)}
-          taken={takenIds(state, open === "new" ? null : open.key)}
+          open={open !== null}
+          entry={shown.item.entry}
+          added={shown.item.key !== "new" && draft.added.includes(shown.item.key)}
+          taken={takenIds(state, shown.item.key === "new" ? null : shown.item.key)}
           onClose={() => setDialog(null)}
-          onDone={(entry) => {
-            if (open === "new") edit.add("source", entry)
-            else edit.edit("source", open.key, entry)
-            setDialog(null)
-          }}
+          onDone={done}
         />
-      ) : null}
+      )}
       <RemoveQuestion
         id={removing === null ? null : String(rows.find((row) => row.key === removing)?.entry.id ?? "")}
         onClose={() => setRemoving(null)}

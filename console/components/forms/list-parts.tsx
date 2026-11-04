@@ -10,21 +10,14 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { Problem } from "@/lib/api/problem"
 import { problemText } from "@/lib/feedback/problem-message"
 import { type Check, checkLines, type CheckTone } from "@/lib/drafts/check"
 import type { ListChange } from "@/lib/drafts/list-changes"
+import { reviewFooter, takesDone } from "@/lib/form-close"
 
 // The parts that the pages share which edit lists of tables, such as the
 // sources of the Blocklists page and the names of the Rules page: the menu
@@ -80,10 +73,10 @@ type ReviewProps = {
   check: { check: Check; key: string | null } | null
   onOpen: () => void
   onClose: () => void
-  // Where the focus goes when the dialog closes: the menu button of a row that
-  // a refusal of the check names, or the button that opened it.
+  // Where the focus goes when the review closes: the menu button of a row
+  // that a refusal of the check names, or the button that opened it.
   finalFocus: () => HTMLElement | boolean | null
-  // Runs the save, and gives true where the dialog can close.
+  // Runs the save, and gives true where the review can close.
   onSave: () => Promise<boolean>
 }
 
@@ -94,14 +87,17 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
   ochre: { icon: RiTimeFill, color: "text-ochre" },
 }
 
-// "Review and save" and its dialog: one line for each change of each list, by
-// entry, and the line about the comments of the file (ADR-040.3). "Save
-// changes" sends the list. A refusal at a place shows the words of the
-// server under the line of its entry, and any other one above the list. As
-// it opens, the dialog sends the dry run and shows its answer above the list,
-// and a refusal of the check marks the line of its entry the same way. The
-// answer never locks "Save changes" (ADR-036). The dialog closes when the
-// save works.
+// "Review and save" and its review in the form drawer (ADR-049): one line for
+// each change of each list, by entry, and the line about the comments of the
+// file (ADR-040.3). "Save changes" sends the list. A refusal at a place shows
+// the words of the server under the line of its entry, and any other one
+// above the list. As it opens, the review sends the dry run and shows its
+// answer above the list, and a refusal of the check marks the line of its
+// entry the same way. The answer never locks "Save changes" (ADR-036). The
+// review opens from the save bar, not from a form, so "Back" closes the
+// drawer and the draft stays on the page. The review holds no change of its
+// own, so each close is at once. While the save sends, nothing closes the
+// drawer, and "Back" is off. The review closes when the save works.
 export function ListsReview(props: ReviewProps) {
   const { groups, about, pickFirst, ready, conflict, stale, saving, unknown, refusal, check } = props
   const { onOpen, onClose, onSave, finalFocus } = props
@@ -115,6 +111,8 @@ export function ListsReview(props: ReviewProps) {
     else onClose()
   }
   async function save() {
+    // A click while the drawer slides out sends nothing.
+    if (!takesDone(open)) return
     if (await onSave()) setOpen(false)
   }
   // A new check wins over an older refusal of a save.
@@ -128,27 +126,41 @@ export function ListsReview(props: ReviewProps) {
       <Button disabled={changes.length === 0 || conflict} onClick={() => show(true)}>
         {t("settings.review")}
       </Button>
-      <Dialog open={open} onOpenChange={show}>
-        <DialogContent className="sm:max-w-lg" finalFocus={finalFocus}>
-          <DialogHeader>
-            <DialogTitle>{t("settings.reviewTitle")}</DialogTitle>
-            <DialogDescription>{about}</DialogDescription>
-          </DialogHeader>
-          {lines.length > 0 ? (
-            <div role="status" className="flex flex-col gap-1">
-              {lines.map((item) => {
-                const { icon: Icon, color } = TONES[item.tone]
-                return (
-                  <p key={item.phrase.key} className="flex items-center gap-2 text-sm font-medium">
-                    <Icon aria-hidden className={`size-4 shrink-0 ${color}`} />
-                    {t(item.phrase.key, item.phrase.values)}
-                  </p>
-                )
-              })}
-            </div>
-          ) : null}
-          {above ? <ProblemLines problem={above} /> : null}
-          <div className="flex max-h-[50vh] flex-col gap-3 overflow-auto">
+      <FormDrawer
+        open={open}
+        title={t("settings.reviewTitle")}
+        description={about}
+        onClose={() => show(false)}
+        finalFocus={finalFocus}
+      >
+        <div className="flex min-h-0 flex-1 flex-col">
+          <FormDrawerBody className="gap-3">
+            {lines.length > 0 ? (
+              <div role="status" className="flex flex-col gap-1">
+                {lines.map((item) => {
+                  const { icon: Icon, color } = TONES[item.tone]
+                  return (
+                    <p key={item.phrase.key} className="flex items-center gap-2 text-sm font-medium">
+                      <Icon aria-hidden className={`size-4 shrink-0 ${color}`} />
+                      {t(item.phrase.key, item.phrase.values)}
+                    </p>
+                  )
+                })}
+              </div>
+            ) : null}
+            {above ? <ProblemLines problem={above} /> : null}
+            {/* Why "Save changes" waits, above the list, so it is in view. */}
+            {unknown ? <p className="text-ochre text-sm font-medium">{t("settings.unknown")}</p> : null}
+            {stale ? <p className="text-ochre text-sm font-medium">{t("settings.check.stale")}</p> : null}
+            {conflict ? (
+              <p role="alert" className="text-ochre text-sm font-medium">
+                {pickFirst}
+              </p>
+            ) : ready ? null : (
+              <p role="alert" className="text-crimson text-sm font-medium">
+                {t("settings.noRevision")}
+              </p>
+            )}
             {groups.map((group, index) => (
               <section key={group.title ?? index} className="flex flex-col gap-1.5">
                 {group.title ? <h3 className="text-sm font-semibold">{group.title}</h3> : null}
@@ -166,27 +178,21 @@ export function ListsReview(props: ReviewProps) {
                 </ul>
               </section>
             ))}
-          </div>
-          <p className="text-muted-foreground text-sm">{t("settings.list.comments")}</p>
-          {unknown ? <p className="text-ochre text-sm font-medium">{t("settings.unknown")}</p> : null}
-          {stale ? <p className="text-ochre text-sm font-medium">{t("settings.check.stale")}</p> : null}
-          {conflict ? (
-            <p role="alert" className="text-ochre text-sm font-medium">
-              {pickFirst}
-            </p>
-          ) : ready ? null : (
-            <p role="alert" className="text-crimson text-sm font-medium">
-              {t("settings.noRevision")}
-            </p>
-          )}
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" disabled={saving} />}>{t("feedback.cancel")}</DialogClose>
-            <Button disabled={saving || !ready || conflict} onClick={() => void save()}>
+            <p className="text-muted-foreground text-sm">{t("settings.list.comments")}</p>
+          </FormDrawerBody>
+          <FormDrawerFooter {...reviewFooter(saving)}>
+            <FormDrawerCancel back />
+            <Button
+              type="button"
+              disabled={saving || !ready || conflict}
+              aria-busy={saving}
+              onClick={() => void save()}
+            >
               {saving ? t("settings.saving") : t("settings.save")}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </FormDrawerFooter>
+        </div>
+      </FormDrawer>
     </>
   )
 }

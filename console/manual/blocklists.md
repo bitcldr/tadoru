@@ -139,20 +139,26 @@ its address, then click "Refresh".
 Only an `operator` and an `admin` can change the lists. A change stays on the page until you save
 it, so you can make several changes and save them together.
 
-- "Add a list": opens a dialog for a new list. Give it a name, and say where the list is: a web
-  address that starts with `https://`, or a file in the configuration folder of the server. The file
-  must be there already. Click "Done", and the list goes to the end of the table.
+- "Add a list": opens a panel for a new list at the right side of the page, beside the table. On a
+  phone, it rises from the bottom. Give the list a name, and say where the list is: a web address
+  that starts with `https://`, or a file in the configuration folder of the server. The file must
+  be there already. Click "Done", and the list goes to the end of the table.
 - The menu of a row, the button with three dots, holds "Edit", "Move up", "Move down" and "Remove".
-  - "Edit" opens the same dialog. The name of a list that the server already has does not change. To
+  - "Edit" opens the same panel. The name of a list that the server already has does not change. To
     rename a list, add a new list, change the groups that name the old one on the server, and then
     remove the old list.
   - "Move up" and "Move down" move the list one place. The server tries the lists in this order.
   - "Remove" asks first. If a group of devices names the list, the question names the group. The
     server then refuses the save until the group stops naming the list. A removed list stays in the
     table, struck out, with "Undo", until you save.
-- "Checks of a new copy" in the dialog holds the six checks of the server for this one list. An
+- "Checks of a new copy" in the panel holds the six checks of the server for this one list. An
   empty field takes the number of `blocking.toml`. For a list in a file, an empty "Fewest rules"
   means 1.
+- "Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
+  swipe close it too. If you changed the form, the panel does not close at once. "Cancel" turns red
+  and says "Discard changes", and a line beside it says "Click again to close without your
+  changes.". Click it again, or press Escape again, to close the panel and drop what you typed. To
+  keep the form, click a field: the button says "Cancel" again.
 - A changed row has a line at its left edge, and a word next to its name: "new", "changed", "moved"
   or "removed".
 
@@ -160,22 +166,24 @@ it, so you can make several changes and save them together.
 
 At the bottom of the page, a bar counts your changes, with "Discard" and "Review and save".
 
-1. Click "Review and save". The dialog lists each change, such as "Add mine" or "Move tiny from 2 to
-   1".
+1. Click "Review and save". The review opens in a panel at the right side of the page, beside the
+   table. On a phone, it rises from the bottom. It lists each change, such as "Add mine" or "Move
+   tiny from 2 to 1". Click "Back" to close the panel: your changes stay on the page.
 2. Read the line about comments. The comment lines of `blocking.toml` stay at their place in the
    file. After a removal or a move, a comment can sit above another list. The comment lines inside a
    list are lost.
-3. Click "Save changes". A message says "Changes saved as revision 42", with "Show in History".
+3. Click "Save changes". The panel stays open until the server answers. A message says "Changes
+   saved as revision 42", with "Show in History".
 
 The server reads a new list at once, so the table soon shows its state. If the server refuses the
-change, the dialog stays open and shows the words of the server. When the words name one list, they
-also show under its row after you close the dialog, with a red line at its left edge. Your next
+change, the review stays open and shows the words of the server. When the words name one list, they
+also show under its row after you click "Back", with a red line at its left edge. Your next
 change of the lists clears them. If another change of the configuration came first, the page reads
 `blocking.toml` again and keeps your changes. If the other change also changed the lists, a line
 above the table asks you to pick: "Keep your list" or "Take the list of revision 43". Until you
 pick, the table shows the lists as you last read them, and "Review and save" waits.
 
-If the server gives no answer, the dialog says so. Click "Save changes" again: the same changes
+If the server gives no answer, the review says so. Click "Save changes" again: the same changes
 cannot apply twice.
 
 ## On a phone
