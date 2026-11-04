@@ -1,14 +1,15 @@
 //! The read of the clock hours that the folding has not reached, with a bound on its work
 //! (`10-web-console/07-hourly-stats.md`, "The work of a live read is bounded").
 //!
-//! A read of `hourly` that reaches the two clock hours counts their rows that wait past the
-//! watermark, with the code of the folding. One probe per clock hour says whether the hour waits
-//! and whether it is too large to count, and its work has a bound however large the hours and
-//! however far behind the watermark. An hour past [`LIVE_ROWS`] answers its bucket.
+//! A read of `hourly`, `top` or `top-blocked` that reaches the two clock hours counts their rows
+//! that wait past the watermark, with the code of the folding. One probe per clock hour says
+//! whether the hour waits and whether it is too large to count, and its work has a bound however
+//! large the hours and however far behind the watermark. An hour past [`LIVE_ROWS`] answers its
+//! bucket.
 //!
-//! The store keeps the last count in [`Live`], and every read reuses it for [`LIVE_EVERY`]. One
-//! read counts at a time, and a read that finds a count running waits for it, [`LIVE_WAIT`] at
-//! most. A redaction voids the count: it moves the epoch, and the slot empties. A count is stored
+//! The store keeps the last count in [`Live`], and every read reuses it for [`LIVE_EVERY`], so the
+//! overview, which asks the three routes at once, counts the rows once. One read counts at a
+//! time, and a read that finds a count running waits for it, [`LIVE_WAIT`] at most. A redaction voids the count: it moves the epoch, and the slot empties. A count is stored
 //! only where the epoch is still the one that its read took before its snapshot, so a count of
 //! rows that a redaction cleared never reaches a read that starts after the redaction answered.
 //!
@@ -24,13 +25,17 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{Bucket, HOUR_MS, LIVE_HOURS, Reader, Reading, Tallied, Tally, bucket_of, tally_of};
+use super::{
+    BlockedRanked, Bucket, HOUR_MS, LIVE_HOURS, Ranked, Reader, Reading, Tallied, Tally, Top,
+    blocked_of, bucket_of, tally_of, top_of,
+};
 use crate::error::StoreError;
 
 /// The most rows of one live hour that a read counts. An hour with more answers its bucket, which
 /// is short of its newest rows, until the folding reaches them. The rows of dynamic updates count
-/// too, because they cost the walk as much.
-pub const LIVE_ROWS: usize = 200_000;
+/// too, because they cost the walk as much. One count of two hours of this many rows takes about
+/// 0.3 s, well under [`LIVE_WAIT`] (`docs/99-reference/benchmarks.md`).
+pub const LIVE_ROWS: usize = 30_000;
 
 /// How long one count of the live hours answers every read, with no new count.
 pub const LIVE_EVERY: Duration = Duration::from_secs(10);
@@ -161,12 +166,20 @@ pub(crate) enum HourState {
     Uncounted,
 }
 
-/// The counts of one hour from its rows, as the next fold writes them.
+/// The counts of one hour from its rows, as the next fold writes them. Every list is counted on
+/// every count, so `hourly` and the top lists share one.
 #[derive(Debug)]
 pub(crate) struct HourCount {
     pub(crate) bucket: Bucket,
     pub(crate) types: Vec<Tallied>,
     pub(crate) codes: Vec<Tallied>,
+    /// The busiest names, or `None` where `store_names` is off: the folded list of the hour stays,
+    /// as the next fold leaves it.
+    pub(crate) domains: Option<Vec<Ranked>>,
+    /// The busiest clients, or `None` where `store_clients` is off, the same way.
+    pub(crate) clients: Option<Vec<Ranked>>,
+    /// The most blocked names, or `None` where `store_names` is off.
+    pub(crate) blocked: Option<Vec<BlockedRanked>>,
 }
 
 /// What a read does with the slot.
@@ -190,6 +203,27 @@ struct Counting<'a> {
 pub(crate) struct Seen<'a> {
     pub(crate) hours: &'a [LiveHour],
     pub(crate) reading: Reading,
+}
+
+impl Seen<'_> {
+    /// The clock hours in a range that the read counted from the rows.
+    pub(crate) fn counted(&self, from: i64, to: i64) -> impl Iterator<Item = (i64, &HourCount)> {
+        self.hours
+            .iter()
+            .filter(move |live| (from..=to).contains(&live.hour))
+            .filter_map(|live| match &live.state {
+                HourState::Counted(count) => Some((live.hour, &**count)),
+                HourState::Folded | HourState::Uncounted => None,
+            })
+    }
+
+    /// Whether a clock hour in a range holds rows that the read did not count, so its bucket is
+    /// short of them.
+    pub(crate) fn uncounted(&self, from: i64, to: i64) -> bool {
+        self.hours.iter().any(|live| {
+            (from..=to).contains(&live.hour) && matches!(live.state, HourState::Uncounted)
+        })
+    }
 }
 
 impl Default for Live {
@@ -610,6 +644,18 @@ impl Reader {
             bucket: bucket_of(connection, hour, reading)?,
             types: tally_of(connection, hour, Tally::Types)?,
             codes: tally_of(connection, hour, Tally::Codes)?,
+            domains: reading
+                .names
+                .then(|| top_of(connection, hour, Top::Domains, reading))
+                .transpose()?,
+            clients: reading
+                .clients
+                .then(|| top_of(connection, hour, Top::Clients, reading))
+                .transpose()?,
+            blocked: reading
+                .names
+                .then(|| blocked_of(connection, hour, reading))
+                .transpose()?,
         })
     }
 }
@@ -652,6 +698,30 @@ impl Live {
     /// Wake every read that waits, as a count that ends does.
     pub(crate) fn wake(&self) {
         self.settled.notify_all();
+    }
+}
+
+impl Live {
+    /// Whether the count that the slot holds lists `key` in a list that it counted from the rows:
+    /// a name, a blocked name or a client. For the tests of `api`, which show that a purge reaches
+    /// the count in memory.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub(crate) fn counted_lists(&self, key: &str) -> bool {
+        let slot = self.locked();
+        let Some(last) = &slot.last else {
+            return false;
+        };
+        last.hours.iter().any(|hour| match &hour.state {
+            HourState::Counted(count) => {
+                let ranked = count.domains.iter().chain(&count.clients).flatten();
+                let blocked = count.blocked.iter().flatten();
+                ranked
+                    .map(|ranked| &ranked.key)
+                    .chain(blocked.map(|ranked| &ranked.key))
+                    .any(|held| held == key)
+            }
+            HourState::Folded | HourState::Uncounted => false,
+        })
     }
 }
 
