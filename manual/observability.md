@@ -319,7 +319,8 @@ as `192.168.1.10:9153`.
 
 Every counter starts at zero, and a restart sets it back to zero. Read a
 counter with `rate()` or `increase()`, which handle the reset. A counter that has not counted yet is
-not on the page: a metric appears the first time the server records it. A gauge says a value now,
+not on the page: a metric appears the first time the server records it. `dns_log_dropped_total`
+is the exception, on the page from the start at 0 for each reason. A gauge says a value now,
 and you read it as it is.
 
 These queries answer the usual questions:
@@ -347,6 +348,7 @@ These alerts catch what goes wrong most often:
 | `time() - dns_cache_snapshot_last_write_timestamp_seconds > 7200`  | The cache snapshot, written every 15 minutes by default, has not been written for two hours. That is most often a full disk |
 | `rate(dns_querylog_dropped_total{reason!="log_off"}[15m]) > 0`     | The query log loses rows. The label `reason` says why. `queue_full` is load, or a log that still opens, and no line is logged for it. `write_failed` comes with the line `could not write query log rows`. [When something is refused](troubleshooting.md) has "The query log answers query-log-starting" |
 | `increase(dns_querylog_dropped_total{reason="log_off"}[15m]) > 0`  | The query log is off. Either its database did not open, and the line `the query log could not be opened, so nothing is recorded` says why, or its writer ended in a panic, whose message goes to standard error only |
+| `increase(dns_log_dropped_total[15m]) > 0`                         | The log loses lines, because standard output does not take them. Look at what reads it: the journal, the log driver of the container, or a paused terminal |
 | `rate(dns_upstream_mismatched_replies_total[5m]) > 0`              | Replies that match no query arrive, which can be a spoofing attempt |
 | `dns_blocking_disabled == 1` for more than an hour                 | Somebody turned blocking off and did not turn it back on       |
 | `rate(dns_listener_errors_total[5m]) > 0`                          | A listener fails to read or accept, which is most often a machine out of file descriptors |
@@ -664,6 +666,7 @@ writes the witness first. Look at the disk of the state root then.
 | `dns_querylog_rows_total`      | counter |        | Rows written to the query log                                   |
 | `dns_querylog_dropped_total`   | counter | `reason` | Rows lost: `queue_full` for a full queue, `write_failed` for a batch that did not commit, and `log_off` for a query log that is not running. That is a database that did not open, with the line `the query log could not be opened, so nothing is recorded`, or a writer that ended in a panic, whose message goes to standard error only |
 | `dns_querylog_bytes`           | gauge   |        | The disk space that the query log takes                         |
+| `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `queue_full` for a full queue, `too_large` for a line larger than the queue, `write_failed` for a line that standard output refused, and `writer_gone` for the lines of a thread of the log that ended in a panic. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
 | `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |
 
 ### The doors of the API

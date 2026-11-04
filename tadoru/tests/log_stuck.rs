@@ -82,6 +82,11 @@ fn data_dir() -> (tempfile::TempDir, String) {
 /// Start the server on the roots of `dir`, with `stdout`, its standard error in `errors.log`, and
 /// the variables `env`.
 fn spawned(dir: &Path, stdout: Stdio, env: &[(&str, &str)]) -> Running {
+    spawned_on(dir, stdout, Stdio::null(), env)
+}
+
+/// [`spawned`], with `stdin`.
+fn spawned_on(dir: &Path, stdout: Stdio, stdin: Stdio, env: &[(&str, &str)]) -> Running {
     let errors = std::fs::File::create(dir.join("errors.log")).expect("a file for errors");
     let mut command = Command::new(BINARY);
     command
@@ -91,7 +96,7 @@ fn spawned(dir: &Path, stdout: Stdio, env: &[(&str, &str)]) -> Running {
         .arg(dir.join("run"))
         .env_remove("TADORU_LOG_FORMAT")
         .env_remove("RUST_LOG")
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(stdout)
         .stderr(errors);
     for (variable, value) in env {
@@ -213,6 +218,63 @@ fn a_full_standard_output_holds_neither_the_start_nor_the_stop() {
             assert!(text.contains("stopping"), "{text}");
         }
     }
+}
+
+/// The setup token of a first start on a terminal whose output is paused, as a terminal that
+/// somebody stopped with Ctrl-S or scrolled back. The start serves all the same, and once the
+/// output goes on, during the stop, the terminal shows the token on lines of their own, with no
+/// level or time, beside the token in its file. Break: the token printed on the thread of the
+/// start, as before, which waits in its write to the paused terminal, and the start never serves.
+#[test]
+fn a_paused_terminal_holds_neither_the_start_nor_its_token() {
+    use rustix::fs::{Mode, OFlags};
+    use rustix::pty::OpenptFlags;
+    use rustix::termios::Action;
+
+    let (dir, _) = data_dir();
+    let main = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
+        .expect("a pseudoterminal");
+    rustix::pty::grantpt(&main).expect("grantpt");
+    rustix::pty::unlockpt(&main).expect("unlockpt");
+    let name = rustix::pty::ptsname(&main, Vec::new()).expect("the name of its other end");
+    let terminal = rustix::fs::open(
+        name.as_c_str(),
+        OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .expect("the other end opens");
+    rustix::termios::tcflow(&terminal, Action::OOff).expect("the output pauses");
+    let mut server = spawned_on(
+        dir.path(),
+        terminal.try_clone().expect("the terminal again").into(),
+        terminal.try_clone().expect("the terminal again").into(),
+        &[("TADORU_LOG", "info")],
+    );
+    assert!(served(dir.path(), &mut server), "{}", errors(dir.path()));
+    let shown = read_all(main);
+    terminated(&server);
+    rustix::termios::tcflow(&terminal, Action::OOn).expect("the output goes on");
+    let status = ended(&mut server, STOP);
+    assert!(status.is_some_and(|status| status.success()), "{status:?}");
+    drop(terminal);
+    let shown = shown
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the terminal reads to its end");
+    let shown = String::from_utf8_lossy(&shown);
+    let token = std::fs::read_to_string(dir.path().join("state/setup-token"))
+        .expect("the file of the token");
+    let printed: Vec<_> = shown
+        .lines()
+        .filter(|line| line.contains("setup token: "))
+        .collect();
+    assert_eq!(printed.len(), 1, "{shown}");
+    assert!(printed[0].contains(token.trim()), "{shown}");
+    assert!(
+        !["ERROR", "WARN", "INFO", "DEBUG"]
+            .iter()
+            .any(|level| printed[0].contains(level)),
+        "{shown}"
+    );
 }
 
 /// A second SIGTERM in a held stop ends a server whose standard output is full, with status 1,

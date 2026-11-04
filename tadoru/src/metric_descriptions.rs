@@ -48,6 +48,7 @@ pub(crate) fn register() {
         config::DIFFERENCES_EMPTIED => "Times that the changes kept for IXFR of a zone started again with none, by reason.",
         pipeline::NOTIFY_ROUNDS => "Completed rounds that notify a secondary, by outcome.",
         pipeline::NOTIFY_MESSAGES => "NOTIFY datagrams sent, including retransmissions.",
+        pipeline::LOG_DROPPED => "Log lines that never reached standard output, by reason.",
         pipeline::RATE_LIMITED => "Queries that a rate limit refuses, by limit and scope.",
         pipeline::CAPACITY_REFUSED => "Queries answered SERVFAIL because the server reached its resolution limit.",
         pipeline::FORWARD_FAILURES => "Client questions that the forwarders fail to answer, by reason.",

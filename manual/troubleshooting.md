@@ -4093,7 +4093,8 @@ WARN tadoru::logging::pipe: the log dropped lines, because standard output did n
 `queue_full` counts the lines that found the queue full. `too_large` counts a line larger than the
 whole queue, 8 MiB. `write_failed` counts a line that standard output refused, such as a pipe with
 no reader. A level that hides warnings hides this line too, and the count waits for the next line
-that shows. Look at what reads standard output: the journal, the log driver of the container, or a
+that shows. The counter `dns_log_dropped_total` counts the same lines by `reason`, and it counts
+while standard output is blocked, when no line can say so. Look at what reads standard output: the journal, the log driver of the container, or a
 terminal that is paused or scrolled back.
 
 A start that cannot start the thread of the log stops at once, before it binds a socket or writes
