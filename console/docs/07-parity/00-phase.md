@@ -111,12 +111,12 @@ whole time. The account functions also share one task, who can do what, so they 
 
 | Function                                                                                       | Console phase and page                          | Waits for           |
 | ---------------------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------- |
-| TSIG keys, with a secret that the server makes or the user gives                               | 06, Serve, Shared keys (new)                    | 12.04               |
-| Secondary, secondary forwarder, catalog and secondary catalog zones                            | 06, Zones, "Add zone"                           | 12.06, 12.08        |
+| TSIG keys, with a secret that the server makes or the user gives                               | 06, Serve, Shared keys (new)                    | 12.05               |
+| Secondary, secondary forwarder, catalog and secondary catalog zones                            | 06, Zones, "Add zone"                           | 12.07, 12.09        |
 | Zone transfer and NOTIFY of one zone                                                           | 06, the zone page, panel "Transfers and NOTIFY" | 12.02, 12.04        |
 | The networks for transfer and NOTIFY, the least refresh and retry                              | 06, DNS, Zones tab                              | 12.02, 12.04, 12.09 |
-| A conversion of a zone to another kind                                                         | 06, the zone page, "Change kind"                | 12.08               |
-| A local copy of the root zone                                                                  | 06, Zones, "Add zone"                           | 12.09               |
+| A conversion of a zone to another kind                                                         | 06, the zone page, "Change kind"                | 12.09               |
+| A local copy of the root zone                                                                  | 06, Zones, "Add zone"                           | 12.10               |
 | The signing of a zone, its keys, and the DS (delegation signer) record for the parent          | 06, the zone page, Signing tab                  | 13.01, 13.03        |
 | Start a cluster, and join, promote and remove a node                                           | 05, Settings, Cluster (new)                     | 14.01               |
 | The node selector                                                                              | 05, the top bar                                 | 14.09               |

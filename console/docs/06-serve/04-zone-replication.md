@@ -513,10 +513,11 @@ said that the server does not send the notice yet.
 
 Five lines that this design found, and that it does not change:
 
-- [ ] `docs/07-parity/00-phase.md`, the table "Functions of later server phases": the rows of the
+- [x] `docs/07-parity/00-phase.md`, the table "Functions of later server phases": the rows of the
       TSIG keys, the secondary zones and the conversion of a zone still give the numbers of server
       phase 12 from before server ADR-191. The TSIG keys are now 12.05, the secondary zones 12.07
-      and 12.09, and the conversion 12.09.
+      and 12.09, and the conversion 12.09. The row of the local copy of the root zone had the same
+      fault, and it is now 12.10.
 - [x] The History page shows the words of the server for the origins `dynamic-update` and `acme`.
       Give each a word, as task 3 does for `witness`. The header line of a settings form
       (`headerPhrase` of `features/settings/header.ts`) shows the word of the server for
