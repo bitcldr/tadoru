@@ -33,6 +33,8 @@ use crate::open::{Durability, Migration, Steps, open_committing_with};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
 
+#[cfg(test)]
+mod count_tests;
 mod filter;
 #[cfg(test)]
 mod hourly_tests;
@@ -136,8 +138,8 @@ pub(crate) mod gate {
 }
 
 pub use filter::{Filter, MAX_VALUES, NameFilter, Values};
-pub use live::LIVE_ROWS;
 use live::Live;
+pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
 
 /// The file name inside the state root.
@@ -247,7 +249,7 @@ pub struct Privacy {
 ///
 /// Two fields rather than a call per column, because every column of one row must
 /// answer the same reading (`12-privacy-levels.md`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Reading {
     /// Whether the question's name, and everything else that is a name, is written.
     names: bool,
@@ -1441,6 +1443,8 @@ pub struct QueryLog {
     rows: std::sync::mpsc::SyncSender<Work>,
     dropped: Arc<Dropped>,
     stage: Arc<Stage>,
+    /// The live state of the store, whose count a redaction voids.
+    live: Arc<Live>,
 }
 
 /// What a column holds, for a redaction that clears it.
@@ -1504,6 +1508,8 @@ enum Work {
         purge: bool,
         who: String,
         at: i64,
+        /// The live state of the store, whose count the redaction voids before it answers.
+        live: Arc<Live>,
         /// Where the answer goes. The caller waits on this, on a blocking thread.
         done: std::sync::mpsc::Sender<Result<usize, StoreError>>,
     },
@@ -1604,18 +1610,25 @@ impl QueryLog {
         // runs later behind the caller's back.
         self.stage.usable()?;
         let (done, answer) = std::sync::mpsc::channel();
-        self.rows
-            .send(Work::Redact {
-                column,
-                purge,
-                who: who.to_string(),
-                at,
-                done,
-            })
-            .map_err(|_| StoreError::failed("asking for a redaction", &Gone))?;
-        answer
-            .recv()
-            .map_err(|_| StoreError::failed("waiting for a redaction", &Gone))?
+        let sent = self.rows.send(Work::Redact {
+            column,
+            purge,
+            who: who.to_string(),
+            at,
+            live: Arc::clone(&self.live),
+            done,
+        });
+        let answered = match sent {
+            Ok(()) => answer
+                .recv()
+                .map_err(|_| StoreError::failed("waiting for a redaction", &Gone))
+                .and_then(|answered| answered),
+            Err(_) => Err(StoreError::failed("asking for a redaction", &Gone)),
+        };
+        // The writer voids the count before it answers. A writer that ended without an answer may
+        // have committed first, so the count is voided here too, whatever the answer was.
+        self.live.void();
+        answered
     }
 }
 
@@ -1897,6 +1910,7 @@ impl TelemetryStore {
                 rows,
                 dropped,
                 stage: Arc::clone(&stage),
+                live: Arc::clone(&live),
             },
             store: Self {
                 path,
@@ -2445,7 +2459,7 @@ fn write_and_clear(
 
 /// Do one piece of work that is not a row.
 fn do_work(connection: &Connection, work: Work, privacy: &Privacy) {
-    let (column, purge, who, at, done) = match work {
+    let (column, purge, who, at, live, done) = match work {
         Work::Fold { done } => {
             let _ = done.send(aggregate(connection, privacy));
             return;
@@ -2455,11 +2469,15 @@ fn do_work(connection: &Connection, work: Work, privacy: &Privacy) {
             purge,
             who,
             at,
+            live,
             done,
-        } => (column, purge, who, at, done),
+        } => (column, purge, who, at, live, done),
         Work::Row(_) => return,
     };
     let answer = redact_column(connection, column, purge, &who, at, privacy);
+    // Before the answer, whether the redaction committed or not, so no read that starts after the
+    // caller hears back reuses a count of the rows as they were (`07-hourly-stats.md`).
+    live.void();
     match &answer {
         Ok(rows) => tracing::warn!(
             column = column.label(),
@@ -2471,7 +2489,37 @@ fn do_work(connection: &Connection, work: Work, privacy: &Privacy) {
     }
     // A caller that gave up is not an error: the work is done either way, and the
     // record of it is in the database.
+    #[cfg(test)]
+    before_answer::run(&live);
     let _ = done.send(answer);
+}
+
+/// A hook of the tests just before a redaction answers its caller, so a test can read the epoch
+/// at that point.
+#[cfg(test)]
+pub(crate) mod before_answer {
+    use std::cell::RefCell;
+
+    use super::Live;
+
+    /// What the hook does with the live state of the store.
+    type Hook = Box<dyn Fn(&Live)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(hook: impl Fn(&Live) + 'static) {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn run(live: &Live) {
+        HOOK.with(|slot| {
+            if let Some(hook) = slot.borrow().as_ref() {
+                hook(live);
+            }
+        });
+    }
 }
 
 /// Clear one column in every row that has it, and write down that it happened.
@@ -3644,6 +3692,7 @@ mod tests {
             rows,
             dropped: Arc::new(Dropped::default()),
             stage: Arc::new(Stage::new(Lifecycle::Ready)),
+            live: Arc::default(),
         };
 
         for at in 0..100 {
@@ -4595,6 +4644,7 @@ mod tests {
                 rows,
                 dropped: Arc::default(),
                 stage: Arc::new(Stage::new(Lifecycle::Ready)),
+                live: Arc::default(),
             };
             // The first fills the queue, and the next two find it full.
             for at in [1, 2, 3] {
@@ -6235,9 +6285,9 @@ pub struct Hourly {
     pub rcodes: Option<Vec<Tallied>>,
     /// Whether the hour is still being counted: it is the hour that holds now, or one of the two
     /// clock hours of [`LIVE_HOURS`] with rows past the watermark. Such an hour comes from its
-    /// rows, or from its bucket where the read did not count them, past [`LIVE_ROWS`]. An hour
-    /// that reads `false` can still change, where a later fold or a row written late into it
-    /// moves its counts.
+    /// rows, or from its bucket where the read did not count them: past [`LIVE_ROWS`], or after a
+    /// wait of [`LIVE_WAIT`]. An hour that reads `false` can still change, where a later fold or a
+    /// row written late into it moves its counts.
     pub counting: bool,
 }
 
@@ -6364,9 +6414,11 @@ impl Reader {
     ///
     /// From the buckets, which is what lets a question about a year be answered after the rows
     /// for it were pruned. The two clock hours of [`LIVE_HOURS`] that hold rows past the watermark
-    /// are counted from those rows, with the code of the folding, in place of their buckets. An
-    /// hour past [`LIVE_ROWS`] answers its bucket. An older hour past the watermark is its bucket,
-    /// or absent, until the folding reaches it.
+    /// are counted from those rows, with the code of the folding, in place of their buckets. One
+    /// count answers the reads of [`LIVE_EVERY`], so an hour can be that far behind the rows. An
+    /// hour past [`LIVE_ROWS`], or read while another read counts for longer than [`LIVE_WAIT`],
+    /// answers its bucket. An older hour past the watermark is its bucket, or absent, until the
+    /// folding reaches it.
     ///
     /// One snapshot holds the buckets, their lists of types and codes, the watermark and the rows,
     /// so a fold that commits during the read cannot give an old bucket beside a watermark that

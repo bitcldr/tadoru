@@ -365,19 +365,40 @@ not work, so these bounds hold:
   by `id`. The first record held the newest `id` of each hour alone, and took it as a row that
   waits. A note ahead of a snapshot, a batch that did not commit and a pruned row each made a
   folded hour read as waiting (R-LT2-001).
-- **One at a time.** `TelemetryStore` holds `Live`, the result of the last live count: the hours,
-  their buckets and their three top lists. Its key is the watermark, the largest `id`, the
-  `Reading`, and `epoch`. A read takes the lock of `Live` with `try_lock`. Where another read holds
-  it, the read uses the last result where its key matches and it is newer than `LIVE_EVERY`.
-  Where it is not, the read uses the buckets. So two polls at once cost one count.
+- **One count at a time.** `Live` holds the last count of the clock hours, and whether a read
+  counts now. A read that finds a count running waits for it on a condition variable, with one
+  deadline of `LIVE_WAIT`, 1 second, across every wakeup, and holds no snapshot while it waits.
+  Then it reuses the count, or counts where nobody does, or, past the deadline, answers the
+  buckets. The first design took the lock with `try_lock` and answered the buckets at once, so
+  two reads at once missed the current hour each time the count was old. The maintainer chose
+  the wait on 2026-11-03.
+- **Reuse.** A count answers every read for `LIVE_EVERY`, 10 seconds, where its key is the read's:
+  the epoch, the `Reading` and the clock hour. So `hourly` can be up to 10 seconds behind the
+  rows. A read takes its moment before it waits, so a count that another read made meanwhile can
+  be up to `LIVE_WAIT` later than that moment, and still answers it. The first design keyed the
+  count on the watermark and the largest `id` too. Under traffic the largest `id` moves with
+  every batch, so no read reused a count. The maintainer chose the key on 2026-11-03.
+- **A count is valid for its watermark alone.** A count holds the watermark of its snapshot. A read
+  that would reuse it reads the watermark in its own snapshot first. Where the two differ, the read
+  forgets the count and takes its turn again, under the same deadline, twice at most, and then
+  answers the buckets. A fold moves the watermark in the transaction that writes the buckets, and
+  nothing else writes the buckets of the clock hours, so with the same watermark the buckets equal
+  those beside the count. The plan first kept a count where its largest `id` was past the
+  watermark. A pass of the fold can rebuild an hour from all of its rows and still stop its
+  watermark short of that `id`, at its bound of 24 hours, and the count then answered fewer rows
+  than the bucket (LT-P-002). So a count lasts until the next fold, every five minutes under
+  traffic.
 - **No value after a redaction.** A redaction can clear a column and drop the lists of a purge
-  while the watermark, the largest `id` and the switches stay the same. So `TelemetryStore` holds
-  `epoch`, an `AtomicU64`. The writer thread adds one to it after a redaction commits, before it
-  answers the caller. Every read after the 200 of the route misses the old result.
-  `Live` also empties at that point, so the old result is not kept in memory either.
-- **Reuse.** A result newer than `LIVE_EVERY`, 10 seconds, with the same key, answers the hourly
-  read and both top reads with no new count. One poll of the overview then reads the rows once,
-  where it asks three routes.
+  while the watermark and the switches stay the same. So `Live` holds `epoch`, an `AtomicU64`. The
+  writer thread adds one to it after a redaction ends, whether it committed or not, before it
+  answers the caller, and `QueryLog::redact` adds one again after the answer, or after a writer
+  that ended without one. The slot empties at that point, so the old count is not kept in memory
+  either. A read takes the epoch before its snapshot, and a count is stored only where the epoch
+  is still that one. So a count whose snapshot began before the redaction never reaches a read
+  that starts after the route answered. Its own read began first, and answers it. A fold, a prune
+  and a reload of the switches do not move the epoch. The switches are in the key, and a prune by
+  size that reaches the rows of a clock hour leaves a count up to 10 seconds ahead of the rows,
+  which the manual says.
 
 A folding that is far behind, after a long stop, has more hours past the watermark. Those come from
 their buckets, or are absent, until the folding reaches them. It runs one pass after the other in
@@ -476,8 +497,12 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         the writer gets it too: `write_batch` writes down each row before the commit, and puts
         back what it wrote down where the batch fails.
         `HOURS_PAST_THE_WATERMARK` and its two tests went, with the walk that they held.
-- [ ] One count of the live hours for `LIVE_EVERY`, the wait of `LIVE_WAIT`, and `epoch`, in
+- [x] One count of the live hours for `LIVE_EVERY`, the wait of `LIVE_WAIT`, and `epoch`, in
       `hourly`. (#350) `Live` is stored only where the epoch still matches.
+      - What it built, beyond the line. `Work::Redact` carries the `Live` of the store, so the
+        writer voids it with no change to its loop. The tests hold a count inside its snapshot
+        with a hook, and hold the second read until `Live` counts it as a waiter, with no sleep
+        (R-LT-003). A hook just before the answer of a redaction reads the epoch (R-LT-002).
 - [ ] The live read in `top` and `top-blocked`, with the test of a purge and the live `exact`.
       (#350) The test of the merge runs the statement of `top`.
 - [x] One pass of the prune, from one reading of `Retention`, and none before the first reload, so
@@ -589,7 +614,12 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
   `LIVE_ROWS` is counted. The steps of SQLite of a read stay under a bound with 5000 rows in the
   hour and 20 000 past a watermark of 0. An hour past the bound that the folding reached reads as
   folded, with more rows waiting in another hour than one walk reads. Two reads at once count the
-  rows once. Two reads ten seconds apart with no new row count once.
+  rows once, and a read that waits past `LIVE_WAIT` answers the buckets. Two reads within
+  `LIVE_EVERY` count once, with a new row between them, and a read past it, or in a new clock
+  hour, or after a fold that moved the watermark, counts again.
+- **A redaction voids the count.** A count whose snapshot began before a redaction is not kept.
+  The writer moves the epoch before it answers, and `QueryLog::redact` moves it where the writer
+  ended with no answer.
 - **A live read writes nothing.** The file and the watermark do not move across a read.
 - **An old bucket keeps NULL.** A bucket from before migration 15, with no new row in its hour,
   answers no `forwarded`, and its `queries` is unchanged.
