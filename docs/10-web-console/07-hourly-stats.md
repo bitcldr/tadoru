@@ -413,8 +413,14 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         reads the lists and the buckets in one snapshot. It groups by `lower(name)`, as `top`
         does, and leaves out the `other` rows of the hours, building its own remainder from the
         bucket totals. `limit` caps the named rows, and `other` comes after them.
-- [ ] `GET /api/stats/top` answers a bad `from`, `to` or `limit` with the 400 problem document that its
-      OpenAPI text names, not the plain text of the framework, as `top-blocked` does (Athena A-TB-001).
+- [x] `GET /api/stats/top` and `GET /api/stats/hourly` answer a bad `from`, `to` or `limit` with the
+      400 problem document that their OpenAPI text names, not the plain text of the framework, as
+      `top-blocked` does (Athena A-TB-001, A-LR-003).
+      - What it built, beyond the line. A `kind` sent twice is the same problem document. The check
+        comes after the credentials, so a caller with none gets the 401 first. A query taken as a
+        `Result` hides from the OpenAPI document where its parameters are, and the document gave
+        `from`, `to` and `limit` of `top-blocked` as required parameters of the path. Both types
+        name the query now, and a test holds every parameter of a path to a placeholder of it.
 - [ ] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the
       rows, and `counting`, in `hourly`. An hour with rows and no bucket outside the two clock hours
       is absent.
