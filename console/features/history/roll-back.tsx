@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react"
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useId, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
@@ -14,23 +15,20 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { readDifference } from "@/lib/api/revisions"
 import { type Phrase, textOf } from "@/lib/phrase"
 import {
-  afterPage,
   comparedPhrase,
   type Listed,
-  nextPage,
   type Preview,
-  PREVIEW_PAGE,
   type PreviewFile,
   previewFiles,
-  previewOf,
+  previewOfPages,
   previewTag,
   READING,
   staleList,
   type ValueText,
 } from "@/features/history/preview"
+import { closePreview, differenceQuery, restartPreview } from "@/features/history/reads"
 import { rollBackQuestion } from "@/features/history/view"
 
 type RollBackProps = {
@@ -46,50 +44,32 @@ type RollBackProps = {
 }
 
 // The question of "Roll back to this", with what the rollback changes. It
-// reads the preview as it opens. "Roll back" waits until the preview
-// compared with the running revision of the list (ADR-039). The page gives a new key to each question, so each one starts
+// reads the preview as it opens, through differenceQuery. "Roll back" waits
+// until the preview compared with the running revision of the list
+// (ADR-039). The page gives a new key to each question, so each one starts
 // with a new read. Closing the question stops the read.
 export function RollBack({ revision, open, onOpenChange, listed, onConfirm, onReadList }: RollBackProps) {
   const { t } = useTranslation()
   const cancelRef = useRef<HTMLButtonElement>(null)
-  const [preview, setPreview] = useState<Preview>(READING)
-  // "Try again", and a preview that starts again, count up. Each count reads
-  // the first page once.
-  const [round, setRound] = useState(0)
-  const [more, setMore] = useState(false)
-  const stopMore = useRef<AbortController | null>(null)
   const headingId = useId()
+  const client = useQueryClient()
+  const read = useInfiniteQuery({ ...differenceQuery(revision), enabled: open })
+  const { fetchNextPage, isFetchingNextPage: more } = read
+  const shown = previewOfPages(read)
+  const again = shown.kind === "again"
+  const preview: Preview = again ? READING : shown
 
+  // A change that landed between two pages: the preview reads its first page alone again.
   useEffect(() => {
-    if (!open) return
-    const controller = new AbortController()
-    void readDifference(revision, PREVIEW_PAGE, controller.signal).then((result) => {
-      if (!controller.signal.aborted) setPreview(previewOf(result))
-    })
-    return () => {
-      controller.abort()
-      stopMore.current?.abort()
-    }
-  }, [open, revision, round])
+    if (again) void restartPreview(client, revision)
+  }, [again, client, revision])
+  // Closing the question stops the read and drops its pages.
+  useEffect(() => {
+    if (!open) void closePreview(client, revision)
+  }, [open, client, revision])
 
-  const readFirst = () => {
-    setPreview(READING)
-    setRound((count) => count + 1)
-  }
-
-  const readMore = async (shown: Preview & { kind: "ready" }) => {
-    const page = nextPage(shown)
-    if (page === null) return
-    const controller = new AbortController()
-    stopMore.current = controller
-    setMore(true)
-    const result = await readDifference(revision, page, controller.signal)
-    if (controller.signal.aborted) return
-    setMore(false)
-    const after = afterPage(shown, result)
-    if (after.kind === "again") readFirst()
-    else setPreview(after)
-  }
+  const readFirst = () => void restartPreview(client, revision)
+  const readMore = () => void fetchNextPage()
 
   const tag = previewTag(preview, listed)
   const stale = staleList(preview, listed)
@@ -120,7 +100,7 @@ export function RollBack({ revision, open, onOpenChange, listed, onConfirm, onRe
             }}
             more={more}
             onRetry={readFirst}
-            onMore={(shown) => void readMore(shown)}
+            onMore={readMore}
           />
         </section>
         <AlertDialogFooter>
@@ -150,7 +130,7 @@ type BodyProps = {
   onReadList: () => void
   more: boolean
   onRetry: () => void
-  onMore: (shown: Preview & { kind: "ready" }) => void
+  onMore: () => void
 }
 
 // The preview in its states. One status element stays mounted in every
@@ -211,7 +191,7 @@ function Body({ headingId, preview, stale, onReadList, more, onRetry, onMore }: 
           )}
           <ProblemLines problem={ready.problem} />
           {ready.next !== null ? (
-            <Button variant="outline" size="sm" className="self-start" disabled={more} onClick={() => onMore(ready)}>
+            <Button variant="outline" size="sm" className="self-start" disabled={more} onClick={onMore}>
               {t("revisions.preview.more")}
             </Button>
           ) : null}

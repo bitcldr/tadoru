@@ -109,7 +109,10 @@ it. The choices below go past the page map, and the maintainer reviews them:
 - The key belongs to the draft, not to one click. It stays until the outcome is known or the body
   changes.
 - The merge after a conflict follows a table of four rows. "Read again" with edits runs it too.
-- The header says "Running revision", with who made it and the summary of the server.
+- The header says "Running revision", with who made it and the summary of the server. The who
+  and the summary come from `newestRevisionsQuery` of `lib/api/revisions.ts`, the newest page of
+  `GET /api/revisions` under `["revisions", "newest"]`. It reads on open, on "Read again", and
+  after a save or a conflict.
 - The sections are in tabs that group related sections (ADR-024). The maintainer asked for the
   tabs on 2026-10-18.
 - On a wide screen, each setting is a row of two columns (ADR-025). The maintainer asked for

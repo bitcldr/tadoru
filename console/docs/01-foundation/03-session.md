@@ -184,6 +184,12 @@ the login page opens, and after the login the same address opens again.
   exists, the page says so in place of the form. When the next start writes a new token, an ochre
   note above the form says to restart the server. A token that the user copied before can still
   work, so the form stays. If the read fails, the page shows the form.
+- After a setup, the setup page moves to the login page first, and only then drops the answers of
+  the old session (`leaveSession`), so the setup page reads nothing more. After a login, the
+  login page drops the answers first, and then moves to `next`. The other order would reset each
+  query that the pages of the dashboard start as they open, and read them all twice. Neither
+  order reads `GET /api/setup` again, because `forgetAnswers` keeps `["setup"]`: the route is
+  open, so its answer belongs to no session.
 - Log out is the last item of the user menu of `01-shell.md`. It calls `logOut`. When the store
   becomes empty, the dashboard layout opens the login page. A refusal shows a toast, and the user
   stays logged in.

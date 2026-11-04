@@ -159,7 +159,8 @@ The design stays small, so a change after the review is cheap.
 ### The pages
 
 - The list is the infinite query `revisionsQuery` of `features/history/reads.ts`. The page reads
-  the first page with `limit=200` (`FIRST_PAGE` in `features/history/paging.ts`).
+  the first page with `limit=200` (`FIRST_PAGE` of `lib/api/revisions.ts`, which the header of a
+  settings form reads too).
 - "Load older revisions" under the table reads the page below the smallest revision loaded, with
   `before` and `limit=200` (`pageBelow` of `lib/older-pages.ts`). `pagesLoaded` puts its rows
   under the rows loaded, and a row that is there already does not come twice.
@@ -237,10 +238,16 @@ The design stays small, so a change after the review is cheap.
   rollback would also undo changes that the list does not show. Where the preview names the same
   running revision as the list with another tag, a restore brought the number back. Then the
   line says "The list is out of date. Read the list again before you roll back."
-- A page with `next` offers "Show more files", which reads the page after it (`nextPage`,
-  `afterPage`). A next page with another `running` or another `tag` starts the preview again,
-  and so does a 503 `unavailable`. Another failed next page, such as a 503 `busy-comparing`,
-  keeps the files, and shows the words of the server above the button.
+- The preview is the infinite query `differenceQuery(revision)` of `features/history/reads.ts`,
+  under `["revisions", "difference", revision]`, with the `next` of a page as the page parameter
+  of the next one. `previewOfPages` gives the preview of the pages read so far.
+- A page with `next` offers "Show more files", which reads the page after it (`afterPage`). A
+  next page with another `running` or another `tag` starts the preview again, and so does a 503
+  `unavailable`. Then `restartPreview` reads the first page alone again. Another failed next
+  page, such as a 503 `busy-comparing`, keeps the files, and shows the words of the server above
+  the button. Any other failed read shows its failure.
+- Closing the question stops the read and drops its pages (`closePreview`), so a new question
+  about the same revision starts at its first page.
 - A line under the list says "This list does not show a change of a zone serial. The server can
   still refuse the rollback, for example for a frozen zone."
 - `unknown`: "The server did not show what this rollback changes.", then the `detail` of the
@@ -379,7 +386,7 @@ The design stays small, so a change after the review is cheap.
   guess: `canRollBack` of each role, the running row, a `failed` row and a running row with no
   `tag`. The 10th `activated` row below the running one gives true, and the 11th gives false.
   Each time inside `withZone("America/New_York", ...)`.
-- `tests/features/history/paging.test.ts`: the first page asks for 200. The rules of the older
+- `tests/lib/api/revisions.test.ts`: the first page asks for 200. The rules of the older
   pages are in `tests/lib/older-pages.test.ts` (`pageBelow`, `pagesLoaded`), and their reads in
   `tests/features/history/reads.test.ts`.
 - `tests/features/history/changes.test.ts`: the word of each change, with and without settings, and
