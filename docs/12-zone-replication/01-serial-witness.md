@@ -1542,6 +1542,12 @@ It names a zone with a lost journal the same way. It names a lost history.
 | `dns_zone_witness_sync_seconds`    | histogram | none     | The time of each write and sync of the witness     |
 | `dns_zone_witness_rows`            | gauge     | none     | The rows of the store                              |
 
+The store records the last three, below every writer: a failure is each batch of a writer or of an
+audited command that does not commit or fails after its commit, a refusal of the table of
+transitions included. The time runs from the start of the transaction to the end of its commit,
+in buckets from 0.5 milliseconds to 5 seconds that the binary sets where it installs the exporter.
+The rows follow each commit and each read (task 19g).
+
 **API.** `GET /api/zones/{id}` gains `served_serial` and `first_serial`, from the row of its apex,
 and the state `stopped` with its reason. `manual/api.md` is generated again. No route is new.
 
@@ -3417,6 +3423,7 @@ sees. Its line says so with "(ADR-194)".
         `manual/observability.md`, and `manual/api.md` generated again.
       - Tests: each line and each metric for one move and one stop, and the fields of the API. The
         manual tests pass.
+      - Split in three commits, 19g to 19i, to keep each under its size.
 - [x] 19a. `tadoru`: a damaged frozen journal that is an orphan says that the next start stops its
       zone, but neither the running revision nor the restored one holds that zone. Say what the
       start does with it. Found by the review of task 17g (R-W14-003).
@@ -3576,6 +3583,10 @@ sees. Its line says so with "(ADR-194)".
         one start no thaw waits, and the archive meets only the refusal of the marks out of order,
         with its own way out. The damaged and the foreign journal of 19e are the controls. Break
         run: the order of the marks held too.
+- [x] 19g. `state` and `tadoru`: the metrics of the store, below every writer: the failed writes,
+      the time of each write with its sync in a histogram with bucket edges of its own, and the
+      rows. `manual/observability.md`. Tests: a write that lands, one that fails before its commit,
+      one that fails after it and one that is refused; the buckets of the exporter.
 - [ ] 20. Benchmarks of the cost.
       - The update path at the 50th and the 99th percentile and its rate, with and without the sync
         of the witness, on an SSD and on an SD card where one is at hand.

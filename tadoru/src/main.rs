@@ -45,7 +45,7 @@ use cache::{Ttl, TtlLimits};
 use clap::Parser;
 use config::{Bootstrap, RootArgs, Roots};
 use metrics::gauge;
-use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
+use metrics_exporter_prometheus::PrometheusBuilder;
 use pipeline::{DnsService, Forwarding, telemetry};
 use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
 use state::telemetry::Retention;
@@ -3247,16 +3247,9 @@ fn revision_as_f64(revision: u64) -> f64 {
 
 /// Serve `/metrics` in the Prometheus text format.
 ///
-/// The histogram gets bucket edges chosen for DNS. An exporter's defaults start
-/// at a few milliseconds, which puts every cached answer in one bucket and shows
-/// nothing.
+/// Each histogram gets the bucket edges of `metric_descriptions::with_buckets`.
 fn install_metrics(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>> {
-    PrometheusBuilder::new()
-        .with_http_listener(address)
-        .set_buckets_for_metric(
-            Matcher::Full(telemetry::QUERY_DURATION.to_string()),
-            telemetry::DURATION_BUCKETS,
-        )?
+    metric_descriptions::with_buckets(PrometheusBuilder::new().with_http_listener(address))?
         .install()?;
     metric_descriptions::register();
     Ok(())

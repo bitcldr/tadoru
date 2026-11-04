@@ -3354,7 +3354,9 @@ fn codes_of(text: &str) -> Option<Vec<u16>> {
     }
 }
 
-/// The metric names this store publishes.
+/// The metric names this crate publishes: those of the query log, and those of the serial
+/// witness, `serials.sqlite` (`docs/12-zone-replication/01-serial-witness.md`, "What an operator
+/// sees").
 ///
 /// Here rather than in `pipeline::telemetry`, because `state` does not depend on
 /// `pipeline` and must not. They follow the same rule that module states, and the
@@ -3374,6 +3376,19 @@ pub mod names {
     pub const WRITE_FAILED: &str = "write_failed";
     /// How much disk the query log takes.
     pub const BYTES: &str = "dns_querylog_bytes";
+    /// Each write of the serial witness that failed: a batch of a writer or of an audited command
+    /// that did not commit, or that gave an error after its commit.
+    pub const WITNESS_FAILURES: &str = "dns_zone_witness_failures_total";
+    /// The time of each write of the serial witness that reaches its commit, in seconds, from the
+    /// start of its transaction to the end of its commit, the sync included.
+    pub const WITNESS_SYNC: &str = "dns_zone_witness_sync_seconds";
+    /// The bucket edges of [`WITNESS_SYNC`], in seconds: a sync of a flash disk takes about a
+    /// millisecond, and one of a busy disk or an SD card can take seconds.
+    pub const WITNESS_SYNC_BUCKETS: &[f64] = &[
+        0.000_5, 0.001, 0.002_5, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0,
+    ];
+    /// The rows of the serial witness, past the bound included, at its last read or write.
+    pub const WITNESS_ROWS: &str = "dns_zone_witness_rows";
 }
 
 #[cfg(test)]
@@ -4734,7 +4749,14 @@ mod tests {
     /// cannot depend on and must not contradict.
     #[test]
     fn every_metric_name_follows_the_convention() {
-        for name in [names::ROWS, names::DROPPED, names::BYTES] {
+        for name in [
+            names::ROWS,
+            names::DROPPED,
+            names::BYTES,
+            names::WITNESS_FAILURES,
+            names::WITNESS_SYNC,
+            names::WITNESS_ROWS,
+        ] {
             assert!(name.starts_with("dns_"), "{name} lacks the prefix");
             assert!(
                 name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
@@ -4744,6 +4766,21 @@ mod tests {
         assert!(names::ROWS.ends_with("_total"), "a counter says so");
         assert!(names::DROPPED.ends_with("_total"), "a counter says so");
         assert!(!names::BYTES.ends_with("_total"), "a gauge does not");
+        assert!(
+            names::WITNESS_FAILURES.ends_with("_total"),
+            "a counter says so"
+        );
+        assert!(!names::WITNESS_ROWS.ends_with("_total"), "a gauge does not");
+        assert!(
+            names::WITNESS_SYNC.ends_with("_seconds"),
+            "a histogram names its unit"
+        );
+        assert!(
+            names::WITNESS_SYNC_BUCKETS
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]),
+            "the edges rise"
+        );
     }
 
     /// A shutdown writes everything on the queue, not one batch of it. A queue

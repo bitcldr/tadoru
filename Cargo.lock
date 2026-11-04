@@ -2346,6 +2346,7 @@ dependencies = [
  "dns-proto",
  "flate2",
  "metrics",
+ "metrics-exporter-prometheus",
  "rand 0.9.5",
  "rusqlite",
  "rustix",

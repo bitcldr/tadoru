@@ -30,6 +30,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open_versioned};
+use crate::telemetry::names;
 
 mod applied;
 mod audit;
@@ -556,6 +557,7 @@ impl SerialWitness {
         drop(statement);
         read.quarantine = quarantine::read(&connection)?;
         read.uncovered = uncovered::read(&connection)?;
+        set_rows(read.rows.len() + read.past_bound.len());
         Ok(read)
     }
 
@@ -569,7 +571,7 @@ impl SerialWitness {
     /// [`StoreError::WitnessPastBound`] for a stored row past the bound that a write other than a
     /// reset meets, and [`StoreError::WitnessFull`] for a batch that adds a row past the limit.
     pub fn record(&self, writes: &[WitnessWrite]) -> Result<(), StoreError> {
-        self.write_batch(Batch::Writer, writes).map(|_| ())
+        counted(self.write_batch(Batch::Writer, writes)).map(|_| ())
     }
 
     /// Write the rows of the audited command `command`, `writes`, with its entry in `applied`, in
@@ -603,8 +605,7 @@ impl SerialWitness {
         writes: &[WitnessWrite],
         now: i64,
     ) -> Result<(), StoreError> {
-        self.write_batch(Batch::Command(command, now), writes)
-            .map(|_| ())
+        counted(self.write_batch(Batch::Command(command, now), writes)).map(|_| ())
     }
 
     /// The intent of `writes` as a command of kind `kind` at `now`, from a transaction that is
@@ -620,7 +621,9 @@ impl SerialWitness {
     }
 
     /// The transaction of [`SerialWitness::record`], of [`SerialWitness::record_command`] and of
-    /// [`SerialWitness::intent_of`]. It gives the intent of a batch of a command.
+    /// [`SerialWitness::intent_of`]. It gives the intent of a batch of a command. A batch that
+    /// reaches its commit records its time in [`names::WITNESS_SYNC`], and one that commits sets
+    /// [`names::WITNESS_ROWS`].
     fn write_batch(
         &self,
         batch: Batch<'_>,
@@ -636,6 +639,7 @@ impl SerialWitness {
                 .swap(false, std::sync::atomic::Ordering::SeqCst),
         };
         let mut connection = self.lock();
+        let begun = std::time::Instant::now();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
@@ -718,14 +722,21 @@ impl SerialWitness {
             rows,
             version: IntentVersion::Three,
         });
+        // Counted after every batch, as a reset deletes rows, so the gauge of the rows follows
+        // each commit. A count that fails refuses a batch that adds a row alone, as before the
+        // gauge: the limit needs it. For any other batch it leaves the gauge as it was.
+        let rows = transaction
+            .query_row("SELECT COUNT(*) FROM witness", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map(|rows| usize::try_from(rows).unwrap_or(usize::MAX));
         if added {
-            let rows: i64 = transaction
-                .query_row("SELECT COUNT(*) FROM witness", [], |row| row.get(0))
-                .map_err(|error| StoreError::failed("counting the witness", &error))?;
-            let rows = usize::try_from(rows).unwrap_or(usize::MAX);
-            if rows > MAX_WITNESS_ROWS {
+            let rows = rows
+                .as_ref()
+                .map_err(|error| StoreError::failed("counting the witness", error))?;
+            if *rows > MAX_WITNESS_ROWS {
                 return Err(StoreError::WitnessFull {
-                    rows,
+                    rows: *rows,
                     limit: MAX_WITNESS_ROWS,
                 });
             }
@@ -749,9 +760,12 @@ impl SerialWitness {
                 &"the test seam failed this write",
             ));
         }
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("committing the serial witness", &error))?;
+        let committed = transaction.commit();
+        metrics::histogram!(names::WITNESS_SYNC).record(begun.elapsed().as_secs_f64());
+        committed.map_err(|error| StoreError::failed("committing the serial witness", &error))?;
+        if let Ok(rows) = rows {
+            set_rows(rows);
+        }
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         if self
             .fail_after_commit
@@ -921,6 +935,20 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<WitnessRow, Stor
         })
     })();
     Ok(built)
+}
+
+/// `result`, the result of a write of rows, counted in [`names::WITNESS_FAILURES`] where it
+/// failed.
+fn counted<T>(result: Result<T, StoreError>) -> Result<T, StoreError> {
+    if result.is_err() {
+        metrics::counter!(names::WITNESS_FAILURES).increment(1);
+    }
+    result
+}
+
+/// Set [`names::WITNESS_ROWS`] to `rows`, the rows of the table `witness`.
+fn set_rows(rows: usize) {
+    metrics::gauge!(names::WITNESS_ROWS).set(f64::from(u32::try_from(rows).unwrap_or(u32::MAX)));
 }
 
 /// The octets in hexadecimal, for an apex that has no text.
@@ -1434,3 +1462,7 @@ mod command_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod spent_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod telemetry_tests;

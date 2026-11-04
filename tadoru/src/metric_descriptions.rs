@@ -10,6 +10,24 @@ use pipeline::telemetry as pipeline;
 use resolver::telemetry as resolver;
 use server::telemetry as server;
 use state::telemetry::names as querylog;
+use state::telemetry::names as witness;
+
+use metrics_exporter_prometheus::{BuildError, Matcher, PrometheusBuilder};
+
+/// `builder` with the bucket edges of each histogram. An exporter's defaults start at a few
+/// milliseconds, which puts every cached answer in one bucket and shows nothing. A histogram with
+/// no edges of its own is shown as a summary.
+pub(crate) fn with_buckets(builder: PrometheusBuilder) -> Result<PrometheusBuilder, BuildError> {
+    builder
+        .set_buckets_for_metric(
+            Matcher::Full(pipeline::QUERY_DURATION.to_owned()),
+            pipeline::DURATION_BUCKETS,
+        )?
+        .set_buckets_for_metric(
+            Matcher::Full(witness::WITNESS_SYNC.to_owned()),
+            witness::WITNESS_SYNC_BUCKETS,
+        )
+}
 
 macro_rules! descriptions {
     ($describe:ident, $($name:path => $help:literal),+ $(,)?) => {
@@ -129,6 +147,7 @@ pub(crate) fn register() {
         pipeline::ACME_ORDERS => "Completed ACME certificate orders, by result: issued, failed, or rate_limited.",
         querylog::ROWS => "Rows written to the query log.",
         querylog::DROPPED => "Query log rows lost before queuing or during writing, by reason: queue_full, write_failed, or log_off.",
+        witness::WITNESS_FAILURES => "Writes of the serial witness that fail, including refused writes and writes that fail after their commit.",
         api::TLS_HANDSHAKE_FAILURES => "Management TLS handshakes that fail, by door (api or console) and reason.",
         api::ATTEMPTS_REFUSED => "HTTP 429 responses after failed authentication attempts, by door (api or console) and class: login or credential.",
         api::BODIES_WAITING => "HTTP 503 busy responses because request bodies in flight fill their budget, by door: api or console.",
@@ -164,11 +183,13 @@ pub(crate) fn register() {
         pipeline::ACME_NEXT_ATTEMPT => "Next planned ACME order or renewal information request, as Unix time in seconds.",
         querylog::BYTES => "Disk space used by the query log, in bytes.",
         pipeline::RUNNING_REVISION => "Revision of the configuration that the server serves now.",
+        witness::WITNESS_ROWS => "Rows of the serial witness, including rows past the bound, at its last read or write.",
         api::CONNECTIONS_OPEN => "Management connections open now, including handshakes, by door: api or console.",
     );
     descriptions!(describe_histogram,
         pipeline::QUERY_DURATION => "Time from a DNS query arriving to its answer being written, in seconds, by transport.",
         resolver::UPSTREAM_DURATION => "Time an upstream takes to answer, in seconds, by upstream address and protocol. The quantile label identifies each summary quantile.",
+        witness::WITNESS_SYNC => "Time of each write of the serial witness that reaches its commit, including its sync, in seconds.",
     );
 }
 
@@ -181,7 +202,7 @@ mod tests {
     use metrics::{counter, gauge, histogram, with_local_recorder};
     use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
 
-    use super::register;
+    use super::{register, with_buckets};
 
     #[test]
     fn exported_metrics_carry_descriptions_without_changing_their_values() {
@@ -227,6 +248,43 @@ mod tests {
         ));
     }
 
+    /// The exporter of the binary shows both histograms with their bucket edges, and the time of
+    /// the upstreams, which has none, as a summary. Break: drop the edges of the witness, and its
+    /// time comes as a summary.
+    #[test]
+    fn the_histograms_carry_their_buckets() {
+        let recorder = with_buckets(PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        with_local_recorder(&recorder, || {
+            histogram!("dns_zone_witness_sync_seconds").record(0.002);
+            histogram!("dns_query_duration_seconds", "transport" => "udp").record(0.002);
+            histogram!("dns_upstream_duration_seconds").record(0.002);
+        });
+        let text = handle.render();
+        assert!(
+            text.contains("# TYPE dns_zone_witness_sync_seconds histogram\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dns_zone_witness_sync_seconds_bucket{le=\"0.0025\"} 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dns_zone_witness_sync_seconds_bucket{le=\"0.001\"} 0\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("# TYPE dns_query_duration_seconds histogram\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("# TYPE dns_upstream_duration_seconds summary\n"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn descriptions_do_not_create_unused_metric_series() {
         let recorder = PrometheusBuilder::new().build_recorder();
@@ -269,7 +327,9 @@ mod tests {
                     counter!(name.clone()).increment(1);
                 } else if matches!(
                     name.as_str(),
-                    "dns_query_duration_seconds" | "dns_upstream_duration_seconds"
+                    "dns_query_duration_seconds"
+                        | "dns_upstream_duration_seconds"
+                        | "dns_zone_witness_sync_seconds"
                 ) {
                     histogram!(name.clone()).record(0.001);
                 } else {
