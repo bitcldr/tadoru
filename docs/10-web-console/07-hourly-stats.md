@@ -667,6 +667,12 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
       1,000,000 rows, and the fold rebuilds a current hour from all its rows at each pass of five
       minutes). A reader must still see one bucket whole, and the percentiles stay exact. One way
       is to fold the hour in steps.
+- [ ] Each list of `GET /api/stats/top` says whether a later hour of its range had questions but
+      holds no list, because `store_names` or `store_clients` was off then or a purge cleared it.
+      `GET /api/stats/top-blocked` says this with `exact`, the domains and clients lists do not, so
+      the overview cannot show a hole after the start of the range. The maintainer placed this
+      need of the console in this phase on 2026-11-04 (its row in `server-requests.md` of the
+      console).
 - [ ] The console fills its five waiting panels from the fields, and the pin of
       `01-console-listener.md` moves to a console release that has them (needs the release
       workflow).
