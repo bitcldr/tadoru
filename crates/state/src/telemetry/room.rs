@@ -487,6 +487,14 @@ pub(super) fn checkpoint_now(connection: &Connection, path: &Path) -> Checkpoint
     }
 }
 
+/// Whether a reader holds the write-ahead log now, by a checkpoint without a wait. A page that
+/// moves while a reader holds the log is a frame that the reader keeps, and the size prune counts
+/// the log, so the prune, the give-back and the scrub move no page then (review R-SD-002). A
+/// checkpoint that fails is no reader: the move goes on, and its own checkpoint says what failed.
+pub(super) fn held_now(connection: &Connection, path: &Path) -> bool {
+    matches!(checkpoint_now(connection, path), Checkpointed::Held { .. })
+}
+
 /// How many pages one chunk of the give-back frees. 16 MiB at the page of 4 KiB, so one chunk is a
 /// short transaction. A write-ahead log that a reader holds grows by a few times one chunk at
 /// most: a chunk moves its pages and writes the pages that point at them. The tests take chunks of
@@ -598,6 +606,12 @@ fn chunks(connection: &Connection, path: &Path, stopped: &dyn Fn() -> bool) -> G
             .map_or(0, |metadata| metadata.len())
             .saturating_sub(live)
     };
+    // No page moves while a reader holds the log (`held_now`).
+    if held_now(connection, path) {
+        return GaveBack::Held {
+            stays_bytes: stays_bytes(),
+        };
+    }
     let before = super::pragma_number(connection, "freelist_count");
     let mut free = before;
     loop {

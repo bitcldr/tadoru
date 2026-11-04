@@ -2842,6 +2842,21 @@ Where the upgrade leaves part of its work in the log of the staging directory an
 cannot fold it into the file, the restore stops with `could not be written whole in the staging
 directory`, replaces nothing, and says to free space on the disk of `TMPDIR` and run it again.
 
+## The scrub of the query log does not end
+
+After a redaction, and at each start, the server scrubs the files of the query log, as
+[The query log](query-log.md#what-a-redaction-clears-from-the-file) says. While it runs,
+`dns_querylog_scrub_pending` reads 1. These lines say why it has not ended:
+
+| The server log says                                                                 | What it means and what to do |
+| ----------------------------------------------------------------------------------- | ---------------------------- |
+| `a reader holds the query log's write-ahead log, so the bytes that a redaction cleared can stay in its files until that reader ends` | A read holds the write-ahead log. The scrub goes on when it ends. A backup and the measure of the lists end on their own. Close a `sqlite3` shell that you left open on `telemetry.sqlite` |
+| `could not scrub the query log, so the bytes that its deletions left stay in its files until the next try` | A step failed, often on a full disk. Its `error` says why, and `free_bytes` says how much free space of the file is left to give back. The server tries again a minute later. Free space on the disk of the state root |
+| `the query log was made without auto-vacuum, so its free pages keep what earlier deletions left` | A warning, and the scrub has ended: `dns_querylog_scrubs_total` counts it with `outcome="limited"`. The file was made by hand or by another program, so its free pages cannot be given back. To clear them, stop the server and move `telemetry.sqlite` out of the state root, with the `-wal` and `-shm` beside it: the server starts an empty log |
+
+A redaction that fails changes no row, and says `could not clear a column` with its error. Its
+scrub still runs, and cuts the write-ahead log that it grew.
+
 ## The query log refuses a cursor
 
 `GET /api/queries` answers 400 with the type `/problems/bad-cursor` where `before` or `after` is

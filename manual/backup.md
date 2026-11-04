@@ -96,6 +96,21 @@ A state root with no `serials.sqlite` gives an archive with no copy.
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
 operator sometimes wants and never needs.
 
+An archive holds the query log as the backup's copy of it ended, which is before the backup writes
+the archive. The copy starts again when the log changes under it, so a copy that a redaction
+overtakes ends with the cleared log. A copy that ended before the redaction holds the values that
+the redaction cleared, even when the archive ended after it, and a restore of that archive brings
+them back. Delete such archives, or redact again after the restore.
+
+When the scrub of a redaction ends, no free page of the query log holds a value that the redaction
+cleared: the log says `the query log gave back its free pages and cut its write-ahead log`, and
+`dns_querylog_scrub_pending` reads 0. That holds for the file at that moment, not for later. The
+unused space inside the pages in use can still hold copies of cleared values. A prune after the
+scrub can free such a page with its copy in it, and that prune owes no new scrub. So start the
+backup soon after the scrub ends: the copy can still hold cleared values in the unused space of its
+pages in use, and in a page that a prune freed since.
+[The query log](query-log.md#what-a-redaction-clears-from-the-file) says what a redaction clears.
+
 A query log from an older build is upgraded on the copy in the staging directory, a temporary
 directory under `TMPDIR` that the restore removes. Where that fails, the restore goes on and prints
 a note. The first two notes name the staging directory: it had too little room, or the upgrade did

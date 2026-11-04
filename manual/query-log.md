@@ -474,7 +474,22 @@ included.
 
 Some bytes stay in the files after the answer: the pages that earlier prunes freed, and older
 copies of the changed pages, in the main file and in the write-ahead log, `telemetry.sqlite-wal`,
-until the log is cut.
+until the log is cut. So after the answer, the server scrubs the file. It gives back every free
+page and cuts the write-ahead log, between the rows that it writes. Then no free page and no older
+copy in the log keeps what was cleared. The scrub does not reach the unused space inside pages that
+are still in use, as the list below says.
+
+The scrub runs for up to 0.1 s of each pass of the writer, a pass every half second. In a measure
+it needed about 4 s of work at 256 MiB and about 76 s at 2 GiB, so at that pace it takes about 15 s
+and about 3 minutes. The log of the server says
+`the query log gave back its free pages and cut its write-ahead log` when it ends, and
+`dns_querylog_scrub_pending` goes from 1 to 0. The server scrubs once at each start too, so a stop
+or a crash before the end is scrubbed at the next start. That scrub gives back the free pages that
+the prune left for new rows as well, so the file shrinks at a start and grows again with the rows.
+
+A read that holds the write-ahead log delays the scrub until it ends, and the log says so once. A
+read of the API ends in a moment. A long one is a backup, the measure of the lists of a large log,
+or a `sqlite3` shell that you left open on the file.
 
 A redaction cannot reach these:
 
@@ -485,8 +500,13 @@ A redaction cannot reach these:
 - the unused space inside pages that are still in use. SQLite can leave copies of old rows there
   when it rebuilds a page, or reuses a free page and does not fill it, in this release too. A
   release before this one left more there: rows that it pruned, columns that it cleared, and the old
-  spelling of names that the upgrade to lower case rewrote. Only a rewrite of the whole file clears
+  spelling of names that the upgrade to lower case rewrote. A prune after the scrub can free such a
+  page with its copies in it, and no new scrub follows. Only a rewrite of the whole file clears
   that space, with the server stopped, and the server has no command for it yet
+
+A log made by hand without auto-vacuum cannot give its free pages back. Its scrub ends with
+`the query log was made without auto-vacuum` instead, and its free pages keep what earlier
+deletions left. Only a rewrite of the file clears them.
 
 Only an operator or an administrator clears a column.
 

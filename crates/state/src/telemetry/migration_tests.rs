@@ -1464,13 +1464,12 @@ fn a_stop_during_the_give_back_leaves_version_10_and_the_rest_for_the_next_start
     assert_eq!(free_pages(dir.path()), 0);
 }
 
-/// A reader that holds the write-ahead log ends the give-back after one chunk, at once and
-/// without waiting for it: the log grows by that chunk alone, and the free pages of the rest stay.
-/// Once the reader ends, the next open gives the rest back, and the log is cut. Here the copy runs
-/// through the open of the test's own, which has no give-back, so the give-back is called alone.
-/// Breaks: no end on a held checkpoint, and every chunk runs; the checkpoint with the wait of the
-/// connection, and the give-back waits 5 s for the reader; the pragma stepped once, as
-/// `execute_batch` does, and a chunk frees one page.
+/// A reader that holds the write-ahead log ends the give-back before its first chunk, at once and
+/// without waiting for it: the log does not grow, and the free pages stay (review R-SD-002). Once
+/// the reader ends, the next open gives them back, and the log is cut. Here the copy runs through
+/// the open of the test's own, which has no give-back, so the give-back is called alone. Breaks: no
+/// checkpoint before the first chunk, and one chunk runs; the checkpoint with the wait of the
+/// connection, and the give-back waits 5 s for the reader.
 #[test]
 fn a_reader_held_through_the_give_back_leaves_the_rest_for_the_next_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -1497,24 +1496,15 @@ fn a_reader_held_through_the_give_back_leaves_the_rest_for_the_next_open() {
     );
     let page_size = pragma_number(&connection, "page_size");
     let left = pragma_number(&connection, "freelist_count");
-    // What stays counts the chunk that the held log keeps from the file, as well as the free
-    // pages: the file keeps its size until a checkpoint folds the chunk in.
     match gave_back {
         room::GaveBack::Held { stays_bytes } => assert!(
-            stays_bytes >= (left + room::GIVE_BACK_PAGES) * page_size,
+            stays_bytes >= left * page_size,
             "{stays_bytes} for {left} free pages"
         ),
         other => panic!("{other:?}"),
     }
-    // One whole chunk, and no more.
-    assert_eq!(left, free - room::GIVE_BACK_PAGES);
-    // A chunk moves its pages and writes the pages that point at them, so its frames are a few
-    // times the chunk. The rest of the chunks would be many times more.
-    let grown = wal_bytes(&path) - wal_before;
-    assert!(
-        grown <= 4 * room::GIVE_BACK_PAGES * page_size,
-        "{grown} bytes for one chunk"
-    );
+    assert_eq!(left, free, "a chunk moved while a reader held the log");
+    assert_eq!(wal_bytes(&path), wal_before, "the held log grew");
 
     drop(reader);
     drop(connection);

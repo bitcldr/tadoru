@@ -1,13 +1,261 @@
 //! What a redaction of the query log does to the bytes of the file, past the values (ADR-324).
 //!
 //! The values go in the redaction's own transaction. [`Redacting`] runs it with
-//! `secure_delete = ON`, so the rows that it changes and the pages that it frees are zeroed in that
+//! `secure_delete = ON`, so the cells that it drops and the pages that it frees are zeroed in that
 //! commit, and with `synchronous = FULL`, so a power failure cannot take back a redaction that
 //! answered. Every other write of the log runs with `secure_delete = FAST` (`open.rs`, `Freed`).
+//!
+//! What stays after the commit is the scrub's: the free pages that earlier deletions left with
+//! their bytes, and older copies of pages in the main file and in the write-ahead log. [`Scrub`]
+//! gives back the free pages in chunks and folds and cuts the write-ahead log, on the writer,
+//! between the batches of rows. It is owed after every redaction and at every start, which covers a
+//! crash between the commit and the end of the scrub. The unused space inside pages still in use is
+//! out of its reach (ADR-324 point 6).
+//!
+//! No page moves unless a checkpoint without a wait has just cut the log, here, in the prune, in
+//! the give-back and before the `VACUUM` of a file without auto-vacuum ([`room::held_now`]): a
+//! moved page is a frame that a reader keeps in the log, and the size prune counts the log (plan
+//! pass SD-P-003, reviews R-SD-002 and R-SD2-001). A read that begins on a log that was just cut
+//! does not stop that checkpoint, so one chunk can move; the checkpoint after it is held, and no
+//! page moves after that until the read ends.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
-use super::StoreError;
+use super::room::{self, Checkpointed};
+use super::{StoreError, gate, names};
+
+/// The pages that one chunk of the scrub gives back: 4 MiB at the page of 4 KiB, the chunk of the
+/// prune. The tests take chunks of 16 pages, so a small log spans many.
+#[cfg(not(test))]
+const CHUNK: u64 = 1024;
+#[cfg(test)]
+pub(super) const CHUNK: u64 = 16;
+
+/// How long one pass of the writer spends on the scrub at most. A chunk that runs past it ends the
+/// pass, so on a slow disk a pass does one chunk, and the rows wait in the queue that long.
+const SCRUB_BUDGET: Duration = Duration::from_millis(100);
+
+/// How long a step that failed waits before the next one: a full disk does not spin.
+#[cfg(not(test))]
+const RETRY_AFTER: Duration = super::PRUNE_EVERY;
+#[cfg(test)]
+pub(super) const RETRY_AFTER: Duration = Duration::from_millis(300);
+
+/// How a scrub ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ended {
+    /// The file has no free page, and the write-ahead log is cut: no free page and no older copy in
+    /// the log keeps what the log cleared or deleted. The unused space inside pages still in use
+    /// can keep copies (ADR-324 point 6).
+    Complete,
+    /// The file has no auto-vacuum, so its free pages cannot be given back and keep what earlier
+    /// deletions left. The write-ahead log is cut. Only a rewrite of the file clears the rest.
+    Limited,
+}
+
+impl Ended {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Limited => "limited",
+        }
+    }
+}
+
+/// What one step of the scrub did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stepped {
+    /// No scrub is owed, or a failed step still waits.
+    Idle,
+    /// A chunk went back, and free pages are left.
+    More,
+    /// A reader holds the write-ahead log, so no page moved.
+    Held,
+    /// The step failed, and the next waits [`RETRY_AFTER`].
+    Failed,
+    /// The scrub ended.
+    Ended(Ended),
+}
+
+/// The scrub that the writer owes, in memory (ADR-324 point 3).
+#[derive(Debug)]
+pub(super) struct Scrub {
+    owed: bool,
+    /// The pages of one chunk.
+    chunk: u64,
+    /// Whether this scrub has said that a reader holds it, so it says it once.
+    told_held: bool,
+    /// When a failed step may try again.
+    retry_at: Option<Instant>,
+}
+
+impl Scrub {
+    /// The scrub of a start: owed, because a crash or a stop can have left the write-ahead log of
+    /// a redaction, and an upgrade or a restore free pages with bytes in them.
+    pub(super) fn owed_at_start() -> Self {
+        Self {
+            owed: true,
+            chunk: CHUNK,
+            told_held: false,
+            retry_at: None,
+        }
+    }
+
+    /// Owe a scrub, after a redaction that committed or failed: a failed one can leave a large
+    /// write-ahead log of the frames that it rolled back.
+    ///
+    /// The gauge goes to 1 here, before the redaction answers: a scrub that ended set it to 0, and
+    /// the next pass comes after the answer (review R-SD2-002).
+    pub(super) fn owe(&mut self) {
+        self.owed = true;
+        self.publish();
+    }
+
+    /// Whether a scrub is owed.
+    #[cfg(test)]
+    pub(super) const fn owed(&self) -> bool {
+        self.owed
+    }
+
+    /// The steps of one pass of the writer: while free pages are left, up to [`SCRUB_BUDGET`].
+    ///
+    /// The gauge is set at each pass, not once at the start, because the server installs its
+    /// recorder after the writer starts, and a value set before it is lost (review A-SD-003). It is
+    /// set before the steps too, so a recorder that missed the debt reads 1 while they run (review
+    /// R-SD2-002).
+    pub(super) fn run(&mut self, connection: &Connection, path: &Path) {
+        self.publish();
+        let began = Instant::now();
+        while self.step(connection, path) == Stepped::More && began.elapsed() < SCRUB_BUDGET {}
+        self.publish();
+    }
+
+    /// Set the gauge to whether a scrub is owed.
+    fn publish(&self) {
+        metrics::gauge!(names::SCRUB_PENDING).set(if self.owed { 1.0 } else { 0.0 });
+    }
+
+    /// One step: a checkpoint, and a chunk of free pages and a checkpoint where the first cut the
+    /// log.
+    pub(super) fn step(&mut self, connection: &Connection, path: &Path) -> Stepped {
+        if !self.owed || self.retry_at.is_some_and(|at| Instant::now() < at) {
+            return Stepped::Idle;
+        }
+        self.retry_at = None;
+        match self.try_step(connection, path) {
+            Ok(Stepped::Ended(ended)) => {
+                self.end(ended, connection);
+                gate::reach(gate::Point::Scrubbed, path);
+                Stepped::Ended(ended)
+            }
+            Ok(Stepped::Held) => {
+                if !self.told_held {
+                    self.told_held = true;
+                    tracing::info!(
+                        "a reader holds the query log's write-ahead log, so the bytes that a \
+                         redaction cleared can stay in its files until that reader ends"
+                    );
+                }
+                Stepped::Held
+            }
+            Ok(stepped) => stepped,
+            Err(error) => {
+                self.retry_at = Some(Instant::now() + RETRY_AFTER);
+                tracing::warn!(
+                    %error,
+                    stays_bytes = stays_bytes(connection),
+                    "could not scrub the query log, so the bytes that its deletions left stay in \
+                     its files until the next try"
+                );
+                Stepped::Failed
+            }
+        }
+    }
+
+    fn try_step(&self, connection: &Connection, path: &Path) -> Result<Stepped, StoreError> {
+        // No page moves unless the log was just cut (plan pass SD-P-003, review R-SD-002).
+        if !cut(connection, path)? {
+            return Ok(Stepped::Held);
+        }
+        // 0 is a file made without auto-vacuum, where `incremental_vacuum` frees nothing. 1 gives
+        // its pages back at each commit, so its free list is empty, and 2 is every file this server
+        // made (`open.rs`).
+        if pragma(connection, "auto_vacuum")? == 0 {
+            return Ok(Stepped::Ended(Ended::Limited));
+        }
+        let before = pragma(connection, "freelist_count")?;
+        if before == 0 {
+            return Ok(Stepped::Ended(Ended::Complete));
+        }
+        fail_a_chunk::run()?;
+        room::incremental_vacuum(connection, self.chunk)
+            .map_err(|error| StoreError::failed("giving back free pages", &error))?;
+        gate::reach(gate::Point::ScrubChunk, path);
+        fail_a_read::run()?;
+        let left = pragma(connection, "freelist_count")?;
+        if left >= before {
+            return Err(StoreError::Failed {
+                operation: "giving back free pages",
+                problem: format!("a chunk gave back no page, and {left} stay free"),
+            });
+        }
+        Ok(match (cut(connection, path)?, left) {
+            (true, 0) => Stepped::Ended(Ended::Complete),
+            (true, _) => Stepped::More,
+            (false, _) => Stepped::Held,
+        })
+    }
+
+    fn end(&mut self, ended: Ended, connection: &Connection) {
+        self.owed = false;
+        self.told_held = false;
+        self.publish();
+        metrics::counter!(names::SCRUBS, names::OUTCOME => ended.label()).increment(1);
+        match ended {
+            Ended::Complete => tracing::info!(
+                "the query log gave back its free pages and cut its write-ahead log, so no free \
+                 page and no older copy in the log keeps what a redaction cleared"
+            ),
+            Ended::Limited => tracing::warn!(
+                stays_bytes = stays_bytes(connection),
+                "the query log was made without auto-vacuum, so its free pages keep what earlier \
+                 deletions left. Only a rewrite of the file clears them"
+            ),
+        }
+    }
+}
+
+/// Fold the write-ahead log in and cut it, without a wait: true where it is cut, false where a
+/// reader holds it.
+fn cut(connection: &Connection, path: &Path) -> Result<bool, StoreError> {
+    match room::checkpoint_now(connection, path) {
+        Checkpointed::Truncated => Ok(true),
+        Checkpointed::Held { .. } => Ok(false),
+        Checkpointed::Failed { wal_bytes } => Err(StoreError::Failed {
+            operation: "folding the write-ahead log of the query log",
+            problem: format!("the checkpoint did not run, and the log keeps {wal_bytes} bytes"),
+        }),
+    }
+}
+
+/// A number from a pragma, or the error. Never 0 for a read that failed: a free list read as empty
+/// would end the scrub as complete (plan pass SD-P-005).
+pub(super) fn pragma(connection: &Connection, name: &'static str) -> Result<u64, StoreError> {
+    let value: i64 = connection
+        .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+        .map_err(|error| StoreError::failed("reading the pages of the query log", &error))?;
+    u64::try_from(value)
+        .map_err(|error| StoreError::failed("reading the pages of the query log", &error))
+}
+
+/// The bytes of the free pages, which stay in the file, for a log line. 0 where it cannot be read.
+fn stays_bytes(connection: &Connection) -> u64 {
+    super::pragma_number(connection, "freelist_count")
+        .saturating_mul(super::pragma_number(connection, "page_size"))
+}
 
 /// The settings of the transaction of a redaction, until this is dropped: `secure_delete = ON`, so
 /// the cells that the redaction drops and the pages that it frees are zeroed in its commit, and
@@ -78,3 +326,76 @@ impl Drop for Redacting<'_> {
         }
     }
 }
+
+/// The hooks of the tests that fail the next chunk of a scrub, or its read of the free list after
+/// the chunk, on this thread.
+#[cfg(test)]
+pub(super) mod fail_a_chunk {
+    use std::cell::Cell;
+
+    use crate::error::StoreError;
+
+    thread_local! {
+        static FAIL: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Fail the next `chunks` chunks of a scrub on this thread.
+    pub(crate) fn set(chunks: u32) {
+        FAIL.with(|fail| fail.set(chunks));
+    }
+
+    pub(super) fn run() -> Result<(), StoreError> {
+        super::fail_once(&FAIL, "giving back free pages")
+    }
+}
+
+#[cfg(test)]
+pub(super) mod fail_a_read {
+    use std::cell::Cell;
+
+    use crate::error::StoreError;
+
+    thread_local! {
+        static FAIL: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Fail the next `reads` reads of the free list after a chunk on this thread.
+    pub(crate) fn set(reads: u32) {
+        FAIL.with(|fail| fail.set(reads));
+    }
+
+    pub(super) fn run() -> Result<(), StoreError> {
+        super::fail_once(&FAIL, "reading the pages of the query log")
+    }
+}
+
+#[cfg(test)]
+fn fail_once(
+    fail: &'static std::thread::LocalKey<std::cell::Cell<u32>>,
+    operation: &'static str,
+) -> Result<(), StoreError> {
+    fail.with(|fail| match fail.get() {
+        0 => Ok(()),
+        left => {
+            fail.set(left - 1);
+            Err(StoreError::Failed {
+                operation,
+                problem: String::from("a test fails it"),
+            })
+        }
+    })
+}
+
+#[cfg(not(test))]
+mod fail_a_chunk {
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the same shape as the hook of the tests, which can fail"
+    )]
+    pub(super) const fn run() -> Result<(), super::StoreError> {
+        Ok(())
+    }
+}
+
+#[cfg(not(test))]
+use fail_a_chunk as fail_a_read;

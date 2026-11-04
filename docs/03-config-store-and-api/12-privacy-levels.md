@@ -66,6 +66,12 @@ clears both from the one reading of the switches for each row, the redaction of 
 both, and `carrying` counts both (`10-web-console/06-query-log.md`, "Privacy"). A forward or a
 walk with names off builds no path at all.
 
+Nor is it a free page. A redaction zeroes the cells that it drops and the pages that it frees in
+its own commit, and then scrubs the file: it gives back the free pages and cuts the write-ahead
+log (ADR-324, `10-web-console/06-query-log.md`, "The bytes of a redaction"). The unused space
+inside pages still in use can keep copies of cleared values, in this build too, until a rewrite of
+the whole file. An archive made before it and the blocks of the disk are out of its reach too.
+
 A hash is not redaction: the space of names people visit is small enough to
 enumerate, so a hashed log is a log with an extra step. A truncated name still
 says which company. Empty is the only thing that means what it says.

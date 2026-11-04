@@ -53,9 +53,14 @@ pub enum Point {
     /// In the give-back of the free pages after the copy, after each chunk and before its
     /// checkpoint. The chunk has committed.
     GiveBack,
-    /// After the transaction of a redaction ended, committed or not, and before its answer
-    /// (`telemetry/scrub.rs`).
+    /// After the transaction of a redaction ended, committed or not, and before its answer. The
+    /// scrub is owed and has not begun (`telemetry/scrub.rs`).
     Redacted,
+    /// In a scrub, after a chunk of free pages went back and before its checkpoint. The chunk has
+    /// committed.
+    ScrubChunk,
+    /// After a scrub ended.
+    Scrubbed,
 }
 
 impl Point {
@@ -66,6 +71,8 @@ impl Point {
             Self::Commit => "commit",
             Self::GiveBack => "give-back",
             Self::Redacted => "redacted",
+            Self::ScrubChunk => "scrub-chunk",
+            Self::Scrubbed => "scrubbed",
         }
     }
 
@@ -77,6 +84,8 @@ impl Point {
             "commit" => Some(Self::Commit),
             "give-back" => Some(Self::GiveBack),
             "redacted" => Some(Self::Redacted),
+            "scrub-chunk" => Some(Self::ScrubChunk),
+            "scrubbed" => Some(Self::Scrubbed),
             _ => None,
         }
     }

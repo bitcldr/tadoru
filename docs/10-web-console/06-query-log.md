@@ -799,8 +799,28 @@ space inside pages still in use can keep copies, in this build too.
   its word.
 - The tests claim what ADR-324 claims: no row of a backup at the commit keeps a cleared value, and
   no free page of it holds one. A copy in a page in use is allowed, and the tests say why.
+- `scrub::Scrub` is owed after every redaction, failed or not, and at every start. After the
+  answer, each pass of the writer gives back free pages with `incremental_vacuum`, 1024 pages a
+  chunk, and folds the write-ahead log with a `TRUNCATE` checkpoint that does not wait, for up to
+  0.1 s. A step that fails waits `PRUNE_EVERY`. The scrub ends `complete` with no free page and the
+  log cut, or `limited` for a file without auto-vacuum, and every pragma that it reads is read with
+  its error. `complete` says nothing of the unused space inside pages in use.
+- No page moves unless a checkpoint without a wait has just cut the log: in a step of the scrub,
+  in the prune by size after its deletes, in `room::give_back`, and before the `VACUUM` of a file
+  without auto-vacuum (`room::held_now`). A page that moves while a reader holds the log is a frame
+  that the reader keeps, and the size prune counts the log, so it would delete rows for it (plan
+  pass SD-P-003, reviews R-SD-002 and R-SD2-001). A read that begins on a log that was just cut does
+  not stop that checkpoint, so one chunk can still move; the checkpoint after it is held, and no
+  page moves after that until the read ends. The `VACUUM` moves every page at once, so it checks a
+  second time after the forget of the count, a commit that such a read does stop.
+- `dns_querylog_scrub_pending` and `dns_querylog_scrubs_total` say when it ended, and a log line.
+  The gauge is set at each pass, because the server installs its recorder after the writer starts
+  (review A-SD-003), and when a redaction owes a scrub, before its answer, so a scrub that ended
+  does not leave it at 0 (review R-SD2-002).
 
-The scrub of the file after the answer is the next commit of the task.
+The plan said one step a pass. The tests take chunks of 16 pages, and one step a pass of 0.5 s made
+a scrub of a few hundred pages take a minute, so a pass runs steps for up to 0.1 s. A chunk on a
+slow disk still runs past it, so a pass there does one.
 
 ### `GET /api/queries`, whole
 
@@ -904,12 +924,31 @@ what it adds too.
 - [x] `path` written by `row_for`, cut at `MAX_PATH_TEXT` by dropping steps from the end, with its property test.
 - [x] `Query::path` in `api`. `03-config-store-and-api/11-query-log.md` and `12-privacy-levels.md` name the new
       columns. (#341)
-- [ ] Follow-up hardening: a redaction leaves the bytes of what it cleared in the free pages of
+- [x] Follow-up hardening: a redaction leaves the bytes of what it cleared in the free pages of
       `telemetry.sqlite` and in an online backup, because `state` sets no `PRAGMA secure_delete`.
       The path makes it the largest such column, but `name`, `chain` and `upstream` have it too.
       The redaction runs with `secure_delete` on, or is followed by a vacuum of the freed pages.
       Its test: after the redaction of names, the bytes of `telemetry.sqlite` and its `-wal` hold no
       marker that was in a path. The review of the path found it.
+      - What it built, beyond the line. Both, as ADR-324 decides: `FAST` at every open of the log,
+        `ON` and `synchronous = FULL` for the transaction of a redaction, and a scrub after it that
+        gives back the free pages and cuts the write-ahead log, owed at each start too ("The bytes
+        of a redaction"). The tests read the bytes of the file, its `-wal` and its `-shm`, and of an
+        online backup taken at the commit, before the scrub, and hold them to what ADR-324 claims:
+        no free page and no frame of the log keeps a cleared value, and a copy in a page in use is
+        allowed. Two kill a child process, after the commit and inside a chunk of the scrub. Each
+        break of the plan fails a test. Review R-SD-001 and A-SD-001 found that SQLite keeps copies
+        in pages in use, so the claim was narrowed (overnight decision 27).
+- [ ] A command that rewrites the query log with the server stopped, so the unused space inside
+      pages still in use goes too. Every build leaves copies there: a page that a balance rebuilds,
+      a free page that comes back as a trunk of the free list, the tail of an overflow page that a
+      new row reuses (ADR-324 point 6). A release before ADR-324 left more: rows that it pruned,
+      columns that it cleared, and the old spelling of the names that migration 11 folded.
+- [ ] A check of the room of a redaction before its `UPDATE`, with a refusal that names the
+      figures, as the migrations have. The `UPDATE` can write about as much as the table, and `ON`
+      adds the pages that it frees.
+- [ ] `auth.sqlite` and the other state stores zero what they delete: a deleted account or session
+      leaves its bytes in the free pages of the file, and a backup copies them (ADR-324 point 7).
 - [ ] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
       moves to a console release that has them (needs the release workflow).
 - [x] Migration 12 in `state`: `queries_by_duration`, the check of its room from the count of the
