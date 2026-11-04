@@ -235,6 +235,11 @@ would do nothing.
   parts, such as a cached failure. `answered` is what is left of the queries, and it never goes
   below 0, so in such an hour the parts add up to more than the queries.
 - A range with no query shows "No queries in this range" in place of the chart.
+- The chart has the title of the panel as its name, in the `title` of the chart, as the chart of
+  devices has. A line for a screen reader only gives `queriesSummary(points, range)` in
+  `features/overview/series.ts`: the hour with the most queries, and the hours with the most
+  blocked and the most failed queries. Each is the oldest hour of a tie, and a count that no hour
+  has gives no line.
 - Recharts sets its styles through the DOM, which the policy allows. The build has one
   `index.html` with no page in it, so no style attribute of a page reaches the HTML (ADR-045).
 
@@ -538,6 +543,9 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 | `overview.cards.newestAt`                      | 95 of 100 answers in the hour at {{time}} came within this time                                                                                      |
 | `overview.cards.worstAt`                       | Slowest hour, at {{time}}: {{duration}}                                                                                                              |
 | `overview.chart.title`                         | Queries per hour, by answer                                                                                                                          |
+| `overview.chart.summary`                       | The most queries in one hour: {{queries, number}}, at {{time}}.                                                                                      |
+| `overview.chart.blockedSummary`                | The most blocked queries in one hour: {{blocked, number}}, at {{time}}.                                                                              |
+| `overview.chart.failedSummary`                 | The most failed queries in one hour: {{failed, number}}, at {{time}}.                                                                                |
 | `overview.series.cached`                       | Cached                                                                                                                                               |
 | `overview.series.answered`                     | Answered                                                                                                                                             |
 | `overview.series.blocked`                      | Blocked                                                                                                                                              |
@@ -662,7 +670,7 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
       colors of ADR-058, and the queries with no transport.
 - [x] Draw "How answered" with six parts by source that add up to the queries, and Failed as a
       line under the ring (decision 140 of the maintainer, ADR-059).
-- [ ] Give the chart of queries the title of its panel as its name, and a line for a screen
+- [x] Give the chart of queries the title of its panel as its name, and a line for a screen
       reader that sums it up, as the chart of devices has.
 
 ## Testing
@@ -697,6 +705,13 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
   blocked queries before `names_since` gives `blockedSince` alone, no `names_since` gives
   `blockedNone`, and `exact` false gives `blockedInexact`, also without the hours. The words of
   the first two name an older Tadoru release, and the third names no cause.
+- `tests/features/overview/series.test.ts`: one point per hour, zeros for an hour without a
+  bucket, Answered never below 0, the parts and their tokens, `hasQueries`, and the ticks of the
+  time axis, also under `Asia/Kolkata`. `queriesSummary` gives the busiest hour and the hours with
+  the most blocked and failed queries, the oldest of a tie, and no line for a count that no hour
+  has. The text of each line, and of each line of `devicesSummary`, has a place for each of its
+  values. From the source: the chart has the title of its panel as its name and the line for a
+  screen reader.
 - `tests/features/overview/device-series.test.ts`: one point per hour, 0 for an hour with no
   query, `null` for an hour with queries and no count, the note, the line in place of the chart,
   the runs of hours that were not counted, the point of the label of the tip with a hour that was

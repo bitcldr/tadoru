@@ -637,6 +637,30 @@ gives the new path of each file.
       (about 300)
 - [x] Move the save and the dry run of the lists of `blocking.toml` onto mutations with
       `afterChange`.
+- [ ] Move the read of the setup state, `readSetup` in `features/session/use-setup-view.ts`, onto
+      a query under `["setup"]`.
+- [ ] Move the read of the revisions of a settings form, `readRevisions` in
+      `features/settings/use-settings-form.ts`, onto `revisionsQuery()` of
+      `features/history/reads.ts` through `useInfiniteQuery`, and read `pages[0]`. The History
+      page holds `["revisions", "list"]` as an infinite query, so the form must not put a plain
+      query of another shape under that key. A test in `tests/features/settings/reads.test.ts`
+      opens the form and the History page on one `QueryClient`, and finds one entry under the key,
+      with its pages.
+- [ ] Move the read of the difference of a rollback, `readDifference` in
+      `features/history/roll-back.tsx`, its first page and "more", onto an infinite query under
+      `["revisions", "difference", revision]`, with the cursor of the difference as its page
+      parameter. In the same task, make the family `["revisions", "difference"]` of
+      `lib/api/keys.ts` a family of pages in place of a plain one. `keys.difference` takes the
+      revision as a string, and `readDifference` takes it as a number, so the query converts once.
+- [ ] Move the read of the devices that the query log offers, `readTop` in
+      `features/query-log/filters.tsx`, onto a query under a key of its own in the family
+      `["stats"]`, such as `["stats", "top", "devices", "log", range]`, with its row in "Query
+      keys". The key of the overview, `["stats", "top", list, span]`, has a span of other ends.
+- [ ] Move the read of a zone before its removal, `readZone` in
+      `features/zones/use-remove-zone.ts`, onto `zoneQuery(id)`.
+- [ ] Move the login, `logIn` in `features/session/login-page.tsx`, onto a mutation.
+- [ ] Move the setup, `setUp` in `features/session/setup-page.tsx`, onto a mutation.
+- [ ] Move the log out, `logOut` in `components/shell/user-menu.tsx`, onto a mutation.
 
 ## Testing
 

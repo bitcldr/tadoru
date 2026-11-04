@@ -11,6 +11,7 @@ import {
   navigation,
   type NavigationGroup,
   oldZoneAddress,
+  zoneRedirect,
   topCrumbs,
   visibleNavigation,
 } from "../../lib/navigation.ts"
@@ -244,6 +245,34 @@ test("oldZoneAddress gives the id of an old address of a zone, and null for any 
   assert.equal(oldZoneAddress({ id: "zone" }, {}), null)
   assert.equal(oldZoneAddress({ id: "zone" }, { id: "" }), null)
   assert.equal(oldZoneAddress({ id: "home-arpa" }, { id: "other" }), null)
+})
+
+// ADR-047: the route of a zone sends an old address to the path of its zone, in place of the old
+// entry of the history, and the new address is not sent on again.
+test("zoneRedirect sends an old address of a zone to the path of its zone, once", () => {
+  const target = zoneRedirect({ id: "zone" }, { id: "home-arpa" })
+  assert.deepEqual(target, { to: "/zones/$id/", params: { id: "home-arpa" }, replace: true })
+  assert.ok(target && matchesPattern(target.to, `/zones/${target.params.id}/`))
+  assert.equal(zoneRedirect(target.params, {}), null)
+  assert.deepEqual(zoneRedirect({ id: "zone" }, { id: "zone" }), {
+    to: "/zones/$id/",
+    params: { id: "zone" },
+    replace: true,
+  })
+  assert.equal(zoneRedirect({ id: "zone" }, {}), null)
+  assert.equal(zoneRedirect({ id: "home-arpa" }, { id: "other" }), null)
+})
+
+// The route table is a .tsx file, which Node does not load. So this test reads it: the route of a
+// zone throws the redirect of zoneRedirect before it loads, and nothing else.
+test("the route of a zone throws the redirect that zoneRedirect gives", () => {
+  const table = readFileSync(new URL("../../app/router.tsx", import.meta.url), "utf8")
+  const route = /const zone = createRoute\(\{([\s\S]*?)\n\}\)/.exec(table)?.[1] ?? ""
+  assert.match(route, /path: "zones\/\$id"/)
+  assert.match(
+    route,
+    /beforeLoad: \(\{ params, search \}\) => \{\s*const target = zoneRedirect\(params, search\)\s*if \(target\) throw redirect\(target\)\s*\}/,
+  )
 })
 
 test("every child path of navigation ends in a slash and lies under its item", () => {

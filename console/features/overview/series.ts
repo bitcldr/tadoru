@@ -4,7 +4,9 @@
 import type { Hour } from "../../lib/api/stats.ts"
 import { formatDay, formatHour } from "../../lib/format.ts"
 import { HOUR_MS } from "../../lib/hours.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 import type { OverviewRange } from "../../lib/polling/overview-range.ts"
+import { hourTime } from "./card-data.ts"
 
 // The four parts of a bar.
 export type SeriesKey = "cached" | "answered" | "blocked" | "failed"
@@ -82,6 +84,26 @@ export const SERIES: readonly Series[] = [
 // line of words, and no empty chart.
 export function hasQueries(points: readonly SeriesPoint[]): boolean {
   return points.some((point) => SERIES.some(({ key }) => point[key] > 0))
+}
+
+// The counts that the line for a screen reader names, each with the key of its words.
+const PEAKS = {
+  queries: "overview.chart.summary",
+  blocked: "overview.chart.blockedSummary",
+  failed: "overview.chart.failedSummary",
+} as const
+
+// The summary of the chart for a screen reader: the hour with the most queries, and the hours with
+// the most blocked and the most failed queries, each the oldest of a tie. A count that no hour has
+// gives no line.
+export function queriesSummary(points: readonly SeriesPoint[], range: OverviewRange): Phrase[] {
+  return (Object.keys(PEAKS) as (keyof typeof PEAKS)[]).flatMap((count) => {
+    let peak: SeriesPoint | undefined
+    for (const point of points) {
+      if (point[count] > (peak?.[count] ?? 0)) peak = point
+    }
+    return peak ? [{ key: PEAKS[count], values: { [count]: peak[count], time: hourTime(peak.hour, range) } }] : []
+  })
 }
 
 // The hours that the time axis names, in the zone of the browser. The chart of

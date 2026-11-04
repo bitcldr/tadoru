@@ -18,7 +18,7 @@ import { DashboardFrame } from "@/components/shell/dashboard-frame"
 import { Zones } from "@/features/zones/page"
 import { ZonePage } from "@/features/zones/zone-page"
 import { parseSearch, stringifySearch, textKeys } from "@/lib/nav-target"
-import { oldZoneAddress } from "@/lib/navigation"
+import { zoneRedirect } from "@/lib/navigation"
 import { overviewSearch } from "@/lib/polling/overview-range"
 import { logSearch } from "@/lib/polling/log-filters"
 import { BLOCKING_SCOPE } from "@/features/settings/blocking"
@@ -90,8 +90,8 @@ const zone = createRoute({
   path: "zones/$id",
   validateSearch: (search: Record<string, unknown>) => textKeys(search, ["id"]),
   beforeLoad: ({ params, search }) => {
-    const id = oldZoneAddress(params, search)
-    if (id !== null) throw redirect({ to: "/zones/$id/", params: { id }, replace: true })
+    const target = zoneRedirect(params, search)
+    if (target) throw redirect(target)
   },
   component: ZonePage,
 })

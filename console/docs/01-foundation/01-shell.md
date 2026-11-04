@@ -307,8 +307,11 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         a popover. `tests/components/font-weight.test.ts` holds both rules, and looks for 500 in
         the style sheets of `app/` too. It skips `components/ui/` and, for now, the one line of 500 in each of
         `queries-chart.tsx` and `donut.tsx` of the overview. (about 200)
-  - [ ] Give the overview 400 and 600 in place of 500, and remove its two files from `WAITING`
-        in the test.
+  - [x] Give the overview 400 and 600 in place of 500, and remove its two files from `WAITING`
+        in the test. The overview steps did it. The chart of devices gave the title of the tip of
+        `queries-chart.tsx` the weight 600, and the donut of record types did the same in
+        `donut.tsx` and removed `WAITING`. So `tests/components/font-weight.test.ts` now skips
+        only `components/ui/` and `app/fonts.css`.
   - [ ] Take the screenshots of the weights, before and after, in both themes and at 360 px: a
         table with its column headers, an empty state, a problem in a dialog, and the save bar.
 - [x] Open each form that adds or edits an item in a drawer, and keep each question a dialog
