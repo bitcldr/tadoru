@@ -203,13 +203,16 @@ export function ListsReview(props: ReviewProps) {
 // the setting that it names, each with its label. So a refusal of
 // clients.toml shows the group that still names a removed source. The review
 // shows it above its list, and the Blocklists page and the Rules page above
-// their table and their tabs after "Back".
-export function RefusalLines({ problem }: { problem: Problem }) {
+// their table and their tabs after "Back". A tab of the Rules page shows it
+// above its list too, when "Find a name" hides the row that it names
+// (hiddenRefusal). There it comes and goes as the user types, so it is drawn
+// with `live` false and has no alert role.
+export function RefusalLines({ problem, live = true }: { problem: Problem; live?: boolean }) {
   const { t } = useTranslation()
   const places = placeOfProblem(problem)
   return (
     <div className="flex flex-col gap-2">
-      <ProblemLines problem={problem} />
+      <ProblemLines problem={problem} live={live} />
       {places.length > 0 ? (
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-sm">
           {places.map((place) => (

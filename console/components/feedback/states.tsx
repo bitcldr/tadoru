@@ -155,8 +155,10 @@ export function StaleProblem({ problem }: { problem: Problem | null }) {
 
 // A refusal of the server in its own words: the title, and the detail under
 // it. A dialog shows it at its top, and a settings form above its tabs. An
-// id makes it a target of the focus.
-export function ProblemLines({ problem, id }: { problem: Problem | null; id?: string }) {
+// id makes it a target of the focus. `live` false drops the alert role, for
+// lines that come and go while the user types, so a screen reader does not
+// read them out each time.
+export function ProblemLines({ problem, id, live = true }: { problem: Problem | null; id?: string; live?: boolean }) {
   const { t } = useTranslation()
   if (problem === null) return null
   const { title, detail } = problemMessage(problem, t)
@@ -164,7 +166,7 @@ export function ProblemLines({ problem, id }: { problem: Problem | null; id?: st
     <div
       id={id}
       tabIndex={id === undefined ? undefined : -1}
-      role="alert"
+      role={live ? "alert" : undefined}
       className="flex flex-col gap-1 text-sm outline-none"
     >
       <p className="text-crimson font-medium">{title}</p>

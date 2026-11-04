@@ -37,6 +37,10 @@ Type in "Find a name" to show only the rows that hold the text, in any case. The
 of a name, of a pattern, or of a note. If you open another tab, the filter stays. To show every
 row again, clear the field.
 
+If the server refused a name or a pattern and the filter hides its row, the words of the server
+show above the list, with the file and the setting that they name. Clear the field to see the row
+with the words under it.
+
 ## The rows
 
 The rows keep the order of `blocking.toml`.
