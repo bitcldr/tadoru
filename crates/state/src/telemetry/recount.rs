@@ -17,7 +17,7 @@ use std::time::{Instant, SystemTime};
 use rusqlite::Connection;
 
 use super::pages::{self, Count};
-use super::share::lists_bytes;
+use super::share::{lists_bytes, lists_bytes_until};
 use super::{StoreError, pragma_number};
 
 /// The most live data a file holds for its lists to be measured on the writer: the lists are part
@@ -38,6 +38,9 @@ struct Running {
     answer: Receiver<Result<Measured, StoreError>>,
     /// Set by the thread before it answers, so the writer can make a pass due for it.
     ended: Arc<AtomicBool>,
+    /// Set by the writer that stops. The thread reads it before each tree and every 1024 pages,
+    /// so it ends there, and the interrupt ends the statement that runs.
+    cancelled: Arc<AtomicBool>,
     interrupt: rusqlite::InterruptHandle,
     started: Instant,
     started_at: SystemTime,
@@ -48,6 +51,7 @@ impl std::fmt::Debug for Running {
         formatter
             .debug_struct("Running")
             .field("ended", &self.ended)
+            .field("cancelled", &self.cancelled)
             .field("started_at", &self.started_at)
             .finish_non_exhaustive()
     }
@@ -162,9 +166,11 @@ impl Recount {
 
     /// Give up the measure that runs, where one does. A `VACUUM` repacked the lists that its
     /// snapshot can hold, and the forget after it can have failed and left the epoch as it was
-    /// (review R-LM2-001). Its answer is never read, and the next pass starts another.
+    /// (review R-LM2-001). Its answer is never read, and the next pass starts another. The thread
+    /// ends at its next check.
     pub(super) fn give_up(&mut self) {
         if let Some(running) = self.running.take() {
+            running.cancelled.store(true, Ordering::Release);
             running.interrupt.interrupt();
         }
     }
@@ -184,7 +190,9 @@ impl Recount {
         let interrupt = connection.get_interrupt_handle();
         let (sender, answer) = std::sync::mpsc::channel();
         let ended = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
         let ends = Arc::clone(&ended);
+        let stops = Arc::clone(&cancelled);
         #[cfg(test)]
         let points = self.held.take();
         #[cfg(not(test))]
@@ -192,7 +200,7 @@ impl Recount {
         std::thread::Builder::new()
             .name("query-log-recount".to_owned())
             .spawn(move || {
-                let measured = measure(&connection, points);
+                let measured = measure(&connection, &stops, points);
                 ends.store(true, Ordering::Release);
                 // The writer that hung up has stopped, and needs no answer.
                 let _ = sender.send(measured);
@@ -209,6 +217,7 @@ impl Recount {
         self.running = Some(Running {
             answer,
             ended,
+            cancelled,
             interrupt,
             started: Instant::now(),
             started_at,
@@ -218,8 +227,9 @@ impl Recount {
 }
 
 impl Drop for Recount {
-    /// A writer that stops does not wait for the measure: it interrupts the statement that runs.
-    /// Where none runs, the thread goes on, and holds its snapshot to its end.
+    /// A writer that stops does not wait for the measure. It cancels it: the thread ends at its
+    /// next check, before the next tree or within 1024 pages, and the statement that runs is
+    /// interrupted. An interrupt alone is lost where no statement runs (review R-LM-003).
     fn drop(&mut self) {
         self.give_up();
     }
@@ -235,7 +245,11 @@ type Points = ();
 
 /// The count and the pages of the lists, on one read snapshot: the first read after `BEGIN` takes
 /// it, and every read up to the `COMMIT` sees that state of the file.
-fn measure(connection: &Connection, points: Points) -> Result<Measured, StoreError> {
+fn measure(
+    connection: &Connection,
+    cancelled: &AtomicBool,
+    points: Points,
+) -> Result<Measured, StoreError> {
     let failed = |error: rusqlite::Error| {
         StoreError::failed("measuring the hourly lists on a snapshot", &error)
     };
@@ -249,7 +263,11 @@ fn measure(connection: &Connection, points: Points) -> Result<Measured, StoreErr
         let page_size = pages::number(connection, "page_size")
             .map_err(failed)?
             .max(1);
-        let bytes = lists_bytes(connection)?;
+        let bytes = lists_bytes_until(connection, &|| {
+            #[cfg(test)]
+            held::checked(points.as_ref());
+            cancelled.load(Ordering::Acquire)
+        })?;
         Ok(Measured {
             at,
             pages: bytes / page_size,

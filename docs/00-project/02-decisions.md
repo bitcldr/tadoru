@@ -9049,7 +9049,8 @@ the lists in `10-web-console/07-hourly-stats.md`.
      not taken. Until the count is known, the rows give way by age and not by size; a measure that
      fails lets them give way by size and starts again at its minute (decision 123). In a smaller
      file the writer measures them, in about 0.1 s from the cache of the system and about 1.5 s
-     from the disk.
+     from the disk. A writer that stops cancels the thread, which ends before its next tree or
+     within 1024 pages.
   5. Rules that stand: the rows give way by size only after a measure within the share; a failed
      measure or cut lets them give way by size and tries again at its own minute (decision 123); the
      lists of an hour go from the three tables in one transaction.

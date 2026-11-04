@@ -11,7 +11,7 @@ use super::live_tests::{HOUR, Log, asked, log, log_in};
 use super::pages::{self, Count};
 use super::prune::Pruning;
 use super::recount::Recount;
-use super::share::{Lists, hold_lists, measures};
+use super::share::{Lists, hold_lists, lists_bytes_until, measures};
 use super::*;
 use held::Held;
 
@@ -246,6 +246,65 @@ fn a_measure_taken_during_a_vacuum_is_not_taken_where_the_forget_after_it_fails(
     a_measure_during_a_vacuum(true);
 }
 
+/// A writer that stops cancels its recount, and the thread ends at its first check, before it reads
+/// a page, though no statement ran when it was cancelled, so an interrupt alone was lost. Break:
+/// interrupt without the flag, and the thread reads every tree.
+#[test]
+fn a_cancelled_recount_reads_no_page() {
+    let log = log();
+    for back in 1..=3 {
+        folded_hour(&log, back, &format!("h{back}-"), 200);
+    }
+    let mut recount = Recount::up_to(0);
+    let held = recount.hold();
+    assert_eq!(
+        hold_lists(&log.writer, roomy(), &log.path, &mut recount).unwrap(),
+        Lists::Counting
+    );
+    take_the_snapshot(&held);
+    drop(recount);
+    held.scan.send(()).unwrap();
+    wait_for("the cancelled thread", || {
+        held.ended.load(Ordering::Acquire)
+    });
+    assert_eq!(held.checks.load(Ordering::Relaxed), 1);
+}
+
+/// The measure asks whether to stop before each tree and each 1024 pages, so it stops within a
+/// tree of thousands of pages. Over the six trees of a file with one large list, a measure that
+/// never stops asks more than six times; one that stops at the second question ends with an
+/// error. Break: the sum of `aggregate = 1`, asked once a tree, and the measure asks six times.
+#[test]
+fn a_measure_stops_within_a_tree() {
+    let log = log();
+    log.writer
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 99999)
+             INSERT INTO stats_domains (hour, name, queries, blocked)
+             SELECT ?1 + (i / 1000) * 3600000, 'name-' || i || '.a-network.example.', 1, 0 FROM n",
+            [HOUR],
+        )
+        .unwrap();
+    let asked = std::cell::Cell::new(0u64);
+    let bytes = lists_bytes_until(&log.writer, &|| {
+        asked.set(asked.get() + 1);
+        false
+    })
+    .unwrap();
+    assert_eq!(
+        i64::try_from(bytes / 4096).unwrap(),
+        dbstat_pages(&log.writer)
+    );
+    assert!(asked.get() > 6, "asked {} times", asked.get());
+
+    let asked = std::cell::Cell::new(0u64);
+    lists_bytes_until(&log.writer, &|| {
+        asked.set(asked.get() + 1);
+        asked.get() == 2
+    })
+    .unwrap_err();
+}
+
 /// A store over its size, with lists that fit their share, and a count that is not known.
 fn over_its_size() -> (Log, Limits) {
     let log = log();
@@ -379,7 +438,7 @@ fn a_recount_that_ends_in_the_minute_of_a_failure_waits_for_it() {
 /// read of the count, where its snapshot is taken.
 pub(super) mod held {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     use super::super::StoreError;
@@ -392,6 +451,9 @@ pub(super) mod held {
         pub(crate) taken: Receiver<()>,
         /// Lets the thread read the pages.
         pub(crate) scan: Sender<()>,
+        /// The checks of the thread while it read the pages: one before each tree, and one each
+        /// 1024 pages.
+        pub(crate) checks: Arc<AtomicU64>,
         /// Set where the thread ended.
         pub(crate) ended: Arc<AtomicBool>,
     }
@@ -402,6 +464,7 @@ pub(super) mod held {
         read: Receiver<()>,
         taken: Sender<()>,
         scan: Receiver<()>,
+        checks: Arc<AtomicU64>,
         ended: Arc<AtomicBool>,
     }
 
@@ -415,18 +478,21 @@ pub(super) mod held {
         let (read, read_point) = channel();
         let (taken_point, taken) = channel();
         let (scan, scan_point) = channel();
+        let checks = Arc::new(AtomicU64::new(0));
         let ended = Arc::new(AtomicBool::new(false));
         (
             Held {
                 read,
                 taken,
                 scan,
+                checks: Arc::clone(&checks),
                 ended: Arc::clone(&ended),
             },
             Points {
                 read: read_point,
                 taken: taken_point,
                 scan: scan_point,
+                checks,
                 ended,
             },
         )
@@ -454,6 +520,14 @@ pub(super) mod held {
                 points.scan.recv().map_err(|_| stopped())
             }
             None => Ok(()),
+        }
+    }
+
+    pub(in crate::telemetry) fn checked(points: Option<&Points>) {
+        if let Some(points) = points {
+            points
+                .checks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }

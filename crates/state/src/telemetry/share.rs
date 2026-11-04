@@ -137,6 +137,16 @@ fn drop_hour(connection: &Connection, hour: i64) -> Result<usize, StoreError> {
 /// One `name =` query a tree, so `dbstat` reads the pages of that tree alone. A query by a list
 /// of names read every page of the file.
 pub(super) fn lists_bytes(connection: &Connection) -> Result<u64, StoreError> {
+    lists_bytes_until(connection, &|| false)
+}
+
+/// [`lists_bytes`], which asks `stopped` before each tree and each 1024 pages, and ends with an
+/// error where it answers true. It reads a row a page: the sum of `aggregate = 1` walks a whole
+/// tree in one step, so neither the question nor an interrupt reached it (review R-LM-003).
+pub(super) fn lists_bytes_until(
+    connection: &Connection,
+    stopped: &dyn Fn() -> bool,
+) -> Result<u64, StoreError> {
     let failed =
         |error: rusqlite::Error| StoreError::failed("measuring the lists of the hours", &error);
     let trees: Vec<String> = connection
@@ -152,14 +162,25 @@ pub(super) fn lists_bytes(connection: &Connection) -> Result<u64, StoreError> {
         .map_err(failed)?;
     let mut total = 0u64;
     for tree in trees {
-        let bytes: i64 = connection
-            .query_row(
-                "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name = ?1 AND aggregate = 1",
-                [tree],
-                |row| row.get(0),
-            )
+        let mut statement = connection
+            .prepare("SELECT pgsize FROM dbstat WHERE name = ?1")
             .map_err(failed)?;
-        total = total.saturating_add(u64::try_from(bytes).unwrap_or(0));
+        let mut rows = statement.query([tree]).map_err(failed)?;
+        let mut pages = 0u64;
+        loop {
+            if pages.is_multiple_of(1024) && stopped() {
+                return Err(StoreError::failed(
+                    "measuring the lists of the hours",
+                    &"the measure was cancelled",
+                ));
+            }
+            let Some(row) = rows.next().map_err(failed)? else {
+                break;
+            };
+            let bytes: i64 = row.get(0).map_err(failed)?;
+            total = total.saturating_add(u64::try_from(bytes).unwrap_or(0));
+            pages += 1;
+        }
     }
     Ok(total)
 }

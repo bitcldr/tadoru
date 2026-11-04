@@ -646,10 +646,23 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         was built and measured at 16 GiB: about 20 to 164 s, so at the top of `retention_mib` the first
         pass after a fold stops the writer for that long. The page of the measures says what that
         means, and does not change a bound.
-- [ ] The measure of the lists does not stop the writer for long at the top of `retention_mib`
+- [x] The measure of the lists does not stop the writer for long at the top of `retention_mib`
       (measure of 2026-11-04: about 20 to 164 s at 16 GiB, in the first pass after each fold). It
       must still count the pages of the lists, as the share does. One way is a running byte count
       at each fold and prune, in place of `dbstat`.
+      - What it built, beyond the line. Each write of a list counts the pages that it takes and
+        gives back in `stats_lists_pages` (migration 17), in its own transaction, from
+        `page_count`, `freelist_count` and the pointer-map pages of the usable size (ADR-323). The
+        step of the pass reads the count, in under a millisecond at every size. The cut counts the
+        pages that each hour gives back, and its budget counts the rows of the three tables
+        (plan pass LM-P-001). A `VACUUM` forgets the count before and after it. Where the count
+        is not known, after the upgrade or a `VACUUM`, a file of more than 128 MiB of data measures
+        the lists on a thread of its own, on a snapshot that reads the count, and the writer adds
+        the difference: 74 to 186 s at 16 GiB, while the writer folds. A file of less is measured
+        on the writer, in about 0.1 s from the cache and 1.5 s from the disk. Until the count is
+        known, the rows give way by age and not by size, and a failed measure lets them give way
+        (decision 123). A writer that stops cancels the thread. A count that is too high is not
+        found in a running server: the tests compare it with `dbstat` after every write.
 - [ ] A busy hour does not stop the writer at each pass (measure of 2026-11-04: 11 to 16 s for
       1,000,000 rows, and the fold rebuilds a current hour from all its rows at each pass of five
       minutes). A reader must still see one bucket whole, and the percentiles stay exact. One way

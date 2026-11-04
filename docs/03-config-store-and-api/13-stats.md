@@ -187,7 +187,8 @@ thread found at its snapshot. A measure of an older epoch is not taken: the next
 another. Until the count is known, the rows give way by age and not by size, as before any
 measure, and the pass comes at its minute and when the thread ends. A thread that fails is a failed
 measure: the rows give way by size, and it starts again a minute later (decision 123). The
-snapshot holds the write-ahead log for its time, and the log counts against the size.
+snapshot holds the write-ahead log for its time, and the log counts against the size. The writer
+that stops cancels the thread, which ends before its next tree or within 1024 pages.
 
 The cut takes the oldest hour, then the next, and counts the pages that each gives back, until the
 lists are within their share or `PRUNE_ROWS` rows of the three tables went. It takes one hour at
