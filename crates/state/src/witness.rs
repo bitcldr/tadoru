@@ -35,6 +35,7 @@ mod applied;
 mod audit;
 mod intent;
 mod merge;
+mod old_serials;
 mod quarantine;
 mod restore;
 mod start;
@@ -44,6 +45,7 @@ pub use intent::{
     WitnessContent, WitnessIntent, new_command_id,
 };
 pub use merge::{MergeKind, MergedRow, WitnessMerge};
+pub use old_serials::OldSerials;
 pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use restore::WitnessHere;
 pub use start::{

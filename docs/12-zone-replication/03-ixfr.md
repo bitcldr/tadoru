@@ -1457,7 +1457,7 @@ A task that needs an ADR says so.
       11, IX14B-P-001). The maintainer chose whole zones until the served serial is ahead of every
       serial that a secondary can still hold of the old history, and every serial where that range
       is not fully known (decisions 120, 121 and 122). Tasks 14b2 to 14b9 build it.
-- [ ] 14b2. `state`: the type `OldSerials`, with no use yet: "ahead of an arc" and the shortest arc
+- [x] 14b2. `state`: the type `OldSerials`, with no use yet: "ahead of an arc" and the shortest arc
       that holds two arcs (ADR-322 points 1 and 3).
       - Tests: the edges of "ahead of an arc" at 2^31 - 2, 2^31 - 1 and 2^31 steps, and for every
         serial; the shortest arc that holds two arcs, across 0, one inside the other, and two that

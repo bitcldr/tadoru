@@ -66,10 +66,10 @@ pub use telemetry::{
 pub use witness::{
     APPLIED_KEEP_SECONDS, AppliedCommand, AppliedEntry, AppliedState, AuditState, FreezeHead,
     IntendedQuarantine, IntendedRow, IntentVersion, MAX_APPLIED, MAX_QUARANTINE_ROWS,
-    MAX_RESTORED_APPLIED, MAX_SUMMARY, MAX_WITNESS_ROWS, MergeKind, MergedRow, PastBoundRow,
-    QuarantineContent, QuarantineRow, SerialWitness, SettledCommand, UNKNOWN_EXPIRE, WitnessAudit,
-    WitnessCommandKind, WitnessContent, WitnessFile, WitnessFound, WitnessHere, WitnessIntent,
-    WitnessLook, WitnessMerge, WitnessOpened, WitnessRow, WitnessRows, WitnessStart, WitnessState,
-    WitnessWrite, new_command_id, settle_of, settle_restored_witness_commands,
+    MAX_RESTORED_APPLIED, MAX_SUMMARY, MAX_WITNESS_ROWS, MergeKind, MergedRow, OldSerials,
+    PastBoundRow, QuarantineContent, QuarantineRow, SerialWitness, SettledCommand, UNKNOWN_EXPIRE,
+    WitnessAudit, WitnessCommandKind, WitnessContent, WitnessFile, WitnessFound, WitnessHere,
+    WitnessIntent, WitnessLook, WitnessMerge, WitnessOpened, WitnessRow, WitnessRows, WitnessStart,
+    WitnessState, WitnessWrite, new_command_id, settle_of, settle_restored_witness_commands,
     settle_witness_commands, settle_witness_commands_into,
 };
