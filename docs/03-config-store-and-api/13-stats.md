@@ -112,10 +112,12 @@ review.
 | Data                     | Kept                                              |
 | ------------------------ | ------------------------------------------------- |
 | Query log rows           | 30 days                                           |
-| Hourly buckets           | 400 days                                          |
-| The lists of each hour   | 400 days, in a quarter of the size of the log     |
+| Hourly buckets           | 1826 days (five years)                            |
+| The lists of each hour   | 1826 days, in a quarter of the size of the log    |
 
-400 rather than 365, so a year-on-year comparison has both ends.
+The buckets were kept for 400 days, so a year-on-year comparison had both ends. ADR-320 keeps
+them for five years, `Retention::stats_max_age`, because an operator asks about years of them
+("how much did this network grow"), and the counts of an hour are small, about 2.5 KiB at most.
 
 The lists of an hour are its busiest names, its busiest clients and its most blocked names. They
 can hold about 200 KiB an hour, so a year of them is larger than the log. They take a quarter of
@@ -190,7 +192,8 @@ second way to do a thing that already works.
       bucket. That is what makes running it twice write the same thing.
 - [x] Top 1000 per bucket, with an `other` row carrying the remainder.
 - [x] Latency percentiles per bucket: 50th, 95th, 99th.
-- [x] Retention: 400 days for buckets, on the same timer as the row pruning.
+- [x] Retention: 400 days for buckets, on the same timer as the row pruning. Five years since
+      `10-web-console/07-hourly-stats.md` (ADR-320).
 - [x] Skip the client and domain aggregates when `12-privacy-levels.md` says the
       value is not stored.
 - [x] `GET /stats/hourly` and `GET /stats/top`.

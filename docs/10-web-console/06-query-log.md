@@ -260,7 +260,8 @@ again. The maintainer chose the check on 2026-10-30.
 A row of a build before the fold of `write_batch` held the name as the client wrote it, and the
 log now shows it in lower case. The buckets of `stats_domains` that such a build folded keep their
 keys as they are, for
-up to 400 days (`BUCKET_DAYS`). So `top` sums the keys by `lower(name)` as it reads them, and a top
+up to 400 days (`BUCKET_DAYS`), and since `07-hourly-stats.md` for `Retention::stats_max_age`, five
+years by default. So `top` sums the keys by `lower(name)` as it reads them, and a top
 list across the upgrade shows one name once. The cut to 1000 keys of such an hour still ran per
 case. The maintainer chose the sum at the read on 2026-10-30, over a migration that rebuilds the
 old buckets. The manual says so in the note of the upgrade.

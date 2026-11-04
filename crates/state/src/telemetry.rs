@@ -177,6 +177,10 @@ pub struct Retention {
     /// The room of the data of the file and its write-ahead log: the rows, the gap records, the
     /// hourly counts and their lists. Free pages that SQLite reuses do not count.
     pub max_bytes: u64,
+    /// How long the hourly counts and their lists are kept. Their own age, because a bucket
+    /// outlives the rows it came from, which is what makes a question about last year
+    /// answerable. The lists can go before it, to their share of the size.
+    pub stats_max_age: Duration,
 }
 
 impl Retention {
@@ -342,6 +346,9 @@ impl Default for Retention {
         Self {
             max_age: Duration::from_secs(30 * 24 * 60 * 60),
             max_bytes: 512 * 1024 * 1024,
+            // Five years. A bucket is about 2.5 KiB at most, so five years of them fit a quarter
+            // of the default size (ADR-320).
+            stats_max_age: Duration::from_secs(1826 * 24 * 60 * 60),
         }
     }
 }
@@ -4672,6 +4679,7 @@ mod tests {
         let tighter = Retention {
             max_age: Duration::from_secs(60),
             max_bytes: 1024,
+            stats_max_age: Duration::from_secs(120),
         };
         telemetry.store.reload(tighter, true, true);
         assert_eq!(telemetry.store.retention(), tighter);
@@ -6258,12 +6266,6 @@ pub const REMAINDER: i64 = -1;
 const LARGEST_TYPE: i64 = 65_535;
 const LARGEST_CODE: i64 = 4_095;
 
-/// How long a bucket is kept.
-///
-/// 400 days rather than 365, so a year-on-year comparison has both ends. A bucket
-/// is a few hundred bytes, so a year of them is smaller than a day of rows.
-pub const BUCKET_DAYS: i64 = 400;
-
 /// How often the rows are folded into buckets.
 pub const AGGREGATE_EVERY: Duration = Duration::from_secs(5 * 60);
 
@@ -7541,20 +7543,14 @@ fn write_blocked(connection: &Connection, hour: i64, reading: Reading) -> Result
     Ok(())
 }
 
-/// Remove buckets past their own retention.
-///
-/// Their own, because a bucket outlives the rows it came from: the rows go at 30
-/// days and the buckets at 400, which is what makes a question about last year
-/// answerable.
+/// Remove buckets past their own retention, [`Retention::stats_max_age`].
 ///
 /// One transaction for every table, so a crash or an error never leaves the lists of an hour
 /// whose bucket went, or a bucket whose lists went. A read of the blocked names would otherwise
 /// answer the names of an hour that no longer counts (plan pass of migration 16).
-fn prune_buckets(connection: &Connection) -> Result<usize, StoreError> {
-    prune_buckets_before(
-        connection,
-        now_millis().saturating_sub(BUCKET_DAYS.saturating_mul(24 * HOUR_MS)),
-    )
+fn prune_buckets(connection: &Connection, retention: Retention) -> Result<usize, StoreError> {
+    let age = i64::try_from(retention.stats_max_age.as_millis()).unwrap_or(i64::MAX);
+    prune_buckets_before(connection, now_millis().saturating_sub(age))
 }
 
 /// [`prune_buckets`] at a cutoff that the caller gives, so a test can choose it. Answers how many

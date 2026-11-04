@@ -279,8 +279,8 @@ so rather than looking complete. A log with gaps and no way to know is worse tha
 reports what it lost.
 
 The hourly buckets carry the counts and the latency at the middle and at the tail. A
-bucket is kept for 400 days after the hour it counts, so it outlives the rows it was
-folded from. A question about last month has an answer after those rows are gone.
+bucket is kept for five years (1826 days) after the hour it counts, so it outlives the rows it
+was folded from. A question about last month has an answer after those rows are gone.
 
 Each hour also keeps lists: its busiest names, its busiest clients and its most blocked names.
 Together they take a quarter of the size bound of the log at most. Past it, the

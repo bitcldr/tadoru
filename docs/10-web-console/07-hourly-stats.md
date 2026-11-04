@@ -189,6 +189,7 @@ table with `stats_domains` (`03-config-store-and-api/12-privacy-levels.md`).
 An hour with no question, only dynamic updates, has no bucket today. `fold_hours` deletes the rows
 of such an hour in `stats_hourly`, `stats_domains` and `stats_clients`. It deletes the rows of the
 three new tables too. `prune_buckets` prunes the three new tables at `BUCKET_DAYS`, with the others.
+`Retention::stats_max_age` replaced `BUCKET_DAYS` later (ADR-320).
 
 ### Top blocked names
 
@@ -483,9 +484,11 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         the write-ahead log, and the maintainer dropped it (decision 124, R-RET2-002). A fold does
         not make a pass due, so the pass of the next minute measures. A cut of the lists does not end a spent store (A-RET-003). The test at
         64 MiB holds 40 MiB of lists and of rows: the lists come down to 16 MiB, and no row goes.
-- [ ] The prune of the counts and the lists by `Retention::stats_max_age`, 1826 days by default, in
+- [x] The prune of the counts and the lists by `Retention::stats_max_age`, 1826 days by default, in
       place of `BUCKET_DAYS`, in one transaction per pass. `stats_retention_days` sets it in the
       next line.
+      - What it built, beyond the line. `prune_buckets` takes the bounds that the pass read. A
+        test reloads ten days and the next pass takes a bucket of 30 days with its lists.
 - [ ] `retention_mib` and `stats_retention_days` in `config`: defaults 512 and 1826, their ranges, the
       check across settings, carried into `Retention` and reloaded at once (ADR-320).
       `manual/configuration.md` and `manual/troubleshooting.md`.

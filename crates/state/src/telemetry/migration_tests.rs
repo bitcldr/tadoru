@@ -561,6 +561,7 @@ fn a_prune_by_age_gives_no_identifier_again() {
     let retention = Retention {
         max_age: Duration::from_secs(24 * 60 * 60),
         max_bytes: u64::MAX,
+        ..Retention::default()
     };
     prune(&connection, retention, &dir.path().join(FILE));
     assert_eq!(
@@ -1239,6 +1240,7 @@ fn a_prune_by_size_gives_no_identifier_again() {
     let retention = Retention {
         max_age: Duration::from_secs(365 * 24 * 60 * 60),
         max_bytes: live_bytes(&connection, &path) - 1,
+        ..Retention::default()
     };
     prune(&connection, retention, &path);
     let left = ids(&connection);
@@ -1626,6 +1628,7 @@ fn at_nine_folded(state_root: &Path) {
 const KEEP_ALL: Retention = Retention {
     max_age: Duration::from_secs(100 * 365 * 24 * 60 * 60),
     max_bytes: u64::MAX,
+    stats_max_age: Duration::from_secs(100 * 365 * 24 * 60 * 60),
 };
 
 /// The most frames the write-ahead log of a connection held at a commit, for the hook of
