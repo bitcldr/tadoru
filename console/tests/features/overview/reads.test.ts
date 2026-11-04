@@ -35,11 +35,11 @@ test("the hours of a range read its ends at the time of the read, under a key of
 })
 
 test("a top list reads ten rows of its range, under a key of the list and the range", async () => {
-  const rows = [{ key: "example.com.", queries: 4, blocked: 0 }]
-  const { calls, send } = stubFetch(() => json(rows))
+  const answer = { names_since: 0, ranks: [{ key: "192.0.2.4", queries: 4, blocked: 0 }] }
+  const { calls, send } = stubFetch(() => json(answer))
   const query = topQuery("devices", "30d", send)
   assert.deepEqual(query.queryKey, ["stats", "top", "devices", "30d"])
-  assert.deepEqual(await makeQueryClient().query(query), rows)
+  assert.deepEqual(await makeQueryClient().query(query), answer)
   const sent = new URL(calls[0]?.url ?? "", "http://console.invalid").searchParams
   assert.equal(sent.get("kind"), "clients")
   assert.equal(sent.get("limit"), "10")

@@ -826,8 +826,9 @@ export const setup = <ThrowOnError extends boolean = false>(options: Options<Set
  * From the buckets, which are kept for five years (1826 days) after the hour they count, so they
  * outlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
  * the minutes after it ended, are counted from the query log where the buckets do not hold all of
- * it yet, and `counting` marks them. An older hour answers what was folded of it, or is absent,
- * until the folding reaches it.
+ * it yet, and `counting` marks them. One count of them answers every read of the statistics for
+ * 10 seconds, so they can be that far behind the log. An older hour answers what was folded of
+ * it, or is absent, until the folding reaches it.
  *
  * One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
  * range in parts, and start each part at the start of the hour after the hour of the `to` of
@@ -848,6 +849,15 @@ export const hourly = <ThrowOnError extends boolean = false>(options?: Options<H
 /**
  * The busiest names or clients across a range.
  *
+ * From the lists of the hours. The hour that holds now, and the hour before it in the minutes
+ * after it ended, come from the query log where the lists do not hold all of it yet, up to 10
+ * seconds behind it, as `GET /api/stats/hourly` counts them. With `store_names` or
+ * `store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its
+ * new questions.
+ *
+ * `names_since` says how far back the lists name anything. The oldest hours lose their lists
+ * first, to the share of `retention_mib` that the lists may take, and keep their counts.
+ *
  * Role: any role.
  */
 export const top = <ThrowOnError extends boolean = false>(options?: Options<TopData, ThrowOnError>): RequestResult<TopResponses, TopErrors, ThrowOnError> => (options?.client ?? client).get<TopResponses, TopErrors, ThrowOnError>({
@@ -864,8 +874,10 @@ export const top = <ThrowOnError extends boolean = false>(options?: Options<TopD
  * The names with the most blocked questions across a range.
  *
  * Ranked by the blocked questions, so a name that is blocked often and asked less than the
- * busiest names is here, and in the `other` row of `GET /api/stats/top`. From the hours that
- * the folding has counted. `exact` says whether the list is the whole truth.
+ * busiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds
+ * now, and the hour before it in the minutes after it ended, come from the query log where the
+ * lists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is
+ * the whole truth, and `names_since` how far back it names anything.
  *
  * Role: any role.
  */

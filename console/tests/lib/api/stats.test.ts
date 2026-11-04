@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { readHourly, readTop } from "../../../lib/api/stats.ts"
 import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
@@ -49,26 +50,47 @@ test("readHourly gives the problem of a 503", async () => {
   assert.equal(result.problem.detail, "the query log does not run")
 })
 
-test("readTop sends names as domains, with from, to and limit, and gives the rows", async () => {
-  const rows = [
-    { key: "example.com.", queries: 412, blocked: 0 },
-    { key: "other", queries: 30, blocked: 4 },
-  ]
-  const { calls, send } = stubFetch(() => json(rows))
+test("readTop sends names as domains, with from, to and limit, and gives the ranks and names_since", async () => {
+  const answer = {
+    names_since: FROM,
+    ranks: [
+      { key: "example.com.", queries: 412, blocked: 0 },
+      { key: "other", queries: 30, blocked: 4 },
+    ],
+  }
+  const { calls, send } = stubFetch(() => json(answer))
   const result = await readTop({ list: "names", from: FROM, to: TO, limit: 10 }, undefined, send)
   assert.equal(calls[0]?.url, `/api/stats/top?kind=domains&from=${FROM}&to=${TO}&limit=10`)
   assert.equal(calls[0]?.init.method, "GET")
-  assert.deepEqual(result, { ok: true, data: rows, etag: undefined })
+  assert.deepEqual(result, { ok: true, data: answer, etag: undefined })
+})
+
+// The server leaves names_since out where no hour of the range names a key.
+test("readTop gives an answer without names_since as the server sends it", async () => {
+  const answer = { ranks: [{ key: "other", queries: 30, blocked: 4 }] }
+  const { send } = stubFetch(() => json(answer))
+  const result = await readTop({ list: "names", from: FROM, to: TO, limit: 10 }, undefined, send)
+  assert.deepEqual(result, { ok: true, data: answer, etag: undefined })
+})
+
+// A server of contract 2 answers the list alone.
+test("readTop gives a problem of the console for a body without ranks", async () => {
+  const { send } = stubFetch(() => json([{ key: "example.com.", queries: 412, blocked: 0 }]))
+  const result = await readTop({ list: "names", from: FROM, to: TO, limit: 10 }, undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, BAD_BODY_PROBLEM_TYPE)
+  assert.equal(result.problem.status, 0)
+  assert.equal(result.problem.detail, "the answer holds no ranks")
 })
 
 test("readTop sends devices as clients, and the limit it gets", async () => {
-  const { calls, send } = stubFetch(() => json([]))
+  const { calls, send } = stubFetch(() => json({ ranks: [] }))
   await readTop({ list: "devices", from: FROM, to: TO, limit: 25 }, undefined, send)
   assert.equal(calls[0]?.url, `/api/stats/top?kind=clients&from=${FROM}&to=${TO}&limit=25`)
 })
 
 test("readTop leaves out a limit that it does not get", async () => {
-  const { calls, send } = stubFetch(() => json([]))
+  const { calls, send } = stubFetch(() => json({ ranks: [] }))
   await readTop({ list: "names", from: FROM, to: TO }, undefined, send)
   assert.equal(calls[0]?.url, `/api/stats/top?kind=domains&from=${FROM}&to=${TO}`)
 })

@@ -183,7 +183,7 @@ function useOfferedDevices(range: LogRange): string[] {
     void readTop({ list: "devices", ...logSpan(range, Date.now()), limit: OFFERED_DEVICES }, controller.signal).then(
       (result) => {
         if (controller.signal.aborted) return
-        setOffered(result.ok ? topRows(result.data).map((row) => row.key) : [])
+        setOffered(result.ok ? topRows(result.data.ranks).map((row) => row.key) : [])
       },
     )
     return () => controller.abort()
