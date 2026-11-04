@@ -10,7 +10,18 @@ const HOUR_MS = 3_600_000
 const START = Date.UTC(2026, 9, 18, 0, 0, 0)
 
 function hour(at: number, counts: Partial<Hour>): Hour {
-  return { hour: at, queries: 0, blocked: 0, cached: 0, failed: 0, p50_us: 0, p95_us: 0, p99_us: 0, ...counts }
+  return {
+    hour: at,
+    queries: 0,
+    blocked: 0,
+    cached: 0,
+    failed: 0,
+    counting: false,
+    p50_us: 0,
+    p95_us: 0,
+    p99_us: 0,
+    ...counts,
+  }
 }
 
 test("the series has one point per hour from `from` to `to`", () => {

@@ -20,7 +20,7 @@ export type SettingsFile = "server" | "node" | "blocking"
 // a list of entries, each edited in a dialog (C3).
 export type FieldKind = "switch" | "whole" | "text" | "choice" | "list" | "ports" | "table"
 
-export type FieldUnit = "bytes" | "seconds" | "milliseconds" | "minutes" | "hours" | "days" | "percent"
+export type FieldUnit = "bytes" | "MiB" | "seconds" | "milliseconds" | "minutes" | "hours" | "days" | "percent"
 
 export type Field = {
   // The name in the body of a PATCH, such as cache_bytes or zones.retry.
@@ -170,7 +170,13 @@ export const FIELDS: readonly Field[] = [
     whole("rate_resolutions_in_flight"),
     whole("rate_connections"),
   ]),
-  ...section("server", "privacy", [flag("store_names"), flag("store_clients"), whole("retention_days", "days")]),
+  ...section("server", "privacy", [
+    flag("store_names"),
+    flag("store_clients"),
+    whole("retention_days", "days"),
+    whole("retention_mib", "MiB"),
+    whole("stats_retention_days", "days"),
+  ]),
   ...section("server", "zones", [
     whole("zones.default_ttl", "seconds"),
     whole("zones.expire", "seconds"),

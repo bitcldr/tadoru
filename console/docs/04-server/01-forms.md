@@ -120,7 +120,7 @@ it. The choices below go past the page map, and the maintainer reviews them:
 | DNS                                  server.toml, shared by every node     |
 | Running revision 41, by dana: set max_retries to 4 in...      [Read again] |
 +----------------------------------------------------------------------------+
-| [Resolving /] [Cache and DNSSEC] [Safety] [Privacy] [Zones]                |
+| [Resolving /] [Cache and DNSSEC] [Safety] [Query log and privacy] [Zones]  |
 | Resolution                                                                 |
 |   Resolution mode           [Forward v]                                    |
 |   Help text.                                                               |
@@ -637,6 +637,7 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.limits.chars.most_one`  | Up to {{count, number}} character.                                                                                 |
 | `settings.limits.chars.most`      | Up to {{count, number}} characters.                                                                                |
 | `settings.unit.bytes`             | bytes                                                                                                              |
+| `settings.unit.MiB`               | MiB                                                                                                                |
 | `settings.unit.seconds`           | seconds                                                                                                            |
 | `settings.unit.milliseconds`      | milliseconds                                                                                                       |
 | `settings.unit.minutes`           | minutes                                                                                                            |

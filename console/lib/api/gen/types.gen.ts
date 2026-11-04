@@ -1744,6 +1744,13 @@ export type Hour = {
      */
     cached: number;
     /**
+     * Whether the counts of the hour come from the query log at the moment of the answer. It is
+     * `true` for the hour that holds now, and for the hour before it where the server counted it
+     * from the query log because rows of it wait for a fold. An hour that reads `false` can
+     * still change: a later fold, or a row written late into it, can move its counts.
+     */
+    counting: boolean;
+    /**
      * How many distinct devices asked. A client that `clients.toml` names counts once, whatever
      * addresses it used. A client with no name counts once for each address, so a phone with
      * temporary IPv6 addresses can count more than once. Absent for an hour where no question
@@ -3912,6 +3919,13 @@ export type Server = {
      */
     retention_days?: number | null;
     /**
+     * The most room that the query log and its statistics take, in MiB: the data and the
+     * write-ahead log, not the free pages that SQLite reuses. 64 to 65536, and 512 by default.
+     * The rows give way to it oldest first, after the lists of the hours are held to a quarter of
+     * it.
+     */
+    retention_mib?: number | null;
+    /**
      * The addresses the recursive mode asks for the root's servers when it has none, one IP
      * address per entry and no port. At most 64. Left out, the server uses the list built into
      * it, which is the one the root's operator publishes. An empty list is refused, because a
@@ -3938,6 +3952,11 @@ export type Server = {
      * 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off.
      */
     stale_ttl?: number | null;
+    /**
+     * How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.
+     * At about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.
+     */
+    stats_retention_days?: number | null;
     /**
      * Whether the query log stores who asked: the address, and the client that
      * `clients.toml` names for it. On by default.
@@ -4197,6 +4216,13 @@ export type ServerPatch = {
      */
     retention_days?: number | null;
     /**
+     * The most room that the query log and its statistics take, in MiB: the data and the
+     * write-ahead log, not the free pages that SQLite reuses. 64 to 65536, and 512 by default.
+     * The rows give way to it oldest first, after the lists of the hours are held to a quarter of
+     * it.
+     */
+    retention_mib?: number | null;
+    /**
      * The addresses the recursive mode asks for the root's servers when it has none, one IP
      * address per entry and no port. At most 64. Left out, the server uses the list built into
      * it, which is the one the root's operator publishes. An empty list is refused, because a
@@ -4223,6 +4249,11 @@ export type ServerPatch = {
      * 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off.
      */
     stale_ttl?: number | null;
+    /**
+     * How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.
+     * At about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.
+     */
+    stats_retention_days?: number | null;
     /**
      * Whether the query log stores who asked: the address, and the client that
      * `clients.toml` names for it. On by default.
@@ -7864,13 +7895,13 @@ export type HourlyData = {
          * (31 days) that end with the hour of `to`. A range that holds more than 744 hours is
          * refused.
          */
-        from?: number | null;
+        from?: number;
         /**
          * To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are
          * inside, so the hour that starts at `to`, or holds it, is in the answer. The next part of a
          * long range starts at the start of the hour after the hour of the last `to`.
          */
-        to?: number | null;
+        to?: number;
     };
     url: '/api/stats/hourly';
 };
@@ -7917,21 +7948,21 @@ export type TopData = {
          * Which list: `domains` for the names asked for, `clients` for the addresses that
          * asked. `domains` by default.
          */
-        kind?: null | TopKind;
+        kind?: TopKind;
         /**
          * From this moment, in milliseconds since the Unix epoch. Left out, it means every
          * hour the buckets still hold.
          */
-        from?: number | null;
+        from?: number;
         /**
          * To this moment, in milliseconds since the Unix epoch. The default is now.
          */
-        to?: number | null;
+        to?: number;
         /**
          * How many at most, and a thousand at the very most. A hundred by default, and
          * everything the list leaves out is summed into one `other` row.
          */
-        limit?: number | null;
+        limit?: number;
     };
     url: '/api/stats/top';
 };
@@ -7972,23 +8003,23 @@ export type TopResponse = TopResponses[keyof TopResponses];
 
 export type TopBlockedData = {
     body?: never;
-    path: {
+    path?: never;
+    query?: {
         /**
          * From this moment, in milliseconds since the Unix epoch. Left out, it means every
          * hour the buckets still hold.
          */
-        from: number | null;
+        from?: number;
         /**
          * To this moment, in milliseconds since the Unix epoch. The default is now.
          */
-        to: number | null;
+        to?: number;
         /**
          * How many names at most, and a thousand at the very most. A hundred by default, and the
          * blocked questions the list leaves out are summed into one `other` row.
          */
-        limit: number | null;
+        limit?: number;
     };
-    query?: never;
     url: '/api/stats/top-blocked';
 };
 

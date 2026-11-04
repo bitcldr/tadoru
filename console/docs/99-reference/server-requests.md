@@ -34,7 +34,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | The entity tag of the new revision in `Applied`                            | none    | A form after a save                   |
 | The body key of a refusal of `POST /api/zones`, in `setting`               | none    | The Add zone dialog                   |
 | A read of `dnssec` and `rebind_protection` of a stub                       | none    | The Add zone dialog, a stub page      |
-| The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                          |
+| The current hour in `GET /api/stats/top`                                   | none    | The overview                          |
 | A comment, an expiry time and a replace flag of a record (11.01)           | none    | Phase 06                              |
 | ipv4hint and ipv6hint of SVCB and HTTPS from the A and AAAA of the target  | none    | The record dialog                     |
 | An upload of a list file (11.02)                                           | C10     | The Blocklists page                   |
@@ -78,11 +78,13 @@ gets a 304. The server change also updates three places of `docs/10-web-console/
 
 ## What phase 02 learned
 
-A fresh server answers `[]` to `GET /api/stats/hourly` and to `GET /api/stats/top` at first. It
+A fresh server answered `[]` to `GET /api/stats/hourly` and to `GET /api/stats/top` at first. It
 writes the rows of the query log at once. It adds them to the hourly totals at the end of each
-hour. So the overview shows "No queries in this range" for up to one hour, while the query log
-already shows rows. The row "The current hour" above asks the server to count the current hour
-too.
+hour. So the overview showed "No queries in this range" for up to one hour, while the query log
+already showed rows. The server main at 4bfd1487 counts the current hour of
+`GET /api/stats/hourly` from the rows of the query log, and marks such an hour with `counting`.
+`GET /api/stats/top` still answers from the hourly totals alone. The row "The current hour" above
+asks the server to count the current hour there too.
 
 The console finds a later server through probes of the OpenAPI document (ADR-013, ADR-015). Each
 probe guesses a name, because these requests have no design yet. The server can adopt a name as it

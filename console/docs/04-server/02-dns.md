@@ -61,7 +61,7 @@ section of its own.
 | Client subnet             | `ecs_accept`, `ecs_send`, `ecs_exclude`                                                                                                                                                                     |
 | Rebinding protection      | `rebind_protection`, `rebind_allow`, `rebind_inside`, `rebind_nat64`                                                                                                                                        |
 | Rate limits               | `rate_queries_per_minute`, `rate_resolutions_per_minute`, `rate_resolutions_in_flight`, `rate_connections`                                                                                                  |
-| Query log and privacy     | `store_names`, `store_clients`, `retention_days`                                                                                                                                                            |
+| Query log and privacy     | `store_names`, `store_clients`, `retention_days`, `retention_mib`, `stats_retention_days`                                                                                                                   |
 | Zone defaults (`[zones]`) | Each `zones.*` setting but `zones.notify` and `zones.transfer.allow`                                                                                                                                        |
 | Transfers and NOTIFY      | `zones.transfer.allow` and `zones.notify` (`06-serve/04-zone-replication.md`)                                                                                                                               |
 
@@ -106,18 +106,20 @@ nobody can transfer a zone (`06-serve/04-zone-replication.md`).
 The maintainer asked for these tabs on 2026-10-18 (ADR-024). `01-forms.md` gives the rules of the
 tabs.
 
-| Tab              | Sections                                  |
-| ---------------- | ----------------------------------------- |
-| Resolving        | Resolution, Upstreams, Forwarding by name |
-| Cache and DNSSEC | Cache, DNSSEC, Client subnet              |
-| Safety           | Rebinding protection, Rate limits         |
-| Privacy          | Query log and privacy                     |
-| Zones            | Zone defaults, Transfers and NOTIFY       |
+| Tab                   | Sections                                  |
+| --------------------- | ----------------------------------------- |
+| Resolving             | Resolution, Upstreams, Forwarding by name |
+| Cache and DNSSEC      | Cache, DNSSEC, Client subnet              |
+| Safety                | Rebinding protection, Rate limits         |
+| Query log and privacy | Query log and privacy                     |
+| Zones                 | Zone defaults, Transfers and NOTIFY       |
 
 ### The privacy settings
 
-The three privacy settings are on this page, because `server.toml` holds them: `store_names`,
-`store_clients` and `retention_days`.
+The five privacy settings are on this page, because `server.toml` holds them: `store_names`,
+`store_clients`, `retention_days`, `retention_mib` and `stats_retention_days`. The last two came
+with server main 4bfd1487. `retention_mib` has the unit `MiB`, a unit of its own, because the
+schema says "in MiB".
 
 The page map puts privacy under This node, and so did feature 3 of `00-phase.md`. That is a
 conflict with the file of the server. The console follows the file, and does not change the
@@ -152,7 +154,7 @@ field and each member has both keys, and that neither is empty.
 | `settingsTabs.server.resolving`                  | Resolving                                                                              |
 | `settingsTabs.server.cacheAndDnssec`             | Cache and DNSSEC                                                                       |
 | `settingsTabs.server.safety`                     | Safety                                                                                 |
-| `settingsTabs.server.privacy`                    | Privacy                                                                                |
+| `settingsTabs.server.privacy`                    | Query log and privacy                                                                  |
 | `settingsTabs.server.zones`                      | Zones                                                                                  |
 | `settings.table.empty`                           | No entries.                                                                            |
 | `settings.table.add.forward`                     | Add a forward                                                                          |
@@ -182,6 +184,10 @@ field and each member has both keys, and that neither is empty.
       Testing (task 24).
 - [x] Edit `forward` and `negative_trust_anchor` as lists of entries, each in a dialog, with
       `lib/drafts/tables.ts` and its tests. Write ADR-033.
+- [x] Add `retention_mib` and `stats_retention_days` to "Query log and privacy", with the unit
+      `MiB`, their words and `manual/settings.md`. Rename the tab "Privacy" to "Query log and
+      privacy" (the maintainer, 2026-11-03). Route: `PATCH /api/server`, on server main
+      4bfd1487.
 
 ## Testing
 

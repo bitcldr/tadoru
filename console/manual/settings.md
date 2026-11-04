@@ -32,7 +32,7 @@ it on the server.
 ### The tabs
 
 The sections of a form are in tabs. The DNS page has five tabs: "Resolving", "Cache and DNSSEC",
-"Safety", "Privacy" and "Zones". Click a tab to show its sections. The form opens on the first
+"Safety", "Query log and privacy" and "Zones". Click a tab to show its sections. The form opens on the first
 tab.
 
 The address of the page keeps the tab that shows, such as `/settings/dns/?tab=privacy`. You can
@@ -296,7 +296,7 @@ The page has five tabs. Each tab holds these sections:
 - "Resolving": "Resolution", "Upstreams" and "Forwarding by name".
 - "Cache and DNSSEC": "Cache", "DNSSEC" and "Client subnet".
 - "Safety": "Rebinding protection" and "Rate limits".
-- "Privacy": "Query log and privacy".
+- "Query log and privacy": "Query log and privacy".
 - "Zones": "Zone defaults" and "Transfers and NOTIFY".
 
 The sections hold these settings:
@@ -370,14 +370,25 @@ server refuses the end, the reason shows under the list.
 ### The privacy settings
 
 The privacy settings are on the DNS page, because `server.toml` holds them. They are in the tab
-"Privacy", in the section "Query log and privacy":
+"Query log and privacy", in the section of the same name:
 
 - "Store the names": the query log stores the name that each query asked for.
 - "Store the clients": the query log stores who asked.
 - "Keep the query log for": how long the query log keeps each row.
+- "Room for the query log": the most room on disk that the query log and its hourly counts take,
+  in MiB. When the log is full, the oldest rows go first. The file on disk can be a little larger,
+  because it keeps free space to use again. A quarter of the room holds the hourly counts. So with
+  the 1826 days of counts by default, the room must be at least 428 MiB.
+- "Keep the hourly counts for": how long the server keeps the counts of each hour, which the
+  overview shows. The counts take about 60 KiB a day, and they must fit a quarter of "Room for the
+  query log". If they do not fit, the server refuses the change and says which two numbers to
+  change.
 
 If you turn off "Store the names" or "Store the clients", new rows do not hold that data. The old
 rows keep it until the query log removes them.
+
+If you make "Room for the query log" smaller, the server removes the oldest rows within a minute.
+The rows do not come back when you make it larger again.
 
 ## The This node page
 

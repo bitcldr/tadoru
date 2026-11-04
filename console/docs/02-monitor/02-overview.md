@@ -32,10 +32,11 @@ cover a range one hour later than the hours. The next poll reads them all again 
 - `GET /api/health` answers `live`, `revision`, `listen` and `upstreams`, and the optional parts
   `last_failure`, `blocking`, `blocking_disabled`, `dnssec`, `clock`, `certificates`,
   `discovery` and `zones`. A part is absent in the normal case.
-- `GET /api/stats/hourly` answers the hours that have a bucket, oldest first:
-  `{ hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us }`. `hour` is the start of a
-  UTC hour in epoch milliseconds. A `from` after `to` answers 400. A query log that does not run
-  answers 503.
+- `GET /api/stats/hourly` answers the hours that have counts, oldest first:
+  `{ hour, queries, blocked, cached, failed, counting, p50_us, p95_us, p99_us }`. `counting` is
+  `true` for the current hour, and for the hour before it until the server folds it, which the
+  server counts from the rows of the query log. `hour` is the start of a UTC hour in epoch
+  milliseconds. A `from` after `to` answers 400. A query log that does not run answers 503.
 - `GET /api/stats/top` answers `[{ key, queries, blocked }]`, busiest first. One last row with
   the key `other` sums the rest. The page sends `limit=10`.
 - A server that keeps no lists answers 503 to `GET /api/blocking/sources`.

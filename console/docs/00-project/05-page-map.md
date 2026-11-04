@@ -34,8 +34,8 @@ task that builds it.
 
 A note of 2026-10-18 names a conflict for the maintainer. This table lists privacy under This
 node, but the server keeps the three privacy settings in `server.toml`. So the DNS page shows
-them, on its Privacy tab (ADR-022.4, ADR-024). The table is not changed. The maintainer decides
-where privacy belongs.
+them, on its tab "Query log and privacy" (ADR-022.4, ADR-024). The table is not changed. The
+maintainer decides where privacy belongs.
 
 ## The top bar
 
@@ -232,7 +232,7 @@ problem document that names the setting.
 | DNS                                  server.toml, shared by every node     |
 | Revision 41, saved by dana at 21:02                                        |
 +----------------------------------------------------------------------------+
-| [Resolving] [Cache and DNSSEC *] [Safety] [Privacy] [Zones]                |
+| [Resolving] [Cache and DNSSEC *] [Safety] [Query log and privacy] [Zones]  |
 | Cache                                                                      |
 |   Largest entry count     [ 100000 ]                                       |
 |   Help text, then the default: 50000                                       |
