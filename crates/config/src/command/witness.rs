@@ -582,7 +582,7 @@ impl ConfigManager {
                 );
             }
             let writes: Vec<WitnessWrite> =
-                seeds.values().cloned().map(WitnessWrite::Serve).collect();
+                seeds.values().cloned().map(WitnessWrite::Seed).collect();
             if !writes.is_empty() {
                 held.store.record(&writes).map_err(|error| {
                     CommandError::Storage(state::StoreError::Failed {

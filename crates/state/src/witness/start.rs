@@ -18,7 +18,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::{
     COLUMNS, FILE, MAX_APPLIED, MAX_QUARANTINE_ROWS, MAX_WITNESS_ROWS, MIGRATIONS, SerialWitness,
-    WitnessRows, applied, quarantine,
+    WitnessRows, applied, quarantine, uncovered,
 };
 use crate::ControlStore;
 use crate::error::StoreError;
@@ -541,6 +541,7 @@ impl SerialWitness {
             String::from("SELECT made_at, lineage, history_lost FROM store"),
             format!("SELECT {} FROM applied", applied::COLUMNS),
             format!("SELECT {} FROM quarantine", quarantine::SCHEMA),
+            format!("SELECT {} FROM uncovered", uncovered::SCHEMA),
         ];
         for read in reads {
             let lacks = match connection.prepare(&read) {

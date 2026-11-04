@@ -1468,7 +1468,7 @@ A task that needs an ADR says so.
       - Tests: the prune keeps a row with a witness row after its deadline (IX14B-P-002) and
         deletes one with none, in `state` and at a start of `config`; the limit counts the kept
         rows; a passed row of the copy comes in where the copy brings the witness row of its apex.
-- [ ] 14b4. `state`: migration 5 of `serials.sqlite`, the table `uncovered` with each witness row
+- [x] 14b4. `state`: migration 5 of `serials.sqlite`, the table `uncovered` with each witness row
       that stood, read and checked with the rows; an import that adds or changes a row, each mark
       of a restored copy and each seed of a first start put their apex there, and each audited
       command takes its apex out (ADR-322 point 2, decision 122, R-14B-001, A-14B-001).

@@ -640,8 +640,47 @@ fn a_file_of_the_second_migration_opens_marked_with_the_last() {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
     }
+}
+
+/// A file of the fourth migration opens at the fifth (ADR-322): each witness row that stood is
+/// uncovered, because a build before it pruned quarantine rows at their deadline. The controls: an
+/// apex of a quarantine row with no witness row is not, and a row that a serve writes after the
+/// migration is not either. Break: fill the table from the quarantine rows, and the cases swap.
+#[test]
+fn a_file_of_the_fourth_migration_opens_with_its_rows_uncovered() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (hand, before) =
+            open_versioned(&dir.path().join(FILE), Durability::Flush, &MIGRATIONS[..4]).unwrap();
+        assert_eq!(before, 0);
+        hand.execute(
+            "INSERT INTO witness (apex, name, first, serial, digest, digest_version, state,
+               zone_id, served_at)
+             VALUES (?1, 'home.arpa.', 40, 40, zeroblob(32), 1, 'served', NULL, 0)",
+            rusqlite::params![apex("home.arpa")],
+        )
+        .unwrap();
+        hand.execute(
+            "INSERT INTO quarantine (apex, name, until, max_expire, command)
+             VALUES (?1, 'gone.arpa.', ?2, 604800, zeroblob(16))",
+            rusqlite::params![apex("gone.arpa"), NOW + 100],
+        )
+        .unwrap();
+    }
+    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    let found = start(&dir);
+    assert_eq!(found.found, WitnessFound::Marked);
+    assert_eq!(found.rows.uncovered, [apex("home.arpa")]);
+    found
+        .store
+        .record(&[WitnessWrite::Serve(served("other.arpa", 7, 7))])
+        .unwrap();
+    assert_eq!(
+        found.store.read_all().unwrap().uncovered,
+        [apex("home.arpa")]
+    );
 }
 
 /// A quarantine of more rows than any write makes is damaged, as a witness of more rows is. Each

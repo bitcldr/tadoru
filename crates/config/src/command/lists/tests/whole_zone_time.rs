@@ -391,3 +391,29 @@ fn the_statement_of_accept_sets_the_whole_zone_time() {
     update(&manager, EXAMPLE, "u2", NOW + 10 + EXPIRE);
     assert_eq!(serials(&live, "example-test"), Some(vec![(3, 4)]));
 }
+
+/// The first start of the witness seeds the row of each zone that it serves and marks its apex
+/// uncovered, because the zone served serials before it that no row holds (decision 122,
+/// A-14B-001). The control: a zone made after the first start, in the same process, is served with
+/// no mark. Break: seed with a plain serve, and no apex is marked.
+#[test]
+fn the_seeds_of_a_first_start_are_uncovered() {
+    let (dir, manager, live) = kept();
+    drop((manager, live));
+    let (manager, _live, _) = start(&dir, NOW);
+    let (meta, records) = (policy("lab.test", ""), padded("lab.test", 5));
+    generation(
+        &manager,
+        "add-lab",
+        zone_files("lab", &meta, &records),
+        NOW + 5,
+    );
+    drop(manager);
+    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+    let read = store.read_all().unwrap();
+    assert_eq!(read.rows.len(), 2, "{:?}", read.rows);
+    assert_eq!(
+        read.uncovered,
+        [Name::from_text("example.test").unwrap().wire().to_vec()]
+    );
+}
