@@ -132,17 +132,24 @@ under the other.
 - "Top devices" lists the 10 devices that sent the most queries. Click the address of a device to
   open the query log with the queries of that device only, in the same time range. The query log
   has no range of 30 days, so from "30 days" it opens all the queries of the device.
-- "Top blocked names" says "Arrives with a later Tadoru release". The server lists the blocked
-  names, but the console does not show them yet.
+- "Top blocked names" lists the 10 names that a blocklist blocked most. A name that devices asked
+  for less than the busiest names can be here, but not in "Top names".
 
-Each list has three columns:
+"Top names" and "Top devices" have three columns:
 
 - "Name" or "Device": the name, or the IP address of the device.
 - "Queries": the number of queries.
 - "Blocked": the percent of those queries that a blocklist blocked.
 
+"Top blocked names" has two columns: "Name", and "Blocked queries", the number of queries for that
+name that a blocklist blocked.
+
 A long name ends with "…". To see the full name, put the pointer on it. If the range has no
-queries, the list says "No queries in this range".
+queries, the list says "No queries in this range". If no query of the range was blocked, "Top
+blocked names" says "No blocked queries in this range".
+
+An older server does not list the blocked names. Then "Top blocked names" says "Arrives with a
+later Tadoru release".
 
 The server keeps the names and the devices of each hour for a shorter time than the counts. When
 the lists pass their share of the size of the query log, a quarter of it at most, the server
@@ -166,6 +173,24 @@ When a list misses the queries of some hours, a gray line under the list says so
   hours they are. It can show under the line "The list counts from 10:00 on".
 
 An hour with no query has no list either, so a quiet night gives no line.
+
+For "Top blocked names", the lines look only at the hours with blocked queries. So a range that
+blocked nothing in its first hours gives no line. The list has its own lines, and shows one of them
+at most:
+
+- "The list counts from 10:00 on. An older Tadoru release, the size of the query log, the privacy
+  settings or a clear took the lists before it." Some hours with blocked queries before 10:00
+  have no list of blocked names. Right after an upgrade, the older hours have no such list,
+  because the older release did not count one. "A clear" is "Clear names" in the query log. This
+  line does not tell whether later hours lost names too.
+- "This range has no list. An older Tadoru release, the size of the query log, the privacy
+  settings or a clear took its lists." No hour of the range has a list of blocked names. This line
+  takes the place of the rows.
+- "Some hours of this range hold only part of their blocked names, or none." The server does not
+  say which hours they are. An hour keeps its 1000 most blocked names, so an hour that blocked
+  more names holds part of them. An hour that an older Tadoru release counted, an hour while
+  "Store the names" was off, and an hour that "Clear names" cleared hold none. The hour that holds
+  now can also hold part of its names while the server counts it.
 
 ## How answered
 

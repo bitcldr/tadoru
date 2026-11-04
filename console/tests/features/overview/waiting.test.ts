@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import { probeView } from "../../../lib/api/capabilities.ts"
-import { PANEL_PROBES, type PanelName } from "../../../features/overview/waiting.ts"
+import { PANEL_PROBES, type PanelName, panelReady } from "../../../features/overview/waiting.ts"
 import { readFixture } from "../../helpers.ts"
 
 const fixture = readFixture()
@@ -44,23 +44,45 @@ for (const panel of panels) {
     assert.equal(probeView({ kind: "ready", spec: withoutProbe(panel) }, PANEL_PROBES[panel]), "waiting")
   })
 
-  // A ready probe does not draw the panel. WaitingPanel keeps the waiting
-  // line until the console draws the content of the panel.
-  test(`the probe of the panel ${panel} is ready for the fixture, and the panel still waits for the console`, () => {
+  test(`the probe of the panel ${panel} is ready for the fixture`, () => {
     assert.equal(probeView({ kind: "ready", spec: fixture }, PANEL_PROBES[panel]), "ready")
   })
 }
 
-// The console draws no content of these panels yet. So the overview keeps
-// each one a WaitingPanel, which shows the waiting line once the document
-// is read, whatever the probe says. The parts of "How answered" keep the
+// The panels whose content the console draws. The others keep their waiting line, whatever the
+// probe says.
+const DRAWN: readonly PanelName[] = ["topBlocked"]
+
+test("panelReady is true only for a document that has the probe of the panel", () => {
+  assert.equal(panelReady({ kind: "loading" }, "topBlocked"), false)
+  assert.equal(
+    panelReady({ kind: "error", problem: { type: "about:blank", status: 0, title: "x" } }, "topBlocked"),
+    false,
+  )
+  assert.equal(panelReady({ kind: "ready", spec: withoutProbe("topBlocked") }, "topBlocked"), false)
+  assert.equal(panelReady({ kind: "ready", spec: fixture }, "topBlocked"), true)
+})
+
+// The overview keeps each panel a WaitingPanel. A panel that the console draws gives its content
+// as the children, which show only where the probe is ready. The parts of "How answered" keep the
 // line under the donut.
-test("the overview keeps each panel of a ready probe as a waiting panel", () => {
+test("the overview keeps each panel a waiting panel, and draws only the panels it can", () => {
   const page = readFileSync(new URL("../../../features/overview/page.tsx", import.meta.url), "utf8")
   for (const panel of panels.filter((name) => name !== "answerParts")) {
-    assert.match(page, new RegExp(`<WaitingPanel [^>]*panel="${panel}"`), panel)
+    const self = new RegExp(`<WaitingPanel [^>]*panel="${panel}" />`)
+    const parent = new RegExp(`<WaitingPanel [^>]*panel="${panel}">`)
+    assert.match(page, DRAWN.includes(panel) ? parent : self, panel)
   }
   assert.match(page, /note=\{t\("overview\.donut\.waitingParts"\)\}/)
   const waiting = readFileSync(new URL("../../../features/overview/waiting-panel.tsx", import.meta.url), "utf8")
+  assert.match(waiting, /if \(view === "ready" && children !== undefined\) return children/)
   assert.match(waiting, /view === "loading" \? \([\s\S]*\) : \([\s\S]*t\("overview\.waiting"\)/)
+})
+
+// A server without the route answers 404, which would fail the panel in place of its waiting line.
+// So the read of the panel waits for its probe, and a poll does not read a query that waits.
+test("the top blocked names are read only where the probe of their panel is ready", () => {
+  const page = readFileSync(new URL("../../../features/overview/page.tsx", import.meta.url), "utf8")
+  assert.match(page, /useQuery\(\{\s*\.\.\.topBlockedQuery\(range\),\s*enabled: panelReady\(api, "topBlocked"\)/)
+  assert.match(page, /<WaitingPanel title=\{t\("overview\.top\.blocked"\)\} panel="topBlocked">\s*<BlockedTable/)
 })
