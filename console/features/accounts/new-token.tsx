@@ -7,6 +7,7 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
+import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { takeSecret, tokenAdd } from "@/features/accounts/reads"
 import { newTokenEdited, TOKEN_ARMED } from "@/features/accounts/view"
@@ -105,9 +106,10 @@ function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
   )
 }
 
-// The token in a read-only input in the mono face, with "Copy" where the
-// browser has a clipboard. The clipboard needs a secure context, so a page
-// over plain HTTP has no "Copy", and the user selects the text instead.
+// The token in a read-only input in the mono face, under its label "Token"
+// (03-design-system.md, "Words"), with "Copy" where the browser has a
+// clipboard. The clipboard needs a secure context, so a page over plain HTTP
+// has no "Copy", and the user selects the text instead.
 // The shown token counts as a change (`edited`) until "Copy" worked: Escape,
 // a click outside, the close button, a swipe and the first "Close" arm the
 // footer, so the user does not lose the token by mistake. The armed button
@@ -117,6 +119,7 @@ type ShownTokenProps = { token: string; edited: boolean; copied: boolean; onCopi
 function ShownToken({ token, edited, copied, onCopied }: ShownTokenProps) {
   const { t } = useTranslation()
   const id = useId()
+  const tokenId = `${id}-token`
   const input = useRef<HTMLInputElement>(null)
   const canCopy = typeof navigator !== "undefined" && navigator.clipboard !== undefined
 
@@ -137,24 +140,27 @@ function ShownToken({ token, edited, copied, onCopied }: ShownTokenProps) {
         <p id={`${id}-once`} className="text-muted-foreground text-sm">
           {t("yourAccount.tokenOnce")}
         </p>
-        <div className="flex gap-2">
-          <Input
-            ref={input}
-            readOnly
-            value={token}
-            aria-label={t("tokens.token")}
-            aria-describedby={`${id}-once`}
-            spellCheck={false}
-            autoComplete="off"
-            className="font-mono"
-            onFocus={(event) => event.currentTarget.select()}
-          />
-          {canCopy ? (
-            <Button type="button" variant="outline" onClick={() => void copy()}>
-              {copied ? t("yourAccount.copied") : t("yourAccount.copy")}
-            </Button>
-          ) : null}
-        </div>
+        <Field>
+          <FieldLabel htmlFor={tokenId}>{t("tokens.token")}</FieldLabel>
+          <div className="flex gap-2">
+            <Input
+              id={tokenId}
+              ref={input}
+              readOnly
+              value={token}
+              aria-describedby={`${id}-once`}
+              spellCheck={false}
+              autoComplete="off"
+              className="font-mono"
+              onFocus={(event) => event.currentTarget.select()}
+            />
+            {canCopy ? (
+              <Button type="button" variant="outline" onClick={() => void copy()}>
+                {copied ? t("yourAccount.copied") : t("yourAccount.copy")}
+              </Button>
+            ) : null}
+          </div>
+        </Field>
       </FormDrawerBody>
       <FormDrawerFooter edited={edited} armed={TOKEN_ARMED}>
         <FormDrawerCancel word="close" />

@@ -254,8 +254,9 @@ script.
   because the server ended this session too.
 - `ownTokens(tokens, me)` keeps the tokens of the user, because an `admin` gets every token.
 - "New token" opens a form drawer with an optional label. After `createToken`, the same drawer
-  shows the token once, in a read-only input in the mono face: "Copy this token now. The server
-  shows it only once." The form and the token are two views, each with its own key (ADR-052).
+  shows the token once, in a read-only input in the mono face with the label "Token", under the
+  line "Copy this token now. The server shows it only once." The form and the token are two views,
+  each with its own key (ADR-052).
 - "Copy" shows only where `navigator.clipboard` exists, because it needs a secure context. The
   token stays in the state of the form only, and goes to no storage, no address and no log.
   Closing the drawer drops it.
@@ -392,6 +393,8 @@ The armed "Close" under a shown token:
 - [x] Write `pagesHistory`, `olderChangesPage`, `afterOlderChanges` and `loadedChanges` in
       `features/accounts/paging.ts` on the shared rules of `lib/older-pages.ts`, with their tests. Add
       "Load older changes" under the history, and update `manual/accounts.md`.
+- [ ] The "Set password" drawer names the account it changes. Its title is "Set password" and its
+      description "Every session of this account ends.", so the user cannot see which account it is.
 
 ## Testing
 

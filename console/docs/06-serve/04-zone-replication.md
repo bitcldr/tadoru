@@ -525,7 +525,8 @@ Five lines that this design found, and that it does not change:
 - [x] Give the title of `PanelSection` and of the ANAME table the weight 600 that
       `03-design-system.md` gives every heading (the maintainer, 2026-11-03). Both used 500, as did
       the headings of the Cache, Accounts and History pages and the group titles of the review of
-      the Blocklists and Rules pages. They all use 600 now.
+      the Blocklists and Rules pages. They all use 600 now. The small gray title of a card stays
+      at 400, because it is the label of a number and not a heading (`03-design-system.md`).
 - [ ] Take the screenshots of the panel titles at 600, both themes and 360 px.
 - [x] `FormDrawerCancel` drops the arm when it unmounts, so a change of view never shows an armed
       Cancel. Safari and Firefox on macOS do not focus a clicked button, so the blur of Cancel does

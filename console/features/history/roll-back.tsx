@@ -101,7 +101,7 @@ export function RollBack({ revision, open, onOpenChange, listed, onConfirm, onRe
         className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] data-[size=default]:sm:max-w-xl"
       >
         <AlertDialogHeader className="place-items-start text-left">
-          <AlertDialogTitle>{t(question.title.key, question.title.values)}</AlertDialogTitle>
+          <AlertDialogTitle className="font-semibold">{t(question.title.key, question.title.values)}</AlertDialogTitle>
           <AlertDialogDescription>{t(question.description.key, question.description.values)}</AlertDialogDescription>
         </AlertDialogHeader>
         <section

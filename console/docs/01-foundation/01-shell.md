@@ -248,7 +248,7 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
 - [x] Show "辿る, to trace a path to its end" under "Tadoru", with `lang="ja"` on the word in
       Japanese, and move the name of the node to the top bar, as "Node dns1".
 - [x] Add the link "Help" to <https://tadorudns.com/> above the user menu, in a new tab.
-- [ ] Audit every page against the labels rule of `03-design-system.md`, and fix the values that
+- [x] Audit every page against the labels rule of `03-design-system.md`, and fix the values that
       stand without a label.
   - [x] Label the cells of the tables that hide their header row on a phone, with one
         `PhoneLabel` of `components/tables/phone-label.tsx`: the accounts, the tokens, the history
@@ -264,6 +264,19 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         pointer open: the cache and the records of a zone, and the labels Type and TTL of a
         record on a phone. A row of the query log opens the path sheet, which describes its type
         and its code, so its cells hold no second control. (about 250)
+  - [x] Audit the pages that came after the first three lines: the pages and the pager of the
+        query log, the device field, the panel "Transfers and NOTIFY" and its drawer, the
+        retention settings and the account drawers. Label the token that "New token" shows, the
+        TTL of each line of "New TTLs" on the page of a zone, and the data of a record on a phone.
+        Give the titles of the questions and of the thaw dialog the weight 600 of a heading,
+        because the shadcn files give them 500. `tests/components/labels.test.ts` holds both.
+        (about 150)
+- [ ] Take the screenshots of the labels audit, before and after, in both themes and at 360 px:
+      the token of "New token", "New TTLs" and the records of a zone on a phone, a question such
+      as "Remove the account bob?", and the blocking switch on and off at 360 px.
+- [ ] `font-medium` (500) is used in about 100 places that are not headings, and in the `<th>`
+      cells of `features/zones/records-table.tsx`. The rule of type allows 400 and 600 only. Pick
+      one of them for each place. The maintainer decides whether emphasis gets an exception.
 - [x] Open each form that adds or edits an item in a drawer, and keep each question a dialog
       (ADR-049). The design is in "The form drawer" of `04-feedback.md`.
   - [x] Add the shared form drawer, `components/forms/form-drawer.tsx`, from the shadcn drawer:

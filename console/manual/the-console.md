@@ -58,11 +58,11 @@ The blocking switch is at the right end of the top bar on every page. It shows w
 blocks names now:
 
 - "Blocking on", with a green shield: the server blocks names.
-- "Blocking off", with a yellow-brown shield: the server blocks nothing. If the off has an end, the
-  switch counts down, such as "4:32 left", and shows the time at which blocking turns on again, such
-  as "Turns on at 21:40".
-- "Blocking" and another word, with a yellow-brown shield and "Turn on": a newer server sent a
-  state that this console does not know.
+- "Blocking off", with a yellow-brown shield with a cross: the server blocks nothing. If the off
+  has an end, the switch counts down, such as "4:32 left", and shows the time at which blocking
+  turns on again, such as "Turns on at 21:40".
+- "Blocking" and another word, with a yellow-brown shield with a cross and "Turn on": a newer
+  server sent a state that this console does not know.
 - A gray bar: the console did not read the state yet.
 
 To turn blocking off, you must be an operator or an administrator:
@@ -91,7 +91,8 @@ After you change the state with the keyboard, the focus moves to the new button:
 choice, and "Blocking on" after "Turn on".
 
 On a narrow screen, such as a phone, the words "Blocking on" and "Blocking off" are hidden, and the
-shield shows the state. The countdown and "Turn on" stay. To see the time at which blocking turns
+shield shows the state: a plain shield when blocking is on, and a shield with a cross when it is
+off. The countdown and "Turn on" stay. To see the time at which blocking turns
 on, put the pointer on the countdown, or move to it with the Tab key.
 
 ## Help

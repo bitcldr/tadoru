@@ -57,6 +57,8 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
 - Body text is 15 to 16 px. Lines stay under 80 characters.
 - Every number uses tabular figures, so columns line up.
 - One weight for headings (600) and one for body text (400).
+- The small gray title of a card of numbers, such as "Queries" on the overview, is the label of
+  its number, not a heading. It has the weight 400. It is the one title at 400.
 
 ## Layout
 
@@ -117,6 +119,9 @@ animate in. Every animation stops under `prefers-reduced-motion`.
 - A question before a destructive action names what it removes.
 - Every value on a page has a label or a heading that says what it is. A bare line of values,
   such as a name, a type and a time side by side, is not enough.
+- A record that shows as a line of a zone file, such as `www 300 IN A 192.0.2.1`, is one value.
+  A heading that names it, such as "New records", is its label, and its parts need no label of
+  their own.
 - A code or a short word, such as a response code, a record type or a source, has a plain
   description beside it, or in a tooltip that touch and keyboard can open: "NXDOMAIN, the name
   does not exist". The maintainer

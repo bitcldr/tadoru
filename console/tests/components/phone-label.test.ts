@@ -32,7 +32,7 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
   ],
   "features/history/table.tsx": ["revisions.revision", "revisions.when", "revisions.who"],
   "features/zones/aname-table.tsx": ["zones.aname.checked", "zones.aname.succeeded"],
-  "features/zones/records-table.tsx": ["zones.type", "zones.ttl"],
+  "features/zones/records-table.tsx": ["zones.type", "zones.ttl", "zones.data"],
   "features/zones/table.tsx": ["zones.kind", "zones.records", "zones.serial"],
 }
 

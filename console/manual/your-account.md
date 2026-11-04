@@ -104,8 +104,8 @@ shows only your own tokens, also for an administrator.
    closes the panel then. The server still makes the token, but the panel does not show it. The
    token works, and it is in the list. Revoke it, and make a new one.
 
-The panel then shows the token in a box, with the words "Copy this token now. The server shows
-it only once." Copy the token now, and keep it in a safe place:
+The panel then shows the token in a box with the label "Token", under the words "Copy this token
+now. The server shows it only once." Copy the token now, and keep it in a safe place:
 
 - Click "Copy". The button then says "Copied", and the token is on your clipboard.
 - When the button "Copy" is not there, the browser does not let the page use the clipboard. For

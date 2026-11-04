@@ -47,8 +47,8 @@ On:                [shield] Blocking on  v
                             | Turn off for 1 hour            |
                             | Turn off until you turn it on  |
                             +--------------------------------+
-Off with an end:   [shield] Blocking off  4:32 left  Turns on at 21:40  [Turn on]
-Off with no end:   [shield] Blocking off  [Turn on]
+Off with an end:   [shield x] Blocking off  4:32 left  Turns on at 21:40  [Turn on]
+Off with no end:   [shield x] Blocking off  [Turn on]
 ```
 
 ### The route functions
@@ -122,11 +122,11 @@ The choices are data, in the order of the page map:
 
 - On: a button with a shield icon in `pine` and "Blocking on". A click opens a menu with the four
   choices to turn blocking off. Turning blocking off asks no question.
-- Off with an end: a shield icon in `ochre`, "Blocking off", "4:32 left", the end time "Turns on at
-  21:40" in small muted text, and a "Turn on" button.
+- Off with an end: a shield icon with a cross (`RiShieldCrossLine`) in `ochre`, "Blocking off",
+  "4:32 left", the end time "Turns on at 21:40" in small muted text, and a "Turn on" button.
 - Off with no end: the same, with "Blocking off", no countdown and no end time.
-- A state that the console does not know: the word of the server in `ochre`, and the "Turn on"
-  button.
+- A state that the console does not know: the shield with a cross and the word of the server in
+  `ochre`, and the "Turn on" button.
 - Before the first read: a gray bar.
 - If the first read fails: a muted "Blocking state unknown", with the problem in its tooltip. The
   poll tries again.
@@ -147,6 +147,10 @@ The choices are data, in the order of the page map:
 - At 360 px, the words "Blocking on" and "Blocking off" are `sr-only`. The icon, the countdown and
   "Turn on" stay visible. The end time moves into the tooltip of the countdown, and stays in the
   text for screen readers.
+- The icon of "on" is a shield, and the icon of every other state is a shield with a cross. At
+  first, both were the same shield in two colors. Under 640 px the word is gone, so the state was
+  told by its color alone, which "Color" of `03-design-system.md` does not allow: a state has a
+  word or an icon. The review of the labels audit found this on 2026-11-04.
 
 ### The health line
 
@@ -204,6 +208,8 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 - [x] Make the overview follow the switch. Update `manual/overview.md`.
 - [x] Fix the findings of the review of phase 03: the mark of a failed later read, the focus after
       a change, a clock that is not old, an off with 0 seconds left, and one `canWrite`.
+- [x] Give the off state a shield with a cross, so that under 640 px the state is not told by its
+      color alone. `tests/components/labels.test.ts` holds it.
 
 ## Testing
 

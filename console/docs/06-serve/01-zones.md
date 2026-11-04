@@ -276,7 +276,9 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
   browser lacks it.
 - An off record shows "Off" in gray at the end of its row, and its text in `muted-foreground`.
 - On a phone, each record stacks in two lines: the owner and the type, then the TTL and the data.
-  The data wraps, and the page does not scroll sideways.
+  The type and the TTL carry the labels "Type" and "TTL" (`PhoneLabel`). Data that is one value
+  carries the label "Data", and data in fields has the label of each field. The data wraps, and
+  the page does not scroll sideways.
 - The table shows 10 records a page, the same at every width. "Rows per page" by the pager picks 10,
   20, 50 or 100 (`PAGE_SIZES`). The choice stays in the state of the page of the zone, through "Read
   again" and a save, and goes when the user leaves the page: web storage holds only the theme
@@ -463,8 +465,9 @@ draft as one request (ADR-038).
   off" or "Turning on". A removed row is struck through. An edited row strikes the old data or TTL
   through, and shows the new value under it. Each row of a set whose TTL changes shows the new TTL.
   A new record is in the list "New records" above the table, as the line that the review sends. A
-  new TTL is in the list "New TTLs", with its own "Undo". After "Undo", the focus goes to the menu
-  of the row, or to the heading "New records", or to "Add record" when that list empties.
+  new TTL is in the list "New TTLs", as the set, the label "TTL" with its tip, and the number, with
+  its own "Undo". After "Undo", the focus goes to the menu of the row, or to the heading "New
+  records", or to "Add record" when that list empties.
 - "Add record" opens the form drawer of ADR-049 with Name, Type, TTL and Data, in the mono face. Type is a select of
   the 21 types that the server writes, SOA left out. An empty TTL takes the TTL of the set, or the
   default of the zone for a new set. `recordFieldErrors` checks for an empty name, a space in the
