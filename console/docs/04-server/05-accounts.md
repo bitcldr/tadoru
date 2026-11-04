@@ -123,8 +123,8 @@ script.
 - `newAccountBody`, `accountChange` and `roleChoices` in `features/accounts/view.ts`, and `makeAccount`
   in `features/accounts/make.ts`, hold these rules outside React. A role that the console does not know
   stays a choice of "Edit", so a save does not change it by mistake.
-- "Set password" opens a form drawer with the password and the password again. It says that every
-  session of that account ends.
+- "Set password" opens a form drawer with the password and the password again. Its title names the
+  account, such as "Set the password of bob". It says that every session of that account ends.
 - "Remove" asks with `Ask`: "Remove the account bob?" The description says "Its tokens and its
   sessions end too." The action is "Remove account".
 - A 409 `last-administrator`, `name-taken` or `refused`, and a 422 `invalid-account`, show in the
@@ -296,6 +296,7 @@ word="close"`). After "Copied", "Close" closes at once, because the user has the
 | `accounts.actions`             | Actions for {{name}}                                           |
 | `accounts.edit`                | Edit                                                           |
 | `accounts.setPassword`         | Set password                                                   |
+| `accounts.setPasswordOf`       | Set the password of {{name}}                                   |
 | `accounts.remove`              | Remove                                                         |
 | `accounts.newPassword`         | Password                                                       |
 | `accounts.passwordAgain`       | Password again                                                 |
@@ -393,8 +394,9 @@ The armed "Close" under a shown token:
 - [x] Write `pagesHistory`, `olderChangesPage`, `afterOlderChanges` and `loadedChanges` in
       `features/accounts/paging.ts` on the shared rules of `lib/older-pages.ts`, with their tests. Add
       "Load older changes" under the history, and update `manual/accounts.md`.
-- [ ] The "Set password" drawer names the account it changes. Its title is "Set password" and its
+- [x] The "Set password" drawer names the account it changes. Its title is "Set password" and its
       description "Every session of this account ends.", so the user cannot see which account it is.
+      Give it the title "Set the password of bob", and update `manual/accounts.md`.
 
 ## Testing
 

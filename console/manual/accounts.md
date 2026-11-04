@@ -87,7 +87,8 @@ message says "Changed the account bob".
 
 ## Set the password of an account
 
-1. Open the menu of the row, and click "Set password".
+1. Open the menu of the row, and click "Set password". The panel opens with the name of the account
+   in its title, such as "Set the password of bob".
 2. Type the new password in "Password", and again in "Password again".
 3. Click "Set password", or "Cancel" to stop.
 

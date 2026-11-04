@@ -865,6 +865,7 @@
     "actions": "Actions for {{name}}",
     "edit": "Edit",
     "setPassword": "Set password",
+    "setPasswordOf": "Set the password of {{name}}",
     "remove": "Remove",
     "newPassword": "Password",
     "passwordAgain": "Password again",
