@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next"
 
 import { type Retry } from "@/components/feedback/states"
 import { Cards } from "@/features/overview/cards"
+import { DevicesChart } from "@/features/overview/devices-chart"
 import { Donut } from "@/features/overview/donut"
 import { HealthStatus } from "@/features/overview/health-status"
 import { QueriesChart } from "@/features/overview/queries-chart"
@@ -19,6 +20,7 @@ import { healthQuery } from "@/lib/api/health"
 import { infoQuery } from "@/lib/api/info"
 import { keys } from "@/lib/api/keys"
 import { rulesCard } from "@/features/overview/card-data"
+import { deviceSeries } from "@/features/overview/device-series"
 import { answeredDonut } from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
 import { blockedListNotes, listNotes } from "@/features/overview/names-reach"
@@ -106,9 +108,14 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const hoursData = hourly.data
   const hours = panelOf({ data: hoursData?.hours, error: hourly.error })
   const points = useMemo(() => hoursData && hourlySeries(hoursData.hours, hoursData.from, hoursData.to), [hoursData])
+  const devicePoints = useMemo(
+    () => hoursData && deviceSeries(hoursData.hours, hoursData.from, hoursData.to),
+    [hoursData],
+  )
   const donut = useMemo(() => hoursData && answeredDonut(hoursData.hours), [hoursData])
   const series = panelOf({ data: points, error: hourly.error })
   const answered = panelOf({ data: donut, error: hourly.error })
+  const activeDevices = panelOf({ data: devicePoints, error: hourly.error })
   const rules = rulesCard(sources)
   const topNames = panelOf({ data: names.data?.rows, error: names.error })
   const topDevices = panelOf({ data: devices.data?.rows, error: devices.error })
@@ -131,7 +138,9 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
       </div>
       <Cards hours={hours} rules={rules} range={range} retry={retry} />
       <QueriesChart panel={series} range={range} retry={retry} />
-      <WaitingPanel title={t("overview.devices")} panel="devicesPerHour" />
+      <WaitingPanel title={t("overview.devices")} panel="devicesPerHour">
+        <DevicesChart panel={activeDevices} range={range} retry={retry} />
+      </WaitingPanel>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <TopTable
           title={t("overview.top.names")}

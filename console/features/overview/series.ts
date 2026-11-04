@@ -2,6 +2,7 @@
 // only the hours that have a bucket, so this file fills the holes with zeros.
 // The rules are in docs/02-monitor/02-overview.md.
 import type { Hour } from "../../lib/api/stats.ts"
+import { formatDay, formatHour } from "../../lib/format.ts"
 import { HOUR_MS } from "../../lib/hours.ts"
 import type { OverviewRange } from "../../lib/polling/overview-range.ts"
 
@@ -83,14 +84,34 @@ export function hasQueries(points: readonly SeriesPoint[]): boolean {
   return points.some((point) => SERIES.some(({ key }) => point[key] > 0))
 }
 
-// The hours that the time axis names, in the zone of the browser. A range of
-// 24 hours names every third hour. A longer range names the first hour of
-// each day. The points are UTC hours, so in a zone such as UTC+5:30 a day
-// starts at 00:30.
-export function axisTicks(points: readonly SeriesPoint[], range: OverviewRange): number[] {
+// The hours that the time axis names, in the zone of the browser. The chart of
+// queries and the chart of devices share it. A range of 24 hours names every
+// third hour. A longer range names the first hour of each day. The points are
+// UTC hours, so in a zone such as UTC+5:30 a day starts at 00:30.
+export function axisTicks(points: readonly { hour: number }[], range: OverviewRange): number[] {
   const marks =
     range === "24h"
       ? (at: number) => new Date(at).getHours() % 3 === 0
       : (at: number) => new Date(at).getDate() !== new Date(at - HOUR_MS).getDate()
   return points.map((point) => point.hour).filter(marks)
+}
+
+// The width of the axis of counts of both charts, in pixels. With one width, the hours of the two
+// charts line up. It holds a count such as "1,200,000" at the size of the ticks.
+export const Y_AXIS_WIDTH = 60
+
+// The props of the time axis of a chart of hours: the hours of `axisTicks`, each named by its
+// hour in the range of 24 hours and by its day in a longer range, in the gray of the page. The
+// chart of queries and the chart of devices share it, so their hours line up.
+export function timeAxis(points: readonly { hour: number }[], range: OverviewRange, lang: string) {
+  return {
+    dataKey: "hour",
+    ticks: axisTicks(points, range),
+    tickFormatter: range === "24h" ? formatHour : (at: number) => formatDay(at, lang),
+    tick: { fill: "var(--muted-foreground)", fontSize: 12 },
+    tickLine: false,
+    axisLine: { stroke: "var(--border)" },
+    interval: "preserveStartEnd" as const,
+    minTickGap: 16,
+  }
 }

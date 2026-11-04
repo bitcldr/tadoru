@@ -1121,6 +1121,12 @@
       "waitingParts": "Authoritative, resolved and forwarded arrive with a later Tadoru release."
     },
     "devices": "Active devices per hour",
+    "devicesCount": "Devices",
+    "devicesUnknown": "Not counted",
+    "devicesSummary": "The most devices in one hour: {{devices, number}}, at {{time}}.",
+    "devicesUncounted_one": "{{count, number}} hour was not counted.",
+    "devicesUncounted": "{{count, number}} hours were not counted.",
+    "devicesNote": "Some hours with queries have no count of devices. An older Tadoru release or the privacy settings left it out.",
     "qtypes": "Record types",
     "transports": "Transports",
     "waiting": "Arrives with a later Tadoru release",

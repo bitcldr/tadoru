@@ -119,9 +119,31 @@ this range".
 
 ## Active devices per hour
 
-This panel says "Arrives with a later Tadoru release". The server counts the devices of each hour,
-but the console does not show them yet. The panel keeps its place, and a later release of Tadoru
-fills it.
+The chart "Active devices per hour" has one dark gray bar for each hour of the time range. The
+height of the bar is the number of devices that sent a query in that hour. The axis at the bottom
+names the same hours as the chart of queries above it, so the bars of one hour line up. The
+legend above the chart names the bars "Devices".
+
+To see the number of one hour, put the pointer on its bar. A box then gives the date and the hour,
+and the number of devices.
+
+A device that the Devices page names counts once, whatever addresses it used. A device with no name
+counts once for each address. So a phone that changes its IPv6 address can count more than once.
+
+Some hours have queries, but no count of devices. Such an hour has no bar. A light gray band fills
+its height, and the legend names the band "Not counted". Its box says "Not counted" too. An hour
+with no queries has no bar and no band. A gray line under the chart then says "Some hours with
+queries have no count of devices. An older Tadoru release or the privacy settings left it out.".
+An older release of Tadoru did not count the devices. The server also counts no devices while
+"Store the clients" is off in the DNS settings. If no hour of the range has a count, this line
+takes the place of the chart. If the range has no queries, the panel says "No queries in this
+range".
+
+A screen reader reads the busiest hour and its number of devices, for example "The most devices in
+one hour: 7, at 14:00.", and how many hours were not counted.
+
+An older server does not count the devices. Then the panel says "Arrives with a later Tadoru
+release".
 
 ## The top lists
 
@@ -250,11 +272,11 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
 ## Errors
 
 - While the page reads for the first time, the status icon is a gray circle, and the cards, the
-  chart, the top lists and the ring show gray bars.
+  charts, the top lists and the ring show gray bars.
 - If the first read of the health fails, the status icon is a red question mark. Its panel says
   "The health of the server is not known", names the problem, and shows "Try again". Click it to
   read again.
-- If the first read of a card, the chart, a top list or the ring fails, it names the problem in
+- If the first read of a card, a chart, a top list or the ring fails, it names the problem in
   red, for example "The console cannot reach the server.", and shows "Try again". Click it to
   read again. While a read runs, "Try again" is gray and waits for it. The next read of the poll
   also tries again.

@@ -2,9 +2,9 @@ import { useTranslation } from "react-i18next"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
-import { formatCount, formatDay, formatHour, formatHourOfDate } from "@/lib/format"
+import { formatCount, formatHourOfDate } from "@/lib/format"
 import type { OverviewRange } from "@/lib/polling/overview-range"
-import { axisTicks, hasQueries, SERIES, type SeriesPoint } from "@/features/overview/series"
+import { hasQueries, SERIES, type SeriesPoint, timeAxis, Y_AXIS_WIDTH } from "@/features/overview/series"
 import type { Panel } from "@/lib/polling/panel"
 
 type QueriesChartProps = {
@@ -52,7 +52,6 @@ function Legend() {
 function Bars({ points, range }: { points: SeriesPoint[]; range: OverviewRange }) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
-  const tick = range === "24h" ? formatHour : (at: number) => formatDay(at, lang)
   // A thin line of the page color between the parts of a bar. With hundreds
   // of bars, the line would hide the bars, so a long range has none.
   const gap = points.length <= 48 ? 1 : 0
@@ -62,18 +61,9 @@ function Bars({ points, range }: { points: SeriesPoint[]; range: OverviewRange }
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={points} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} barCategoryGap={1}>
           <CartesianGrid vertical={false} stroke="var(--border)" />
-          <XAxis
-            dataKey="hour"
-            ticks={axisTicks(points, range)}
-            tickFormatter={tick}
-            tick={muted}
-            tickLine={false}
-            axisLine={{ stroke: "var(--border)" }}
-            interval="preserveStartEnd"
-            minTickGap={16}
-          />
+          <XAxis {...timeAxis(points, range, lang)} />
           <YAxis
-            width="auto"
+            width={Y_AXIS_WIDTH}
             allowDecimals={false}
             tickFormatter={(value: number) => formatCount(value, lang)}
             tick={muted}
@@ -116,7 +106,7 @@ function Tip({ active, point }: { active: boolean; point: SeriesPoint | undefine
   const lang = i18n.language
   return (
     <div className="bg-popover text-popover-foreground flex flex-col gap-1 rounded-md border p-2 text-sm shadow-md">
-      <p className="font-medium tabular-nums">{formatHourOfDate(point.hour)}</p>
+      <p className="font-semibold tabular-nums">{formatHourOfDate(point.hour)}</p>
       <p className="flex justify-between gap-4">
         <span>{t("overview.cards.queries")}</span>
         <span className="tabular-nums">{formatCount(point.queries, lang)}</span>
