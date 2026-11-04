@@ -23,7 +23,7 @@ use super::audit::{AuditState, SettledCommand, WitnessAudit};
 use super::{
     MAX_WITNESS_ROWS, SerialWitness, WitnessContent, WitnessFile, WitnessRow, WitnessState,
     WitnessWrite, apex_text, apply, content, hex, inside_bound, is_ahead, is_inside_bound,
-    merged_mark, quarantine, read_file, stored,
+    merged_mark, quarantine, read_file, stored, uncovered,
 };
 use crate::ControlStore;
 use crate::error::StoreError;
@@ -251,6 +251,8 @@ impl SerialWitness {
         // deletes counts nowhere (ADR-195, ADR-177). It comes after the rows, because the prune
         // reads the witness rows of the merged store (ADR-322 point 5).
         quarantine::union(&transaction, &archive.quarantine, now)?;
+        // The marks of the copy, also where its row changes nothing here (R-14B-001).
+        uncovered::union(&transaction, &archive.uncovered)?;
         if run == Run::Preview {
             return Ok(merge);
         }

@@ -39,6 +39,7 @@ mod old_serials;
 mod quarantine;
 mod restore;
 mod start;
+mod uncovered;
 
 pub use intent::{
     IntendedQuarantine, IntendedRow, IntentVersion, QuarantineContent, WitnessCommandKind,
@@ -137,6 +138,11 @@ const MIGRATIONS: &[Migration] = &[
         ALTER TABLE witness ADD COLUMN spent_at INTEGER CHECK (spent_at IS NULL OR spent_at >= 0);
     ",
     },
+    // The apexes whose old serials no quarantine row holds (ADR-322).
+    Migration {
+        version: 5,
+        statements: uncovered::MIGRATION_5,
+    },
 ];
 
 /// Whether a row says what this node served.
@@ -228,6 +234,9 @@ pub struct WitnessRows {
     /// The deadline of each apex before IXFR sends differences again, with or without a row of
     /// the witness (ADR-195).
     pub quarantine: Vec<QuarantineRow>,
+    /// Each apex whose old serials no quarantine row holds, in order: the table `uncovered`
+    /// (ADR-322). A restore merges them, and a reset of such an apex counts every serial.
+    pub uncovered: Vec<Vec<u8>>,
 }
 
 /// The store row of the file.
@@ -249,6 +258,10 @@ pub enum WitnessWrite {
     /// `max_expire` is the EXPIRE of the SOA that it serves, and the row keeps the larger of that
     /// and the one stored (ADR-195).
     Serve(WitnessRow),
+    /// The first start of the witness serves the row of a zone that served before the witness
+    /// existed, by the rules of [`WitnessWrite::Serve`], and marks its apex uncovered: the zone
+    /// served serials before it that no row holds (decision 122).
+    Seed(WitnessRow),
     /// A restore merges the row ([`SerialWitness::merge`] computes it). F never changes, W never
     /// goes back, a `Fenced` row stays `Fenced`, and at an equal W the digest and its version
     /// stay. In a store with a lost history, each row that the import adds or changes is `Fenced`.
@@ -294,6 +307,7 @@ impl WitnessWrite {
     fn kind(&self) -> &'static str {
         match self {
             Self::Serve(_) => "serve",
+            Self::Seed(_) => "seed",
             Self::Import(_) => "import",
             Self::Accept { .. } => "accept",
             Self::Raise { .. } => "raise",
@@ -306,7 +320,7 @@ impl WitnessWrite {
     /// a writer or a restore.
     fn command_kind(&self) -> Option<WitnessCommandKind> {
         match self {
-            Self::Serve(_) | Self::Import(_) | Self::Spend { .. } => None,
+            Self::Serve(_) | Self::Seed(_) | Self::Import(_) | Self::Spend { .. } => None,
             Self::Accept { .. } => Some(WitnessCommandKind::Accept),
             Self::Raise { .. } => Some(WitnessCommandKind::Raise),
             Self::Reset { .. } | Self::Forget { .. } => Some(WitnessCommandKind::Reset),
@@ -320,6 +334,7 @@ impl WitnessWrite {
                 *stated_expire
             }
             Self::Serve(_)
+            | Self::Seed(_)
             | Self::Import(_)
             | Self::Reset { .. }
             | Self::Forget { .. }
@@ -330,6 +345,7 @@ impl WitnessWrite {
     fn apex(&self) -> &[u8] {
         match self {
             Self::Serve(row)
+            | Self::Seed(row)
             | Self::Import(row)
             | Self::Accept { row, .. }
             | Self::Raise { row, .. } => &row.apex,
@@ -496,6 +512,7 @@ impl SerialWitness {
         }
         drop(statement);
         read.quarantine = quarantine::read(&connection)?;
+        read.uncovered = uncovered::read(&connection)?;
         Ok(read)
     }
 
@@ -636,6 +653,9 @@ impl SerialWitness {
                     .map(|row| row.max_expire)
                     .fold(write.stated_expire(), Option::max);
                 let (old, new) = quarantine::write(&transaction, write.apex(), counted, id, now)?;
+                // The quarantine row holds what lies before the first serial of the apex now
+                // (ADR-322 point 2).
+                uncovered::cover(&transaction, write.apex())?;
                 written = Some(IntendedQuarantine { old, new });
             }
             rows.push(IntendedRow {
@@ -937,12 +957,15 @@ fn apply(
     let old = stored(transaction, write.apex())?;
     match write {
         WitnessWrite::Serve(new)
+        | WitnessWrite::Seed(new)
         | WitnessWrite::Import(new)
         | WitnessWrite::Accept { row: new, .. }
         | WitnessWrite::Raise { row: new, .. } => {
             let old = old.map(inside_bound).transpose()?;
             let allowed = match write {
-                WitnessWrite::Serve(_) => serve_allows(old.as_ref(), new, lost),
+                WitnessWrite::Serve(_) | WitnessWrite::Seed(_) => {
+                    serve_allows(old.as_ref(), new, lost)
+                }
                 WitnessWrite::Accept { head, .. } => accept_allows(old.as_ref(), new, *head)
                     .and_then(|()| expire_kept(old.as_ref(), new, write.stated_expire())),
                 WitnessWrite::Raise { head, .. } => raise_allows(old.as_ref(), new, *head)
@@ -974,14 +997,22 @@ fn apply(
                             })?;
                     }
                 }
-                _ => upsert(
-                    transaction,
-                    &WitnessRow {
-                        max_expire,
-                        spent_at,
-                        ..new.clone()
-                    },
-                )?,
+                _ => {
+                    upsert(
+                        transaction,
+                        &WitnessRow {
+                            max_expire,
+                            spent_at,
+                            ..new.clone()
+                        },
+                    )?;
+                    // A row that an import adds or changes brings a history of another store, and
+                    // a seed one that served before the witness: no quarantine row here holds the
+                    // serials before its first serial (ADR-322, decision 122).
+                    if matches!(write, WitnessWrite::Import(_) | WitnessWrite::Seed(_)) {
+                        uncovered::uncover(transaction, &new.apex)?;
+                    }
+                }
             }
             Ok(old.is_none())
         }

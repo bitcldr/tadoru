@@ -101,6 +101,7 @@ fn each_case_of_list_gives_its_words() {
                 max_expire: Some(604_800),
                 command: [1; 16],
             }],
+            uncovered: Vec::new(),
         },
     };
     assert_eq!(
