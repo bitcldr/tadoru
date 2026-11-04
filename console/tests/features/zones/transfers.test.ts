@@ -2,24 +2,38 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
-import type { ZoneRow } from "../../../lib/api/zones.ts"
+import type { Problem } from "../../../lib/api/problem.ts"
+import type { Applied, ServerSettings } from "../../../lib/api/settings.ts"
+import type { ReplicationRow, ZoneRow } from "../../../lib/api/zones.ts"
+import { keyFor } from "../../../lib/drafts/key.ts"
+import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import type { Role } from "../../../lib/session/store.ts"
-import type { ServerSettings } from "../../../lib/api/settings.ts"
 import {
   CHOICE_WORDS,
+  type Choice,
   canChangeTransfers,
   dnsEntries,
   dnsView,
+  EMPTY_RULE,
   notifyChoice,
   readsDnsSettings,
   ROW_LABELS,
   transferChoice,
+  type TransfersBody,
+  transfersBody,
   transfersEdit,
+  transfersEdited,
+  transfersErrors,
+  type TransfersInputs,
+  transfersInputs,
+  transfersLimits,
   transfersLines,
   transfersNote,
+  transfersPendingAfter,
   transfersRows,
+  transfersStep,
 } from "../../../features/zones/transfers.ts"
-import { readFixture, withProbe, wordsTable } from "../../helpers.ts"
+import { english, readFixture, withProbe, wordsTable } from "../../helpers.ts"
 
 const fixture = readFixture()
 
@@ -243,4 +257,373 @@ test("a stub gets no Edit and no line, whoever asks", () => {
     assert.equal(transfersEdit(zone({ kind: "stub" }), role), "none", String(role))
     assert.equal(transfersEdit(zone({ kind: "stub", state: "frozen" }), role), "none", String(role))
   }
+})
+
+// The drawer: its checks, its body, its step after each answer, and its key.
+
+const READ_RULES: ReplicationRow = { transfer: { allow: RULES }, notify: ["192.0.2.53:53"] }
+const READ_DNS: ReplicationRow = { transfer: null, notify: null }
+const READ_NOBODY: ReplicationRow = { transfer: { allow: [] }, notify: [] }
+
+// The inputs of a read, with the choices given.
+function choose(read: ReplicationRow, transfer: Choice, notify: Choice): TransfersInputs {
+  const inputs = transfersInputs(read)
+  return { transfer: { ...inputs.transfer, choice: transfer }, notify: { ...inputs.notify, choice: notify } }
+}
+
+// The inputs of "Only these rules" and "Only these servers" with the text given.
+function these(rules: readonly string[], servers: string): TransfersInputs {
+  return {
+    transfer: { choice: "these", rules: rules.map((networks) => ({ networks, others: {} })) },
+    notify: { choice: "these", servers },
+  }
+}
+
+const lines = (count: number, make: (index: number) => string) =>
+  Array.from({ length: count }, (_, index) => make(index)).join("\n")
+
+test("transfersInputs gives the choice of the read, one network or server on each line", () => {
+  assert.deepEqual(transfersInputs(READ_RULES), {
+    transfer: {
+      choice: "these",
+      rules: [
+        { networks: "192.0.2.53\n2001:db8::53", others: {} },
+        { networks: "198.51.100.0/28", others: {} },
+      ],
+    },
+    notify: { choice: "these", servers: "192.0.2.53:53" },
+  })
+})
+
+test("Only these rules from another choice starts with one empty rule", () => {
+  for (const read of [READ_DNS, READ_NOBODY]) {
+    const inputs = transfersInputs(read)
+    assert.deepEqual(inputs.transfer.rules, [EMPTY_RULE])
+    assert.equal(inputs.notify.servers, "")
+  }
+  assert.equal(transfersInputs(READ_DNS).transfer.choice, "dns")
+  assert.equal(transfersInputs(READ_NOBODY).transfer.choice, "nobody")
+})
+
+test("the fixture gives 16 rules, 64 networks in a rule and 16 servers", () => {
+  assert.deepEqual(transfersLimits(fixture), { rules: 16, networks: 64, servers: 16 })
+  assert.deepEqual(transfersLimits({}), {})
+})
+
+test("transfersErrors names a rule with no network, and no rule under Only these rules", () => {
+  const limits = transfersLimits(fixture)
+  assert.deepEqual(transfersErrors(these(["192.0.2.53", " \n "], "192.0.2.53"), limits), {
+    "rules.1": { key: "zones.transfers.noNetwork", values: {} },
+  })
+  const none = these([], "192.0.2.53")
+  assert.deepEqual(transfersErrors(none, limits), { rules: { key: "zones.transfers.noRule", values: {} } })
+})
+
+test("transfersErrors names Only these servers with no server", () => {
+  assert.deepEqual(transfersErrors(these(["192.0.2.53"], "\n  \n"), transfersLimits(fixture)), {
+    servers: { key: "zones.transfers.noServer", values: {} },
+  })
+})
+
+test("transfersErrors names 17 rules, 65 networks and 17 servers against the limits of the fixture", () => {
+  const limits = transfersLimits(fixture)
+  const most = (key: string, count: number) => ({ key: `zones.transfers.${key}`, values: { count } })
+  const rules = Array.from({ length: 17 }, (_, index) => `192.0.2.${index}`)
+  assert.deepEqual(transfersErrors(these(rules, "192.0.2.53"), limits), { rules: most("tooManyRules", 16) })
+  assert.deepEqual(transfersErrors(these(rules.slice(0, 16), "192.0.2.53"), limits), {})
+  const networks = lines(65, (index) => `10.0.0.${index}`)
+  assert.deepEqual(transfersErrors(these([networks], "192.0.2.53"), limits), { "rules.0": most("tooManyNetworks", 64) })
+  const sixtyFour = lines(64, (index) => `10.0.0.${index}`)
+  assert.deepEqual(transfersErrors(these([sixtyFour], "192.0.2.53"), limits), {})
+  const servers = lines(17, (index) => `192.0.2.${index}`)
+  assert.deepEqual(transfersErrors(these(["192.0.2.53"], servers), limits), { servers: most("tooManyServers", 16) })
+})
+
+test("without limits in the schema, transfersErrors leaves the counts to the server", () => {
+  const rules = Array.from({ length: 17 }, () => lines(65, (index) => `10.0.0.${index}`))
+  assert.deepEqual(transfersErrors(these(rules, lines(17, String)), {}), {})
+})
+
+test("transfersErrors checks only the choice that shows", () => {
+  const limits = transfersLimits(fixture)
+  for (const choice of ["dns", "nobody"] as const) {
+    const inputs = these(["", ""], "")
+    const hidden = { transfer: { ...inputs.transfer, choice }, notify: { ...inputs.notify, choice } }
+    assert.deepEqual(transfersErrors(hidden, limits), {}, choice)
+  }
+})
+
+test("each key that transfersErrors gives has a text", () => {
+  const limits = { rules: 1, networks: 1, servers: 1 }
+  const inputs = [these([], ""), these(["", "a\nb"], "a\nb"), these(["a", "b"], "a")]
+  const keys = inputs.flatMap((input) => Object.values(transfersErrors(input, limits)).map((phrase) => phrase.key))
+  assert.deepEqual(
+    new Set(keys),
+    new Set([
+      "zones.transfers.noRule",
+      "zones.transfers.noServer",
+      "zones.transfers.noNetwork",
+      "zones.transfers.tooManyRules",
+      "zones.transfers.tooManyNetworks",
+      "zones.transfers.tooManyServers",
+    ]),
+  )
+  for (const key of keys) assert.equal(typeof english(key), "string", key)
+})
+
+// The value of each choice in the body, for each choice of the read.
+const READS: Record<Choice, ReplicationRow> = { dns: READ_DNS, nobody: READ_NOBODY, these: READ_RULES }
+const NEW_RULES = [{ from: ["203.0.113.7"] }]
+const NEW_SERVERS = ["203.0.113.7"]
+
+function inputsOf(transfer: Choice, notify: Choice): TransfersInputs {
+  return {
+    transfer: { choice: transfer, rules: [{ networks: "203.0.113.7", others: {} }] },
+    notify: { choice: notify, servers: "203.0.113.7" },
+  }
+}
+
+const VALUES: { transfer: Record<Choice, TransfersBody["transfer.allow"]>; notify: Record<Choice, string[] | null> } = {
+  transfer: { dns: null, nobody: [], these: NEW_RULES },
+  notify: { dns: null, nobody: [], these: NEW_SERVERS },
+}
+
+test("transfersBody gives each choice from each choice of the read: a list, [] and null", () => {
+  const choices: readonly Choice[] = ["dns", "nobody", "these"]
+  for (const from of choices) {
+    for (const to of choices) {
+      const body = transfersBody(READS[from], inputsOf(to, to))
+      const expected: TransfersBody =
+        from === to && to !== "these" ? {} : { "transfer.allow": VALUES.transfer[to], notify: VALUES.notify[to] }
+      assert.deepEqual(body, expected, `${from} to ${to}`)
+    }
+  }
+})
+
+test("a choice that did not change leaves its key out", () => {
+  const notifyOnly = choose(READ_RULES, "these", "nobody")
+  assert.deepEqual(transfersBody(READ_RULES, notifyOnly), { notify: [] })
+  const transferOnly = choose(READ_RULES, "dns", "these")
+  assert.deepEqual(transfersBody(READ_RULES, transferOnly), { "transfer.allow": null })
+  assert.deepEqual(transfersBody(READ_RULES, transfersInputs(READ_RULES)), {})
+})
+
+test("transfersBody maps replication.transfer.allow to the PATCH key transfer.allow", () => {
+  const inputs = transfersInputs(READ_RULES)
+  const rules = [...inputs.transfer.rules, { networks: "203.0.113.0/24", others: {} }]
+  assert.deepEqual(transfersBody(READ_RULES, { ...inputs, transfer: { choice: "these", rules } }), {
+    "transfer.allow": [...RULES, { from: ["203.0.113.0/24"] }],
+  })
+})
+
+test("a list equal by text to the read is no change, and the spaces and empty lines of a text area go", () => {
+  const inputs = these(["  192.0.2.53\n\n2001:db8::53  ", "198.51.100.0/28\n"], "\n192.0.2.53:53\n")
+  assert.deepEqual(transfersBody(READ_RULES, inputs), {})
+  // The server compares the checked lists, so this changes nothing there.
+  assert.deepEqual(transfersBody(READ_RULES, { ...inputs, notify: { choice: "these", servers: "192.0.2.53" } }), {
+    notify: ["192.0.2.53"],
+  })
+})
+
+test("a rule with a member key keeps it, and the body sends it back as it came", () => {
+  const read = {
+    transfer: { allow: [{ from: ["192.0.2.53"], key: "xfr" }] },
+    notify: null,
+  } as unknown as ReplicationRow
+  const inputs = transfersInputs(read)
+  assert.deepEqual(inputs.transfer.rules, [{ networks: "192.0.2.53", others: { key: "xfr" } }])
+  assert.deepEqual(transfersBody(read, inputs), {})
+  const changed = {
+    ...inputs,
+    transfer: { choice: "these" as const, rules: [{ ...inputs.transfer.rules[0]!, networks: "192.0.2.54" }] },
+  }
+  assert.deepEqual(transfersBody(read, changed), { "transfer.allow": [{ key: "xfr", from: ["192.0.2.54"] }] })
+})
+
+test("transfersEdited: a change of the choice is a change", () => {
+  assert.equal(transfersEdited(READ_RULES, transfersInputs(READ_RULES)), false)
+  assert.equal(transfersEdited(READ_RULES, choose(READ_RULES, "nobody", "these")), true)
+  assert.equal(transfersEdited(READ_RULES, choose(READ_RULES, "these", "dns")), true)
+  // "Only these rules" with every rule removed sends what "Nobody" sends, and
+  // is still a change, which transfersErrors refuses.
+  const removed = { ...transfersInputs(READ_NOBODY), transfer: { choice: "these" as const, rules: [] } }
+  assert.equal(transfersEdited(READ_NOBODY, removed), true)
+  assert.equal(
+    transfersEdited(READ_RULES, these(["192.0.2.53\n2001:db8::53", "203.0.113.0/24"], "192.0.2.53:53")),
+    true,
+  )
+})
+
+test("transfersEdited: a change that the user takes back is none", () => {
+  const typed = these(["192.0.2.53\n2001:db8::53", "198.51.100.0/28\n203.0.113.9"], "192.0.2.53:53")
+  assert.equal(transfersEdited(READ_RULES, typed), true)
+  const back = these(["192.0.2.53\n2001:db8::53", "198.51.100.0/28"], "192.0.2.53:53")
+  assert.equal(transfersEdited(READ_RULES, back), false)
+  assert.equal(transfersEdited(READ_RULES, choose(READ_RULES, "these", "these")), false)
+})
+
+test("transfersEdited: text typed under a choice that does not show is none", () => {
+  const typed: TransfersInputs = {
+    transfer: { choice: "dns", rules: [{ networks: "203.0.113.7", others: {} }] },
+    notify: { choice: "dns", servers: "203.0.113.7" },
+  }
+  assert.equal(transfersEdited(READ_DNS, typed), false)
+  assert.deepEqual(transfersBody(READ_DNS, typed), {})
+  const nobody = {
+    transfer: { ...typed.transfer, choice: "nobody" as const },
+    notify: { ...typed.notify, choice: "nobody" as const },
+  }
+  assert.equal(transfersEdited(READ_NOBODY, nobody), false)
+})
+
+function problem(status: number, type: string, parts: Partial<Problem> = {}): Problem {
+  return { type, title: "Refused", status, ...parts }
+}
+
+const APPLIED: Applied = { command: "api:1", revision: 45 }
+
+test("transfersStep: a save closes the drawer with the toast that links to the revision", () => {
+  assert.deepEqual(transfersStep({ kind: "saved", answer: APPLIED }, "home.arpa"), {
+    kind: "close",
+    notice: {
+      kind: "saved",
+      phrase: { key: "zones.transfers.saved", values: { name: "home.arpa", revision: 45 } },
+      revision: 45,
+    },
+    leave: false,
+  })
+})
+
+test("transfersStep: a 409 stale-revision stays on the form with the line of the move", () => {
+  const stale = problem(409, "/problems/stale-revision", { current_revision: 46 })
+  assert.deepEqual(transfersStep({ kind: "conflict", problem: stale }, "home.arpa"), { kind: "moved", revision: 46 })
+  const bare = problem(409, "/problems/stale-revision")
+  assert.deepEqual(transfersStep({ kind: "conflict", problem: bare }, "home.arpa"), { kind: "moved", revision: null })
+})
+
+test("transfersStep: a 409 zone-frozen closes with the failed toast Thaw the zone first", () => {
+  const frozen = problem(409, "/problems/zone-frozen")
+  assert.deepEqual(transfersStep({ kind: "failed", problem: frozen }, "home.arpa"), {
+    kind: "close",
+    notice: { kind: "failedPhrase", phrase: { key: "zones.thawFirst", values: {} } },
+    leave: false,
+  })
+})
+
+test("transfersStep: a 404 closes with the toast of a zone that is gone, and goes to the list", () => {
+  const gone = problem(404, "/problems/not-found")
+  assert.deepEqual(transfersStep({ kind: "failed", problem: gone }, "home.arpa"), {
+    kind: "close",
+    notice: { kind: "info", phrase: { key: "zones.gone", values: { name: "home.arpa" } } },
+    leave: true,
+  })
+})
+
+test("transfersStep: a 422 with transfer.allow[1].from gives rule 2", () => {
+  const refusal = problem(422, "/problems/invalid-setting", { setting: "transfer.allow[1].from" })
+  assert.deepEqual(transfersStep({ kind: "refused", problem: refusal, replay: false }, "home.arpa"), {
+    kind: "form",
+    problem: refusal,
+    place: { kind: "rule", index: 1 },
+  })
+  const deeper = problem(422, "/problems/invalid-setting", { setting: "transfer.allow[0].from[3]" })
+  const step = transfersStep({ kind: "refused", problem: deeper, replay: false }, "home.arpa")
+  assert.deepEqual(step.kind === "form" && step.place, { kind: "rule", index: 0 })
+})
+
+test("transfersStep: a 422 with notify or notify[i] shows under the servers", () => {
+  for (const setting of ["notify", "notify[2]"]) {
+    const refusal = problem(422, "/problems/invalid-setting", { setting })
+    assert.deepEqual(
+      transfersStep({ kind: "refused", problem: refusal, replay: false }, "home.arpa"),
+      { kind: "form", problem: refusal, place: { kind: "servers" } },
+      setting,
+    )
+  }
+})
+
+test("transfersStep: another 422, a replay, a 400 and a 403 show above the fields", () => {
+  const above = (outcome: SentOutcome<Applied>, label: string) => {
+    const step = transfersStep(outcome, "home.arpa")
+    assert.deepEqual(step.kind === "form" && step.place, { kind: "above" }, label)
+  }
+  for (const setting of [undefined, "transfer.allow", "default_ttl", "notifyx", "notify.port"]) {
+    const refusal = problem(422, "/problems/invalid-setting", setting === undefined ? {} : { setting })
+    above({ kind: "refused", problem: refusal, replay: false }, String(setting))
+  }
+  const replay = problem(409, "/problems/already-refused", { setting: "transfer.allow[1].from" })
+  above({ kind: "refused", problem: replay, replay: true }, "replay")
+  above({ kind: "failed", problem: problem(400, "/problems/bad-body") }, "400")
+  above({ kind: "failed", problem: problem(403, "/problems/forbidden") }, "403")
+})
+
+test("transfersStep: any other failed keeps the drawer, with the words above the fields", () => {
+  for (const status of [0, 408, 409, 429, 500, 503]) {
+    const failure = problem(status, status === 409 ? "/problems/zone-state" : "/problems/other")
+    assert.deepEqual(
+      transfersStep({ kind: "failed", problem: failure }, "home.arpa"),
+      { kind: "form", problem: failure, place: { kind: "above" } },
+      String(status),
+    )
+  }
+})
+
+test("transfersStep: unknown stays with the line of a form, and aborted shows nothing", () => {
+  const lost = problem(0, "console/network")
+  assert.deepEqual(transfersStep({ kind: "unknown", problem: lost }, "home.arpa"), { kind: "unknown", problem: lost })
+  assert.deepEqual(transfersStep({ kind: "aborted" }, "home.arpa"), { kind: "aborted" })
+})
+
+test("each key that transfersStep gives has a text", () => {
+  const outcomes: SentOutcome<Applied>[] = [
+    { kind: "saved", answer: APPLIED },
+    { kind: "failed", problem: problem(409, "/problems/zone-frozen") },
+    { kind: "failed", problem: problem(404, "/problems/not-found") },
+  ]
+  for (const outcome of outcomes) {
+    const step = transfersStep(outcome, "home.arpa")
+    assert.ok(step.kind === "close" && step.notice.kind !== "failed")
+    assert.equal(typeof english(step.notice.phrase.key), "string", step.notice.phrase.key)
+  }
+})
+
+const BODY: TransfersBody = { notify: [] }
+
+test("transfersPendingAfter: after a 409 zone-frozen, the same body takes a new key", () => {
+  const pending = { key: "first", body: BODY }
+  const frozen = problem(409, "/problems/zone-frozen")
+  const after = transfersPendingAfter({ kind: "failed", problem: frozen }, pending)
+  assert.equal(after, null)
+})
+
+test("transfersPendingAfter: after unknown, aborted and a 503, the key stays", () => {
+  const pending = { key: "first", body: BODY }
+  const outcomes: SentOutcome<Applied>[] = [
+    { kind: "unknown", problem: problem(0, "console/network") },
+    { kind: "aborted" },
+    { kind: "failed", problem: problem(503, "/problems/busy") },
+    { kind: "failed", problem: problem(503, "/problems/recovery-owed") },
+    { kind: "failed", problem: problem(0, "console/network") },
+    { kind: "failed", problem: problem(408, "/problems/body-too-slow") },
+    { kind: "failed", problem: problem(429, "/problems/too-many-attempts") },
+  ]
+  for (const outcome of outcomes) {
+    const after = transfersPendingAfter(outcome, pending)
+    assert.equal(after, pending, JSON.stringify(outcome))
+    assert.equal(keyFor(after, BODY), "first")
+  }
+})
+
+test("transfersPendingAfter: every other outcome takes a new key", () => {
+  const pending = { key: "first", body: BODY }
+  const outcomes: SentOutcome<Applied>[] = [
+    { kind: "saved", answer: APPLIED },
+    { kind: "conflict", problem: problem(409, "/problems/stale-revision") },
+    { kind: "refused", problem: problem(422, "/problems/invalid-setting"), replay: false },
+    { kind: "refused", problem: problem(409, "/problems/already-refused"), replay: true },
+    { kind: "failed", problem: problem(404, "/problems/not-found") },
+    { kind: "failed", problem: problem(400, "/problems/bad-body") },
+    { kind: "failed", problem: problem(500, "/problems/internal") },
+  ]
+  for (const outcome of outcomes) assert.equal(transfersPendingAfter(outcome, pending), null, JSON.stringify(outcome))
 })

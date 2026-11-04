@@ -265,9 +265,18 @@ of the list.
 - A rule keeps each member that the console does not know, such as a later `key` (ADR-033.4). Such
   a rule shows the line "This rule has more conditions, which the console does not show." The body
   sends them back as they came.
+- `transfersInputs(replication)` gives the inputs from the read: the choice of each setting, the
+  networks of each rule and the servers, one on each line. A read with no rule gives one empty
+  rule, `EMPTY_RULE`, so "Only these rules" from another choice starts with it.
 - `transfersErrors(inputs, limits)` checks before the review: a rule with no network, "Only these
   rules" with no rule, "Only these servers" with no server, and each count over the limit of the
-  schema. The server checks the form of each address and network.
+  schema. It checks only the choice that shows. The server checks the form of each address and
+  network.
+- `transfersLimits(spec)` gives the limits at run time (ADR-031). `zone.toml` takes the limits of
+  `[zones]`, so the limits of the rules and of the servers are those of `zones.transfer.allow` and
+  `zones.notify` in `ServerPatch`, as `rulesOf` of `lib/drafts/rules.ts` reads them. The limit of
+  the networks of one rule is that of `TransferAllow.from`. A limit that the schema does not give
+  is left to the server.
 - The footer holds Cancel and "Review". Cancel follows ADR-049.4: with a change, the first click
   arms "Discard changes".
 - `transfersEdited(read, inputs)` tells the drawer whether the form holds a change. It compares the
@@ -385,6 +394,12 @@ serial into the files of a zone. `revisions.origin.witness` holds the word, and 
 | `zones.transfers.noNetwork`                            | Add a network, or remove the rule.                                                                                                                                                                                                         |
 | `zones.transfers.noRule`                               | Add a rule, or pick Nobody.                                                                                                                                                                                                                |
 | `zones.transfers.noServer`                             | Add a server, or pick Nobody.                                                                                                                                                                                                              |
+| `zones.transfers.tooManyRules_one`                     | A zone holds {{count, number}} rule at most. Remove a rule.                                                                                                                                                                                |
+| `zones.transfers.tooManyRules`                         | A zone holds {{count, number}} rules at most. Remove a rule.                                                                                                                                                                               |
+| `zones.transfers.tooManyNetworks_one`                  | A rule holds {{count, number}} network at most. Remove a network, or add a rule.                                                                                                                                                           |
+| `zones.transfers.tooManyNetworks`                      | A rule holds {{count, number}} networks at most. Remove a network, or add a rule.                                                                                                                                                          |
+| `zones.transfers.tooManyServers_one`                   | A zone notifies {{count, number}} server at most. Remove a server.                                                                                                                                                                         |
+| `zones.transfers.tooManyServers`                       | A zone notifies {{count, number}} servers at most. Remove a server.                                                                                                                                                                        |
 | `zones.transfers.review`                               | Review                                                                                                                                                                                                                                     |
 | `zones.transfers.saved`                                | Transfers of {{name}} saved as revision {{revision}}                                                                                                                                                                                       |
 | `zones.transfers.moved`                                | Another change came first. The review now compares your values with revision {{revision}}.                                                                                                                                                 |
@@ -436,7 +451,7 @@ said that the server does not send the notice yet.
       `GET /api/server` and its states. Extend `tests/features/zones/words.test.ts` to this file.
       Update `manual/zones.md`, and remove the rows of the read from `server-requests.md`. Routes:
       `GET /api/zones/{id}` (needs the task above) and `GET /api/server`. (about 300 lines)
-- [ ] Write `transfersErrors`, `transfersEdited`, `transfersBody`, `transfersStep` and
+- [x] Write `transfersErrors`, `transfersEdited`, `transfersBody`, `transfersStep` and
       `transfersPendingAfter` in `features/zones/transfers.ts`, with their tests. Route:
       `PATCH /api/zones/{id}` with `notify`, on `main`, and with `transfer.allow` (needs the task
       "`config` and `api`: ... `PATCH /api/zones/{id}` takes `transfer.allow`" of server

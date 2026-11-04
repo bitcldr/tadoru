@@ -44,8 +44,8 @@ const NOT_LANDED = new Set([
 
 // The statuses of an answer that the server keeps under no key: no answer
 // (0), a slow body (408), a full quota (429), and a server that cannot take
-// the change now (503).
-const KEPT_NOWHERE = new Set([0, 408, 429, 503])
+// the change now (503). The save of the transfers of a zone uses it too.
+export const KEPT_NOWHERE: ReadonlySet<number> = new Set([0, 408, 429, 503])
 
 // What the page shows for the outcome of a save. `origins` come from the
 // body of the save, so a refusal finds the change of its line.

@@ -1761,6 +1761,12 @@
       "noNetwork": "Add a network, or remove the rule.",
       "noRule": "Add a rule, or pick Nobody.",
       "noServer": "Add a server, or pick Nobody.",
+      "tooManyRules_one": "A zone holds {{count, number}} rule at most. Remove a rule.",
+      "tooManyRules": "A zone holds {{count, number}} rules at most. Remove a rule.",
+      "tooManyNetworks_one": "A rule holds {{count, number}} network at most. Remove a network, or add a rule.",
+      "tooManyNetworks": "A rule holds {{count, number}} networks at most. Remove a network, or add a rule.",
+      "tooManyServers_one": "A zone notifies {{count, number}} server at most. Remove a server.",
+      "tooManyServers": "A zone notifies {{count, number}} servers at most. Remove a server.",
       "review": "Review",
       "saved": "Transfers of {{name}} saved as revision {{revision}}",
       "moved": "Another change came first. The review now compares your values with revision {{revision}}."

@@ -1,14 +1,24 @@
 // The rules of the panel "Transfers and NOTIFY" on the page of one primary
 // zone: which rows the panel shows, the choice of each setting, the line
-// under the rows, and who can change the settings. The component calls `t`,
-// so this file gives keys of common.json and no English. The design is in
-// docs/06-serve/04-zone-replication.md, under "The page of one zone".
+// under the rows, and who can change the settings. Also the rules of its
+// drawer: the checks, the body of the save, the step after each answer, and
+// the key rule. The component calls `t`, so this file gives keys of
+// common.json and no English. The design is in
+// docs/06-serve/04-zone-replication.md, under "The page of one zone" and
+// "Change the transfers of a zone".
 import { hasField } from "../../lib/api/capabilities.ts"
 import type { OpenApiDocument } from "../../lib/api/openapi.ts"
-import type { ServerSettings } from "../../lib/api/settings.ts"
-import type { ReplicationRow, ZoneRow } from "../../lib/api/zones.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import type { Applied, ServerSettings } from "../../lib/api/settings.ts"
+import type { ReplicationRow, TransferRuleRow, ZoneRow } from "../../lib/api/zones.ts"
+import type { Pending } from "../../lib/drafts/draft.ts"
+import { rulesOf as settingRules } from "../../lib/drafts/rules.ts"
+import type { SentOutcome } from "../../lib/drafts/save.ts"
+import { sameValue } from "../../lib/drafts/values.ts"
+import type { Notice } from "../../lib/feedback/toast.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { canWrite, type Role } from "../../lib/session/store.ts"
+import { KEPT_NOWHERE } from "./records-outcome.ts"
 import { canChangeZone } from "./view.ts"
 
 // One row of the panel, in the order of the panel.
@@ -163,4 +173,246 @@ export function transfersEdit(zone: Pick<ZoneRow, "kind" | "state">, role: Role 
   if (canChangeTransfers(zone, role)) return "edit"
   // A writer of a primary zone that cannot change it holds a frozen zone.
   return role !== null && canWrite(role) && zone.kind === "primary" ? "thawFirst" : "none"
+}
+
+// The inputs of the drawer "Transfers and NOTIFY". Each setting keeps its
+// choice and the text under "Only these rules" or "Only these servers", also
+// while another choice shows, until the drawer closes. A rule keeps the
+// members of the read that the console does not know, such as a later `key`
+// (ADR-033.4), so the body sends them back as they came.
+export type RuleInput = { networks: string; others: Readonly<Record<string, unknown>> }
+
+export type TransfersInputs = {
+  transfer: { choice: Choice; rules: readonly RuleInput[] }
+  notify: { choice: Choice; servers: string }
+}
+
+// A rule with no network and no other member.
+export const EMPTY_RULE: RuleInput = { networks: "", others: {} }
+
+// The inputs from the read, one network or one server on each line. A read
+// with no rule gives one empty rule, so "Only these rules" from another
+// choice starts with it.
+export function transfersInputs(replication: ReplicationRow): TransfersInputs {
+  const rules = (replication.transfer?.allow ?? []).map(({ from, ...others }) => ({
+    networks: from.join("\n"),
+    others,
+  }))
+  return {
+    transfer: { choice: transferChoice(replication.transfer), rules: rules.length > 0 ? rules : [EMPTY_RULE] },
+    notify: { choice: notifyChoice(replication.notify), servers: (replication.notify ?? []).join("\n") },
+  }
+}
+
+// The limits of the schema (ADR-031): the rules of a zone, the networks of a
+// rule, and the servers to notify. zone.toml takes the limits of [zones], so
+// the limits of the rules and of the servers are those of ServerPatch, as
+// the DNS page reads them (ADR-031.1). The limit of the networks of one rule
+// is in TransferAllow. A limit that the schema does not give is not checked,
+// and the server checks it.
+export type TransfersLimits = { rules?: number; networks?: number; servers?: number }
+
+export function transfersLimits(spec: OpenApiDocument): TransfersLimits {
+  const book = settingRules(spec, "server")
+  const limits: TransfersLimits = {}
+  const rules = book.get("zones.transfer.allow")?.most
+  const networks = maxItems(spec, "TransferAllow", "from")
+  const servers = book.get("zones.notify")?.most
+  if (rules !== undefined) limits.rules = rules
+  if (networks !== undefined) limits.networks = networks
+  if (servers !== undefined) limits.servers = servers
+  return limits
+}
+
+function maxItems(spec: OpenApiDocument, schema: string, field: string): number | undefined {
+  const properties = spec.components?.schemas?.[schema]?.properties
+  const property = properties !== undefined && Object.hasOwn(properties, field) ? properties[field] : undefined
+  if (typeof property !== "object" || property === null) return undefined
+  const most: unknown = (property as { maxItems?: unknown }).maxItems
+  return typeof most === "number" ? most : undefined
+}
+
+// The checks before the review, by field: "rules" and "servers" for the
+// list of a choice, and "rules.<index>" for the Networks of one rule. Only
+// the choice that shows is checked, because the body sends only that one.
+// The server checks the form of each address and network.
+export type TransfersErrors = Record<string, Phrase>
+
+export function transfersErrors(inputs: TransfersInputs, limits: TransfersLimits): TransfersErrors {
+  const errors: TransfersErrors = {}
+  if (inputs.transfer.choice === "these") {
+    const { rules } = inputs.transfer
+    if (rules.length === 0) errors.rules = { key: "zones.transfers.noRule", values: {} }
+    else if (limits.rules !== undefined && rules.length > limits.rules) {
+      errors.rules = tooMany("zones.transfers.tooManyRules", limits.rules)
+    }
+    rules.forEach((rule, index) => {
+      const networks = linesOf(rule.networks)
+      if (networks.length === 0) errors[`rules.${index}`] = { key: "zones.transfers.noNetwork", values: {} }
+      else if (limits.networks !== undefined && networks.length > limits.networks) {
+        errors[`rules.${index}`] = tooMany("zones.transfers.tooManyNetworks", limits.networks)
+      }
+    })
+  }
+  if (inputs.notify.choice === "these") {
+    const servers = linesOf(inputs.notify.servers)
+    if (servers.length === 0) errors.servers = { key: "zones.transfers.noServer", values: {} }
+    else if (limits.servers !== undefined && servers.length > limits.servers) {
+      errors.servers = tooMany("zones.transfers.tooManyServers", limits.servers)
+    }
+  }
+  return errors
+}
+
+function tooMany(key: string, most: number): Phrase {
+  return { key, values: { count: most } }
+}
+
+// A rule as the body sends it. The read type names `from` alone, and the
+// rule carries each other member of the read too.
+export type RuleBody = TransferRuleRow & Readonly<Record<string, unknown>>
+
+// The body of PATCH /api/zones/{id}, with only the keys that changed. A list
+// names the rules or the servers of the zone, an empty list is "Nobody", and
+// null takes the value of [zones] again (server ADR-310 and ADR-313).
+export type TransfersBody = { "transfer.allow"?: RuleBody[] | null; notify?: string[] | null }
+
+// The body of the inputs against the read. A list equal by text to the read
+// is no change. The rules go in the order of the inputs, each one, so the
+// place `transfer.allow[i]` of a refusal is the rule `i` of the inputs.
+export function transfersBody(read: ReplicationRow, inputs: TransfersInputs): TransfersBody {
+  const body: TransfersBody = {}
+  const allow = transferValue(inputs.transfer)
+  if (!sameValue(allow, read.transfer === null ? null : read.transfer.allow)) body["transfer.allow"] = allow
+  const notify = notifyValue(inputs.notify)
+  if (!sameValue(notify, read.notify)) body.notify = notify
+  return body
+}
+
+// True where the form holds a change: a choice other than that of the read,
+// or a body with a key. A change that the user takes back is no change, and
+// text under a choice that does not show is none either (ADR-049.4).
+export function transfersEdited(read: ReplicationRow, inputs: TransfersInputs): boolean {
+  if (inputs.transfer.choice !== transferChoice(read.transfer)) return true
+  if (inputs.notify.choice !== notifyChoice(read.notify)) return true
+  return Object.keys(transfersBody(read, inputs)).length > 0
+}
+
+function transferValue({ choice, rules }: TransfersInputs["transfer"]): RuleBody[] | null {
+  if (choice === "dns") return null
+  if (choice === "nobody") return []
+  return rules.map((rule) => ({ ...rule.others, from: linesOf(rule.networks) }))
+}
+
+function notifyValue({ choice, servers }: TransfersInputs["notify"]): string[] | null {
+  if (choice === "dns") return null
+  if (choice === "nobody") return []
+  return linesOf(servers)
+}
+
+// The entries of a text area: one on each line, with no space around it and
+// no empty line.
+function linesOf(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+}
+
+// Where the drawer shows the words of the server: under the Networks of one
+// rule, under the servers, or above the fields.
+export type TransfersPlace = { kind: "rule"; index: number } | { kind: "servers" } | { kind: "above" }
+
+export type TransfersStep =
+  // The drawer closes with the toast. `leave` is true where the zone is gone,
+  // and the page goes back to the list.
+  | { kind: "close"; notice: Notice; leave: boolean }
+  // Another change came first. The drawer stays on the form with the inputs,
+  // on the new read, with the line zones.transfers.moved. `revision` is the
+  // revision that the server names, or null where it names none.
+  | { kind: "moved"; revision: number | null }
+  // The drawer goes back to the form, with the words of the server at `place`.
+  | { kind: "form"; problem: Problem; place: TransfersPlace }
+  // The drawer stays, with the line of a form: the same save sends the same key.
+  | { kind: "unknown"; problem: Problem }
+  // The page went away, so nothing shows.
+  | { kind: "aborted" }
+
+const ZONE_FROZEN = "/problems/zone-frozen"
+
+// What the drawer does with the outcome of a save. `name` is the name of the
+// zone, for the toasts. The page reads the zone and the list after each
+// outcome but `aborted` (readsAfter of reads.ts).
+export function transfersStep(outcome: SentOutcome<Applied>, name: string): TransfersStep {
+  switch (outcome.kind) {
+    case "saved": {
+      const { revision } = outcome.answer
+      const phrase = { key: "zones.transfers.saved", values: { name, revision } }
+      return { kind: "close", notice: { kind: "saved", phrase, revision }, leave: false }
+    }
+    case "conflict":
+      return { kind: "moved", revision: outcome.problem.current_revision ?? null }
+    case "refused":
+      // A replay holds the first refusal in its detail, so it shows above the
+      // fields, never at the place of the first one.
+      return { kind: "form", problem: outcome.problem, place: outcome.replay ? ABOVE : placeOf(outcome.problem) }
+    case "failed":
+      return failedStep(outcome.problem, name)
+    case "unknown":
+      return { kind: "unknown", problem: outcome.problem }
+    case "aborted":
+      return { kind: "aborted" }
+  }
+}
+
+const ABOVE: TransfersPlace = { kind: "above" }
+
+function failedStep(problem: Problem, name: string): TransfersStep {
+  if (problem.status === 409 && problem.type === ZONE_FROZEN) {
+    return {
+      kind: "close",
+      notice: { kind: "failedPhrase", phrase: { key: "zones.thawFirst", values: {} } },
+      leave: false,
+    }
+  }
+  if (problem.status === 404) {
+    return { kind: "close", notice: { kind: "info", phrase: { key: "zones.gone", values: { name } } }, leave: true }
+  }
+  // A 400, a 403, and every other failure, the status 0 of no answer
+  // included: the drawer stays, with the words of the server above the fields.
+  return { kind: "form", problem, place: ABOVE }
+}
+
+// The place of a 422 that names its setting: `transfer.allow[1].from` is the
+// rule of index 1, and `notify` or `notify[2]` the servers. Places count
+// from 0. Any other setting, `transfer.allow` alone included, shows above
+// the fields.
+function placeOf(problem: Problem): TransfersPlace {
+  const setting = problem.setting ?? ""
+  const rule = /^transfer\.allow\[(\d+)\]/.exec(setting)
+  if (rule !== null) return { kind: "rule", index: Number(rule[1]) }
+  if (/^notify(\[\d+\])?$/.test(setting)) return { kind: "servers" }
+  return ABOVE
+}
+
+// The pending save after an outcome (ADR-038.3). The route keeps its first
+// refusal under the key, the 404, 409 and 422 of its checks included, so
+// the key stays only where the server kept nothing: no known outcome, a
+// closed page, and a failure with a status of KEPT_NOWHERE of
+// records-outcome.ts. After any other
+// answer, the next save takes a new key, so a save after a 409 zone-frozen
+// and a thaw does not get the old refusal again.
+export function transfersPendingAfter(
+  outcome: SentOutcome<Applied>,
+  pending: Pending<TransfersBody> | null,
+): Pending<TransfersBody> | null {
+  switch (outcome.kind) {
+    case "unknown":
+    case "aborted":
+      return pending
+    case "failed":
+      return KEPT_NOWHERE.has(outcome.problem.status) ? pending : null
+    default:
+      return null
+  }
 }
