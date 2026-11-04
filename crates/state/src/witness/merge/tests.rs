@@ -811,6 +811,7 @@ fn raise_intent() -> WitnessIntent {
             apex: apex("a.test"),
             old: None,
             new: Some(raised(served("a.test", 7, 7)).content()),
+            stated_old: None,
         }],
     }
 }

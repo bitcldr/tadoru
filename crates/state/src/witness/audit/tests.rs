@@ -320,6 +320,7 @@ fn an_audit_row_keeps_its_intent_whole_after_its_entry_goes() {
         new: QuarantineContent {
             until: NOW + i64::from(EXPIRE),
             max_expire: Some(EXPIRE),
+            old: None,
         },
     });
     let expected = WitnessIntent {
@@ -338,6 +339,7 @@ fn an_audit_row_keeps_its_intent_whole_after_its_entry_goes() {
                     }
                     .content(),
                 ),
+                stated_old: None,
             },
             IntendedRow {
                 stated: Some(EXPIRE),
@@ -345,6 +347,7 @@ fn an_audit_row_keeps_its_intent_whole_after_its_entry_goes() {
                 apex: apex("new.test"),
                 old: None,
                 new: Some(served("new.test", 7, 7).content()),
+                stated_old: None,
             },
         ],
     };
@@ -448,6 +451,7 @@ fn the_summary_is_capped_and_the_intent_is_not() {
             apex: apex("home.arpa"),
             old: Some(side),
             new: None,
+            stated_old: None,
         }],
     };
     assert_eq!(
@@ -464,6 +468,7 @@ fn the_summary_is_capped_and_the_intent_is_not() {
                 apex: apex(&format!("h{at}.test")),
                 old: Some(side),
                 new: None,
+                stated_old: None,
             })
             .collect(),
     };

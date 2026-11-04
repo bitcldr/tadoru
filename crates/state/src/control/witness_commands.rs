@@ -13,7 +13,7 @@ use rusqlite::{OptionalExtension as _, Transaction, params};
 use super::ControlStore;
 use crate::error::StoreError;
 use crate::witness::{
-    AuditState, IntendedQuarantine, IntendedRow, IntentVersion, MAX_WITNESS_ROWS,
+    AuditState, IntendedQuarantine, IntendedRow, IntentVersion, MAX_WITNESS_ROWS, OldSerials,
     QuarantineContent, WitnessAudit, WitnessCommandKind, WitnessContent, WitnessFile,
     WitnessIntent, WitnessState,
 };
@@ -117,12 +117,58 @@ pub(super) const MIGRATION_20: &str = "
         CHECK (q_new_expire IS NULL OR q_new_expire BETWEEN 0 AND 4294967295);
 ";
 
+/// Migration 22 of `control.sqlite`: an intent of version 3 holds the arc of old serials of the
+/// quarantine row before and after, and the arc that the command states (ADR-322). The table of
+/// the commands is made again for its check of `intent_version`, as migration 20 made it, with
+/// foreign keys off, so the rows of `witness_command_rows` stay. A row of version 1 or 2 holds
+/// NULL in the new columns.
+pub(super) const MIGRATION_22: &str = "
+    CREATE TABLE witness_commands_next (
+        command        BLOB    PRIMARY KEY CHECK (length(command) = 16),
+        kind           TEXT    NOT NULL CHECK (kind IN ('accept', 'raise', 'reset')),
+        actor          TEXT    NOT NULL,
+        lineage        BLOB    NOT NULL CHECK (length(lineage) = 16),
+        history_lost   INTEGER,
+        intent_version INTEGER NOT NULL CHECK (intent_version IN (1, 2, 3)),
+        fingerprint    BLOB    NOT NULL CHECK (length(fingerprint) = 32),
+        summary        TEXT    NOT NULL,
+        state          TEXT    NOT NULL
+            CHECK (state IN ('received', 'applied', 'failed', 'unknown')),
+        received_at    INTEGER NOT NULL,
+        settled_at     INTEGER,
+        CHECK ((state = 'received') = (settled_at IS NULL))
+    ) STRICT;
+    INSERT INTO witness_commands_next
+        SELECT command, kind, actor, lineage, history_lost, intent_version, fingerprint, summary,
+               state, received_at, settled_at
+        FROM witness_commands;
+    DROP TABLE witness_commands;
+    ALTER TABLE witness_commands_next RENAME TO witness_commands;
+    CREATE INDEX witness_commands_received ON witness_commands (state, received_at);
+
+    -- The stated arc of old serials (stated_old_*), and the arc of the quarantine row before
+    -- (q_old_first, q_old_last) and after (q_new_first, q_new_last), from first forward to last.
+    ALTER TABLE witness_command_rows ADD COLUMN stated_old_first INTEGER
+        CHECK (stated_old_first IS NULL OR stated_old_first BETWEEN 0 AND 4294967295);
+    ALTER TABLE witness_command_rows ADD COLUMN stated_old_last INTEGER
+        CHECK (stated_old_last IS NULL OR stated_old_last BETWEEN 0 AND 4294967295);
+    ALTER TABLE witness_command_rows ADD COLUMN q_old_first INTEGER
+        CHECK (q_old_first IS NULL OR q_old_first BETWEEN 0 AND 4294967295);
+    ALTER TABLE witness_command_rows ADD COLUMN q_old_last INTEGER
+        CHECK (q_old_last IS NULL OR q_old_last BETWEEN 0 AND 4294967295);
+    ALTER TABLE witness_command_rows ADD COLUMN q_new_first INTEGER
+        CHECK (q_new_first IS NULL OR q_new_first BETWEEN 0 AND 4294967295);
+    ALTER TABLE witness_command_rows ADD COLUMN q_new_last INTEGER
+        CHECK (q_new_last IS NULL OR q_new_last BETWEEN 0 AND 4294967295);
+";
+
 const COLUMNS: &str = "command, kind, actor, lineage, history_lost, intent_version, fingerprint,
     summary, state, received_at, settled_at";
 
 const ROW_COLUMNS: &str = "apex, old_first, old_serial, old_digest, old_version, old_state,
     new_first, new_serial, new_digest, new_version, new_state, stated_expire, q_old_until,
-    q_old_expire, q_new_until, q_new_expire";
+    q_old_expire, q_new_until, q_new_expire, stated_old_first, stated_old_last, q_old_first,
+    q_old_last, q_new_first, q_new_last";
 
 impl ControlStore {
     /// Write the audit row of the command `command` at `received` (step 1 of the audit), at `now`,
@@ -380,7 +426,7 @@ fn insert_rows(
         .prepare(&format!(
             "INSERT INTO witness_command_rows (command, position, {ROW_COLUMNS})
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18)"
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24)"
         ))
         .map_err(|error| StoreError::failed("recording the intent of a command", &error))?;
     for (position, row) in intent.rows.iter().enumerate() {
@@ -396,6 +442,11 @@ fn insert_rows(
             })
         };
         let (old, new) = (side(&row.old), side(&row.new));
+        let arc_old = row
+            .quarantine
+            .and_then(|quarantine| quarantine.old)
+            .and_then(|old| old.old);
+        let arc_new = row.quarantine.and_then(|quarantine| quarantine.new.old);
         statement
             .execute(params![
                 command.as_slice(),
@@ -421,6 +472,12 @@ fn insert_rows(
                 row.quarantine.map(|quarantine| quarantine.new.until),
                 row.quarantine
                     .and_then(|quarantine| quarantine.new.max_expire),
+                row.stated_old.map(|arc| arc.first()),
+                row.stated_old.map(|arc| arc.last()),
+                arc_old.map(|arc| arc.first()),
+                arc_old.map(|arc| arc.last()),
+                arc_new.map(|arc| arc.first()),
+                arc_new.map(|arc| arc.last()),
             ])
             .map_err(|error| StoreError::failed("recording the intent of a command", &error))?;
     }
@@ -476,46 +533,87 @@ fn read_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Head, StoreErro
 /// state.
 type RawSide = (i64, i64, Option<Vec<u8>>, i64, String);
 
-/// The columns of version 2 of a row of an intent, as the table holds them: the stated EXPIRE, and
-/// the deadline and the EXPIRE of the quarantine row before and after.
-type RawExtra = (
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-);
+/// The columns of version 2 and 3 of a row of an intent, as the table holds them: the stated
+/// EXPIRE, the deadline and the EXPIRE of the quarantine row before and after, then the stated arc
+/// and the arc of the quarantine row before and after, each as its first and its last serial.
+type RawExtra = [Option<i64>; 11];
 
-/// The stated EXPIRE and the quarantine row of `extra`, or `None` where the columns do not fit
-/// their form: a value in a row of version 1, an EXPIRE out of range, or a side of the quarantine
-/// row before with no side after.
+/// What the columns of version 2 and 3 of a row give: the stated EXPIRE, the quarantine row and
+/// the stated arc.
+type Extra = (Option<u32>, Option<IntendedQuarantine>, Option<OldSerials>);
+
+/// The stated EXPIRE, the quarantine row and the stated arc of `extra`, or `None` where the
+/// columns do not fit their form: a value in a column of a later version, an EXPIRE or a serial
+/// out of range, a side of the quarantine row before with no side after, an arc with one end, and
+/// a side of version 3 with no arc.
 fn extra_of(
-    (stated, old_until, old_expire, new_until, new_expire): RawExtra,
+    [
+        stated,
+        old_until,
+        old_expire,
+        new_until,
+        new_expire,
+        arcs @ ..,
+    ]: RawExtra,
     version: IntentVersion,
-) -> Option<(Option<u32>, Option<IntendedQuarantine>)> {
+) -> Option<Extra> {
     let expire = |value: Option<i64>| value.map(u32::try_from).transpose().ok();
-    if version == IntentVersion::One {
-        let empty = [stated, old_until, old_expire, new_until, new_expire]
-            .iter()
-            .all(Option::is_none);
-        return empty.then_some((None, None));
-    }
-    let side = |until: Option<i64>, max_expire: Option<i64>| -> Option<Option<QuarantineContent>> {
-        match until {
-            None => max_expire.is_none().then_some(None),
-            Some(until) => Some(Some(QuarantineContent {
-                until,
-                max_expire: expire(max_expire)?,
-            })),
+    let arc = |first: Option<i64>, last: Option<i64>| -> Option<Option<OldSerials>> {
+        match (first, last) {
+            (None, None) => Some(None),
+            (Some(first), Some(last)) => Some(Some(OldSerials::new(
+                u32::try_from(first).ok()?,
+                u32::try_from(last).ok()?,
+            ))),
+            _ => None,
         }
     };
-    let (old, new) = (side(old_until, old_expire)?, side(new_until, new_expire)?);
+    let [
+        stated_first,
+        stated_last,
+        old_first,
+        old_last,
+        new_first,
+        new_last,
+    ] = arcs;
+    let empty = |values: &[Option<i64>]| values.iter().all(Option::is_none);
+    match version {
+        IntentVersion::One if !empty(&[stated, old_until, old_expire, new_until, new_expire]) => {
+            return None;
+        }
+        IntentVersion::One | IntentVersion::Two if !empty(&arcs) => return None,
+        IntentVersion::One => return Some((None, None, None)),
+        IntentVersion::Two | IntentVersion::Three => {}
+    }
+    let side = |until: Option<i64>,
+                max_expire: Option<i64>,
+                (first, last): (Option<i64>, Option<i64>)|
+     -> Option<Option<QuarantineContent>> {
+        let old = arc(first, last)?;
+        match until {
+            None => (max_expire.is_none() && old.is_none()).then_some(None),
+            Some(until) => {
+                if (version == IntentVersion::Three) != old.is_some() {
+                    return None;
+                }
+                Some(Some(QuarantineContent {
+                    until,
+                    max_expire: expire(max_expire)?,
+                    old,
+                }))
+            }
+        }
+    };
+    let (old, new) = (
+        side(old_until, old_expire, (old_first, old_last))?,
+        side(new_until, new_expire, (new_first, new_last))?,
+    );
     let quarantine = match (old, new) {
         (None, None) => None,
         (old, Some(new)) => Some(IntendedQuarantine { old, new }),
         (Some(_), None) => return None,
     };
-    Some((expire(stated)?, quarantine))
+    Some((expire(stated)?, quarantine, arc(stated_first, stated_last)?))
 }
 
 /// `head` with the rows of its intent, checked against its fingerprint.
@@ -547,13 +645,10 @@ fn with_rows(transaction: &Transaction<'_>, head: Head) -> Result<WitnessAudit, 
                     )),
                 })
             };
-            let extra: RawExtra = (
-                row.get(11)?,
-                row.get(12)?,
-                row.get(13)?,
-                row.get(14)?,
-                row.get(15)?,
-            );
+            let mut extra: RawExtra = [None; 11];
+            for (at, value) in extra.iter_mut().enumerate() {
+                *value = row.get(11 + at)?;
+            }
             Ok((row.get::<_, Vec<u8>>(0)?, side(1)?, side(6)?, extra))
         })
         .map_err(|error| StoreError::failed("reading the intent of a command", &error))?;
@@ -581,14 +676,16 @@ fn with_rows(transaction: &Transaction<'_>, head: Head) -> Result<WitnessAudit, 
             row.map_err(|error| StoreError::failed("reading the intent of a command", &error))?;
         let old = content(old).map(|side| side.ok_or_else(|| unreadable("a side out of range")));
         let new = content(new).map(|side| side.ok_or_else(|| unreadable("a side out of range")));
-        let (stated, quarantine) = extra_of(extra, version)
-            .ok_or_else(|| unreadable("a stated EXPIRE or a quarantine row out of its form"))?;
+        let (stated, quarantine, stated_old) = extra_of(extra, version).ok_or_else(|| {
+            unreadable("a stated EXPIRE, a quarantine row or an arc out of its form")
+        })?;
         audit.intent.rows.push(IntendedRow {
             apex,
             old: old.transpose()?,
             new: new.transpose()?,
             stated,
             quarantine,
+            stated_old,
         });
     }
     if audit.intent.fingerprint() != fingerprint {

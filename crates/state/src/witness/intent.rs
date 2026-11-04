@@ -10,8 +10,11 @@
 //! Version 2 of an intent also holds, for each apex, the EXPIRE that the command states and the
 //! quarantine row that it writes, before and after (ADR-195). Its fingerprint covers both. An audit
 //! row of version 1 keeps its own form, so it still settles by its own fingerprint.
+//!
+//! Version 3 also holds the arc of old serials of each quarantine row, before and after, and the
+//! arc that a `raise` states (ADR-322). An audit row of version 1 or 2 keeps its form the same way.
 
-use super::{SerialWitness, WitnessRow, WitnessState};
+use super::{OldSerials, SerialWitness, WitnessRow, WitnessState};
 
 /// The context from which BLAKE3 derives the key of a fingerprint of version 1. It names the
 /// version of the canonical form of an intent.
@@ -21,13 +24,20 @@ const FINGERPRINT: &str = "tadoru 2026-10-28 serial witness command fingerprint 
 /// row of each apex too.
 const FINGERPRINT_2: &str = "tadoru 2026-11-01 serial witness command fingerprint version 2";
 
+/// The context of a fingerprint of version 3, which covers the arcs of old serials too.
+const FINGERPRINT_3: &str = "tadoru 2026-11-03 serial witness command fingerprint version 3";
+
 /// The canonical form of an intent: what it holds, and what its fingerprint covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntentVersion {
     /// The kind, and each apex with its old and new row. This build reads it, and writes none.
     One,
-    /// Version 1, with the stated EXPIRE and the quarantine row of each apex. This build writes it.
+    /// Version 1, with the stated EXPIRE and the quarantine row of each apex. This build reads it,
+    /// and writes none.
     Two,
+    /// Version 2, with the arc of old serials of each quarantine row and the stated arc. This
+    /// build writes it.
+    Three,
 }
 
 impl IntentVersion {
@@ -36,6 +46,7 @@ impl IntentVersion {
         match self {
             Self::One => 1,
             Self::Two => 2,
+            Self::Three => 3,
         }
     }
 
@@ -43,6 +54,7 @@ impl IntentVersion {
         match number {
             1 => Some(Self::One),
             2 => Some(Self::Two),
+            3 => Some(Self::Three),
             _ => None,
         }
     }
@@ -113,15 +125,21 @@ pub struct IntendedRow {
     /// The quarantine row that the command writes for the apex, or `None` where it writes none,
     /// because the row did not change, and in an intent of version 1.
     pub quarantine: Option<IntendedQuarantine>,
+    /// The arc of old serials that the write states, as `raise --old-serials` gives it. `None`
+    /// where it states none, and in an intent of version 1 or 2.
+    pub stated_old: Option<OldSerials>,
 }
 
-/// What a quarantine row says: its deadline and the EXPIRE that it counts. The id of the command
-/// in the row is left out, because the entry of `applied` binds the id already.
+/// What a quarantine row says: its deadline, the EXPIRE that it counts and its arc of old serials.
+/// The id of the command in the row is left out, because the entry of `applied` binds the id
+/// already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuarantineContent {
     /// Seconds since 1970.
     pub until: i64,
     pub max_expire: Option<u32>,
+    /// The arc of old serials of the row, or `None` in an intent of version 1 or 2.
+    pub old: Option<OldSerials>,
 }
 
 /// The quarantine row of one apex before a command and after it.
@@ -147,11 +165,12 @@ impl WitnessIntent {
     /// version, of the kind and of each apex with its old and new row, in order. Each side is a
     /// mark of absence, or F, W, the mark of a digest and its octets, the version and the state.
     /// Version 2 follows each apex with the stated EXPIRE and the quarantine row, before and
-    /// after, each behind a mark of absence.
+    /// after, each behind a mark of absence. Version 3 hashes as version 2 under its own context.
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new_derive_key(match self.version {
             IntentVersion::One => FINGERPRINT,
             IntentVersion::Two => FINGERPRINT_2,
+            IntentVersion::Three => FINGERPRINT_3,
         });
         hasher.update(self.kind.label().as_bytes());
         hasher.update(&(self.rows.len() as u64).to_be_bytes());

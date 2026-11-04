@@ -416,6 +416,7 @@ fn the_fingerprint_follows_what_each_row_says() {
             apex: apex(name),
             old,
             new: Some(base_side),
+            stated_old: None,
         }],
     };
     let base = intent(WitnessCommandKind::Accept, "home.arpa", Some(base_side));

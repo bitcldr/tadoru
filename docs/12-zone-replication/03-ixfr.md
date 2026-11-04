@@ -1485,7 +1485,7 @@ A task that needs an ADR says so.
         `accept` write every serial; the merge takes the hull; a copy of schema 4 through
         `open_copy` over a covered row, then a reset, writes every serial; a seed of a first start,
         then a reset, writes every serial, and a row first served after the mark writes F to W.
-- [ ] 14b6. `state`: the form of version 3 of an intent in `control.sqlite`: migration 22, with
+- [x] 14b6. `state`: the form of version 3 of an intent in `control.sqlite`: migration 22, with
       the arc of old serials of the quarantine row before and after and the stated arc, and the
       read and the write of those columns.
       - Tests: a ledger of migration 21 keeps its audit rows of version 2 through migration 22,

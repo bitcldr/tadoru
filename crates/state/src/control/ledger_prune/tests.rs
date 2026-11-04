@@ -271,6 +271,39 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 22 {
+        // The table of the audit rows as migration 20 wrote it, and the six columns of migration
+        // 22 gone.
+        let migration_20 = super::super::witness_commands::MIGRATION_20;
+        let start = migration_20
+            .find("CREATE TABLE witness_commands_next (")
+            .unwrap();
+        let end = start + migration_20[start..].find(") STRICT;").unwrap() + ") STRICT;".len();
+        connection
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 PRAGMA legacy_alter_table = ON;
+                 ALTER TABLE witness_commands RENAME TO witness_commands_gone;
+                 {}
+                 INSERT INTO witness_commands SELECT * FROM witness_commands_gone;
+                 DROP TABLE witness_commands_gone;
+                 CREATE INDEX witness_commands_received ON witness_commands (state, received_at);
+                 PRAGMA legacy_alter_table = OFF;
+                 ALTER TABLE witness_command_rows DROP COLUMN q_new_last;
+                 ALTER TABLE witness_command_rows DROP COLUMN q_new_first;
+                 ALTER TABLE witness_command_rows DROP COLUMN q_old_last;
+                 ALTER TABLE witness_command_rows DROP COLUMN q_old_first;
+                 ALTER TABLE witness_command_rows DROP COLUMN stated_old_last;
+                 ALTER TABLE witness_command_rows DROP COLUMN stated_old_first;
+                 DELETE FROM schema_version WHERE version = 22;
+                 PRAGMA foreign_keys = ON;",
+                migration_20[start..end].replace(
+                    "CREATE TABLE witness_commands_next (",
+                    "CREATE TABLE witness_commands ("
+                )
+            ))
+            .unwrap();
+    }
     if version < 21 {
         connection
             .execute_batch(
@@ -666,7 +699,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 21,
+                found: 22,
                 known: 13,
                 ..
             })
