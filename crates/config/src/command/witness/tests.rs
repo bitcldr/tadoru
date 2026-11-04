@@ -782,9 +782,12 @@ fn the_start_prunes_the_entries_that_settled_long_ago() {
     assert!(store.applied([0x29; 16]).unwrap().is_some());
 }
 
-/// The start prunes each quarantine row whose deadline passed, beside the prune of `applied`, so no
-/// passed row holds a place of the quarantine (R5AA-001). Its control: a row whose deadline is
-/// still ahead stays. A raise writes the row with the EXPIRE of the zone, 604,800 seconds.
+/// The start prunes each quarantine row whose deadline passed and whose apex has no witness row,
+/// beside the prune of `applied`, so no such row holds a place of the quarantine (R5AA-001,
+/// ADR-322 point 5). A raise writes the row with the EXPIRE of the zone, 604,800 seconds. A row
+/// whose witness row stands stays past its deadline (IX14B-P-002); with that witness row deleted
+/// by hand, the next start prunes it. The control: a row whose deadline is still ahead stays
+/// either way.
 #[test]
 fn the_start_prunes_the_quarantine_rows_whose_deadline_passed() {
     let day = 86_400;
@@ -799,6 +802,18 @@ fn the_start_prunes_the_quarantine_rows_whose_deadline_passed() {
             raised(&dir, &control, [0x41; 16], 5, raised_at, true);
         }
         assert_eq!(rows_of(&dir).quarantine.len(), 1);
+        let (manager, _live, witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        assert_eq!(
+            witness.pruned_quarantine, 0,
+            "a witness row stands: {raised_at}"
+        );
+        drop(manager);
+        assert_eq!(rows_of(&dir).quarantine.len(), 1);
+        rusqlite::Connection::open(state_root(&dir).join("serials.sqlite"))
+            .unwrap()
+            .execute("DELETE FROM witness", [])
+            .unwrap();
         let (manager, _live, witness, replayed) = started(&dir, NOW, |_| {});
         replayed.unwrap();
         assert_eq!(witness.pruned_quarantine, pruned, "{raised_at}");

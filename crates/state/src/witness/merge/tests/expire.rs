@@ -328,9 +328,9 @@ fn a_union_of_the_quarantine_past_its_limit_fails_before_any_change() {
             assert_eq!(
                 error.to_string(),
                 "a restore would leave 100001 apexes in the quarantine of the serial witness, \
-                 past its limit of 100000, and merges nothing. A quarantine row goes once its \
-                 deadline passes, and the first one goes at 1793188900 seconds since 1970: \
-                 restore again after it, or restore another archive"
+                 past its limit of 100000, and merges nothing. A quarantine row of an apex with \
+                 no zone goes once its deadline passes, and the first one goes at 1793188900 \
+                 seconds since 1970: restore again after it, or restore another archive"
             );
         }
         other => panic!("not full: {other:?}"),
@@ -650,4 +650,30 @@ fn a_copy_row_whose_deadline_passes_its_own_expire_merges() {
     merge(&local, &copy).unwrap();
     assert_eq!(deadline_of(&local, "a.test"), Some(held));
     assert_eq!(rows(&local), [expiring(served("a.test", 5, 6), None)]);
+}
+
+/// A passed quarantine row of the copy comes in where a witness row of the merged store stands at
+/// its apex, of this node or of the copy, because the prune keeps such a row, and stays out where
+/// none stands (ADR-322 point 5). The control: a row before its deadline comes in either way.
+#[test]
+fn a_passed_row_of_the_copy_comes_in_beside_a_witness_row_of_either_side() {
+    let (_dir, local) = store();
+    let (copy_dir, copy) = copy_of(&local);
+    hold(&local, &[served("p.test", 1, 5)]);
+    hold(&copy, &[served("r.test", 1, 5)]);
+    put_deadlines(
+        &copy_dir,
+        &[
+            deadline("p.test", NOW - 1, Some(10), 2),
+            deadline("q.test", NOW - 1, Some(10), 2),
+            deadline("r.test", NOW - 1, Some(10), 2),
+            deadline("s.test", NOW + 1, Some(10), 2),
+        ],
+    );
+    merge(&local, &copy).unwrap();
+    let held = |name: &str| deadline_of(&local, name).is_some();
+    assert!(held("p.test"), "a witness row of this node");
+    assert!(held("r.test"), "a witness row of the copy");
+    assert!(!held("q.test"), "no witness row, and its deadline passed");
+    assert!(held("s.test"), "before its deadline");
 }

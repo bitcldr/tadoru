@@ -203,25 +203,28 @@ pub(super) fn write(
 /// Take the quarantine rows `archived` of the copy of an archive into `transaction`, at `now`, by
 /// the union of their apexes (ADR-195). For an apex on both sides, the later `until` and the larger
 /// EXPIRE stay, with the id of the command of the row whose `until` stays, the local one where the
-/// two are equal. A row whose `until` is at or before `now` counts nowhere: the passed local rows
-/// go first, as the prune deletes them, and a passed row of the copy stays out (ADR-177). The
-/// caller held the rows of the copy to [`check_copy`].
+/// two are equal. A row that
+/// the prune deletes counts nowhere: the local ones go first, and one of the copy stays out
+/// (ADR-177, ADR-322). The caller merged the witness rows first, which the prune reads, and held
+/// the rows of the copy to [`check_copy`].
 ///
 /// # Errors
 ///
 /// [`StoreError::QuarantineUnionFull`] where the union passes [`MAX_QUARANTINE_ROWS`], before the
-/// first row of the union, with the earliest deadline of the union, when a place frees.
+/// first row of the union, with the earliest deadline of a row of the union that the prune can
+/// delete, when a place frees.
 pub(super) fn union(
     transaction: &Transaction<'_>,
     archived: &[QuarantineRow],
     now: i64,
 ) -> Result<(), StoreError> {
     prune(transaction, now)?;
-    let incoming: Vec<(&QuarantineRow, Option<QuarantineRow>)> = archived
-        .iter()
-        .filter(|row| row.until > now)
-        .map(|row| Ok((row, stored(transaction, &row.apex)?)))
-        .collect::<Result<_, StoreError>>()?;
+    let mut incoming: Vec<(&QuarantineRow, Option<QuarantineRow>)> = Vec::new();
+    for row in archived {
+        if !prunable(transaction, row, now)? {
+            incoming.push((row, stored(transaction, &row.apex)?));
+        }
+    }
     let held: i64 = transaction
         .query_row("SELECT COUNT(*) FROM quarantine", [], |row| row.get(0))
         .map_err(|error| StoreError::failed("counting the quarantine", &error))?;
@@ -229,19 +232,25 @@ pub(super) fn union(
         .unwrap_or(usize::MAX)
         .saturating_add(incoming.iter().filter(|(_, old)| old.is_none()).count());
     if rows > MAX_QUARANTINE_ROWS {
+        // Only a row of an apex with no witness row goes by its deadline.
         let held: Option<i64> = transaction
-            .query_row("SELECT MIN(until) FROM quarantine", [], |row| row.get(0))
+            .query_row(
+                "SELECT MIN(until) FROM quarantine
+                 WHERE apex NOT IN (SELECT apex FROM witness)",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|error| StoreError::failed("reading the quarantine", &error))?;
-        let earliest = incoming
-            .iter()
-            .map(|(row, _)| row.until)
-            .chain(held)
-            .min()
-            .unwrap_or(now);
+        let mut earliest = held;
+        for (row, _) in &incoming {
+            if !has_witness_row(transaction, &row.apex)? {
+                earliest = Some(earliest.map_or(row.until, |held| held.min(row.until)));
+            }
+        }
         return Err(StoreError::QuarantineUnionFull {
             rows,
             limit: MAX_QUARANTINE_ROWS,
-            earliest,
+            earliest: earliest.unwrap_or(now),
         });
     }
     for (archive, old) in incoming {
@@ -311,17 +320,48 @@ pub(super) fn check_copy(archived: &[QuarantineRow], now: i64) -> Result<(), Sto
     }
 }
 
-/// Delete each quarantine row whose `until` is at or before `now`, and give how many went.
+/// Whether a witness row stands at `apex`.
+fn has_witness_row(transaction: &Transaction<'_>, apex: &[u8]) -> Result<bool, StoreError> {
+    transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM witness WHERE apex = ?1)",
+            params![apex],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading the witness", &error))
+}
+
+/// Whether the prune deletes `row` at `now`: its `until` passed, and no witness row stands at its
+/// apex (ADR-322 point 5).
+fn prunable(
+    transaction: &Transaction<'_>,
+    row: &QuarantineRow,
+    now: i64,
+) -> Result<bool, StoreError> {
+    Ok(row.until <= now && !has_witness_row(transaction, &row.apex)?)
+}
+
+/// Delete each quarantine row whose `until` is at or before `now` and whose apex has no witness row,
+/// and give how many went (ADR-322 point 5). No zone served at such an apex since the command,
+/// because a serve makes a witness row, so each secondary failed every refresh for the largest
+/// EXPIRE, and dropped its copy. Any other row stays until a command replaces it, also once the zone
+/// serves past its old serials: a secondary that refreshed while the served serial was behind its
+/// own still holds its copy (IX14B-P-002).
 pub(super) fn prune(transaction: &Transaction<'_>, now: i64) -> Result<usize, StoreError> {
     transaction
-        .execute("DELETE FROM quarantine WHERE until <= ?1", params![now])
+        .execute(
+            "DELETE FROM quarantine
+             WHERE until <= ?1 AND apex NOT IN (SELECT apex FROM witness)",
+            params![now],
+        )
         .map_err(|error| StoreError::failed("pruning the quarantine", &error))
 }
 
 impl super::SerialWitness {
-    /// Delete each quarantine row whose deadline passed at `now`, and give how many went. The
-    /// start and the hourly tick run it beside [`super::SerialWitness::prune_applied`], and each
-    /// audited command runs it first.
+    /// Delete each quarantine row whose deadline passed at `now` and whose apex has no witness row,
+    /// and give how many went (ADR-322). The start runs it beside
+    /// [`super::SerialWitness::prune_applied`], and each audited command and each restore run it
+    /// first.
     pub fn prune_quarantine(&self, now: i64) -> Result<usize, StoreError> {
         let mut connection = self.lock();
         let transaction = connection

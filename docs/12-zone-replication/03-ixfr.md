@@ -1462,7 +1462,7 @@ A task that needs an ADR says so.
       - Tests: the edges of "ahead of an arc" at 2^31 - 2, 2^31 - 1 and 2^31 steps, and for every
         serial; the shortest arc that holds two arcs, across 0, one inside the other, and two that
         cover the circle; a sweep from a fixed seed; the text of an arc.
-- [ ] 14b3. `state`: the prune keeps a quarantine row while a witness row stands at its apex, the
+- [x] 14b3. `state`: the prune keeps a quarantine row while a witness row stands at its apex, the
       limit counts it, and the union of a restore runs after the merge of the witness rows, with
       the two refusals of the limit in `manual/troubleshooting.md` (ADR-322 point 5).
       - Tests: the prune keeps a row with a witness row after its deadline (IX14B-P-002) and

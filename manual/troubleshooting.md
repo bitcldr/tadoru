@@ -1176,7 +1176,7 @@ way out.
 | A serial that is not ahead of the row, or has no room after it | Give `raise` a serial ahead of the row, which leaves one more serial inside 2^31 from the first serial                                     |
 | A refusal that names the thaw                                 | The zone is frozen or `freeze-uncertain`, and the serial lies too far from the head of its journal. Thaw the zone first, as the refusal says |
 | An apex that no zone holds, with no `--max-expire`            | Give `--max-expire` with the largest SOA EXPIRE that a secondary of the apex can hold                                                       |
-| `the quarantine of the serial witness holds 100000 apexes, its limit` | A quarantine row goes once its deadline passes. Run the command again after the first one goes, or `reset` an apex that no zone holds |
+| `the quarantine of the serial witness holds 100000 apexes, its limit` | A quarantine row of an apex with no zone goes once its deadline passes. A row of an apex with a zone stays until a command replaces it. Run the command again after the first one goes, or `reset` an apex that no zone holds |
 
 `accept` names each zone that it leaves out, with its reason and its way out, writes the others,
 and exits 1. A zone whose serial equals its row with other records is left out with `raise` to a
@@ -2315,7 +2315,7 @@ that a refusal wrote comes first.
 | `the copy of the serial witness in this archive does not read`         | The archive is damaged. Restore another archive                                                                   |
 | `the manifest names ... beside the copy of the serial witness`, `the archive holds ... beside the copy` | The archive is not one that `tadoru backup` wrote. Use one that it wrote                  |
 | `the serial witness would hold N apexes after the restore`             | Stop the server, and run `tadoru zone witness reset <apex>` for the apexes that no secondary follows any more, then restore again |
-| `a restore would leave N apexes in the quarantine of the serial witness` | A quarantine row goes once its deadline passes. Restore again after the first one goes, or restore another archive |
+| `a restore would leave N apexes in the quarantine of the serial witness` | A quarantine row of an apex with no zone goes once its deadline passes. A row of an apex with a zone stays. Restore again after the first one goes, or restore another archive |
 | `the archive and the serial witness here each hold command C with another intent` | One id names two commands. Restore another archive                                                     |
 | `a restore would leave N entries of audited commands in the serial witness` | An entry goes 30 days after its command settles. Restore again after that, or restore another archive        |
 | `the entry of command C of the serial witness is open`                 | Run the same archive again, which settles it first                                                                |

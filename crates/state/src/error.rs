@@ -194,20 +194,23 @@ pub enum StoreError {
     /// witness holds its limit of apexes (ADR-177). The command writes nothing.
     #[error(
         "the quarantine of the serial witness holds {limit} apexes, its limit, so {apex} cannot \
-         get the deadline of a new history, and the command writes nothing. A quarantine row goes \
-         once its deadline passes"
+         get the deadline of a new history, and the command writes nothing. A quarantine row of an \
+         apex that no zone served since its command goes once its deadline passes"
     )]
     QuarantineFull { apex: String, limit: usize },
 
     /// A merge of a restore whose union of the quarantine rows of the copy and of this node would
-    /// pass the limit of the quarantine (ADR-177). A row whose deadline passed counts on neither
+    /// pass the limit of the quarantine (ADR-177). A row that the prune deletes counts on neither
     /// side. The merge writes nothing, because a row left out would drop the deadline of an apex.
-    /// `earliest` is the earliest deadline of the union, in seconds since 1970: a place frees then.
+    /// `earliest` is the earliest deadline of a row of the union whose apex has no witness row, in
+    /// seconds since 1970: a place frees then. A row with a witness row stays until a command
+    /// replaces it (ADR-322), and the witness holds at most as many rows as the quarantine, so a
+    /// union past the limit holds a row with none.
     #[error(
         "a restore would leave {rows} apexes in the quarantine of the serial witness, past its \
-         limit of {limit}, and merges nothing. A quarantine row goes once its deadline passes, and \
-         the first one goes at {earliest} seconds since 1970: restore again after it, or restore \
-         another archive"
+         limit of {limit}, and merges nothing. A quarantine row of an apex with no zone goes once \
+         its deadline passes, and the first one goes at {earliest} seconds since 1970: restore \
+         again after it, or restore another archive"
     )]
     QuarantineUnionFull {
         rows: usize,
