@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use super::prune::{Pruned, Pruning, in_a_pass, pass};
+use super::share::{Lists, hold_lists};
 use super::*;
 
 const DAY_MS: i64 = 24 * HOUR_MS;
@@ -334,6 +335,164 @@ fn the_rows_that_give_way_to_a_pinned_log_do_not_wait_for_its_reader() {
     assert!(
         took < Duration::from_secs(2),
         "the pass waited {took:?} for the reader"
+    );
+    assert_eq!(wait(&connection), before);
+    reader.execute_batch("COMMIT").unwrap();
+}
+
+/// A bucket for each hour, and `per_list` rows in each of its three lists, under names of about
+/// `long` bytes.
+fn lists_of(connection: &Connection, hours: &[i64], per_list: usize, long: usize) {
+    connection.execute_batch("BEGIN").unwrap();
+    for &hour in hours {
+        connection
+            .execute(
+                "INSERT INTO stats_hourly (hour, queries, blocked, cached, failed, p50_us, p95_us,
+                                           p99_us)
+                 VALUES (?1, 1, 1, 0, 0, 0, 0, 0)",
+                [hour],
+            )
+            .unwrap();
+        for at in 0..per_list {
+            let name = format!("{at}.{}.example.", "x".repeat(long));
+            connection
+                .execute(
+                    "INSERT INTO stats_domains (hour, name, queries, blocked) VALUES (?1, ?2, 1, 0)",
+                    params![hour, name],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO stats_clients (hour, client, queries, blocked) VALUES (?1, ?2, 1, 0)",
+                    params![hour, name],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO stats_blocked (hour, name, blocked) VALUES (?1, ?2, 1)",
+                    params![hour, name],
+                )
+                .unwrap();
+        }
+    }
+    connection.execute_batch("COMMIT").unwrap();
+}
+
+/// The bytes of the pages of the three lists and their indexes, read by the test itself.
+fn measured(connection: &Connection) -> u64 {
+    connection
+        .query_row(
+            "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name IN
+                 (SELECT name FROM sqlite_schema
+                   WHERE tbl_name IN ('stats_domains', 'stats_clients', 'stats_blocked'))",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|bytes| u64::try_from(bytes).unwrap())
+        .unwrap()
+}
+
+/// The three lists, named by the test.
+const LISTS_OF_TEST: [&str; 3] = ["stats_domains", "stats_clients", "stats_blocked"];
+
+/// At the share the lists stay, and one byte past it the lists of the oldest hour go and the others
+/// stay: an excess of one byte cuts the least the step cuts, one hour. Breaks: `<` for `<=`, and
+/// the lists at their share lose an hour; cut from the newest hour, and the third hour goes.
+#[test]
+fn the_lists_at_their_share_stay_and_one_byte_past_it_lose_their_oldest_hour() {
+    let (_dir, connection, path) = log();
+    let hours = [hour_back(3), hour_back(2), hour_back(1)];
+    lists_of(&connection, &hours, 50, 40);
+    let bytes = measured(&connection);
+    let at = |max_bytes| Retention {
+        max_bytes,
+        ..days(30)
+    };
+
+    assert_eq!(
+        hold_lists(&connection, at(4 * bytes), &path).unwrap(),
+        Lists::Within
+    );
+    assert_eq!(hours_in(&connection, "stats_blocked"), hours);
+
+    assert_eq!(
+        hold_lists(&connection, at(4 * bytes - 4), &path).unwrap(),
+        Lists::Cut
+    );
+    for table in LISTS_OF_TEST {
+        assert_eq!(hours_in(&connection, table), hours[1..], "{table}");
+    }
+    assert_eq!(
+        hours_in(&connection, "stats_hourly"),
+        hours,
+        "a bucket went with its lists"
+    );
+}
+
+/// The cut of the lists is one transaction: a failure at its last table leaves every list of every
+/// hour as it was, and the cut after it removes them. The failure is a trigger on the file, so the
+/// real statements run up to it (the crash test of the step). Break: each `DELETE` on its own, with
+/// no `BEGIN`, and the names and the clients of the hours are gone after the failure.
+#[test]
+fn a_cut_of_the_lists_that_fails_changes_no_list() {
+    let (_dir, connection, path) = log();
+    let hours = [hour_back(3), hour_back(2), hour_back(1)];
+    lists_of(&connection, &hours, 10, 20);
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE DELETE ON stats_blocked
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    let tight = Retention {
+        max_bytes: 4,
+        ..days(30)
+    };
+
+    hold_lists(&connection, tight, &path).unwrap_err();
+    for table in LISTS_OF_TEST {
+        assert_eq!(hours_in(&connection, table), hours, "{table}");
+    }
+
+    connection.execute_batch("DROP TRIGGER fail").unwrap();
+    assert_eq!(hold_lists(&connection, tight, &path).unwrap(), Lists::Cut);
+    for table in LISTS_OF_TEST {
+        assert_eq!(hours_in(&connection, table), [] as [i64; 0], "{table}");
+    }
+    assert_eq!(hours_in(&connection, "stats_hourly"), hours);
+}
+
+/// A cut of the lists folds its log in without waiting for a reader that pins it. The cut returns
+/// at once, and the busy wait is what it was. Break: the checkpoint that waits after the cut, and
+/// it takes the five seconds.
+#[test]
+fn a_cut_of_the_lists_does_not_wait_for_a_reader() {
+    let (_dir, connection, path) = log();
+    let hours = [hour_back(3), hour_back(2), hour_back(1)];
+    lists_of(&connection, &hours, 10, 20);
+    checkpoint(&connection);
+    let reader = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT COUNT(*) FROM stats_blocked", [], |row| row.get(0))
+        .unwrap();
+    let wait = |connection: &Connection| -> i64 {
+        connection
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = wait(&connection);
+    let tight = Retention {
+        max_bytes: 4,
+        ..days(30)
+    };
+
+    let began = std::time::Instant::now();
+    assert_eq!(hold_lists(&connection, tight, &path).unwrap(), Lists::Cut);
+    let took = began.elapsed();
+    assert!(
+        took < Duration::from_millis(900),
+        "the cut waited {took:?} for the reader"
     );
     assert_eq!(wait(&connection), before);
     reader.execute_batch("COMMIT").unwrap();

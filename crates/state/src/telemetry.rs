@@ -75,6 +75,11 @@ mod prune;
 #[cfg(test)]
 mod prune_tests;
 mod room;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the pass calls it from the next commit")
+)]
+mod share;
 #[cfg(test)]
 mod start_tests;
 
@@ -165,7 +170,7 @@ pub const BATCH_WAIT: Duration = Duration::from_millis(500);
 /// would put the pruning cost on the query path.
 pub const PRUNE_EVERY: Duration = Duration::from_secs(60);
 
-/// How long a row is kept, and how much disk the rows may take.
+/// How long a row is kept, and how much room the query log may take.
 ///
 /// Age alone is not a bound, because a busy network fills a disk in a week. Size
 /// alone loses "what happened last month" on a quiet one. The size limit is the
@@ -173,7 +178,18 @@ pub const PRUNE_EVERY: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retention {
     pub max_age: Duration,
+    /// The room of the data of the file and its write-ahead log: the rows, the gap records, the
+    /// hourly counts and their lists. Free pages that SQLite reuses do not count.
     pub max_bytes: u64,
+}
+
+impl Retention {
+    /// A quarter of [`Self::max_bytes`]: the most that the three lists of the hours take
+    /// together, and the most that the hourly counts may take. So the rows keep at least half,
+    /// which is what an operator reads to find out why a name failed (ADR-320).
+    pub const fn share(&self) -> u64 {
+        self.max_bytes / 4
+    }
 }
 
 /// What the writer may write, which a change can move.
