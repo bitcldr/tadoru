@@ -4,7 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::live_tests::{HOUR, Log, NOW, asked, log};
+use super::live::Live;
+use super::live_tests::{HOUR, Log, NOW, asked, log, log_with};
 use super::recount::Recount;
 use super::share::{Lists, hold_lists, lists_bytes};
 use super::*;
@@ -288,4 +289,207 @@ fn the_walk_follows_the_key_of_each_list() {
         assert!(!plan.contains("TEMP B-TREE"), "{table}: {plan}");
         assert!(!plan.contains(&format!("SCAN {table}")), "{table}: {plan}");
     }
+}
+
+/// `names_missing` of the busiest names and of the busiest clients.
+fn missing(log: &Log, from: i64, to: i64, now: i64) -> [bool; 2] {
+    [Top::Domains, Top::Clients].map(|which| {
+        log.reader
+            .top_at(which, from, to, 10, now)
+            .unwrap()
+            .names_missing
+    })
+}
+
+/// A folded hour after `names_since` counted with `store_names` off holds no names, so the names
+/// miss it and the clients do not; with `store_clients` off, the other way. A range of the last
+/// hour alone misses nothing, which is the control. Break: answer false for every folded hour.
+#[test]
+fn a_later_hour_counted_with_a_switch_off_is_missing() {
+    for (names, clients, expected) in [(false, true, [true, false]), (true, false, [false, true])] {
+        let log = log();
+        log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
+        log.fold();
+        log.privacy.set(names, clients);
+        log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
+        log.fold();
+        log.privacy.set(true, true);
+        log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+        log.fold();
+
+        assert_eq!(
+            since(&log, 0, i64::MAX, LATER)[..2],
+            [Some(back(3)); 2],
+            "control"
+        );
+        assert_eq!(
+            missing(&log, 0, i64::MAX, LATER),
+            expected,
+            "{names} {clients}"
+        );
+        assert_eq!(missing(&log, back(1), back(1), LATER), [false; 2]);
+    }
+}
+
+/// An hour with questions before `names_since` is not counted here: `names_since` says that
+/// already. Break: look at every hour of the range, and the names miss the first hour.
+#[test]
+fn an_hour_before_names_since_is_not_missing() {
+    let log = log();
+    log.privacy.set(false, true);
+    log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
+    log.fold();
+    log.privacy.set(true, true);
+    log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
+    log.fold();
+    assert_eq!(since(&log, 0, i64::MAX, LATER)[0], Some(back(2)), "control");
+    assert_eq!(missing(&log, 0, i64::MAX, LATER), [false; 2]);
+}
+
+/// A purge of `name` drops every list of names. A late row with a name into the first hour folds
+/// it again with that name, so `names_since` is that hour, and the second hour, whose questions
+/// the purge left unnamed, is missing for the names alone. Break: answer false for every folded
+/// hour, and the names miss nothing.
+#[test]
+fn an_hour_that_a_purge_cleared_is_missing() {
+    let log = log();
+    log.write(&[
+        blocked(back(3) + 1, Some("ads.example."), 1),
+        blocked(back(2) + 1, Some("ads.example."), 1),
+    ]);
+    log.fold();
+    redact_column(
+        &log.writer,
+        Column::Name,
+        true,
+        "alice",
+        LATER,
+        &log.privacy,
+    )
+    .unwrap();
+    assert_eq!(
+        missing(&log, 0, i64::MAX, LATER),
+        [false; 2],
+        "no names_since"
+    );
+    log.write(&[blocked(back(3) + 2, Some("late.example."), 1)]);
+    log.fold();
+    assert_eq!(since(&log, 0, i64::MAX, LATER)[0], Some(back(3)), "control");
+    assert_eq!(missing(&log, 0, i64::MAX, LATER), [true, false]);
+}
+
+/// An hour whose list holds `other` alone, because its questions named nothing, is missing as an
+/// hour with no list is. Break: count a list with rows as one that names a key, and the names miss
+/// nothing.
+#[test]
+fn an_hour_whose_list_holds_other_alone_is_missing() {
+    let log = log();
+    log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
+    log.fold();
+    log.write(&[blocked(back(2) + 1, None, 1)]);
+    log.fold();
+    assert_eq!(
+        hours_of(&log, "stats_domains"),
+        [back(3), back(2)],
+        "control"
+    );
+    assert_eq!(missing(&log, 0, i64::MAX, LATER), [true, false]);
+}
+
+/// The hour that holds now answers from its rows: counted with `store_names` off, it has no list
+/// of its own and no folded one, so the names miss it; with the switch on, nothing is missing,
+/// which is the control. Counted with the switch off, a folded list of the hour with names stays,
+/// so nothing is missing; folded with the switch off and counted with it on, its list from the
+/// rows takes the place of the folded one, and nothing is missing either. A clock hour of updates
+/// alone loses nothing. Breaks: leave the counted hours out, and the names miss nothing; take a
+/// counted hour with the switch off as unnamed, and the folded names miss; judge a counted hour
+/// by its folded list too, and the hour folded without names misses; count an hour with no
+/// question, and the updates miss.
+#[test]
+fn the_current_hour_answers_from_its_rows() {
+    for (names, expected) in [(false, [true, false]), (true, [false, false])] {
+        let log = log();
+        log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+        log.fold();
+        log.privacy.set(names, true);
+        log.write(&[blocked(HOUR + 1, Some("now.example."), 2)]);
+        assert_eq!(missing(&log, back(1), HOUR, NOW), expected, "names {names}");
+    }
+
+    // Folded with names, counted with the switch off: the folded list stays.
+    let log = super::live_tests::log();
+    log.write(&[
+        blocked(back(1) + 1, Some("ads.example."), 1),
+        blocked(HOUR + 1, Some("now.example."), 2),
+    ]);
+    log.fold();
+    log.privacy.set(false, true);
+    log.write(&[blocked(HOUR + 2, Some("new.example."), 2)]);
+    assert_eq!(
+        missing(&log, back(1), HOUR, NOW),
+        [false; 2],
+        "the folded list stays"
+    );
+
+    // Folded with the switch off, counted with it on: the list from the rows names a key.
+    let log = super::live_tests::log();
+    log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+    log.fold();
+    log.privacy.set(false, true);
+    log.write(&[blocked(HOUR + 1, Some("now.example."), 2)]);
+    log.fold();
+    log.privacy.set(true, true);
+    log.write(&[blocked(HOUR + 2, Some("new.example."), 2)]);
+    assert_eq!(
+        missing(&log, back(1), HOUR, NOW),
+        [false; 2],
+        "the rows take its place"
+    );
+
+    let log = super::live_tests::log();
+    log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+    log.fold();
+    log.write(&[QueryRow {
+        kind: Kind::Update,
+        ..blocked(HOUR + 1, None, 1)
+    }]);
+    assert_eq!(missing(&log, back(1), HOUR, NOW), [false; 2]);
+}
+
+/// The hour that holds now with more rows past the watermark than the read counts answers its
+/// bucket and its folded list: folded with `store_names` off, the names miss it; folded with the
+/// switch on, they do not, which is the control. Break: judge a clock hour by its rows alone, and
+/// the hour folded without names misses nothing.
+#[test]
+fn an_uncounted_current_hour_answers_from_its_bucket() {
+    for (names, expected) in [(false, [true, false]), (true, [false, false])] {
+        let log = log_with(Live::bounded(1));
+        log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+        log.fold();
+        log.privacy.set(names, true);
+        log.write(&[blocked(HOUR + 1, Some("now.example."), 2)]);
+        log.fold();
+        log.privacy.set(true, true);
+        log.write(&[
+            blocked(HOUR + 2, Some("a.example."), 2),
+            blocked(HOUR + 3, Some("b.example."), 2),
+            blocked(HOUR + 4, Some("c.example."), 2),
+        ]);
+        assert_eq!(missing(&log, back(1), HOUR, NOW), expected, "names {names}");
+    }
+}
+
+/// A range whose hours all name keys, with a quiet hour between them, misses nothing, and nor
+/// does an empty store. Break: answer true where `names_since` is absent, and the empty store
+/// misses.
+#[test]
+fn a_range_with_no_hole_misses_nothing() {
+    let log = log();
+    assert_eq!(missing(&log, 0, i64::MAX, LATER), [false; 2]);
+    log.write(&[
+        blocked(back(4) + 1, Some("ads.example."), 1),
+        blocked(back(2) + 1, Some("ads.example."), 1),
+    ]);
+    log.fold();
+    assert_eq!(missing(&log, 0, i64::MAX, LATER), [false; 2]);
 }

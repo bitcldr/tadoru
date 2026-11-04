@@ -288,8 +288,8 @@ A row of an older build has no AA bit either, so `authoritative` can be short in
 upgrade. The schema text says so.
 
 `GET /api/stats/top` gains the live hours below and the 503 `query-log-starting`. Its answer was a
-list of `Rank`, and is now `TopList { ranks: Vec<Rank>, names_since }`, below. So a reader of the
-old list has to change with it.
+list of `Rank`, and is now `TopList { ranks: Vec<Rank>, names_since, names_missing }`, below. So a
+reader of the old list has to change with it. `names_missing` came later, and adds a field.
 
 ### How far back the names reach
 
@@ -314,11 +314,11 @@ holds one. In each state:
 
 The range is the one of the lists: the hours that start in `from..=to`. An hour after
 `names_since` can still hold no list, where a switch was off or the hour had no question, so it is
-the reach of the names and not a promise that each later hour holds them. `exact` of `top-blocked`
-says that. A later `names_since` alone does not mean lost names: a quiet night has no list and
-loses nothing. Names were lost only where the range holds a bucket with questions that starts
-before `names_since`, or a later bucket with questions whose list is missing, which `exact` covers
-for `top-blocked`. Each list has its own `names_since`, and not the oldest hour of the three tables
+the reach of the names and not a promise that each later hour holds them. `names_missing` of
+`top` says that, and `exact` of `top-blocked`. A later `names_since` alone does not mean lost names:
+a quiet night has no list and loses nothing. Names were lost only where the range holds a bucket
+with questions that starts before `names_since`, or a later bucket with questions whose list is
+missing, which `names_missing` covers for `top` and `exact` for `top-blocked`. Each list has its own `names_since`, and not the oldest hour of the three tables
 together, as the share counts them: an hour counted with `store_names` off holds clients and no
 names.
 
@@ -326,6 +326,20 @@ One walk of the key of the table, `(hour, key)`, from `from`, finds it. It stops
 whose key is not `other`, and passes the counted clock hours. An hour holds one `other` row at
 most, so the walk reads two entries of each hour that it passes, besides the rows of the clock
 hours. It runs in the snapshot of the list.
+
+### Missing names after the reach
+
+`names_missing` of `top` says whether names were lost after `names_since`: it is true where an
+hour of the range that starts after `names_since` had questions, and its list names no key other
+than `other`. That hour holds no list, because `store_names` or `store_clients` was off when it
+was counted or a purge dropped it, or it holds `other` alone, because its questions named nothing.
+A quiet hour has no question and loses nothing. Each list answers for itself, as `names_since`
+does. A clock hour counted from the rows answers with its questions from the rows and with its
+list from the rows, or with its folded list where the switch is off. `names_missing` is false where
+`names_since` is absent: then no hour names a key, which the absence says already. `exact` of
+`top-blocked` keeps its broader rule, so a list of 1001 blocked names makes it false, where
+`names_missing` is about names that are gone. One probe of the key of the list for each bucket
+after `names_since` finds it.
 
 ### The current hour
 
@@ -667,12 +681,20 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
       1,000,000 rows, and the fold rebuilds a current hour from all its rows at each pass of five
       minutes). A reader must still see one bucket whole, and the percentiles stay exact. One way
       is to fold the hour in steps.
-- [ ] Each list of `GET /api/stats/top` says whether a later hour of its range had questions but
+- [x] Each list of `GET /api/stats/top` says whether a later hour of its range had questions but
       holds no list, because `store_names` or `store_clients` was off then or a purge cleared it.
       `GET /api/stats/top-blocked` says this with `exact`, the domains and clients lists do not, so
       the overview cannot show a hole after the start of the range. The maintainer placed this
       need of the console in this phase on 2026-11-04 (its row in `server-requests.md` of the
       console).
+      - What it built, beyond the line. `TopList` gains `names_missing`, a boolean that is always in
+        the answer: an hour of the range after `names_since` had questions and its list names no
+        key, by the rule of `names_since` ("Missing names after the reach" above). It is additive,
+        so `CONTRACT_VERSION` stays 3 (ADR-020 bumps it for a change that breaks a client; a field
+        that a reader does not know is one it ignores). `top-blocked` keeps `exact`. The tests: an
+        hour counted with each switch off, an hour before `names_since`, a purge, an hour whose
+        list holds `other` alone, the hour that holds now from its rows, an hour of updates, a
+        range with no hole and an empty store.
 - [ ] The console fills its five waiting panels from the fields, and the pin of
       `01-console-listener.md` moves to a console release that has them (needs the release
       workflow).
