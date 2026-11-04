@@ -90,13 +90,63 @@ pub enum TransferKind {
 }
 
 impl TransferKind {
-    /// The label of the metrics and the log lines. Both kinds of IXFR keep the label `ixfr` of
-    /// `02-axfr.md` until the gate opens (task 15 of `03-ixfr.md`).
+    /// The kind of the line `sent a zone transfer` and of `dns_ixfr_answers_total`
+    /// (`03-ixfr.md`, "Log lines").
     pub const fn label(self) -> &'static str {
+        match self {
+            Self::Axfr => "axfr",
+            Self::IxfrWhole => "ixfr-whole",
+            Self::IxfrIncremental => "ixfr-incremental",
+        }
+    }
+
+    /// The kind of `dns_transfers_total`, which keeps the two kinds of `02-axfr.md`, so its
+    /// dashboards do not break: `axfr`, or `ixfr` for both kinds of IXFR.
+    pub const fn family(self) -> &'static str {
         match self {
             Self::Axfr => "axfr",
             Self::IxfrWhole | Self::IxfrIncremental => "ixfr",
         }
+    }
+}
+
+/// The form of an answer to an IXFR, for `dns_ixfr_answers_total` (`03-ixfr.md`, "Metrics"): what
+/// the decision chose, counted once it is admitted. A refusal, a FORMERR and a SERVFAIL are no
+/// form, and count nothing here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IxfrAnswer {
+    /// One SOA: the client holds the serial of the zone, or a newer one.
+    Current,
+    /// Over UDP, the SOA alone for a client behind, or TC with no record inside the whole-zone
+    /// time, so the client asks over TCP.
+    OverTcp(Option<WholeReason>),
+    /// The whole zone, with its reason where the gate is open.
+    Whole(Option<WholeReason>),
+    /// The differences from the serial of the client.
+    Incremental,
+}
+
+impl IxfrAnswer {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Current => "ixfr-current",
+            Self::OverTcp(_) => "ixfr-over-tcp",
+            Self::Whole(_) => TransferKind::IxfrWhole.label(),
+            Self::Incremental => TransferKind::IxfrIncremental.label(),
+        }
+    }
+
+    /// Count the answer over the transport of `ctx`.
+    fn count(self, ctx: &QueryContext) {
+        let reason = match self {
+            Self::OverTcp(reason) | Self::Whole(reason) => {
+                reason.map_or("none", WholeReason::label)
+            }
+            Self::Current | Self::Incremental => "none",
+        };
+        counter!(telemetry::IXFR_ANSWERS, "transport" => ctx.transport.label(),
+            "kind" => self.label(), "reason" => reason)
+        .increment(1);
     }
 }
 
@@ -451,13 +501,13 @@ impl Transfer {
         let (zone, serial, client) = (self.body.zone(), self.body.serial(), self.client());
         match ended {
             Ended::Sent => {
-                outcome(self.kind.label(), "sent");
+                outcome(self.kind.family(), "sent");
                 tracing::info!(%zone, apex = %self.body.apex(), serial, %client,
                     kind = self.kind.label(), records, messages, octets,
                     seconds = self.started.elapsed().as_secs_f64(), "sent a zone transfer");
             }
             Ended::Cut(reason) => {
-                outcome(self.kind.label(), "cut");
+                outcome(self.kind.family(), "cut");
                 tracing::info!(%zone, serial, %client, reason = reason.label(), records,
                     "cut a zone transfer");
             }
@@ -672,9 +722,21 @@ impl DnsService {
             // zone, which never goes over UDP: TC with no record sends it to TCP (C-001 of the
             // review). The check reads whether the list is empty and why it started empty, and no
             // difference.
+            let behind = client_serial != zone.soa().serial
+                && !dns_proto::is_ahead(client_serial, zone.soa().serial);
             return Decision::answer(match zones.in_whole_zone_time(zone) {
-                true => over_tcp(),
-                false => current(zone),
+                true => {
+                    // No SOA goes, so no line says that one did (IX15-P-005 of the plan pass).
+                    IxfrAnswer::OverTcp(Some(WholeReason::WholeZoneTime)).count(ctx);
+                    over_tcp()
+                }
+                false => {
+                    let answer = match behind {
+                        true => IxfrAnswer::OverTcp(None),
+                        false => IxfrAnswer::Current,
+                    };
+                    with_the_soa(zone, ctx, answer)
+                }
             });
         }
         // 6. The limits. The starts first, which an IXFR that is current spends too, and then the
@@ -707,8 +769,10 @@ impl DnsService {
                 let serial = zone.soa().serial;
                 let held = client_serial == serial || dns_proto::is_ahead(client_serial, serial);
                 if held && !whole_zone_time {
-                    outcome(TransferKind::IxfrWhole.label(), "sent");
-                    return Decision::answer(current(zone));
+                    // `dns_transfers_total` counts the SOA answer over TCP as sent, as it did
+                    // before (IX15-P-007 of the plan pass).
+                    outcome(TransferKind::IxfrWhole.family(), "sent");
+                    return Decision::answer(with_the_soa(zone, ctx, IxfrAnswer::Current));
                 }
                 TransferKind::IxfrWhole
             }
@@ -743,6 +807,7 @@ impl DnsService {
                         let footprint = run_footprint(&run.0, &run.1);
                         match place.with_run(footprint) {
                             Ok(held) => {
+                                IxfrAnswer::Incremental.count(ctx);
                                 return Decision::Transfer(Transfer::incremental(
                                     zone, run, request, ctx, held,
                                 ));
@@ -760,6 +825,9 @@ impl DnsService {
         };
         match place.with_version(zone) {
             Ok(held) => {
+                if kind == TransferKind::IxfrWhole {
+                    IxfrAnswer::Whole(reason).count(ctx);
+                }
                 Decision::Transfer(Transfer::whole(zone, request, ctx, (kind, reason), held))
             }
             Err(limit) => busy(limit),
@@ -855,12 +923,18 @@ fn child_refuses(
         .any(|below| !update::in_query_from(below, query_from, client))
 }
 
-/// The label of the kind of a query of `qtype`: `axfr`, or `ixfr`.
+/// The kind of `dns_transfers_total` of a query of `qtype`: `axfr`, or `ixfr`.
 fn kind_of(qtype: RecordType) -> &'static str {
     match qtype {
-        RecordType::IXFR => TransferKind::IxfrWhole.label(),
-        _ => TransferKind::Axfr.label(),
+        RecordType::IXFR => TransferKind::IxfrWhole.family(),
+        _ => TransferKind::Axfr.family(),
     }
+}
+
+/// Count `answer`, an answer of one SOA to an IXFR, and give it.
+fn with_the_soa<'a>(zone: &zone::Zone, ctx: &QueryContext, answer: IxfrAnswer) -> Answer<'a> {
+    answer.count(ctx);
+    current(zone)
 }
 
 /// The serial of the client in the authority section of an IXFR query: exactly one SOA record,

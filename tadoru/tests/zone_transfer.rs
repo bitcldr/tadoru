@@ -487,3 +487,73 @@ fn no_page_says_that_every_transfer_is_refused() {
         }
     }
 }
+
+/// The page of the metrics endpoint at `metrics`. Tries for five seconds while the endpoint does
+/// not answer.
+fn metrics_page(metrics: &str) -> String {
+    let began = std::time::Instant::now();
+    let mut stream = loop {
+        match TcpStream::connect(metrics) {
+            Ok(stream) => break stream,
+            Err(error) if began.elapsed() > Duration::from_secs(5) => {
+                panic!("the metrics endpoint takes no connection: {error}")
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout");
+    stream
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: tadoru\r\nConnection: close\r\n\r\n")
+        .expect("the request goes out");
+    let mut page = String::new();
+    stream
+        .read_to_string(&mut page)
+        .expect("the metrics come back");
+    page
+}
+
+/// The value of the metric `name`, which has no label, on `page`, or `None` where it holds none.
+fn metric(page: &str, name: &str) -> Option<f64> {
+    page.lines()
+        .filter_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+        .find_map(|value| value.trim().parse().ok())
+}
+
+/// The gauges of the lists of differences show from the start, before any other publish: the
+/// start publishes the zones before it installs the recorder of the metrics, so the binary sets
+/// them again once it is installed (R-IX15-001 of the review). A server with no zone publishes its
+/// zones once, before the install; one with a zone publishes them again after it, which hides the
+/// fault. The control: the page holds the
+/// counter of the queries, which the SOA query moved. Break: no gauges set after the install, and
+/// both are absent until the next publish.
+#[test]
+fn the_gauges_of_the_differences_show_from_the_start() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    for root in ["run", "config"] {
+        std::fs::create_dir_all(dir.path().join(root)).expect("the roots can be made");
+    }
+    let listen = format!("127.0.0.1:{}", common::port());
+    let metrics = format!("127.0.0.1:{}", common::port());
+    std::fs::write(
+        dir.path().join("config/node.toml"),
+        format!(
+            "listen = [\"{listen}\"]\nmetrics_listen = \"{metrics}\"\nclock_grace_minutes = 0\n"
+        ),
+    )
+    .expect("node.toml can be written");
+    let (server, listen) = started_on(dir.path(), 1, Some(&listen));
+    // A query that the server answers, so the page holds its counter: no zone holds the name.
+    let (answered, _) = soa(&listen);
+    let page = metrics_page(&metrics);
+    stop(server);
+    let log = logged(dir.path(), 1);
+    assert_ne!(answered, Rcode::NOERROR, "{log}");
+    assert!(page.contains("dns_queries_total{"), "{page}");
+    assert_eq!(metric(&page, "dns_zone_differences"), Some(0.0), "{page}");
+    assert!(
+        metric(&page, "dns_zone_differences_bytes").is_some(),
+        "{page}"
+    );
+}

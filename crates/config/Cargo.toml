@@ -21,6 +21,9 @@ utoipa.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true
+# The counter of the lists of differences that start empty, beside the line that says each
+# (`docs/12-zone-replication/03-ixfr.md`, "Metrics"). The binary installs the recorder.
+metrics.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 # The fingerprint of a source's settings, which is the hash the artifact uses as well

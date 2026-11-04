@@ -5,6 +5,7 @@
 use api::telemetry as api;
 use blocklist::telemetry as blocklist;
 use cache::telemetry as cache;
+use config::telemetry as config;
 use pipeline::telemetry as pipeline;
 use resolver::telemetry as resolver;
 use server::telemetry as server;
@@ -25,6 +26,8 @@ pub(crate) fn register() {
         pipeline::REFUSED => "DNS queries that the server refuses to serve, by reason.",
         pipeline::TRANSFERS => "Zone transfers, by kind and outcome.",
         pipeline::TRANSFER_BYTES => "Bytes queued in messages of zone transfers.",
+        pipeline::IXFR_ANSWERS => "IXFR answers, by transport, by the form that the server chose, and by why the whole zone goes. A count does not prove that the transfer ended.",
+        config::DIFFERENCES_EMPTIED => "Times that the changes kept for IXFR of a zone started again with none, by reason.",
         pipeline::NOTIFY_ROUNDS => "Completed rounds that notify a secondary, by outcome.",
         pipeline::NOTIFY_MESSAGES => "NOTIFY datagrams sent, including retransmissions.",
         pipeline::RATE_LIMITED => "Queries that a rate limit refuses, by limit and scope.",
@@ -133,6 +136,8 @@ pub(crate) fn register() {
     );
     descriptions!(describe_gauge,
         pipeline::TRANSFERS_IN_FLIGHT => "Zone transfers that stream now.",
+        pipeline::ZONE_DIFFERENCES => "Changes of the zones that the server keeps in memory to answer IXFR.",
+        pipeline::ZONE_DIFFERENCES_BYTES => "Memory of the changes kept to answer IXFR, in bytes, under a limit of 64 MiB.",
         pipeline::NOTIFY_WAITING => "Rounds that notify a secondary and wait or run now.",
         pipeline::RESOLUTIONS_IN_FLIGHT => "Resolutions that run now across all clients.",
         pipeline::TCP_CONNECTIONS => "TCP connections open now, by transport: tcp or tls.",

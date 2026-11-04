@@ -511,7 +511,7 @@ gives them with the set, and the caller logs them after its publish. A publish t
 its lists were decided logs nothing (R-IX9A-004).
 
 The switch `DifferenceLists` is `Off` by default. Then the helper does nothing, and no list exists.
-Task 15 turns it on with `Settings::ixfr`, so each task before it runs in tests alone, and a
+Task 15b turns it on with `Settings::ixfr`, so each task before it runs in tests alone, and a
 cluster pays for no list that it never sends.
 
 ### The witness rules
@@ -1042,15 +1042,17 @@ list` shows the same line. `accept` and `raise` take `--max-expire <seconds>`, t
 that a secondary can hold after a lost witness. `raise` takes `--old-serials A..B`, the serials that
 a secondary can still hold (ADR-322).
 
-**Log lines.** The kind of a transfer keeps the names of `02-axfr.md`: `axfr`, `ixfr-whole`,
-`ixfr-current`, and the new `ixfr-incremental`. The log lines and the metrics use them alike.
+**Log lines.** The kind of an IXFR answer takes the names `ixfr-whole`, `ixfr-incremental`,
+`ixfr-current` and `ixfr-over-tcp`, in the log lines and in `dns_ixfr_answers_total`. The counter
+`dns_transfers_total` of `02-axfr.md` keeps its kinds `axfr` and `ixfr`, so its dashboards do not
+break (task 15a1, decided with the plan pass of task 15).
 
 | Level | Message                                         | Fields                                        |
 | ----- | ----------------------------------------------- | --------------------------------------------- |
-| info  | `sent a zone transfer` (from `02-axfr.md`)      | Its field `kind` takes `ixfr-incremental`. It gains `from`, the serial of the client, `differences`, and `reason` for `ixfr-whole` |
-| debug | `answered an IXFR with the SOA`                 | zone, client, serial of the client, serial of the zone, transport |
+| info  | `sent a zone transfer` (from `02-axfr.md`)      | Its field `kind` takes `ixfr-whole` or `ixfr-incremental` for an IXFR. It gains `from`, the serial of the client, `differences` for `ixfr-incremental`, and `reason` for `ixfr-whole` |
+| debug | `answered an IXFR with the SOA`                 | zone, client, `from`, serial of the zone, transport, kind (`ixfr-current` or `ixfr-over-tcp`) |
 | debug | `the differences of a zone start empty`         | zone, apex, serial, reason                    |
-| info  | `an apex sends whole zones after a new history` | apex, until, old_first, old_last, command   |
+| info  | `an apex sends whole zones after a new history` | apex, until, old_first, old_last, command, and `way_out` where no serial passes the arc |
 | warn  | `a zone published another content at its serial` | zone, apex, serial                           |
 
 The reason of an empty list names its rule: `start`, `served-nothing`, `move`, `apex`,
@@ -1066,8 +1068,13 @@ start writes one per zone. The warning means a broken rule of the witness, which
 | `dns_zone_differences_bytes`    | gauge   | none                            | Their memory, by `heap_size`, against `DIFFERENCES_BUDGET` |
 | `dns_zone_differences_emptied_total` | counter | `reason`                   | Each time a list started empty, by the reasons of the log line |
 
-`dns_transfers_total` of `02-axfr.md` counts the IXFR answers that stream, with its kind `ixfr`.
-`dns_ixfr_answers_total` counts every IXFR answer, the SOA answers included.
+`dns_transfers_total` of `02-axfr.md` counts what it counted before, with its kind `ixfr`: each
+IXFR answer that streams, and the SOA answer over TCP as `sent` (IX15-P-007 of the plan pass).
+`dns_ixfr_answers_total` counts every IXFR answer, over UDP too: the form that the decision chose,
+once it is admitted. It does not prove that the stream ended. A refusal, a FORMERR and a SERVFAIL
+count nothing there. The SOA answer of the whole-zone time over UDP, TC with no record, counts as
+`ixfr-over-tcp` with the reason `whole-zone-time`, and writes no `answered an IXFR with the SOA`
+line, since it holds no SOA (IX15-P-005).
 
 **Query log.** One row per IXFR query, as in `02-axfr.md`: `qtype` 251 and the code of the first
 message. An IXFR over UDP is a row too. The row does not say whether an answer was incremental. The
@@ -1190,7 +1197,7 @@ The maintainer decided the design questions on 2026-10-28. Each decision is the 
 
 Each task is one commit of about 400 changed lines, tests included, in this order. Task 0a lands
 before the reader task of `02-axfr.md`. The other tasks need `01-serial-witness.md` and `02-axfr.md`
-done. `Settings::ixfr` stays `Whole` until task 15, so no answer changes for an operator before it.
+done. `Settings::ixfr` stays `Whole` until task 15b, so no answer changes for an operator before it.
 A task that needs an ADR says so.
 
 - [x] 0a. Documents (ADR-196), before the reader task of `02-axfr.md`. ADR-196 in the log.
@@ -1520,27 +1527,57 @@ A task that needs an ADR says so.
         last serial of the row, and one without an end of a passable standing arc, and takes one
         over an arc of every serial; the flag reaches the quarantine row and the audit; a value
         that is no arc is refused by the command line.
-- [ ] 15. `tadoru`: incremental answers open for one node (needs tasks 11a, 11b and 14b9, and task 7
-      of `01-serial-witness.md`, the call of `open_witness` at the start: before it, no zone enters
-      its whole-zone time).
-      - `tadoru` sets `Settings::ixfr` to `Incremental` for a server of one node. The
-        two gauges and the counter of empty lists.
-      - `dns_ixfr_answers_total`, the fields `from`, `differences` and `reason` of the line `sent a
-        zone transfer`, the debug line `answered an IXFR with the SOA`, and the labels
-        `ixfr-whole` and `ixfr-incremental` of the line. Tasks 12 to 14 change nothing that an
-        operator sees, so these wait for the gate to open.
-      - Tests: a built server takes an update, and `dig ixfr=<serial>` over TCP gets one difference.
-        After a restart, the same query gets the whole zone.
-      - Test of the whole-zone time through a built server (R-IX15A-001 of the review of task 11):
-        `tadoru zone witness reset` with the server stopped, then a start, and `dig ixfr=<serial>`
-        over TCP gets the whole zone with the reason `whole-zone-time`. The control, with no reset,
-        gets the SOA alone at the serial of the zone.
+- [x] 15a1. `pipeline` and `config`: the counters and the gauges of an IXFR answer, with the gate
+      still `Whole` in the binary (the plan pass of task 15 split 15 into 15a and 15b, IX15-P-001 to
+      IX15-P-007, and the review split 15a in two).
+      - `dns_ixfr_answers_total`, by `transport`, `kind` and `reason`: the form of the answer that
+        the decision chose, counted after its admission. A refusal, a FORMERR and a SERVFAIL count
+        nothing, and a count does not prove that the stream ended. `dns_transfers_total` keeps
+        `axfr` and `ixfr` and what it counts, the SOA answer over TCP included (IX15-P-007). The
+        labels `ixfr-whole` and `ixfr-incremental`, which the line `sent a zone transfer` takes too.
+      - The two gauges, set by both paths that put a set of zones in force in the pipeline, from
+        that very set, and again once the binary installs the recorder, since the start can publish
+        before it (R-IX15-001). The counter of empty lists, `dns_zone_differences_emptied_total`,
+        counted where the line of each list goes out, once its publish landed. `config` takes
+        `metrics`. The binary describes the four metrics, and `manual/observability.md` lists them.
+      - A publish whose lists are refused, which no input reaches, still starts each waiting zone
+        `Fresh(WholeZoneTime)`, so it fails safe (A-IX15-004).
+      - Tests: each form and its counts, each refusal that counts nothing, the old counter, the
+        gauges of both paths and of a built server from its start, the counter of empty lists and
+        a failed publish, and a refused publish. Each has a break.
+- [ ] 15a2. `pipeline` and `config`: the log lines of an IXFR answer.
+      - The fields `from`, `differences` and `reason` of the line `sent a zone transfer`. The debug
+        line `answered an IXFR with the SOA` for each answer of one SOA, which the writer logs only
+        where the SOA went out: none for the empty TC answer of the whole-zone time (IX15-P-005),
+        nor for that of an SOA too large for the client (R-IX15-002).
       - The info line `an apex sends whole zones after a new history`, with the apex, `until`,
-        `old_first`, `old_last` and the command, once for each apex inside its whole-zone time at
-        the start (ADR-322). No code writes it yet (the review of task 11).
-      - Test of the whole-zone time with a move (IX5P-001 of the plan pass of task 11): inside a
-        whole-zone time, a `SerialMove` lands at N. An IXFR at N, and one ahead of N, gets the
-        whole zone over TCP with the reason `whole-zone-time`, and TC over UDP.
+        `old_first`, `old_last` and the command, once for each apex at the first publish that lands
+        while it serves inside its whole-zone time, read from the set that the publish puts in
+        force, so a zone stopped or turned off says it once it serves (R-IX15-003). Where no serial
+        passes the arc, it names `tadoru zone witness raise` with `--old-serials` (ADR-322 point 7,
+        IX15-P-003).
+      - Tests: the fields of both lines, the large SOA over UDP, and the info line once, with its
+        way out, a failed publish, a zone turned off and a zone at another apex. Each has a break.
+- [ ] 15b. `tadoru`: incremental answers open for one node (needs tasks 11a, 11b, 14b9, 15a1 and
+      15a2, and task 7 of `01-serial-witness.md`, the call of `open_witness` at the start: before
+      it, no zone enters its whole-zone time).
+      - `tadoru` sets `Settings::ixfr` to `Incremental` and keeps the lists, from one constant, for a
+        server of one node. The manual says what an IXFR gets, the restart, both bounds of the
+        whole-zone time and that one zone has one primary, and deviations 3 and 4 of `02-axfr.md`
+        close (ADR-195, IX15-P-004).
+      - Tests through a built server, each with its control: a stranger is refused over TCP and
+        UDP. An update, and `dig ixfr=<serial>` over TCP gets one difference, the SOA over UDP.
+        After a restart, the same query gets the whole zone, and the next change a difference. A
+        hand edit while the server runs gives one difference with the changed records (IX15-P-006).
+      - Test of the whole-zone time (R-IX15A-001): the zone first served after the witness exists,
+        so its row is covered, at 100 and 101, then `tadoru zone witness reset` with the server
+        stopped, whose arc is 100..101. After a start, `dig ixfr=101` over TCP gets the whole zone
+        with the reason `whole-zone-time`, and TC with no record over UDP. The control, with no
+        reset, gets the SOA alone. A row that is not covered counts every serial (IX15-P-001).
+      - Test of the whole-zone time with a move (IX5P-001, IX15-P-002): inside a whole-zone time, a
+        restore leaves the zone behind its row, and the `SerialMove` of the start lands at N, which
+        its line proves. An IXFR at N, and one ahead of N, gets the whole zone over TCP with the
+        reason `whole-zone-time`, and TC over UDP. The control, with no reset, gets the SOA at N.
 - [ ] 16. The manual and the RFC index.
       - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
         `manual/query-log.md` and `manual/rfcs.md`. The row of RFC 1995 names this file.

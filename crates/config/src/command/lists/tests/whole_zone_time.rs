@@ -636,3 +636,170 @@ fn a_row_that_the_start_prunes_holds_no_whole_zone_time() {
         assert_eq!(serials(&live, "example-test"), Some(expected), "{passed}");
     }
 }
+
+/// A counter per labelled name, for the tests that read what a publish counted.
+#[derive(Default)]
+struct Counts(
+    std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicU64>>>,
+);
+
+impl Counts {
+    /// The count of `dns_zone_differences_emptied_total` with the reason `reason`.
+    fn emptied(&self, reason: &str) -> u64 {
+        let key = format!(
+            "{}{{reason={reason}}}",
+            crate::telemetry::DIFFERENCES_EMPTIED
+        );
+        self.0
+            .lock()
+            .unwrap()
+            .get(&key)
+            .map_or(0, |count| count.load(Ordering::Relaxed))
+    }
+
+    /// Every count of `dns_zone_differences_emptied_total`.
+    fn total(&self) -> u64 {
+        let name = crate::telemetry::DIFFERENCES_EMPTIED;
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.starts_with(name))
+            .map(|(_, count)| count.load(Ordering::Relaxed))
+            .sum()
+    }
+}
+
+impl metrics::Recorder for Counts {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let labels: Vec<String> = key
+            .labels()
+            .map(|label| format!("{}={}", label.key(), label.value()))
+            .collect();
+        let name = format!("{}{{{}}}", key.name(), labels.join(","));
+        let mut counts = self.0.lock().unwrap();
+        metrics::Counter::from_arc(Arc::clone(counts.entry(name).or_default()))
+    }
+
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// Each list that starts empty counts once in `dns_zone_differences_emptied_total`, by its reason:
+/// a start of two zones counts `start` twice, a start after a reset counts `whole-zone-time` for
+/// the apex of the reset and `start` for the other, and a `SerialMove` counts `move`. Break: count
+/// one reason for every list.
+#[test]
+fn each_list_that_starts_empty_counts_once_by_its_reason() {
+    let counts = Counts::default();
+    let dir = served_once(true);
+    metrics::with_local_recorder(&counts, || drop(start(&dir, NOW + 60)));
+    assert_eq!((counts.emptied("start"), counts.total()), (2, 2));
+
+    let counts = Counts::default();
+    let dir = served_once(true);
+    reset(&dir, NOW + 10);
+    metrics::with_local_recorder(&counts, || drop(start(&dir, NOW + 60)));
+    assert_eq!(counts.emptied("whole-zone-time"), 1);
+    assert_eq!((counts.emptied("start"), counts.total()), (1, 2));
+
+    let counts = Counts::default();
+    let dir = served_once(false);
+    // The start publishes the zone stopped, behind its row, so its list starts at the move alone.
+    metrics::with_local_recorder(&counts, || drop(moved(&dir)));
+    assert_eq!((counts.emptied("move"), counts.total()), (1, 1));
+}
+
+/// A list that starts empty at a publish that fails after its lists were decided counts nothing,
+/// and the same change once it lands counts once (R-IX9A-004). An update that deletes 20 of the 24
+/// hosts empties the list with `bound`. Break: count where the lists are decided, not where their
+/// line goes out.
+#[test]
+fn a_publish_that_fails_counts_no_empty_list() {
+    let (_dir, manager, live) = kept();
+    let prime = update_of("example.test", &[("p", 50, true)]);
+    manager
+        .submit_update(sent("u0", "example-test", prime), 200)
+        .unwrap();
+    let owners: Vec<String> = (0..20).map(|host| format!("h{host:02}")).collect();
+    let records: Vec<(&str, u8, bool)> = owners
+        .iter()
+        .zip(100..)
+        .map(|(owner, last)| (owner.as_str(), last, false))
+        .collect();
+    let counts = Counts::default();
+    let crash = crate::command::witness::writer::WriterCrash::Row;
+    crate::command::witness::writer::WRITER_CRASH.with(|step| step.set(Some(crash)));
+    metrics::with_local_recorder(&counts, || {
+        let update = update_of("example.test", &records);
+        assert!(
+            manager
+                .submit_update(sent("u1", "example-test", update), 210)
+                .is_err()
+        );
+    });
+    assert_eq!(counts.total(), 0);
+    metrics::with_local_recorder(&counts, || {
+        let update = update_of("example.test", &records);
+        manager
+            .submit_update(sent("u2", "example-test", update), 220)
+            .unwrap();
+    });
+    assert_eq!((counts.emptied("bound"), counts.total()), (1, 1));
+    assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+}
+
+/// A publish whose lists are refused still starts the list of each zone that waits empty for its
+/// whole-zone time, so the pipeline sends it whole, a client at its serial included, and every
+/// other zone keeps what the set after holds for it (A-IX15-004). The control: the same update
+/// with no refusal.
+/// Break: publish the set with no list at all, and the zone leaves its whole-zone time.
+#[test]
+fn a_refused_publish_keeps_each_waiting_zone_in_its_whole_zone_time() {
+    for refused in [true, false] {
+        let dir = served_once(true);
+        reset(&dir, NOW + 10);
+        let (manager, live, _) = start(&dir, NOW + 60);
+        update(&manager, ("lab-test", "lab.test"), "l1", NOW + 70);
+        assert_eq!(serials(&live, "lab-test"), Some(vec![(5, 6)]));
+        super::super::REFUSE_NEXT_PUBLISH.with(|refuse| refuse.set(refused));
+        update(&manager, EXAMPLE, "u1", NOW + 80);
+        assert!(waits(&live, "example-test"), "{refused}");
+        assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+        // The other zone serves as it did, and the set keeps its list for it either way.
+        assert_eq!(serials(&live, "lab-test"), Some(vec![(5, 6)]));
+    }
+}
