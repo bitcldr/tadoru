@@ -222,22 +222,23 @@ export function withZone<T>(zone: string, fn: () => T): T {
   }
 }
 
-// The rows of the table "Words on the screen" of a feature file, as pairs of
+// The rows of the tables "Words on the screen" of a feature file, as pairs of
 // a key and its English text. The path is from the folder of the repository.
-export function wordsTable(docPath: string): [string, string][] {
-  const text = readFileSync(join(ROOT, docPath), "utf8")
+// The section can hold more than one table, so the header row and the
+// separator row of each table are left out. A test gives the text itself.
+export function wordsTable(docPath: string, text = readFileSync(join(ROOT, docPath), "utf8")): [string, string][] {
   const section = text.split("### Words on the screen")[1]?.split("\n## ")[0] ?? ""
   return section
     .split("\n")
     .filter((line) => line.startsWith("|"))
-    .slice(2)
-    .map((line) => {
-      const [key = "", text = ""] = line
+    .map((line): [string, string] => {
+      const [key = "", words = ""] = line
         .split("|")
         .slice(1, 3)
         .map((cell) => cell.trim().replaceAll("`", ""))
-      return [key, text]
+      return [key, words]
     })
+    .filter(([key]) => key !== "Key" && !/^-+$/.test(key))
 }
 
 // The text of a key of common.json, such as "blocklists.stateOf.ok". A key

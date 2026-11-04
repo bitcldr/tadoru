@@ -26,7 +26,7 @@ The three roles are:
 
 The header says "Accounts". On the right are two buttons:
 
-- "New account": opens the dialog that makes a new account.
+- "New account": opens the panel that makes a new account.
 - "Read again": reads the accounts, the tokens and the history again, for example after another
   administrator changed an account.
 
@@ -55,7 +55,8 @@ password and the time of the last change are on the second line. Each one has it
 
 ## Make a new account
 
-1. Click "New account".
+1. Click "New account". A panel opens at the right side of the page, beside the table. On a phone,
+   it rises from the bottom.
 2. Type the name in "Name". The name holds lower case letters, digits, `-`, `_` and `.`, and at
    most 64 characters.
 3. If you want a shown name, type it in "Shown as". It holds at most 128 characters.
@@ -81,7 +82,7 @@ password" on that row to give the account its password.
 3. Click "Save", or "Cancel" to stop.
 
 The console sends only the fields that you changed. If you changed nothing, it sends nothing and
-closes the dialog. To remove the shown name, empty the field "Shown as". When the change works, a
+closes the panel. To remove the shown name, empty the field "Shown as". When the change works, a
 message says "Changed the account bob".
 
 ## Set the password of an account
@@ -90,10 +91,18 @@ message says "Changed the account bob".
 2. Type the new password in "Password", and again in "Password again".
 3. Click "Set password", or "Cancel" to stop.
 
-The dialog says "Every session of this account ends." A session is one login. So the person who
+The panel says "Every session of this account ends." A session is one login. So the person who
 uses the account must log in again with the new password. The console makes the same checks as for
 a new account. When the change works, a message says "Set the password of bob", and the row shows
 "Set".
+
+## Close a panel
+
+"Cancel" closes the panel of "New account", "Edit" or "Set password". Escape, a click outside the
+panel, the close button at the top and a swipe close it too. If you changed the form, the panel does
+not close at once. "Cancel" turns red and says "Discard changes", and a line beside it says "Click
+again to close without your changes." Click it again, or press Escape again, to close the panel
+and drop what you typed. To keep the form, click a field: the button says "Cancel" again.
 
 ## Remove an account
 
@@ -175,9 +184,11 @@ backup.
 
 ## When a change fails
 
-A dialog that the server refuses stays open. It shows the words of the server at the top, and it
-keeps what you typed. Fix the values and try again. While a dialog waits for the server, it stays
-open, and "Cancel" is gray. The server gives these refusals:
+A panel that the server refuses stays open. It shows the words of the server at the top, and it
+keeps what you typed, and the cursor moves to the words. Fix the values and try again. While a
+panel waits for the server, it stays open, and "Cancel" is gray. The back gesture of a phone still
+closes the panel then. The request still goes to the server, and if the change works, its message
+shows as usual. The server gives these refusals:
 
 - "That name is taken": another account already has that name. Pick another name.
 - For a new account, another message with the name in it: another account has that name. Pick

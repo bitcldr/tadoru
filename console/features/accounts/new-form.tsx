@@ -3,57 +3,66 @@ import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { type Busy, NewPasswordFields, RoleField } from "@/features/accounts/form"
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { makeChange } from "@/features/accounts/reads"
 import { newAccountBody, type PasswordProblem, passwordProblem, roleChoices } from "@/features/accounts/view"
+import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
+import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
 import { saved, stopped } from "@/lib/feedback/toast"
+import { inputsEdited, takesDone } from "@/lib/form-close"
 
 type NewAccountProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
 }
 
-// "New account": the name, the shown name, the role and the password twice.
-// The console checks the password first. Then it makes the account, and
-// sets its password with a second request.
+// What the form opens with, so a close asks only after a change.
+const OPENED = { name: "", display: "", role: "viewer", password: "", again: "" }
+
+// "New account" in the form drawer (ADR-049): the name, the shown name, the
+// role and the password twice. The console checks the password first. Then
+// it makes the account, and sets its password with a second request.
 export function NewAccountDialog({ open, onOpenChange }: NewAccountProps) {
   const { t } = useTranslation()
-  // While the requests run, the dialog does not close, so their outcome
+  // While the requests run, nothing closes the drawer, so their outcome
   // always has a form to show in.
   const [busy, setBusy] = useState(false)
+  const close = () => onOpenChange(false)
   return (
-    <Dialog open={open} onOpenChange={(next) => (busy ? undefined : onOpenChange(next))}>
-      <DialogContent showCloseButton={false} className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t("accounts.new")}</DialogTitle>
-        </DialogHeader>
-        {/* The form lives inside the dialog, so closing the dialog drops
-            what the user typed, the passwords too. */}
-        <NewAccountForm busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} />
-      </DialogContent>
-    </Dialog>
+    <FormDrawer open={open} title={t("accounts.new")} onClose={close}>
+      {/* The form lives inside the drawer, so closing the drawer drops what
+          the user typed, the passwords too. */}
+      <NewAccountForm open={open} busy={busy} setBusy={setBusy} onClose={close} />
+    </FormDrawer>
   )
 }
 
-type NewAccountFormProps = Busy & { onClose: () => void }
+// `open` is false while the drawer slides out: the form then sends nothing.
+type NewAccountFormProps = Busy & { open: boolean; onClose: () => void }
 
-function NewAccountForm({ busy, setBusy, onClose }: NewAccountFormProps) {
+function NewAccountForm({ open, busy, setBusy, onClose }: NewAccountFormProps) {
   const { t } = useTranslation()
   const { mutateAsync: send } = useMutation(makeChange())
-  const [name, setName] = useState("")
-  const [display, setDisplay] = useState("")
-  const [role, setRole] = useState("viewer")
-  const [password, setPasswordText] = useState("")
-  const [again, setAgain] = useState("")
+  // A form that went during the send, such as by the back gesture of a
+  // phone, does not close the drawer that opened after it.
+  const alive = useUnmountSignal()
+  // A refusal moves the focus to its words at the top.
+  const { problemId, refused } = useRefusalFocus()
+  const [name, setName] = useState(OPENED.name)
+  const [display, setDisplay] = useState(OPENED.display)
+  const [role, setRole] = useState(OPENED.role)
+  const [password, setPasswordText] = useState(OPENED.password)
+  const [again, setAgain] = useState(OPENED.again)
   const [check, setCheck] = useState<PasswordProblem | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!takesDone(open)) return
     const found = passwordProblem(password, again)
     setCheck(found)
     if (found) return
@@ -64,6 +73,7 @@ function NewAccountForm({ busy, setBusy, onClose }: NewAccountFormProps) {
     switch (outcome.kind) {
       case "refused":
         setProblem(outcome.problem)
+        refused()
         return
       case "noPassword":
         stopped(t("accounts.noPassword", { name: outcome.account.name }), outcome.problem, t)
@@ -72,45 +82,45 @@ function NewAccountForm({ busy, setBusy, onClose }: NewAccountFormProps) {
         saved(t("accounts.created", { name: outcome.account.name }))
         break
     }
-    onClose()
+    if (!alive().aborted) onClose()
   }
 
   return (
-    <form onSubmit={(event) => void onSubmit(event)} className="flex flex-col gap-4">
-      <ProblemLines problem={problem} />
-      <fieldset disabled={busy} className="flex flex-col gap-4">
-        <TextField
-          label="accounts.name"
-          help="accounts.nameHelp"
-          value={name}
-          onChange={setName}
-          autoComplete="off"
-          required
-        />
-        <TextField
-          label="accounts.display"
-          help="accounts.displayHelp"
-          value={display}
-          onChange={setDisplay}
-          autoComplete="off"
-        />
-        <RoleField value={role} choices={roleChoices()} onChange={setRole} />
-        <NewPasswordFields
-          password={password}
-          again={again}
-          onPassword={setPasswordText}
-          onAgain={setAgain}
-          check={check}
-        />
-      </fieldset>
-      <DialogFooter>
-        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
-          {t("feedback.cancel")}
-        </Button>
+    <form onSubmit={(event) => void onSubmit(event)} className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody>
+        <ProblemLines problem={problem} id={problemId} />
+        <fieldset disabled={busy} className="flex flex-col gap-4">
+          <TextField
+            label="accounts.name"
+            help="accounts.nameHelp"
+            value={name}
+            onChange={setName}
+            autoComplete="off"
+            required
+          />
+          <TextField
+            label="accounts.display"
+            help="accounts.displayHelp"
+            value={display}
+            onChange={setDisplay}
+            autoComplete="off"
+          />
+          <RoleField value={role} choices={roleChoices()} onChange={setRole} />
+          <NewPasswordFields
+            password={password}
+            again={again}
+            onPassword={setPasswordText}
+            onAgain={setAgain}
+            check={check}
+          />
+        </fieldset>
+      </FormDrawerBody>
+      <FormDrawerFooter edited={inputsEdited(OPENED, { name, display, role, password, again })} sending={busy}>
+        <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("accounts.create")}
         </Button>
-      </DialogFooter>
+      </FormDrawerFooter>
     </form>
   )
 }

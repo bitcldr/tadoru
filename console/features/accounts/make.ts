@@ -7,7 +7,7 @@ import type { Result } from "../../lib/api/client.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 
 // - made: the account exists and has its password.
-// - refused: the server made no account. The dialog shows the problem and
+// - refused: the server made no account. The form shows the problem and
 //   keeps its values.
 // - noPassword: the account exists, but the server refused its password.
 //   Its row shows "None" and offers "Set password".

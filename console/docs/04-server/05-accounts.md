@@ -112,25 +112,30 @@ script.
 - The menu of a row ("...") holds "Edit", "Set password" and "Remove". The row of the user has no
   menu, and links to Your account. An `admin` who removes their own account or role locks
   themselves out.
-- "New account" opens a dialog: name, shown name, role, password and the password again. The help
-  of the name gives the rules of the server. `passwordProblem` checks that the two passwords match
-  and hold at least 12 characters. Then the dialog sends `createAccount`, then `setPassword` with
-  no `current`.
+- "New account" opens a form drawer (ADR-049): name, shown name, role, password and the password
+  again. The help of the name gives the rules of the server. `passwordProblem` checks that the two
+  passwords match and hold at least 12 characters. Then the form sends `createAccount`, then
+  `setPassword` with no `current`.
 - If `setPassword` fails after `createAccount`, the toast says "bob exists, but has no password
   yet", with the words of the server. The row then shows "None" and its "Set password".
-- "Edit" opens a dialog with the name, the shown name and the role. It sends only the changed
+- "Edit" opens a form drawer with the name, the shown name and the role. It sends only the changed
   fields. An emptied shown name sends `""`, which clears it.
 - `newAccountBody`, `accountChange` and `roleChoices` in `features/accounts/view.ts`, and `makeAccount`
   in `features/accounts/make.ts`, hold these rules outside React. A role that the console does not know
   stays a choice of "Edit", so a save does not change it by mistake.
-- "Set password" opens a dialog with the password and the password again. It says that every
+- "Set password" opens a form drawer with the password and the password again. It says that every
   session of that account ends.
 - "Remove" asks with `Ask`: "Remove the account bob?" The description says "Its tokens and its
   sessions end too." The action is "Remove account".
 - A 409 `last-administrator`, `name-taken` or `refused`, and a 422 `invalid-account`, show in the
-  dialog with the words of the server. The dialog keeps its values.
-- While a dialog sends its request, "Cancel", Escape and a click outside do not close it. So the
-  outcome always has a dialog to show in, and a new token always shows.
+  form with the words of the server, and the focus moves to them (`useRefusalFocus` of
+  `features/accounts/use-refusal-focus.ts`). The form keeps its values.
+- A form with a change asks before it closes: the first Cancel says "Discard changes"
+  (`inputsEdited` of `lib/form-close.ts`). While a form sends its request, nothing closes it, and
+  Cancel is off. So the outcome always has a form to show in, and a new token always shows. The
+  back gesture of a phone still closes the drawer: the request runs to its outcome, a saved change
+  shows its toast, and a new token goes unseen. The busy state lives in the part around the form,
+  so a form that opens again waits for that outcome.
 - Tokens: `tokenRows(tokens, accounts)` names the account of each token, or shows its id.
   "Revoke" asks with `Ask`: "Revoke the token 7a9282af6cc6?" The action is "Revoke token". The
   page offers no new token for another account (E11).
@@ -248,14 +253,21 @@ script.
   the session in the store with the reason `logout`. So the login page opens with no `next`,
   because the server ended this session too.
 - `ownTokens(tokens, me)` keeps the tokens of the user, because an `admin` gets every token.
-- "New token" opens a dialog with an optional label. After `createToken`, the dialog shows the
-  token once, in a read-only input in the mono face: "Copy this token now. The server shows it
-  only once."
+- "New token" opens a form drawer with an optional label. After `createToken`, the same drawer
+  shows the token once, in a read-only input in the mono face: "Copy this token now. The server
+  shows it only once." The form and the token are two views, each with its own key (ADR-052).
 - "Copy" shows only where `navigator.clipboard` exists, because it needs a secure context. The
-  token stays in the state of the dialog only, and goes to no storage and no log. Closing the
-  dialog drops it.
-- While the token shows, a click outside the dialog does not close it. "Close" and Escape close
-  it. If "Copy" fails, the input selects the token, so the user copies it by hand.
+  token stays in the state of the form only, and goes to no storage, no address and no log.
+  Closing the drawer drops it.
+- The shown token counts as a change until "Copy" worked, and so does a label (`newTokenEdited`
+  of `features/accounts/view.ts`, ADR-054). Its footer says "Close" (`FormDrawerCancel
+word="close"`). After "Copied", "Close" closes at once, because the user has the token.
+  The first "Close", Escape, a click outside, the close button and a swipe arm it, and a second
+  one closes. The armed button says "Close without copying", in place of "Discard changes", and
+  the line beside it says "The server shows this token only once. Click again to close. The token
+  works until you revoke it." (`TOKEN_ARMED`, the prop `armed` of `FormDrawerFooter`). A close does
+  not revoke the token, so the words of a discard would mislead. If "Copy" fails, the input
+  selects the token, so the user copies it by hand.
 - Your account uses the tokens table of the Accounts page, with no "Account" column.
 - "Revoke" asks with `Ask`, as on the Accounts page. Then the page reads the tokens again.
 - An empty list says "No tokens yet. A token lets a script use the API as you."
@@ -349,7 +361,13 @@ script.
 | `yourAccount.tokenOnce`        | Copy this token now. The server shows it only once.            |
 | `yourAccount.copy`             | Copy                                                           |
 | `yourAccount.copied`           | Copied                                                         |
-| `yourAccount.close`            | Close                                                          |
+
+The armed "Close" under a shown token:
+
+| Key                         | Text                                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------- |
+| `yourAccount.closeUncopied` | Close without copying                                                                             |
+| `yourAccount.closeAgain`    | The server shows this token only once. Click again to close. The token works until you revoke it. |
 
 ## Tasks
 
@@ -388,7 +406,9 @@ script.
   account or keeps the id. `ownTokens` keeps only the tokens of the user. `passwordProblem` of a
   short password, two passwords that differ, and a good pair. Each time inside `withZone`.
   `ownPasswordPlace` puts a 401 under the current password, a 422 under the new password, and
-  every other problem in a toast.
+  every other problem in a toast. `newTokenEdited` asks before a close for a label and for a shown
+  token, and not after "Copy" worked. The armed "Close" of a shown token gives the words of `TOKEN_ARMED`, not "Discard
+  changes".
 - `tests/features/accounts/make.test.ts`: `makeAccount` sends the password with no `current` after the
   account exists, sends no password after a refusal, and names an account with no password.
 - `tests/features/accounts/words.test.ts`: holds `common.json` to the table above. Task 20 holds the

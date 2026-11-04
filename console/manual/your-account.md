@@ -95,13 +95,16 @@ shows only your own tokens, also for an administrator.
 
 ### Make a token
 
-1. Click "New token".
+1. Click "New token". A panel opens at the right side of the page. On a phone, it rises from the
+   bottom.
 2. Optional: in "Label", type some words that tell what the token is for. The label can have at
    most 200 characters.
 3. Click "Make token". To stop, click "Cancel". While the server makes the token, "Cancel" is
-   gray, and the dialog stays open, so you always see the token.
+   gray, and the panel stays open, so you always see the token. The back gesture of a phone still
+   closes the panel then. The server still makes the token, but the panel does not show it. The
+   token works, and it is in the list. Revoke it, and make a new one.
 
-The dialog then shows the token in a box, with the words "Copy this token now. The server shows
+The panel then shows the token in a box, with the words "Copy this token now. The server shows
 it only once." Copy the token now, and keep it in a safe place:
 
 - Click "Copy". The button then says "Copied", and the token is on your clipboard.
@@ -109,12 +112,26 @@ it only once." Copy the token now, and keep it in a safe place:
   example, the console is open over plain HTTP. Click in the box: the console selects the whole
   token. Then copy it with the keyboard of your system.
 
-Then click "Close". When you close the dialog, the console forgets the token. The console does
-not keep the token in the browser, in the address or in a message. A click outside the dialog
-does not close it while the token shows, so you do not lose the token by mistake. The new token
-is then in the list.
+Then close the panel. Until "Copy" works, the panel asks before it closes, so you do not lose the
+token by mistake:
 
-If the server refuses the token, its words show at the top of the dialog, and the label stays.
+1. Click "Close". Escape, a click outside the panel, the close button at the top and a swipe do the
+   same. The button turns red and says "Close without copying", and a line beside it says "The
+   server shows this token only once. Click again to close. The token works until you revoke it."
+2. Click the button again, or press Escape again. The panel closes. To keep the token on the
+   screen, click in the box: the button says "Close" again.
+
+When "Copy" worked and says "Copied", "Close" closes the panel at once, because you have the
+token.
+
+When you close the panel, the console forgets the token. The token still works, and it is in the
+list. The console does not keep the token in the browser, in the address or in a message.
+
+If you typed a label and click "Cancel" before "Make token", the panel asks first too. There,
+"Cancel" turns red and says "Discard changes", as in other forms.
+
+If the server refuses the token, its words show at the top of the panel, the cursor moves to them,
+and the label stays.
 
 If you lose a token, you cannot see it again. Revoke it, and make a new one.
 

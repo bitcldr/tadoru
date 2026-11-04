@@ -49,13 +49,13 @@ export function rolePhrase(role: string): Phrase {
   return { key: "accounts.roleOther", values: { role } }
 }
 
-// The roles of the select of a dialog. A role of the server that the console
+// The roles of the select of a form. A role of the server that the console
 // does not know stays a choice, so "Edit" does not change it by mistake.
 export function roleChoices(current?: string): string[] {
   return current === undefined || ROLES.has(current) ? [...ROLE_NAMES] : [...ROLE_NAMES, current]
 }
 
-// The fields of an account dialog, as the user typed them. An empty shown
+// The fields of an account form, as the user typed them. An empty shown
 // name means no shown name.
 export type AccountFields = { name: string; role: string; display: string }
 
@@ -158,6 +158,19 @@ export function tokenRows(tokens: readonly TokenRow[], accounts: readonly Accoun
 export function ownTokens(tokens: readonly TokenRow[], me: string): TokenRow[] {
   return tokens.filter((token) => token.account === me)
 }
+
+// True when a close of "New token" asks first (ADR-049, ADR-054): the label
+// holds text, or the token shows and "Copy" has not put it on the clipboard.
+// The server shows a token once, so a close by mistake must not lose it. Once
+// "Copy" worked, the user has the token, and a close needs no second click.
+export function newTokenEdited(label: string, token: string | null, copied = false): boolean {
+  return token === null ? label !== "" : !copied
+}
+
+// The words of the armed "Close" under a shown token, as keys of
+// common.json. A close does not revoke the token, so the words say what it
+// loses: the one view of the token. They take the place of "Discard changes".
+export const TOKEN_ARMED = { word: "yourAccount.closeUncopied", line: "yourAccount.closeAgain" }
 
 // The problem of a new password and its second copy, with the field that it
 // shows under: a short password under the first field, a pair that does not

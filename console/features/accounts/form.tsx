@@ -87,6 +87,8 @@ export function RoleField({
   )
 }
 
-// The busy state of a dialog form. The dialog holds it, so it does not close
-// while the request runs, and the form sets it.
+// The busy state of a form in the form drawer. The part around the form
+// holds it, so it outlives the form: the back gesture of a phone closes the
+// drawer also during a send, and a form that opens again waits for the
+// outcome. The form sets it.
 export type Busy = { busy: boolean; setBusy: (busy: boolean) => void }

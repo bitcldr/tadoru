@@ -3,64 +3,67 @@ import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { type Busy, NewPasswordFields } from "@/features/accounts/form"
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { type PasswordProblem, passwordProblem } from "@/features/accounts/view"
 import { passwordChange } from "@/features/accounts/reads"
+import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
+import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
 import { saved } from "@/lib/feedback/toast"
+import { inputsEdited, takesDone } from "@/lib/form-close"
 
 type PasswordProps = {
-  // The account whose password the admin sets, or null while the dialog is
+  // The account whose password the admin sets, or null while the drawer is
   // closed. The row of the user has no menu, so it is never the account of
   // the user.
   account: AccountRow | null
   onClose: () => void
 }
 
-// "Set password": the password twice. The admin sends no current password.
-// Every session of the account ends.
+// What the form opens with, so a close asks only after a change.
+const OPENED = { password: "", again: "" }
+
+// "Set password" in the form drawer (ADR-049): the password twice. The admin
+// sends no current password. Every session of the account ends.
 export function PasswordDialog({ account, onClose }: PasswordProps) {
   const { t } = useTranslation()
-  // While the request runs, the dialog does not close.
+  // While the request runs, nothing closes the drawer.
   const [busy, setBusy] = useState(false)
+  // The last account stays while the drawer slides out. Each open starts a
+  // new form, because the drawer keys its form by the count of the opens.
+  const [last, setLast] = useState(account)
+  if (account !== null && account !== last) setLast(account)
+  const open = account !== null
   return (
-    <Dialog open={account !== null} onOpenChange={(open) => (open || busy ? undefined : onClose())}>
-      <DialogContent showCloseButton={false} className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t("accounts.setPassword")}</DialogTitle>
-          <DialogDescription>{t("accounts.sessionsEnd")}</DialogDescription>
-        </DialogHeader>
-        {/* Closing the dialog drops the form, and the passwords with it. */}
-        {account ? (
-          <PasswordForm key={account.id} account={account} busy={busy} setBusy={setBusy} onClose={onClose} />
-        ) : null}
-      </DialogContent>
-    </Dialog>
+    <FormDrawer open={open} title={t("accounts.setPassword")} description={t("accounts.sessionsEnd")} onClose={onClose}>
+      {/* Closing the drawer drops the form, and the passwords with it. */}
+      {last ? <PasswordForm account={last} open={open} busy={busy} setBusy={setBusy} onClose={onClose} /> : null}
+    </FormDrawer>
   )
 }
 
-type PasswordFormProps = Busy & { account: AccountRow; onClose: () => void }
+// `open` is false while the drawer slides out: the form then sends nothing.
+type PasswordFormProps = Busy & { account: AccountRow; open: boolean; onClose: () => void }
 
-function PasswordForm({ account, busy, setBusy, onClose }: PasswordFormProps) {
+function PasswordForm({ account, open, busy, setBusy, onClose }: PasswordFormProps) {
   const { t } = useTranslation()
   const { mutateAsync: send } = useMutation(passwordChange())
-  const [password, setPasswordText] = useState("")
-  const [again, setAgain] = useState("")
+  // A form that went during the send, such as by the back gesture of a
+  // phone, does not close the drawer that opened after it.
+  const alive = useUnmountSignal()
+  // A refusal moves the focus to its words at the top.
+  const { problemId, refused } = useRefusalFocus()
+  const [password, setPasswordText] = useState(OPENED.password)
+  const [again, setAgain] = useState(OPENED.again)
   const [check, setCheck] = useState<PasswordProblem | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!takesDone(open)) return
     const found = passwordProblem(password, again)
     setCheck(found)
     if (found) return
@@ -70,32 +73,33 @@ function PasswordForm({ account, busy, setBusy, onClose }: PasswordFormProps) {
     setBusy(false)
     if (!answer.ok) {
       setProblem(answer.problem)
+      refused()
       return
     }
     saved(t("accounts.passwordDone", { name: account.name }))
-    onClose()
+    if (!alive().aborted) onClose()
   }
 
   return (
-    <form onSubmit={(event) => void onSubmit(event)} className="flex flex-col gap-4">
-      <ProblemLines problem={problem} />
-      <fieldset disabled={busy} className="flex flex-col gap-4">
-        <NewPasswordFields
-          password={password}
-          again={again}
-          onPassword={setPasswordText}
-          onAgain={setAgain}
-          check={check}
-        />
-      </fieldset>
-      <DialogFooter>
-        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
-          {t("feedback.cancel")}
-        </Button>
+    <form onSubmit={(event) => void onSubmit(event)} className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody>
+        <ProblemLines problem={problem} id={problemId} />
+        <fieldset disabled={busy} className="flex flex-col gap-4">
+          <NewPasswordFields
+            password={password}
+            again={again}
+            onPassword={setPasswordText}
+            onAgain={setAgain}
+            check={check}
+          />
+        </fieldset>
+      </FormDrawerBody>
+      <FormDrawerFooter edited={inputsEdited(OPENED, { password, again })} sending={busy}>
+        <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("accounts.setPassword")}
         </Button>
-      </DialogFooter>
+      </FormDrawerFooter>
     </form>
   )
 }

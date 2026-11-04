@@ -283,7 +283,7 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         the lists of Blocklists and Rules in a form drawer with "Back". (about 300)
   - [x] Move the entry form of a list of tables in a settings form to the form drawer, and show
         the review of a settings form in a form drawer with "Back". (about 300)
-  - [ ] Move the four account forms to the form drawer: New account, Edit, Set password and New
+  - [x] Move the four account forms to the form drawer: New account, Edit, Set password and New
         token. New token counts a token that it shows as a change, so a close asks before it drops
         the token. (about 300)
   - [ ] Remove the word "dialog" for a form or a review from the manual pages, and check the

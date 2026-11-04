@@ -939,7 +939,8 @@
     "tokenOnce": "Copy this token now. The server shows it only once.",
     "copy": "Copy",
     "copied": "Copied",
-    "close": "Close"
+    "closeUncopied": "Close without copying",
+    "closeAgain": "The server shows this token only once. Click again to close. The token works until you revoke it."
   },
   "revisions": {
     "title": "History",

@@ -9,6 +9,8 @@ import {
   accountRows,
   historyRows,
   newAccountBody,
+  newTokenEdited,
+  TOKEN_ARMED,
   ownPasswordPlace,
   ownTokens,
   passwordProblem,
@@ -16,7 +18,8 @@ import {
   rolePhrase,
   tokenRows,
 } from "../../../features/accounts/view.ts"
-import { laterWord, withZone } from "../../helpers.ts"
+import { armedLine, cancelWord } from "../../../lib/form-close.ts"
+import { english, laterWord, withZone } from "../../helpers.ts"
 
 // 2026-10-19 01:40:12 UTC, which is 10-18 21:40:12 in New York.
 const AT = Date.UTC(2026, 9, 19, 1, 40, 12) / 1000
@@ -304,4 +307,30 @@ test("ownPasswordPlace gives a toast for every other problem", () => {
   assert.equal(ownPasswordPlace(problem(503, "/problems/busy")), "toast")
   assert.equal(ownPasswordPlace(problem(403, "/problems/forgery-token")), "toast")
   assert.equal(ownPasswordPlace(problem(0, "console/network")), "toast")
+})
+
+test("New token asks before a close once the label holds text or the token shows", () => {
+  assert.equal(newTokenEdited("", null), false)
+  assert.equal(newTokenEdited("a dashboard", null), true)
+  assert.equal(newTokenEdited("", "tdr_7a9282af6cc6.secret"), true)
+  assert.equal(newTokenEdited("a dashboard", "tdr_7a9282af6cc6.secret"), true)
+})
+
+test("New token closes at once after Copy worked", () => {
+  assert.equal(newTokenEdited("", "tdr_7a9282af6cc6.secret", true), false)
+  assert.equal(newTokenEdited("a dashboard", "tdr_7a9282af6cc6.secret", true), false)
+  assert.equal(newTokenEdited("a dashboard", null, false), true)
+})
+
+test("the shown token arms Close with its own words, not with Discard changes", () => {
+  assert.equal(cancelWord("idle", "close", TOKEN_ARMED), "feedback.close")
+  assert.equal(cancelWord("armed", "close", TOKEN_ARMED), "yourAccount.closeUncopied")
+  assert.equal(armedLine("armed", TOKEN_ARMED), "yourAccount.closeAgain")
+  assert.equal(english(cancelWord("armed", "close", TOKEN_ARMED)), "Close without copying")
+  assert.equal(
+    english(armedLine("armed", TOKEN_ARMED) ?? ""),
+    "The server shows this token only once. Click again to close. The token works until you revoke it.",
+  )
+  assert.notEqual(english(cancelWord("armed", "close", TOKEN_ARMED)), english("feedback.discardChanges"))
+  assert.notEqual(english(armedLine("armed", TOKEN_ARMED) ?? ""), english("feedback.discardAgain"))
 })

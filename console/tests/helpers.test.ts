@@ -7,7 +7,7 @@ import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
 
 import { createClient } from "../lib/api/gen/client/index.ts"
-import { type Call, followsSignal, headersOf, heldFetch, json, stubFetch } from "./helpers.ts"
+import { type Call, followsSignal, headersOf, heldFetch, json, stubFetch, wordsTable } from "./helpers.ts"
 
 const ORIGIN = "http://console.invalid"
 
@@ -148,4 +148,30 @@ test("followsSignal holds for a call of the client and fails for a call with ano
   void other.send(new Request(`${ORIGIN}/api/health`, { signal: new AbortController().signal }))
   assert.equal(followsSignal(await other.nextCall(), new AbortController()), false)
   assert.equal(followsSignal(undefined, new AbortController()), false)
+})
+
+test("wordsTable reads every table of its section, with no header or separator row", () => {
+  const doc = [
+    "# A feature",
+    "",
+    "### Words on the screen",
+    "",
+    "| Key     | Text  |",
+    "| ------- | ----- |",
+    "| `a.one` | One   |",
+    "",
+    "The long words:",
+    "",
+    "| Key     | Text                      |",
+    "| ------- | ------------------------- |",
+    "| `a.two` | Two, and a longer line. |",
+    "",
+    "## Tasks",
+    "",
+    "| `a.three` | Not words |",
+  ].join("\n")
+  assert.deepEqual(wordsTable("unused.md", doc), [
+    ["a.one", "One"],
+    ["a.two", "Two, and a longer line."],
+  ])
 })
