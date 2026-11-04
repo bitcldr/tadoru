@@ -659,6 +659,13 @@ that changes its files are a `409` with the type `/problems/zone-frozen`. The sa
 through after the thaw. The server records a refused request that carried an `Idempotency-Key`
 under that key, so after the thaw, send it again with a new key, or with none.
 
+A stub zone can sit over the journal of a primary that once had its id, after a restore, a rollback
+or files moved by hand. `tadoru zone delete <zone-id>` or `DELETE /api/zones/{id}` always deletes
+the stub, and keeps the journal. A deletion of its files by hand waits for the start to read the
+journal, as for any zone over a frozen journal. Where the journal ends in a freeze, a primary made
+again at the id is published frozen: write its files in the configuration root, and run
+`tadoru zone thaw <zone-id>`.
+
 While the server runs, `POST /api/zones/{id}/freeze` and `POST /api/zones/{id}/thaw` freeze and
 thaw a zone. A freeze of a frozen zone is a `409` with the type `/problems/zone-frozen`, and a thaw
 of a zone that is not frozen is a `409` with the type `/problems/zone-not-frozen`. Send an

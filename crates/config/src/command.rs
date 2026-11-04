@@ -1860,6 +1860,12 @@ impl ConfigManager {
         let Ok(generation) = self.verified_base(revision) else {
             return Ok(None);
         };
+        // A change of the settings of a stub that holds a trace of a journal is refused whether it
+        // changes the files or not, so it takes the ordinary path, which refuses it (decision 14,
+        // review R-SN-001).
+        if self.meets_a_stub_trace(&command.payload, &generation) {
+            return Ok(None);
+        }
         let mut touched = BTreeSet::new();
         touched_paths(&command.payload, &mut touched);
         let source = self.generations.directory(revision);

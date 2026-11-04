@@ -5543,6 +5543,7 @@ pub(super) mod tests {
     mod cut_frames;
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     mod outline;
+    mod stub_patch;
 
     use super::super::checkpoint::{
         CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,

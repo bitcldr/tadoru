@@ -598,6 +598,22 @@ pub(crate) fn one_quietly(
     one_read(root, id, parts, false, Logging::Quiet).map(|(zone, _)| zone)
 }
 
+/// Whether `parts` read as a stub zone, with every check of a stub, and no warning in the log: for a
+/// look at what kind the files of a generation hold, whose reading for the server logged its
+/// warnings (review ZRP-P-001). Files that do not read say no.
+pub(crate) fn reads_as_stub(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> bool {
+    // The kind of `zone.toml` first, so a primary is not read with its records for this.
+    let stub = parts
+        .meta
+        .as_deref()
+        .and_then(|meta| toml::from_str::<raw::Zone>(meta).ok())
+        .is_some_and(|raw| raw.kind.as_deref() == Some("stub"));
+    stub && matches!(
+        read_entry(root, id, parts, false, Logging::Quiet),
+        Ok(Entry::Stub(..))
+    )
+}
+
 /// Whether a read of a zone logs its warnings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Logging {
@@ -4382,5 +4398,63 @@ mod held_tests {
             error.contains("zones/home-arpa") && error.contains("symbolic link"),
             "{error}"
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod reads_as_stub_tests {
+    use super::*;
+
+    /// `reads_as_stub` reads a stub with every check of a stub. A learned stub with a
+    /// `records.zone`, a static stub with another master file beside it, and a static stub with a
+    /// record that is neither its NS set nor the address of a server inside it each say no, as a
+    /// primary does. A valid stub of each kind says yes (review A-STB-004). Break: the kind read
+    /// from `zone.toml` alone, which takes the three as stubs.
+    #[test]
+    fn a_stub_reads_as_a_stub_with_every_check_of_a_stub() {
+        let root = Path::new("/config");
+        let id = ZoneId::new("lab").unwrap();
+        let learned = "name = \"lab.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
+        let fixed = "name = \"lab.example\"\nkind = \"stub\"\n";
+        let servers =
+            "lab.example. 300 IN NS ns.lab.example.\nns.lab.example. 300 IN A 192.0.2.9\n";
+        let parts = |meta: &'static str,
+                     records: Option<&'static str>,
+                     included: &[(&str, &'static str)]| Parts {
+            meta: Some(Cow::Borrowed(meta)),
+            records: records.map(Cow::Borrowed),
+            included: included
+                .iter()
+                .map(|(name, text)| (name.to_string(), Cow::Borrowed(*text)))
+                .collect(),
+        };
+        let www = "lab.example. 300 IN NS ns.lab.example.\nns.lab.example. 300 IN A 192.0.2.9\n\
+                   www.lab.example. 300 IN A 192.0.2.80\n";
+        let primary = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                       ns IN A 192.0.2.9\n";
+        for (case, read) in [
+            (
+                "a learned stub with records",
+                parts(learned, Some(servers), &[]),
+            ),
+            (
+                "a static stub with a master file",
+                parts(fixed, Some(servers), &[("more.zone", servers)]),
+            ),
+            (
+                "a static stub with a record past its servers",
+                parts(fixed, Some(www), &[]),
+            ),
+            (
+                "a primary",
+                parts("name = \"lab.example\"\n", Some(primary), &[]),
+            ),
+        ] {
+            assert!(!reads_as_stub(root, &id, &read), "{case}");
+        }
+        for read in [parts(learned, None, &[]), parts(fixed, Some(servers), &[])] {
+            assert!(reads_as_stub(root, &id, &read));
+        }
     }
 }

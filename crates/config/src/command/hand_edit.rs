@@ -43,6 +43,10 @@ impl ConfigManager {
     /// refuses a command that keeps the zone. A rollback is refused where it changes a file of a
     /// frozen zone, and where the record of the running revision cannot be read or names another
     /// revision, so that nothing proves that it leaves the files of a frozen zone.
+    ///
+    /// A stub zone that runs takes the rule of a stub first ([`ConfigManager::stub_rule`],
+    /// decisions 14 and 130): its deletion passes, and a change of its settings alone passes where
+    /// no journal left a trace under its id and is refused where one did.
     pub(super) fn check_frozen(
         &self,
         payload: &Payload,
@@ -78,6 +82,10 @@ impl ConfigManager {
                 continue;
             }
             let stays = files.contains_key(&meta);
+            if let Some(rule) = self.stub_rule(payload, parent.as_ref(), Some(files), &id) {
+                rule?;
+                continue;
+            }
             match self.files_held(&id) {
                 Held::Frozen(_) if stays => {
                     return Err(frozen(
@@ -163,7 +171,8 @@ impl ConfigManager {
     /// Refuse `payload` where it touches a file of a zone that the running revision `current`
     /// holds and that is frozen, before its files are built. The applier calls it where the files
     /// do not build, so a change of a frozen zone meets the freeze first, as [`check_frozen`] says.
-    /// A rollback meets the blind check where the running record does not read.
+    /// A rollback meets the blind check where the running record does not read. A stub zone of the
+    /// running record takes the rule of a stub first, as in [`check_frozen`].
     ///
     /// [`check_frozen`]: ConfigManager::check_frozen
     pub(super) fn check_frozen_touched(
@@ -201,6 +210,10 @@ impl ConfigManager {
             {
                 continue;
             }
+            if let Some(rule) = self.stub_rule(payload, parent.as_ref(), None, &id) {
+                rule?;
+                continue;
+            }
             match self.files_held(&id) {
                 Held::Frozen(_) => {
                     return Err(frozen(
@@ -230,6 +243,114 @@ impl ConfigManager {
             }
         }
         Ok(())
+    }
+
+    /// The rule of a stub zone for `payload` and zone `id` (decisions 14 and 130), or `None` where
+    /// it does not apply and the checks of any zone follow. It applies where the payload deletes
+    /// the zone whole, or changes its settings alone, as the routes of settings make it, and the
+    /// zone runs as a stub: in the running generation `parent`, or where that record does not
+    /// read, in `files`, the files that the command makes. A deletion passes, and keeps any journal
+    /// under its id for the zone made next there, whose creation reads it: a journal that ends in
+    /// a freeze publishes that zone frozen. A change of its settings is refused where a journal of
+    /// a primary left any trace under its id, and passes where none did. Any other change of a
+    /// stub's files meets the checks of any zone and the check of a hand edit, which refuse it.
+    fn stub_rule(
+        &self,
+        payload: &Payload,
+        parent: Option<&ConfigGeneration>,
+        files: Option<&FileSet>,
+        id: &zone::ZoneId,
+    ) -> Option<Result<(), CommandError>> {
+        let meta = Path::new(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::zones::META);
+        let deleted = deleted_whole(payload, &meta);
+        // The two looks at the payload cost nothing, so they come before the read of the files.
+        if !deleted && !settings_alone(payload, id) {
+            return None;
+        }
+        let stub = match parent {
+            Some(parent) => self.runs_as_stub(parent, id),
+            None => files.is_some_and(|files| self.reads_as_stub(files, id)),
+        };
+        if !stub {
+            return None;
+        }
+        if deleted {
+            return Some(Ok(()));
+        }
+        Some(match self.journal_trace(id) {
+            Some(trace) => Err(refusal(self, id, &stub_with_journal(id, &trace))),
+            None => Ok(()),
+        })
+    }
+
+    /// Whether `payload` changes the settings of a stub zone of the running generation `parent`
+    /// that holds a trace of a journal, so that a change equal to the files that run still meets
+    /// its refusal rather than the answer of no change (review R-SN-001).
+    pub(super) fn meets_a_stub_trace(&self, payload: &Payload, parent: &ConfigGeneration) -> bool {
+        let mut changes = Vec::new();
+        edits_of(payload, &mut changes);
+        let ids: std::collections::BTreeSet<zone::ZoneId> = changes
+            .iter()
+            .filter_map(|(path, _)| zone_of(path))
+            .collect();
+        ids.iter().any(|id| {
+            matches!(
+                self.stub_rule(payload, Some(parent), None, id),
+                Some(Err(_))
+            )
+        })
+    }
+
+    /// Whether the running generation `parent` holds zone `id` as a stub zone, read with every
+    /// check of a stub. Files that do not read say no, and the checks that follow refuse them.
+    fn runs_as_stub(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
+        self.zone_files_in(parent, id)
+            .is_ok_and(|held| self.reads_as_stub(&held, id))
+    }
+
+    /// Whether the files `files` hold zone `id` as a stub zone, read with every check of a stub.
+    fn reads_as_stub(&self, files: &FileSet, id: &zone::ZoneId) -> bool {
+        let root = &self.roots.config.path;
+        crate::zones::parts_in_set(root, files, id)
+            .is_ok_and(|parts| crate::zones::reads_as_stub(root, id, &parts))
+    }
+
+    /// The first trace of a journal under the id `id`, or `None` where there is none: a freeze
+    /// state that is not free, a file in its place in the state root, whatever it holds, a row of
+    /// the ledger of a journal that names the zone, or a statement of its freeze state, read from
+    /// its own table. A look that fails is a trace, so the check fails safe (decision 14).
+    fn journal_trace(&self, id: &zone::ZoneId) -> Option<String> {
+        match self.files_held(id) {
+            Held::Free => {}
+            Held::Frozen(_) => return Some(String::from("a journal that ends in a freeze")),
+            Held::Unread(why) => return Some(format!("a journal that is not read yet: {why}")),
+            Held::Doubted(why) => return Some(format!("a freeze state in doubt: {why}")),
+        }
+        match std::fs::symlink_metadata(self.journal_path(id)) {
+            Ok(_) => return Some(String::from("a journal file in the state root")),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Some(format!("a journal file that cannot be looked at: {error}"));
+            }
+            Err(_) => {}
+        }
+        match self.control.journals_of(id.as_str(), &[]) {
+            Ok(journals)
+                if journals
+                    .iter()
+                    .any(|journal| journal.row.zone.as_deref() == Some(id.as_str())) =>
+            {
+                return Some(String::from("a journal that the ledger records"));
+            }
+            Ok(_) => {}
+            Err(error) => return Some(format!("a ledger that cannot be read: {error}")),
+        }
+        match self.control.holds_freeze_statement(id.as_str()) {
+            Ok(true) => Some(String::from("a statement of its freeze state")),
+            Ok(false) => None,
+            Err(error) => Some(format!("a ledger that cannot be read: {error}")),
+        }
     }
 
     /// Refuse the command that makes zone `new` where a frozen zone of the running generation
@@ -512,8 +633,11 @@ impl ConfigManager {
     /// stays. An edit of its records, a `ReplaceFile`, `CreateFile` or `DeleteFile` of a `*.zone`
     /// file or a new apex in `zone.toml`, is refused where the zone takes updates, or where its
     /// journal holds changes past the base of the parent, or does not read. A zone that the parent
-    /// lists in `unmarked` serves its files with no replay, so it takes the edit. With no parent,
-    /// nothing runs, and nothing is refused.
+    /// lists in `unmarked` serves its files with no replay, so it takes the edit. A change of the
+    /// settings alone of a stub zone that runs passes, as [`ConfigManager::check_frozen`] let it
+    /// through (decisions 14 and 130), and any other edit of a stub's files is refused, because
+    /// a stub does not read as a zone with records. With no parent, nothing runs, and nothing is
+    /// refused.
     pub(super) fn check_hand_edit(
         &self,
         payload: &Payload,
@@ -540,6 +664,13 @@ impl ConfigManager {
             }
         }
         for (id, records) in zones {
+            // A change of the settings of a stub zone, which [`ConfigManager::check_frozen`] let
+            // through only where no journal left a trace under its id. A stub holds no records of
+            // this server and takes no update, so a change of its settings repeats or undoes none.
+            // Its new files meet every check of a revision all the same (review ZRP-P-001).
+            if settings_alone(payload, &id) && self.runs_as_stub(parent, &id) {
+                continue;
+            }
             self.check_zone_edit(&id, records, parent, files)?;
         }
         Ok(())
@@ -775,28 +906,9 @@ enum FreezeCut {
 /// checkpoint carry the files that the server made for the zone, and a rollback puts back the
 /// files of a revision that ran.
 fn edited_paths<'a>(payload: &'a Payload, out: &mut Vec<&'a Path>) {
-    match payload {
-        Payload::ReplaceFile { path, .. }
-        | Payload::CreateFile { path, .. }
-        | Payload::DeleteFile { path }
-        | Payload::Set { path, .. }
-        | Payload::Unset { path, .. } => out.push(path),
-        Payload::Batch(members) => {
-            for member in members {
-                edited_paths(member, out);
-            }
-        }
-        // A thaw is the way in of the edits of a frozen zone, and the rest change no file of a
-        // zone by hand. Every variant is named, so a new one meets this `match`.
-        Payload::Rollback { .. }
-        | Payload::Checkpoint { .. }
-        | Payload::Thaw { .. }
-        | Payload::Adopt
-        | Payload::ZoneUpdate { .. }
-        | Payload::AcmeRecord(_)
-        | Payload::RecordChange(_)
-        | Payload::SerialMove { .. } => {}
-    }
+    let mut changes = Vec::new();
+    edits_of(payload, &mut changes);
+    out.extend(changes.into_iter().map(|(path, _)| path));
 }
 
 /// The zone whose directory holds `path`, `zones/<id>/<file>`, or `None` for any other path.
@@ -833,6 +945,87 @@ fn unreplayed(id: &zone::ZoneId, what: &str, why: &str) -> String {
         "zone {id} {what} before the replay of the start reads its journal ({why}). Try again once \
          the start has replayed the journals"
     )
+}
+
+/// The words of the refusal of a change of the stub `id`, which holds `trace` of a journal of a
+/// primary zone under its id (decision 14). A thaw takes no stub, so the way out is its deletion,
+/// which keeps the journal, and the zone made again.
+fn stub_with_journal(id: &zone::ZoneId, trace: &str) -> String {
+    format!(
+        "zone {id}: this stub holds the journal of a primary zone; delete the stub first, then \
+         make the zone again (found: {trace}). A stub made again under this id holds the same \
+         journal, so it takes its settings when it is made and no change of them after, until that \
+         journal is deleted, which this build cannot do yet"
+    )
+}
+
+/// Whether every change of `payload` to a file of zone `id` is a `Set` or an `Unset` of its
+/// `zone.toml`, as the routes of settings make it, with one change at least.
+fn settings_alone(payload: &Payload, id: &zone::ZoneId) -> bool {
+    let meta = Path::new(crate::zones::DIR)
+        .join(id.as_str())
+        .join(crate::zones::META);
+    let mut changes = Vec::new();
+    edits_of(payload, &mut changes);
+    let mut seen = false;
+    for (path, edit) in changes {
+        if zone_of(path).as_ref() != Some(id) {
+            continue;
+        }
+        if edit != Edit::Setting || path != meta {
+            return false;
+        }
+        seen = true;
+    }
+    seen
+}
+
+/// How a payload changes one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edit {
+    /// A `Set` or an `Unset` of one setting.
+    Setting,
+    /// A `ReplaceFile` or a `CreateFile`.
+    Whole,
+    /// A `DeleteFile`.
+    Delete,
+}
+
+/// Each path that `payload` changes, in its order, and how.
+fn edits_of<'a>(payload: &'a Payload, out: &mut Vec<(&'a Path, Edit)>) {
+    match payload {
+        Payload::Set { path, .. } | Payload::Unset { path, .. } => out.push((path, Edit::Setting)),
+        Payload::ReplaceFile { path, .. } | Payload::CreateFile { path, .. } => {
+            out.push((path, Edit::Whole));
+        }
+        Payload::DeleteFile { path } => out.push((path, Edit::Delete)),
+        Payload::Batch(members) => {
+            for member in members {
+                edits_of(member, out);
+            }
+        }
+        // A thaw is the way in of the edits of a frozen zone, and the rest change no file of a
+        // zone by hand. Every variant is named, so a new one meets this `match`.
+        Payload::Rollback { .. }
+        | Payload::Checkpoint { .. }
+        | Payload::Thaw { .. }
+        | Payload::Adopt
+        | Payload::ZoneUpdate { .. }
+        | Payload::AcmeRecord(_)
+        | Payload::RecordChange(_)
+        | Payload::SerialMove { .. } => {}
+    }
+}
+
+/// Whether `payload` deletes the file at `path` and does not make it again after.
+fn deleted_whole(payload: &Payload, path: &Path) -> bool {
+    let mut changes = Vec::new();
+    edits_of(payload, &mut changes);
+    changes
+        .iter()
+        .rev()
+        .find(|(changed, _)| *changed == path)
+        .is_some_and(|(_, edit)| *edit == Edit::Delete)
 }
 
 /// The refusal of a change of the files of zone `id`, which is frozen: [`CommandError::Frozen`].

@@ -240,6 +240,19 @@ impl ControlStore {
         Ok(Outcome::Recorded(()))
     }
 
+    /// Whether the ledger holds any statement of zone `zone`, read from its own table alone: a
+    /// statement whose command row is gone, as a ledger damaged by hand can leave one, counts too
+    /// (review R-SN-002).
+    pub fn holds_freeze_statement(&self, zone: &str) -> Result<bool, StoreError> {
+        self.lock()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM freeze_statements WHERE zone = ?1)",
+                params![zone],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("reading the statements of a freeze state", &error))
+    }
+
     /// Every statement of zone `zone`, oldest first, with the state of its command.
     pub fn freeze_statements_of(&self, zone: &str) -> Result<Vec<FreezeStatement>, StoreError> {
         let failed = |error: rusqlite::Error| {
@@ -354,6 +367,31 @@ mod tests {
             .lock_for_tests()
             .query_row(sql, [], |row| row.get(0))
             .unwrap()
+    }
+
+    /// A statement of a zone is held from its own table: one whose command row is gone, with the
+    /// foreign keys off as a damaged ledger has it, still counts, where the list of statements,
+    /// which joins the commands, has none. Control: a zone with no statement holds none. Break:
+    /// the join with the commands, which hides the orphan.
+    #[test]
+    fn a_statement_whose_command_is_gone_is_still_held() {
+        let (_dir, store) = fresh();
+        assert!(!store.holds_freeze_statement("home-arpa").unwrap());
+        let command = id("stated");
+        store
+            .activate_freeze_statement(&stating(&command, Stated::NotFrozen))
+            .unwrap();
+        assert!(store.holds_freeze_statement("home-arpa").unwrap());
+        store
+            .lock_for_tests()
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF; DELETE FROM commands WHERE id = 'stated'; \
+                 PRAGMA foreign_keys = ON;",
+            )
+            .unwrap();
+        assert!(store.freeze_statements_of("home-arpa").unwrap().is_empty());
+        assert!(store.holds_freeze_statement("home-arpa").unwrap());
+        assert!(!store.holds_freeze_statement("other").unwrap());
     }
 
     /// A ledger of migration 20 opens at 21 with its commands, and takes a statement. The control:
