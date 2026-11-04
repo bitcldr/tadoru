@@ -12,7 +12,7 @@ use rand::{Rng, SeedableRng};
 use super::live::Live;
 use super::live_tests::{HOUR, Log, asked, log, log_in};
 use super::pages::{Count, Layout};
-use super::share::hold_lists;
+use super::share::{Lists, hold_lists, measures};
 use super::*;
 
 /// The bytes of the pages of the three lists and their keys, read by the test itself.
@@ -432,6 +432,121 @@ fn the_count_follows_the_writes_of_a_file_that_reserves_bytes() {
     );
 }
 
+/// A pass whose count is known reads no page of the lists: the first measures them by `dbstat`,
+/// and the passes after two folds do not. Break: answer the count as not known, and each pass
+/// measures.
+#[test]
+fn a_known_count_measures_the_lists_once() {
+    let log = log();
+    let mut rng = StdRng::seed_from_u64(1);
+    let pool = names(&mut rng, 100);
+    log.write(&rows_in(HOUR - 2 * HOUR_MS, 100, &pool, 1));
+    log.fold();
+    let before = measures::taken();
+    hold_lists(&log.writer, roomy(), &log.path).unwrap();
+    assert_eq!(measures::taken(), before + 1, "control: the first measures");
+    for back in [1, 0] {
+        log.write(&rows_in(HOUR - back * HOUR_MS, 100, &pool, 2));
+        log.fold();
+        hold_lists(&log.writer, roomy(), &log.path).unwrap();
+    }
+    assert_eq!(measures::taken(), before + 1);
+    assert_eq!(count(&log.writer).pages, dbstat_pages(&log.writer));
+}
+
+/// A log of migration 16 has lists and no count. Migration 17 adds the count, not known, and the
+/// first pass measures the lists the old fold wrote, once, and cuts them where they pass the share.
+/// Break: migration 17 says the count is known at 0, and the lists of the old fold are never cut.
+#[test]
+fn a_log_of_migration_16_measures_its_lists_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    {
+        let old = open(&path, Durability::Relaxed, &MIGRATIONS[..16]).unwrap();
+        let privacy = Privacy::default();
+        privacy.set(true, true);
+        let mut rng = StdRng::seed_from_u64(16);
+        let pool = names(&mut rng, 300);
+        for back in 0..4 {
+            write_batch(
+                &old,
+                &rows_in(HOUR - back * HOUR_MS, 300, &pool, 1),
+                &privacy,
+                &Live::default(),
+            )
+            .unwrap();
+        }
+        // The lists as the build before wrote them, with no count, since there was none.
+        let hours: Vec<i64> = (0..4).map(|back| HOUR - back * HOUR_MS).collect();
+        for &hour in &hours {
+            for (table, column) in [("stats_domains", "name"), ("stats_clients", "client")] {
+                old.execute(
+                    &format!(
+                        "INSERT INTO {table} (hour, {column}, queries, blocked)
+                         SELECT ?1, {column}, COUNT(*), 0 FROM queries
+                          WHERE at >= ?1 AND at < ?1 + ?2 AND {column} IS NOT NULL
+                          GROUP BY {column}"
+                    ),
+                    params![hour, HOUR_MS],
+                )
+                .unwrap();
+            }
+        }
+    }
+    let log = log_in(dir, Live::default());
+    assert_eq!(
+        count(&log.writer),
+        Count {
+            pages: 0,
+            known: false,
+            epoch: 0
+        }
+    );
+    let bytes = dbstat_bytes(&log.writer);
+    let before = measures::taken();
+    let tight = Retention {
+        max_bytes: 4 * (bytes / 2),
+        ..Retention::default()
+    };
+    assert_eq!(
+        hold_lists(&log.writer, tight, &log.path).unwrap(),
+        Lists::Cut
+    );
+    assert_eq!(measures::taken(), before + 1);
+    hold_lists(&log.writer, roomy(), &log.path).unwrap();
+    assert_eq!(
+        measures::taken(),
+        before + 1,
+        "a known count measured again"
+    );
+    assert!(dbstat_bytes(&log.writer) < bytes);
+}
+
+/// A count that was forgotten is measured by the next step, and set to what `dbstat` reads, though
+/// the pages changed since by a delete that the count did not follow, as a `VACUUM` changes them.
+/// Break: take the pages of a count that is not known, and the step reads the old pages.
+#[test]
+fn a_forgotten_count_is_measured_by_the_next_step() {
+    let log = log();
+    let mut rng = StdRng::seed_from_u64(4);
+    let pool = names(&mut rng, 400);
+    for back in 1..4 {
+        log.write(&rows_in(HOUR - back * HOUR_MS, 400, &pool, 1));
+    }
+    log.fold();
+    set_known(&log.writer);
+    pages::forget(&log.writer).unwrap();
+    log.writer
+        .execute("DELETE FROM stats_domains WHERE rowid % 2 = 0", [])
+        .unwrap();
+    let before = measures::taken();
+    hold_lists(&log.writer, roomy(), &log.path).unwrap();
+    assert_eq!(measures::taken(), before + 1);
+    let measured = count(&log.writer);
+    assert!(measured.known);
+    assert_eq!(measured.pages, dbstat_pages(&log.writer));
+}
+
 /// A `VACUUM` repacks the lists into fewer pages than their count says, so the prune forgets the
 /// count before it and again after it. The lists are half empty first, by a delete
 /// that the count measured. Break: no forget, and the count says more pages than `dbstat` reads.
@@ -582,6 +697,95 @@ fn a_write_that_fails_after_its_count_keeps_the_old_count() {
     assert_eq!(folded.pages, dbstat_pages(&log.writer));
     redact_column(&log.writer, Column::Name, true, "test", HOUR, &log.privacy).unwrap();
     assert_eq!(count(&log.writer).pages, dbstat_pages(&log.writer));
+}
+
+/// Ten hours of the same lists, and a share between the pages of seven of them and of seven and a
+/// half: the cut takes the three oldest hours, the first that bring the lists within it, and the
+/// buckets stay. Breaks: read the change of the pages before the delete of the hour counts, and a
+/// fourth hour goes; stop at the first hour, and two are left over the share.
+#[test]
+fn the_cut_stops_at_the_hour_that_brings_the_lists_within_their_share() {
+    let log = log();
+    let mut rng = StdRng::seed_from_u64(10);
+    let pool = names(&mut rng, 300);
+    let hours: Vec<i64> = (0..10).rev().map(|back| HOUR - back * HOUR_MS).collect();
+    for &hour in &hours {
+        log.write(&rows_in(hour, 300, &pool, 1));
+    }
+    log.fold();
+    let bytes = dbstat_bytes(&log.writer);
+    let share = bytes * 29 / 40;
+    let tight = Retention {
+        max_bytes: 4 * share,
+        ..Retention::default()
+    };
+    assert_eq!(
+        hold_lists(&log.writer, tight, &log.path).unwrap(),
+        Lists::Cut
+    );
+    let left: Vec<i64> = log
+        .writer
+        .prepare("SELECT DISTINCT hour FROM stats_domains ORDER BY hour")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(left, hours[3..]);
+    assert!(dbstat_bytes(&log.writer) <= share);
+    let buckets: i64 = log
+        .writer
+        .query_row("SELECT COUNT(*) FROM stats_hourly", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(buckets, 10);
+    assert_eq!(
+        hold_lists(&log.writer, tight, &log.path).unwrap(),
+        Lists::Within
+    );
+}
+
+/// The budget of a cut counts the rows of the three lists together. Hours of clients alone, 1500
+/// rows each, and a share that none fits: one pass takes 14 hours, the first whose rows pass
+/// `PRUNE_ROWS`, so it passes the budget by part of one hour at most. Break: count the rows of the
+/// last `DELETE` alone, which is the empty list of the blocked names, and every hour goes at once.
+#[test]
+fn a_cut_of_lists_of_clients_alone_stops_at_its_budget() {
+    let log = log();
+    log.writer.execute_batch("BEGIN").unwrap();
+    for back in 0..30 {
+        log.writer
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1499)
+                 INSERT INTO stats_clients (hour, client, queries, blocked)
+                 SELECT ?1, '192.0.2.' || i, 1, 0 FROM n",
+                params![HOUR - back * HOUR_MS],
+            )
+            .unwrap();
+    }
+    log.writer.execute_batch("COMMIT").unwrap();
+    let none = Retention {
+        max_bytes: 4,
+        ..Retention::default()
+    };
+    let hours = |connection: &Connection| -> i64 {
+        connection
+            .query_row(
+                "SELECT COUNT(DISTINCT hour) FROM stats_clients",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        hold_lists(&log.writer, none, &log.path).unwrap(),
+        Lists::Cut
+    );
+    assert_eq!(hours(&log.writer), 30 - 14);
+    assert_eq!(
+        hold_lists(&log.writer, none, &log.path).unwrap(),
+        Lists::Cut
+    );
+    assert_eq!(hours(&log.writer), 30 - 28);
 }
 
 /// Whether `migration` writes a list table without forgetting the count of their pages in the same
