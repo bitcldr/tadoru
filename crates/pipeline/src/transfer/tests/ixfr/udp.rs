@@ -216,23 +216,38 @@ fn large_soa(serial: u32) -> zone::Zone {
 
 /// An SOA answer over UDP that does not fit the size of the client sets TC and holds no SOA, so
 /// the client asks again over TCP: at 512 octets with no OPT record, and at a payload size of 512
-/// in the OPT record. The control: a payload size of 1232 holds the SOA. Break: an answer cut
-/// short in place of TC gives a message the client cannot tell apart.
+/// in the OPT record. Neither writes the line `answered an IXFR with the SOA`, since no SOA went
+/// (R-IX15-002 of the review). The control: a payload size of 1232 holds the SOA, and writes the
+/// line. Breaks: an answer cut short in place of TC gives a message the client cannot tell apart;
+/// the line written at the decision says that the TC answers held the SOA.
 #[tokio::test]
 async fn over_udp_a_large_soa_sets_tc_where_it_does_not_fit() {
     let set = listed(&[large_soa(4)]);
     let service = gated(&set, crate::Ixfr::Incremental);
     let mut small = ixfr(2);
     small.edns = Some(Edns::new(512));
-    for query in [ixfr_bare(2), small] {
-        let answer = over_udp(&service, &query, CLIENT).await;
-        assert!(answer.flags.truncated(), "{:?}", answer.edns);
-        assert!(answer.answers.is_empty());
-        assert_eq!(answer.rcode(), Rcode::NOERROR);
-    }
-    let fits = over_udp(&service, &ixfr(2), CLIENT).await;
-    assert!(!fits.flags.truncated());
-    assert_eq!(the_soa(&fits), 4);
+    let logs = super::answers::logged(async {
+        for query in [ixfr_bare(2), small] {
+            let answer = over_udp(&service, &query, CLIENT).await;
+            assert!(answer.flags.truncated(), "{:?}", answer.edns);
+            assert!(answer.answers.is_empty());
+            assert_eq!(answer.rcode(), Rcode::NOERROR);
+        }
+    })
+    .await;
+    let said = super::answers::lines(&logs, "answered an IXFR with the SOA");
+    assert_eq!(said, Vec::<&str>::new(), "{logs}");
+    let logs = super::answers::logged(async {
+        let fits = over_udp(&service, &ixfr(2), CLIENT).await;
+        assert!(!fits.flags.truncated());
+        assert_eq!(the_soa(&fits), 4);
+    })
+    .await;
+    assert_eq!(
+        super::answers::lines(&logs, "answered an IXFR with the SOA").len(),
+        1,
+        "{logs}"
+    );
 }
 
 /// An IXFR over UDP writes its row of the query log as any query does, with qtype 251 and its

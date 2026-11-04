@@ -77,13 +77,13 @@ pub fn command_settle_line(settled: &SettledCommand) -> String {
 }
 
 /// The octets as lowercase hexadecimal.
-pub(super) fn hex(octets: &[u8]) -> String {
+pub(in crate::command) fn hex(octets: &[u8]) -> String {
     octets.iter().map(|octet| format!("{octet:02x}")).collect()
 }
 
 /// The apex in lowercased wire form as text with its root dot, or in hexadecimal where it reads as
 /// no name, which no write of the store makes.
-pub(super) fn apex_shown(apex: &[u8]) -> String {
+pub(in crate::command) fn apex_shown(apex: &[u8]) -> String {
     match dns_proto::Name::parse(apex, 0) {
         Ok((name, end)) if end == apex.len() => name.to_string(),
         _ => format!("apex {}", hex(apex)),
@@ -93,7 +93,7 @@ pub(super) fn apex_shown(apex: &[u8]) -> String {
 /// A time in seconds since 1970 as `YYYY-MM-DD HH:MM:SS UTC`, the shape that the command line and
 /// the log give a time. A time before 1970 or past the year 9999, which no write makes, is given in
 /// seconds.
-pub(super) fn utc_text(at: i64) -> String {
+pub(in crate::command) fn utc_text(at: i64) -> String {
     if !(0..=253_402_300_799).contains(&at) {
         return format!("{at} seconds since 1970");
     }

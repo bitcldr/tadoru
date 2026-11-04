@@ -1,6 +1,7 @@
-//! What an operator sees of an IXFR answer (`03-ixfr.md`, "What an operator sees", task 15a1): the
-//! counter `dns_ixfr_answers_total` of the form that the decision chose, the counter of
-//! `02-axfr.md`, and the gauges of the lists of the set in force.
+//! What an operator sees of an IXFR answer (`03-ixfr.md`, "What an operator sees", tasks 15a1
+//! and 15a2): the counter `dns_ixfr_answers_total` of the form that the decision chose, the
+//! counter of `02-axfr.md`, the fields of the line `sent a zone transfer`, the debug line of an
+//! answer of one SOA, and the gauges of the lists of the set in force.
 
 use super::*;
 use crate::tests::browsing::Tally;
@@ -180,6 +181,123 @@ async fn the_counter_of_transfers_keeps_its_kinds() {
     };
     assert_eq!((of("ixfr", "sent"), of("ixfr", "cut")), (2, 1));
     assert_eq!(tally.total(crate::telemetry::TRANSFERS), 3);
+}
+
+/// What `run` logs at the level of debug and above, with no colours. The future runs on this
+/// thread alone, as a test of one thread runs it.
+pub(super) async fn logged<F: std::future::Future<Output = ()>>(run: F) -> String {
+    #[derive(Clone, Default)]
+    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("the log").extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    let kept = Kept::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(kept.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    run.await;
+    drop(guard);
+    String::from_utf8_lossy(&kept.0.lock().expect("the log")).into_owned()
+}
+
+/// The lines of `logs` that say `message`.
+pub(super) fn lines<'l>(logs: &'l str, message: &str) -> Vec<&'l str> {
+    logs.lines().filter(|line| line.contains(message)).collect()
+}
+
+/// The line `sent a zone transfer` names the kind of an IXFR answer and the serial of the client:
+/// the count of the differences of an incremental one, and the reason of a whole one. An AXFR
+/// names neither. Breaks: drop `from`, `differences` or `reason`, or give one to another kind.
+#[tokio::test]
+async fn the_line_of_a_transfer_names_its_kind_and_the_serial_of_the_client() {
+    let service = gated(&listed(&versions()), crate::Ixfr::Incremental);
+    let logs = logged(async {
+        transfer(ask_from(&service, CLIENT, 2).await).end(Ended::Sent);
+        transfer(ask_from(&service, CLIENT, 1).await).end(Ended::Sent);
+        transfer(ask(&service, &axfr(), context(CLIENT, Transport::Tcp)).await).end(Ended::Sent);
+    })
+    .await;
+    let sent = lines(&logs, "sent a zone transfer");
+    assert_eq!(sent.len(), 3, "{logs}");
+    assert!(sent[0].contains("kind=\"ixfr-incremental\""), "{logs}");
+    assert!(sent[0].contains("from=2 differences=2 "), "{logs}");
+    assert!(!sent[0].contains("reason="), "{logs}");
+    assert!(
+        sent[1].contains("kind=\"ixfr-whole\" from=1 reason=\"not-held\""),
+        "{logs}"
+    );
+    assert!(!sent[1].contains("differences="), "{logs}");
+    assert!(sent[2].contains("kind=\"axfr\""), "{logs}");
+    for field in ["from=", "differences=", "reason="] {
+        assert!(!sent[2].contains(field), "{field}: {logs}");
+    }
+}
+
+/// An answer of one SOA writes the debug line `answered an IXFR with the SOA`, with the zone, the
+/// client, the serial of the client, that of the zone, the transport and the kind: over TCP at the
+/// serial, over UDP at the serial and behind it. The answer over UDP inside the whole-zone time
+/// holds no SOA, and writes no such line (IX15-P-005). The control: a transfer writes none.
+/// Breaks: drop a field, or write the line for the TC answer.
+#[tokio::test]
+async fn an_answer_of_one_soa_writes_its_debug_line() {
+    let service = gated(&listed(&versions()), crate::Ixfr::Incremental);
+    let waiting = gated(
+        &listed_from(Fresh::WholeZoneTime, &versions()[1..2]),
+        crate::Ixfr::Incremental,
+    );
+    let logs = logged(async {
+        assert_eq!(
+            single(&ask_from(&service, CLIENT, 4).await).0.answers.len(),
+            1
+        );
+        assert_eq!(udp_from(&service, CLIENT, 4).await.answers.len(), 1);
+        assert_eq!(udp_from(&service, CLIENT, 2).await.answers.len(), 1);
+        drop(transfer(ask_from(&service, CLIENT, 2).await));
+    })
+    .await;
+    let soa = lines(&logs, "answered an IXFR with the SOA");
+    assert_eq!(soa.len(), 3, "{logs}");
+    for (line, (from, transport, kind)) in soa.iter().zip([
+        (4, "tcp", "ixfr-current"),
+        (4, "udp", "ixfr-current"),
+        (2, "udp", "ixfr-over-tcp"),
+    ]) {
+        let fields = format!(
+            "zone=example-test client={CLIENT} from={from} serial=4 \
+             transport=\"{transport}\" kind=\"{kind}\""
+        );
+        assert!(line.contains(&fields), "{fields}: {logs}");
+    }
+    let logs = logged(async {
+        let tc = udp_from(&waiting, CLIENT, 3).await;
+        assert!(tc.flags.truncated() && tc.answers.is_empty());
+    })
+    .await;
+    assert_eq!(
+        lines(&logs, "answered an IXFR with the SOA"),
+        Vec::<&str>::new(),
+        "{logs}"
+    );
 }
 
 /// The gauges show the differences of the set that goes in force and their memory, by both paths

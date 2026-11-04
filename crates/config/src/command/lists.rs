@@ -20,10 +20,14 @@
 //! ([`ConfigManager::hold_whole_zone_times`]). Every writer of the table runs with the server
 //! stopped, so nothing reads it again before the next start.
 
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use dns_proto::Name;
 use zone::{Emptied, Fresh, Origin, Publish, Published, Zone, ZoneId, Zones};
 
 use super::ConfigManager;
+use super::witness::{apex_shown, hex, utc_text};
 
 // The tests apply each list strictly through `zone::testing`, which a build without debug
 // assertions does not hold.
@@ -126,34 +130,54 @@ pub(in crate::command) struct Listed {
     pub(in crate::command) emptied: EmptiedLists,
 }
 
+/// The apexes whose new history the process said, in lowercased wire form, so the line of each
+/// goes out once: at the first publish that lands inside its whole-zone time (task 15a2).
+pub(in crate::command) type Said = Arc<Mutex<BTreeSet<Vec<u8>>>>;
+
 /// The lists of a publish that start empty, each with its zone, its apex, its serial and its
-/// reason. [`EmptiedLists::log`] writes their lines. The caller calls it once its publish landed,
-/// so a publish that fails after its lists were decided, at the row, the journal, the append or
-/// a hook, says nothing of lists that never served (R-IX9A-004 of the review).
+/// reason, and the quarantine rows of the apexes that the publish puts inside their whole-zone
+/// time. [`EmptiedLists::log`] writes their lines and counts them. The caller calls it once its
+/// publish landed, so a publish that fails after its lists were decided, at the row, the journal,
+/// the append or a hook, says nothing of lists that never served (R-IX9A-004 of the review), and
+/// marks no new history as said.
 #[derive(Debug, Default)]
-pub(in crate::command) struct EmptiedLists(Vec<(ZoneId, Name<'static>, u32, Emptied)>);
+pub(in crate::command) struct EmptiedLists {
+    lists: Vec<(ZoneId, Name<'static>, u32, Emptied)>,
+    histories: Vec<state::QuarantineRow>,
+    said: Said,
+}
 
 impl EmptiedLists {
-    /// The lists of `zones` that `emptied` names.
-    fn of(zones: &Zones, emptied: Vec<(ZoneId, Emptied)>) -> Self {
-        Self(
-            emptied
-                .into_iter()
-                .filter_map(|(id, reason)| {
-                    let zone = zones
-                        .iter()
-                        .find(|zone| zone.origin() == Origin::Operator && zone.id() == &id)?;
-                    Some((id, zone.apex().clone(), zone.soa().serial, reason))
-                })
-                .collect(),
-        )
+    /// The lists of `zones` that `emptied` names, and the rows of `histories`, which `said` says
+    /// once each.
+    fn of(
+        zones: &Zones,
+        emptied: Vec<(ZoneId, Emptied)>,
+        histories: Vec<state::QuarantineRow>,
+        said: &Said,
+    ) -> Self {
+        let lists = emptied
+            .into_iter()
+            .filter_map(|(id, reason)| {
+                let zone = zones
+                    .iter()
+                    .find(|zone| zone.origin() == Origin::Operator && zone.id() == &id)?;
+                Some((id, zone.apex().clone(), zone.soa().serial, reason))
+            })
+            .collect();
+        Self {
+            lists,
+            histories,
+            said: Arc::clone(said),
+        }
     }
 
     /// The line of each list that started empty: a debug line for each reason, and a warning for
     /// another content at the serial of the list, which the serial witness never lets through
-    /// (`03-ixfr.md`, "Log lines"). Each counts in `dns_zone_differences_emptied_total`.
+    /// (`03-ixfr.md`, "Log lines"). Each counts in `dns_zone_differences_emptied_total`. Then the
+    /// line of each new history that the process did not say yet.
     pub(in crate::command) fn log(&self) {
-        for (id, apex, serial, reason) in &self.0 {
+        for (id, apex, serial, reason) in &self.lists {
             metrics::counter!(crate::telemetry::DIFFERENCES_EMPTIED, "reason" => reason.label())
                 .increment(1);
             match reason {
@@ -170,6 +194,15 @@ impl EmptiedLists {
                     reason = reason.label(),
                     "the differences of a zone start empty"
                 ),
+            }
+        }
+        if self.histories.is_empty() {
+            return;
+        }
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        for row in &self.histories {
+            if said.insert(row.apex.clone()) {
+                history_line(row);
             }
         }
     }
@@ -199,13 +232,30 @@ fn published(
     after.with_published(before, named)
 }
 
+/// The line of a new history of an apex, which sends whole zones (ADR-322). Where no serial passes
+/// its arc of old serials, the wait ends only once `raise` states them (ADR-322 point 7).
+fn history_line(row: &state::QuarantineRow) {
+    let apex = apex_shown(&row.apex);
+    let (until, command) = (utc_text(row.until), hex(&row.command));
+    let (old_first, old_last) = (row.old.first(), row.old.last());
+    match row.old.ahead() {
+        Some(_) => tracing::info!(%apex, %until, old_first, old_last, %command,
+            "an apex sends whole zones after a new history"),
+        None => tracing::info!(%apex, %until, old_first, old_last, %command,
+            way_out = %format!("tadoru zone witness raise {apex} <serial> --old-serials A..B, \
+                with the serials that its secondaries can hold, since no serial is ahead of \
+                {}", row.old),
+            "an apex sends whole zones after a new history"),
+    }
+}
+
 impl ConfigManager {
     /// Keep `rows`, the quarantine rows that the start read, as the deadline and the arc of old
     /// serials of each apex: the whole map is replaced, once `open_witness` has opened the witness.
     pub(in crate::command) fn hold_whole_zone_times(&self, rows: &[state::QuarantineRow]) {
         let deadlines = rows
             .iter()
-            .map(|row| (row.apex.clone(), (row.until, row.old)))
+            .map(|row| (row.apex.clone(), row.clone()))
             .collect();
         *self
             .whole_zone_times
@@ -263,14 +313,14 @@ impl ConfigManager {
                 return false;
             }
             let apex = zone.apex().wire().to_ascii_lowercase();
-            deadlines.get(&apex).is_some_and(|(until, old)| {
-                now < *until
-                    || !old.is_behind(zone.soa().serial)
+            deadlines.get(&apex).is_some_and(|row| {
+                now < row.until
+                    || !row.old.is_behind(zone.soa().serial)
                     || before.zones.iter().any(|served| {
                         served.origin() == Origin::Operator
                             && served.id() == zone.id()
                             && served.apex().wire().eq_ignore_ascii_case(&apex)
-                            && !old.is_behind(served.soa().serial)
+                            && !row.old.is_behind(served.soa().serial)
                     })
             })
         };
@@ -324,7 +374,33 @@ impl ConfigManager {
                 }
             }
         };
-        let emptied = EmptiedLists::of(&publishing.zones, publishing.emptied);
+        // The line of each apex that serves inside its whole-zone time after this publish, read
+        // from the set that it puts in force, where a stopped zone or one turned off holds no
+        // list: such a zone sends nothing, so it says nothing yet (R-IX15-003 of the review).
+        let histories = {
+            let deadlines = self
+                .whole_zone_times
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            publishing
+                .zones
+                .iter()
+                .filter(|zone| {
+                    zone.origin() == Origin::Operator && publishing.zones.in_whole_zone_time(zone)
+                })
+                .filter_map(|zone| {
+                    deadlines
+                        .get(&zone.apex().wire().to_ascii_lowercase())
+                        .cloned()
+                })
+                .collect()
+        };
+        let emptied = EmptiedLists::of(
+            &publishing.zones,
+            publishing.emptied,
+            histories,
+            &self.histories_said,
+        );
         Some(Listed {
             zones: publishing.zones,
             emptied,

@@ -5816,12 +5816,13 @@ impl DnsService {
         }
         // What the answer's state lets this client read, by its own DO, CD and AD bits: the table of
         // `07-dnssec-validation/01-chain-of-trust.md`.
-        let (answer, authentic) = written(
+        let (mut answer, authentic) = written(
             answer,
             request.questions.first(),
             Asked::of(&request),
             &policy,
         );
+        let soa_line = answer.soa_line.take();
 
         let mut response = Message::response_to(&request, ctx.max_udp_payload);
         // The option mirrors the query: none in, none out, and one in, one out, with FAMILY,
@@ -5876,6 +5877,10 @@ impl DnsService {
             Ok(written) => {
                 if written.truncated {
                     counter!(telemetry::TRUNCATED).increment(1);
+                }
+                // An SOA that did not fit the client went as TC with no record.
+                if let Some(line) = soa_line.filter(|_| !written.truncated) {
+                    line.log();
                 }
                 sent = codes_received(
                     &answer.extended,
@@ -9124,6 +9129,7 @@ impl Forwarder {
                     // Never. We are repeating somebody else's answer, and AA
                     // would claim this server owns the zone.
                     authoritative: false,
+                    soa_line: None,
                     blocked: None,
                     limited: false,
                     skipped: false,
@@ -9756,6 +9762,7 @@ impl Forwarder {
                     truncated: false,
                     // Never. This server walked to the answer and does not hold the zone.
                     authoritative: false,
+                    soa_line: None,
                     blocked: None,
                     limited: false,
                     skipped: false,
@@ -10548,6 +10555,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         // own question off where the target's entry says so (ADR-179).
         failed,
         authoritative: false,
+        soa_line: None,
         blocked: None,
         limited: false,
         skipped: false,
@@ -11129,6 +11137,9 @@ struct Answer<'a> {
     /// (`12-zone-replication/03-ixfr.md`). False for every other answer.
     truncated: bool,
     authoritative: bool,
+    /// The debug line of an answer of one SOA to an IXFR, which goes out once the written answer
+    /// is known to hold the SOA (`transfer::SoaLine`). `None` for every other answer.
+    soa_line: Option<Box<transfer::SoaLine>>,
     /// Which rule blocked it, for the log row. `None` for every answer that no rule decided.
     blocked: Option<Blocked>,
     /// Whether a rate limit refused the resolution this answer needed. Such a query is dropped
@@ -12637,6 +12648,7 @@ impl<'a> Answer<'a> {
             required: 0,
             truncated: false,
             authoritative: false,
+            soa_line: None,
             blocked: None,
             limited: false,
             costly: None,
@@ -12835,6 +12847,7 @@ impl<'a> Answer<'a> {
             truncated: false,
             // Not authoritative. This server holds no zone for the name.
             authoritative: false,
+            soa_line: None,
             blocked,
             limited: false,
             skipped: false,
@@ -13021,6 +13034,7 @@ impl<'a> Answer<'a> {
             required: 0,
             truncated: false,
             authoritative: true,
+            soa_line: None,
             blocked: None,
             limited: false,
             skipped: false,
