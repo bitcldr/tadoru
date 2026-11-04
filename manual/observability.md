@@ -24,10 +24,12 @@ Each line is best effort, at every level, at the start, at the stop and for erro
 in a queue of 16 384 lines and 8 MiB, which takes up to about 9 MiB of memory, and one thread
 writes them to standard output. A reader that stops reading, such as a paused terminal or a stuck
 log collector, holds that thread alone. The server goes on answering, and a stop still ends. Where
-the queue is full, a new line is dropped whole, and is not written later. A stop gives the queue 2
-seconds, and a second signal gives it half a second. Lines that still wait then are lost, and no
-counter counts them. The users and the changes of the configuration are not log lines:
-`auth.sqlite` and the command ledger keep them whatever happens to the log.
+the queue is full, a new line is dropped whole, and is not written later. When the queue has room
+again, the log says how many lines it dropped, with the line `the log dropped lines, because
+standard output did not take them`. A stop gives the queue 2 seconds, and a second signal gives it
+half a second. Lines that still wait then are lost, and no counter counts them. The users and the
+changes of the configuration are not log lines: `auth.sqlite` and the command ledger keep them
+whatever happens to the log.
 
 Standard error is outside the queue. A panic message and the last error of a start that fails go
 to it at once, and a reader that does not read standard error can still hold the process at that
@@ -228,6 +230,7 @@ These lines say that a part of the server is not working, while the rest goes on
 | Line                                                                                   | What to do                                                    |
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `could not serve /metrics`                                                              | Another program holds the port of `metrics_listen`. Free it, or name another address |
+| `the log dropped lines, because standard output did not take them`                     | The reader of standard output was slow or stopped. `queue_full`, `too_large` and `write_failed` count the lines lost since the last such line. Look at the journal or the log collector |
 | `RUST_LOG is set, and this server reads TADORU_LOG instead, so RUST_LOG changes nothing` | Set `TADORU_LOG` with the same value, and restart the server |
 | `TADORU_LOG is "...", which does not read (...), so log_level in node.toml chooses what is logged` | The value after `TADORU_LOG` is not a level or a list of targets. Correct it, and restart the server |
 | `TADORU_LOG_FORMAT is "...", which is not a format, so log_format in node.toml chooses how the log is written. The formats are "text" and "json"` | Set `TADORU_LOG_FORMAT` to `text` or `json`, and restart the server |
