@@ -533,7 +533,8 @@ first serial. The differences rest on those rules, and add their own:
 4. **The arc.** Each difference moves ahead, and every serial of the list lies between the first
    serial of the apex and the serial of the zone. That arc is shorter than 2^31, so the order of
    `since` is total, and a client at a distance of 2^31 never matches.
-5. **A new history waits for the expire time** ("The whole-zone time").
+5. **A new history waits for the expire time, and for a serial ahead of its old serials** ("The
+   whole-zone time", ADR-322).
 
 A client can hold a serial that this node never served: from another primary, from another node,
 or from an older history of the apex. Rule 5 covers the older history. A serial of another primary
@@ -549,10 +550,58 @@ the new history can reuse the number of a serial of the old one. A secondary tha
 holds the old content under that number. A difference from that serial then applies to the wrong
 content.
 
-So after such a command, the apex sends the whole zone for every IXFR until a deadline. The deadline
-is the time of the command plus the largest SOA EXPIRE that the apex ever served. By then, every
-secondary that held an old copy dropped it (RFC 1034 section 4.3.5). Then the apex starts a fresh
-list.
+So after such a command, the apex sends the whole zone for every IXFR until two bounds pass. The
+first is a deadline: the time of the command plus the largest SOA EXPIRE that the apex ever served.
+By then, every secondary that stayed cut off dropped its copy (RFC 1034 section 4.3.5). The second
+is a serial: the zone serves a serial ahead of every serial that a secondary can still hold of the
+old history (ADR-322). A secondary that can reach this node, or one that comes back before the
+deadline, checks the SOA, finds a serial equal to its own or behind it, keeps its old content, and
+restarts its timers, so no deadline bounds its copy (IX5P-005, IX14B-P-001). Then the apex starts a
+fresh list.
+
+**The old serials** (ADR-322, decisions 120 and 121). Each quarantine row holds an arc of serials,
+from `old_first` forward to `old_last` by RFC 1982 steps, written `A..B`. It holds every serial that
+a secondary can still hold of the old histories of the apex. The arc from 1 to 0 holds every serial.
+
+| Command                                        | The arc that it writes                          |
+| ---------------------------------------------- | ----------------------------------------------- |
+| `reset` with a zone, of a covered row          | The shortest arc that holds the arc that stands and the first and last serial of the row |
+| `reset` with no zone, of a covered row         | The same, from the row that it deletes          |
+| `reset` of a row that is not covered           | Every serial                                    |
+| `accept`                                       | Every serial                                    |
+| `raise` with no statement                      | Every serial                                    |
+| `raise <apex> <serial> --old-serials A..B`     | `A..B`, in place of the arc that stands         |
+
+- **A covered row** is `Served`, and its apex is not in the table `uncovered` of `serials.sqlite`.
+  Migration 5 puts each witness row that stands there: a build before it pruned a quarantine row at
+  its deadline, and so forgot the serials before the first serial of the row. An import that adds
+  or changes a row puts its apex there, for a restore, a fenced row or a foreign history, and a
+  restore brings each mark of the copy, also where its row changes nothing here. The first start of
+  the witness puts each row that it seeds there: the zone served serials before it that no row
+  holds (decision 122). `reset`, `accept` and `raise` take their apex out, because their quarantine
+  row then holds what lies before the first serial. Any other serve with no row, in a store with no
+  lost history, starts a covered history: an older history of the apex left a quarantine row, or
+  left no copy (the prune below).
+- **The first and the last serial, not the last alone.** A reset with a zone keeps every old serial
+  off its own history: each later serial is less than 2^31 ahead of W, and each older one less than
+  2^31 behind it. A later reset can bring one back, and a cut-off secondary can still hold it.
+- **The statement.** `--old-serials A..B` of `raise` states that every serial that a secondary of
+  the apex can still hold, reachable or cut off, lies from A to B. The server cannot check it, as it
+  cannot check `--max-expire`. It refuses an arc that spans 2^31 - 1 steps or more, because no serial
+  is ahead of it, one that does not hold the last serial of the row before the command, which a
+  node served, and one that leaves out an end of a standing arc that some serial passes: such an
+  arc is known, and a statement only replaces an arc that no serial passes or one inside it. `accept` takes no statement, because it writes every stopped zone at once: run
+  `raise` with the statement after it, for each apex.
+- **Ahead of an arc.** A serial is ahead of an arc where the arc spans fewer than 2^31 - 1 steps and
+  the serial is ahead of both ends. Then it is ahead of every serial of the arc. The highest serial
+  alone is not enough: an arc longer than half the circle holds serials ahead of it. A spent
+  history (ADR-308) spans 2^31 - 1 steps, so a reset of one ends only with the statement.
+- **The rule of a publish.** An apex with a quarantine row publishes `Fresh(WholeZoneTime)` unless
+  the deadline passed and both the zone before and the zone after are ahead of the arc. So no
+  difference starts or ends at a serial of the arc. The check of the zone before matters: at the
+  publish that first passes the arc, the zone before can still serve an old serial. The check is
+  pairwise, so a zone that passed and then moves 2^31 - 1 steps past the first end of the arc is
+  inside the time again. That fails safe, and writes nothing at a publish.
 
 **The largest EXPIRE served.** The table `witness` of `serials.sqlite` gains a column `max_expire`.
 Each `serve` write raises it to the EXPIRE of the SOA that it serves, where that is larger, and never
@@ -568,7 +617,13 @@ CREATE TABLE quarantine (
     name       TEXT NOT NULL,     -- the apex as text, for a person
     until      INTEGER NOT NULL,  -- seconds since 1970: no difference before this time
     max_expire INTEGER,           -- the largest EXPIRE served, in seconds, or NULL where none is known
-    command    BLOB NOT NULL      -- the id of the audited command that wrote it
+    command    BLOB NOT NULL,     -- the id of the audited command that wrote it
+    old_first  INTEGER NOT NULL DEFAULT 1,  -- the arc of old serials, from old_first forward to
+    old_last   INTEGER NOT NULL DEFAULT 0   -- old_last; 1 to 0 is every serial (migration 6)
+);
+
+CREATE TABLE uncovered (
+    apex BLOB PRIMARY KEY  -- an apex whose serials before the first serial no quarantine row holds
 );
 ```
 
@@ -579,7 +634,7 @@ stays, so the new zone still waits for the deadline. The rules:
 - **Who writes it.** `reset`, `accept` and `raise`, one row for each apex that they change, in the
   same transaction of `serials.sqlite` as the witness rows. The fingerprint of the audit covers it,
   so the settle of a command knows whether it landed. A crash leaves both or neither.
-- **The value.** `until` is the time of the command plus the `max_expire` of the quarantine row. That
+- **The value of the deadline.** `until` is the time of the command plus the `max_expire` of the quarantine row. That
   is the larger of two values: the `max_expire` of the witness row, and the value that the operator
   states. A later command never moves `until` back, and never lowers `max_expire`.
 - **The statement of the operator, after a lost witness** (decided on 2026-10-28). A lost history
@@ -605,28 +660,36 @@ stays, so the new zone still waits for the deadline. The rules:
   deadline uses 2^32 - 1 seconds, the largest EXPIRE of the field, because RFC 1035 section 3.3.13
   sets no smaller limit. AXFR still serves such an apex whole.
 - **A restore.** `tadoru backup` copies the table with the file, as it copies `witness`. The merge
-  of a restore takes the union by apex. For an apex in both, the later `until` and the larger
-  `max_expire` stay.
-- **The prune.** A row whose `until` passed is deleted by the start and by the hourly tick, as the
-  prune of `applied` runs.
+  of a restore takes the union by apex. For an apex in both, the later `until`, the larger
+  `max_expire` and the shortest arc that holds both arcs stay. A copy from a build before ADR-322
+  holds every serial in each row, as migration 6 sets it, and each of its witness rows is uncovered,
+  as migration 5 sets it.
+- **The prune** (ADR-322, which amends ADR-177). A row goes where its `until` passed and no witness
+  row stands at its apex: no zone served there since the command, because a serve makes a row, so
+  each secondary failed every refresh for the largest EXPIRE and dropped its copy. The start, each
+  audited command and a restore run it. Any other row stays until a command replaces it, also once
+  the served serial is ahead of its arc: a secondary that refreshed while the served serial was
+  behind its own still holds its copy (IX14B-P-002).
 - **The limit** (ADR-177, which amends ADR-195 point 6). The witness rows and the quarantine rows
   each have a limit of 100,000 apexes of their own. A `reset` with no zone deletes the witness row,
   which frees its place at once, and keeps the quarantine row. A command that needs a new quarantine
-  row while the quarantine is full is refused with a message that names the limit. A row whose
-  deadline passed counts against no limit: each command prunes such rows first.
-- **Who reads it.** `config` reads the table at the start and keeps each `until` in memory, in a
+  row while the quarantine is full is refused with a message that names the limit. A row that the
+  prune deletes counts against no limit: each command prunes first. An apex holds one row at most.
+- **Who reads it.** `config` reads the table at the start and keeps each `until` and arc in memory, in a
   map of its own beside the witness rows, so a publish takes no lock of the witness (task 11a).
   Every command that writes the table runs with the server stopped, so the start after it reads
-  it again. A publish of an apex before `until` is `Fresh(WholeZoneTime)`, whatever else the
-  publish is. The first publish after it that changes the zone adds a difference again, from a
-  zone that served in the whole-zone time. A zone that does not change after `until` keeps its
+  it again. A publish of an apex inside its whole-zone time is `Fresh(WholeZoneTime)`, whatever
+  else the publish is. The first publish after both bounds that changes the zone adds a difference
+  again, from a zone that served after the arc. A zone that does not change after them keeps its
   empty list, and so the whole zone, until its next change, which fails safe.
 - **What a client sees.** The whole zone, with the reason `whole-zone-time`.
 - **The clock.** `until` is a time of the wall clock, because it must outlive a restart. A clock
-  that jumps ahead ends the time early. The commands print `until`, so an operator can check it.
+  that jumps ahead ends the deadline early, and the arc does not read the clock. The commands print
+  `until` and the arc, so an operator can check them.
 
 `01-serial-witness.md` holds the rules of the store for the column and the table: the audit, the
-merge, the backup, the prune and the limit. Its tasks 5a, 6a, 13 and 17 build them, and
+merge, the backup, the prune and the limit. Its tasks 5a, 6a, 13 and 17 build them, task 14b of this
+file adds the arc, and
 `docs/00-project/05-storage-layout.md` names them in the row of `serials.sqlite`.
 
 ### A journal that a cut, a remake, a prune or a freeze broke
@@ -834,7 +897,7 @@ the retained budget, the deadline and the write timeout. This feature adds these
 | `MAX_DIFFERENCES`     | 1,000 differences a zone    | `zone`   | The count of a checkpoint                                 |
 | The octet bound       | The octets of a whole answer | `zone`  | RFC 1995 section 5                                        |
 | `DIFFERENCES_BUDGET`  | 64 MiB, by `heap_size`      | `zone`   | The memory of every list of the server. Decided on 2026-10-28 |
-| The whole-zone time   | The larger of the largest EXPIRE that the apex served and the one that the operator stated, or 2^32 - 1 seconds where neither exists | `state` | No secondary keeps an old copy past it |
+| The whole-zone time   | The larger of the largest EXPIRE that the apex served and the one that the operator stated, or 2^32 - 1 seconds where neither exists, and a served serial ahead of the arc of old serials | `state` | No secondary that stayed cut off keeps an old copy past the deadline, and no difference starts at a serial that a secondary can hold of the old history |
 
 They are constants, and no key of a file sets them.
 
@@ -952,7 +1015,10 @@ quarantine row of an apex is durable, and its deadline moves only ahead.
 | A crash after the append, before the publish            | The next start serves the head, with an empty list       |
 | A crash at any other point                              | The next start begins with an empty list. A client behind Z gets the whole zone once |
 | A crash in `reset`, `accept` or `raise`                 | The quarantine row is in the transaction of the witness rows, so both land or neither, under the audit of `01-serial-witness.md` |
-| A `reset` of an apex with no zone, then a zone made there | The witness row is gone, the quarantine row stays, and the new zone sends whole zones until its deadline |
+| A `reset` of an apex with no zone, then a zone made there | The witness row is gone, the quarantine row stays, and the new zone sends whole zones until its deadline and until it serves past the old serials of the row |
+| A crash in migration 5 or 6 of `serials.sqlite`, or in the migration of the intent of version 3 | Each is one transaction: the schema stays as it was, and the next open runs it again |
+| A crash in a prune                                      | One transaction: the rows stay, which fails safe |
+| A copy of an archive from a build before ADR-322        | Its rows hold every serial, and the union with a local row holds every serial |
 | `Zone::difference` refuses, or a bound breaks           | The list starts empty at the new serial                  |
 | The total budget is full                                | The oldest differences of the largest list go            |
 | The zone changes during an incremental transfer         | The transfer sends the differences that it holds, to the old Z. The next poll of the client finds the new serial |
@@ -970,8 +1036,11 @@ gives a difference.
 gets the SOA, then asks over TCP.
 
 **Command line.** `tadoru zone witness reset`, `accept` and `raise` print the end of the whole-zone
-time of each apex that they change. `tadoru zone witness list` shows it. `accept` and `raise` take
-`--max-expire <seconds>`, the largest EXPIRE that a secondary can hold after a lost witness.
+time of each apex that they change: the deadline, and the arc of old serials that the zone must
+serve past. An arc that no serial passes names `raise` with `--old-serials`. `tadoru zone witness
+list` shows the same line. `accept` and `raise` take `--max-expire <seconds>`, the largest EXPIRE
+that a secondary can hold after a lost witness. `raise` takes `--old-serials A..B`, the serials that
+a secondary can still hold (ADR-322).
 
 **Log lines.** The kind of a transfer keeps the names of `02-axfr.md`: `axfr`, `ixfr-whole`,
 `ixfr-current`, and the new `ixfr-incremental`. The log lines and the metrics use them alike.
@@ -981,7 +1050,7 @@ time of each apex that they change. `tadoru zone witness list` shows it. `accept
 | info  | `sent a zone transfer` (from `02-axfr.md`)      | Its field `kind` takes `ixfr-incremental`. It gains `from`, the serial of the client, `differences`, and `reason` for `ixfr-whole` |
 | debug | `answered an IXFR with the SOA`                 | zone, client, serial of the client, serial of the zone, transport |
 | debug | `the differences of a zone start empty`         | zone, apex, serial, reason                    |
-| info  | `an apex sends whole zones until its expire time` | apex, until, command                        |
+| info  | `an apex sends whole zones after a new history` | apex, until, old_first, old_last, command   |
 | warn  | `a zone published another content at its serial` | zone, apex, serial                           |
 
 The reason of an empty list names its rule: `start`, `served-nothing`, `move`, `apex`,
@@ -1073,7 +1142,8 @@ keeps its status.
    answer, which section 5 recommends, inside 1,000 differences, and inside the total budget.
 6. **Not a deviation: an unknown serial.** It gets the whole zone, never an error (section 6).
 7. **A choice where no RFC speaks: the whole-zone time.** After a new history of an apex, each IXFR
-   gets the whole zone for one expire time.
+   gets the whole zone for one expire time, and until the zone serves a serial ahead of every
+   serial that a secondary can still hold of the old history (ADR-322).
 8. **A choice for the reader, where the RFC says nothing.** A difference must move ahead and stay on
    the arc from C to Z, each boundary SOA must be one record, and an empty message fails the stream.
 9. **Closes deviations 3 and 4 of `02-axfr.md`,** once the gate opens. An IXFR over UDP is answered,
@@ -1099,6 +1169,11 @@ The maintainer decided the design questions on 2026-10-28. Each decision is the 
   or a lost witness, the apex sends the whole zone until the time of the command plus the largest
   EXPIRE that the apex served. Then it starts a fresh list. The deadline is a row of the table
   `quarantine`, which a delete of the witness row does not touch.
+- **A secondary that keeps an old copy past the deadline** (decisions 120 and 121, IX5P-005, the plan
+  pass of task 14b). The apex also waits until it serves a serial ahead of every serial that a
+  secondary can still hold of the old history. Where that range is not fully known, after `accept`,
+  `raise` and a reset of a row that is not covered, it holds every serial, and the zone sends whole
+  zones until `raise --old-serials` states the range. ADR-322.
 - **The EXPIRE after a lost witness** (finding IXC-002). The operator states it with
   `--max-expire` of `accept` and `raise`. The default is the EXPIRE of the current SOA of the zone.
   The value is recorded in the quarantine row and in the audit. The value of 2^32 - 1 seconds stays
@@ -1375,15 +1450,77 @@ A task that needs an ADR says so.
         The `Arc::strong_count` of each difference of the list is the same before and after the
         run. Its control, the same run over TCP, moves both. The path may read whether the list
         is empty and why it started empty, for the whole-zone time (ADR-318).
-- [ ] 14b. A reachable secondary that holds an old content at a serial that a new history reuses
-      keeps it past `until`. RFC 1034 section 4.3.5 restarts its timers at each serial check that
-      finds the serial unchanged, so the EXPIRE of the whole-zone time does not bound its copy. After
-      `until`, it can take a difference of the new history onto the old content (IX5P-005 of the
-      plan pass of task 11, an older fault of ADR-195 point 6). Two ways out: a forced full
-      retransfer of every secondary after `reset`, `accept` or `raise`, as a duty of the operator
-      that the manual states, or whole zones until the served serial is known to be ahead of every
-      old one. Either one changes ADR-195 point 6 (needs a decision of the maintainer).
-- [ ] 15. `tadoru`: incremental answers open for one node (needs tasks 11a, 11b and 14b, and task 7
+- [x] 14b1. Docs: ADR-322, "The whole-zone time", the storage layout and these lines. A reachable
+      secondary that holds an old content at a serial that a new history reuses keeps it past
+      `until`: RFC 1034 section 4.3.5 restarts its timers at each serial check that finds the serial
+      unchanged, and a cut-off one can come back before `until` (IX5P-005 of the plan pass of task
+      11, IX14B-P-001). The maintainer chose whole zones until the served serial is ahead of every
+      serial that a secondary can still hold of the old history, and every serial where that range
+      is not fully known (decisions 120, 121 and 122). Tasks 14b2 to 14b9 build it.
+- [ ] 14b2. `state`: the type `OldSerials`, with no use yet: "ahead of an arc" and the shortest arc
+      that holds two arcs (ADR-322 points 1 and 3).
+      - Tests: the edges of "ahead of an arc" at 2^31 - 2, 2^31 - 1 and 2^31 steps, and for every
+        serial; the shortest arc that holds two arcs, across 0, one inside the other, and two that
+        cover the circle; a sweep from a fixed seed; the text of an arc.
+- [ ] 14b3. `state`: the prune keeps a quarantine row while a witness row stands at its apex, the
+      limit counts it, and the union of a restore runs after the merge of the witness rows, with
+      the two refusals of the limit in `manual/troubleshooting.md` (ADR-322 point 5).
+      - Tests: the prune keeps a row with a witness row after its deadline (IX14B-P-002) and
+        deletes one with none, in `state` and at a start of `config`; the limit counts the kept
+        rows; a passed row of the copy comes in where the copy brings the witness row of its apex.
+- [ ] 14b4. `state`: migration 5 of `serials.sqlite`, the table `uncovered` with each witness row
+      that stood, read and checked with the rows; an import that adds or changes a row, each mark
+      of a restored copy and each seed of a first start put their apex there, and each audited
+      command takes its apex out (ADR-322 point 2, decision 122, R-14B-001, A-14B-001).
+      - Tests: a file of schema 4 opens with its witness rows uncovered; an import that changes a
+        row uncovers it; a mark of the copy over a row that changes nothing comes in; a copy with
+        a damaged or missing table does not merge; the seeds of a first start are uncovered, and a
+        row first served after the mark is not.
+- [ ] 14b5. `state`: migration 6 of `serials.sqlite`, the arc of old serials of each quarantine row,
+      every serial for a row that stood; the arc of each command and the shortest arc of a merge
+      (ADR-322 points 1, 2 and 6).
+      - Tests: a file of schema 5 opens with every serial in its quarantine rows and its marks
+        kept; a reset of a covered row with a zone, and with no zone, takes the hull of the arc that
+        stands and the first and last serial of the row; a reset of an uncovered or fenced row and
+        `accept` write every serial; the merge takes the hull; a copy of schema 4 through
+        `open_copy` over a covered row, then a reset, writes every serial; a seed of a first start,
+        then a reset, writes every serial, and a row first served after the mark writes F to W.
+- [ ] 14b6. `state`: the form of version 3 of an intent in `control.sqlite`: migration 22, with
+      the arc of old serials of the quarantine row before and after and the stated arc, and the
+      read and the write of those columns.
+      - Tests: a ledger of migration 21 keeps its audit rows of version 2 through migration 22,
+        and a row of version 3 reads back; a row out of its form does not read; a build of
+        migration 21 refuses the ledger.
+- [ ] 14b7. `state`: the intent of version 3: its fingerprint covers the arcs, each command
+      writes it, and its summary names the arc (ADR-322 point 8).
+      - Tests: two intents that differ in the arc alone give two fingerprints; a row of version
+        2 reads and settles as before; the summary names the arc.
+- [ ] 14b8. `config`: the rule of a publish, the deadlines that the start holds after its prune
+      (R-14B-002), the lines of the commands and of the list, and `manual/cli.md` (the lines) and
+      `manual/backup.md` (ADR-322 points 4 and 7).
+      - Test of IX5P-005: an apex served 100 to 104 is deleted and reset, and a zone made again at
+        101 never adds a difference that starts at a serial of 100 to 104, past `until` too. The
+        change from 105 adds the first one. Its control, with no quarantine row, adds one at once.
+      - Test of IX14B-P-001: after `accept` at 100, a secondary at 103 named in no statement. The
+        zone serves 101 before `until`, then 102 to 105 after it, and no list holds a difference.
+        Its control, the arc 100 to 103 written by hand as `raise --old-serials 100..103` writes
+        it, adds the difference from 104 to 105.
+      - Test of IX14B-P-002: a row stays through a start after its deadline while its witness row
+        stands, and after a second reset a zone made again at an old serial of the first history
+        stays `Fresh`. Its control, with no row before the second reset, adds a difference.
+      - Test of the zone before: in the test of IX5P-005, the change from 104 to 105 is `Fresh`.
+      - Test of R-14B-002: a passed row of every serial with no witness row goes at a start, and a
+        zone made in the same process adds a difference at its first update.
+      - Tests of IX14B-P-003: arcs of 2^31 - 1 and 2^31 steps name `raise`; one of 2^31 - 2 steps
+        names its one passing serial.
+- [ ] 14b9. The statement `raise <apex> <serial> --old-serials A..B`: its rule in `state`, its
+      parameter in `config`, its flag in `tadoru`, and its part of `manual/cli.md` (ADR-322 point
+      2, A-14B-002, A-14B-005).
+      - Tests: the statement replaces the arc; it refuses an arc of 2^31 - 1 steps, one without the
+        last serial of the row, and one without an end of a passable standing arc, and takes one
+        over an arc of every serial; the flag reaches the quarantine row and the audit; a value
+        that is no arc is refused by the command line.
+- [ ] 15. `tadoru`: incremental answers open for one node (needs tasks 11a, 11b and 14b9, and task 7
       of `01-serial-witness.md`, the call of `open_witness` at the start: before it, no zone enters
       its whole-zone time).
       - `tadoru` sets `Settings::ixfr` to `Incremental` for a server of one node. The
@@ -1398,9 +1535,9 @@ A task that needs an ADR says so.
         `tadoru zone witness reset` with the server stopped, then a start, and `dig ixfr=<serial>`
         over TCP gets the whole zone with the reason `whole-zone-time`. The control, with no reset,
         gets the SOA alone at the serial of the zone.
-      - The info line `an apex sends whole zones until its expire time`, with the apex, `until`
-        and the command, once for each apex inside its whole-zone time at the start. No code
-        writes it yet (the review of task 11).
+      - The info line `an apex sends whole zones after a new history`, with the apex, `until`,
+        `old_first`, `old_last` and the command, once for each apex inside its whole-zone time at
+        the start (ADR-322). No code writes it yet (the review of task 11).
       - Test of the whole-zone time with a move (IX5P-001 of the plan pass of task 11): inside a
         whole-zone time, a `SerialMove` lands at N. An IXFR at N, and one ahead of N, gets the
         whole zone over TCP with the reason `whole-zone-time`, and TC over UDP.

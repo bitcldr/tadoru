@@ -535,7 +535,13 @@ CREATE TABLE quarantine (
     name       TEXT NOT NULL,     -- the apex as text, for a person
     until      INTEGER NOT NULL,  -- seconds since 1970: no difference before this time
     max_expire INTEGER,           -- the EXPIRE that the deadline counts, in seconds
-    command    BLOB NOT NULL      -- the id of the audited command that set `until`
+    command    BLOB NOT NULL,     -- the id of the audited command that set `until`
+    old_first  INTEGER NOT NULL DEFAULT 1,  -- the arc of old serials, from old_first forward to
+    old_last   INTEGER NOT NULL DEFAULT 0   -- old_last; 1 to 0 is every serial (migration 6)
+);
+
+CREATE TABLE uncovered (
+    apex BLOB PRIMARY KEY  -- an apex whose serials before the first serial no quarantine row holds
 );
 ```
 
@@ -570,16 +576,35 @@ CREATE TABLE quarantine (
   the witness rows and the quarantine rows together, or neither. Task 5 built the intent with
   `intent_version` 1 in `witness_command_rows`. A migration of `control.sqlite` adds the columns of
   the quarantine row and the stated value, as `intent_version` 2. A row of version 1 keeps its
-  fingerprint, so its settle reads it as before.
+  fingerprint, so its settle reads it as before. Migration 22 adds the arc of old serials of the
+  quarantine row before and after, and the arc that `raise` states, as `intent_version` 3
+  (ADR-322 point 8). A row of version 1 or 2 holds none, and keeps its fingerprint.
 - **The merge of a restore** takes the union of the quarantine rows by apex. For an apex in both,
-  the later `until` and the larger `max_expire` stay.
+  the later `until`, the larger `max_expire` and the shortest arc that holds both arcs stay. The
+  union runs after the merge of the witness rows, because the prune below reads the witness rows of
+  the merged store: a row of the copy whose deadline passed comes in where either side holds a
+  witness row of its apex.
+- **The old serials** (ADR-322, `03-ixfr.md` task 14b). Migration 6 adds `old_first` and `old_last`
+  to each quarantine row: an arc of every serial that a secondary can still hold of the old
+  histories of the apex. A row from before it holds every serial, the arc from 1 to 0. A `reset` of a
+  covered row takes the shortest arc that holds the arc that stands and the first and last serial
+  of the row. A `reset` of any other row, `accept`, and `raise` with no statement write every serial.
+  `raise <apex> <serial> --old-serials A..B` writes `A..B` in place of the arc that stands. A row is
+  covered where it is `Served` and its apex is not in the table `uncovered`, which migration 5 fills
+  with every witness row that stands, and which an import that adds or changes a row, each mark of
+  a restored copy and each row that the first start seeds add to (decision 122). The read of the
+  file reads the table whole, and a copy without it does not merge. Each
+  `reset`, `accept` and `raise` takes its apex out. The IXFR of the apex sends whole zones until the
+  deadline passed and the zone serves a serial ahead of the arc, as `03-ixfr.md` says.
 - **The command of a row** is the audited command that set its `until`, so it tells where the
   deadline came from (R6A-002). A later command that leaves `until` as it was leaves the id too,
   and so does a merge where the local row keeps its `until`. The migration of task 5a calls it
   the command that wrote the row last, and a migration that has shipped is never edited.
-- **The prune.** The start and the hourly tick delete a quarantine row whose `until` is at or
-  before the time, beside the prune of `applied`. Each audited command, and the read of its
-  intent, prunes first, so a passed row counts against no limit (R5AA-001).
+- **The prune.** The start, each audited command and the read of its intent, and a restore delete
+  a quarantine row whose `until` is at or before the time and whose apex has no witness row, beside
+  the prune of `applied` (ADR-322, which amends ADR-177). Any other row stays, also once the zone
+  serves past its arc (IX14B-P-002). So a row that the prune deletes counts against no limit
+  (R5AA-001).
 - **The limits** (ADR-177, which amends ADR-195 point 6). The witness holds at most 100,000 rows,
   and the quarantine holds at most 100,000 rows of its own. A `reset` with no zone frees a place of
   the witness at once. A command that needs a new quarantine row while the quarantine is full is
