@@ -17,7 +17,7 @@ const CONTEXT: &str = "tadoru 2026-10-28 zone content digest version 1";
 
 /// The type field of the form of an ANAME record. ANAME has no type number (ADR-068), and type
 /// 65535 is reserved, so no record of a zone has it.
-const ANAME_MARK: u16 = u16::MAX;
+pub(crate) const ANAME_MARK: u16 = u16::MAX;
 
 /// The digest of the content of a zone: a BLAKE3 hash of 32 octets ([`Zone::digest`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,7 +124,7 @@ fn aname_form(owner: &AnameOwner, target: &Name<'_>) -> Vec<u8> {
 
 /// Append the wire form of `name` with each ASCII letter in lower case. A length octet is at most
 /// 63, below every letter, so only the octets of the labels change.
-fn write_lowercase(name: &Name<'_>, out: &mut Vec<u8>) {
+pub(crate) fn write_lowercase(name: &Name<'_>, out: &mut Vec<u8>) {
     out.extend(name.wire().iter().map(u8::to_ascii_lowercase));
 }
 
