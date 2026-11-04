@@ -31,6 +31,7 @@ fn top(
     log.reader
         .top_at(which, from, to, limit, now)
         .unwrap()
+        .ranked
         .into_iter()
         .map(|ranked| (ranked.key, ranked.queries, ranked.blocked))
         .collect()
@@ -348,8 +349,8 @@ fn a_purge_reaches_the_live_read_at_once() {
         let read = |now: i64| {
             let reader = telemetry.store.reader().unwrap();
             let (from, to) = (now - 2 * HOUR_MS, now + HOUR_MS);
-            let domains = reader.top(Top::Domains, from, to, 10).unwrap();
-            let clients = reader.top(Top::Clients, from, to, 10).unwrap();
+            let domains = reader.top(Top::Domains, from, to, 10).unwrap().ranked;
+            let clients = reader.top(Top::Clients, from, to, 10).unwrap().ranked;
             let blocked = reader.top_blocked(from, to, 10).unwrap();
             let named = domains
                 .iter()
@@ -447,7 +448,8 @@ fn the_time_of_one_count() {
     let top = log
         .reader
         .top_at(Top::Domains, HOUR - HOUR_MS, HOUR, 10, NOW)
-        .unwrap();
+        .unwrap()
+        .ranked;
     let took = started.elapsed();
     assert_eq!(log.live.counts(), 1);
     let first = top.iter().find(|ranked| ranked.key == "n0.example.");

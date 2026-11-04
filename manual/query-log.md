@@ -288,6 +288,20 @@ lists of the oldest hours go before any row does, and those hours keep their cou
 lists of an old range can name less than they did, while the counts of the range stay whole. The
 rows keep at least half of the size.
 
+So both top lists say how far back they name anything. The answer of `/api/stats/top` is
+`{ "ranks": [...], "names_since": 1789134000000 }`: the list, and the start of the oldest hour of
+the range whose list names a key, in milliseconds since the Unix epoch. The questions of an older
+hour are in `other` alone. `names_since` is absent where no hour of the range names one: a range
+with no question, a range so old that its lists went to the size bound, a range after a purge of
+`name` until a later hour holds names, or a range that the server counted with `store_names` off.
+A later `names_since` does not always mean lost names, because a quiet hour has no list. Names
+were lost only where `/api/stats/hourly` shows an hour with questions before `names_since`, or a
+later hour with questions that the list does not name. `exact` of `/api/stats/top-blocked` says
+the second. For `kind=clients`, it is the oldest hour that names a
+client, and `store_clients` and a purge of `client` move it. An hour after `names_since` can still
+name nothing, where you turned the setting off for a while. An earlier release answered the list
+alone, so a script that reads it needs `.ranks` now.
+
 One answer of `/api/stats/hourly` holds 744 hours (31 days) at most. Both ends of a range are
 inside, so the hour that starts at `to` is in the answer. With no `from`, it answers the 744 hours
 that end with the hour of `to`, or of now. A range that holds more hours is refused with 400 and
@@ -343,9 +357,10 @@ curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top-blocked?limit=2
 ```
 
 It takes `from`, `to` and `limit` as `/api/stats/top` does, and every role reads it. The answer is
-`{ "names": [...], "exact": true }`. Each name has its `key` and its `blocked` count, the most
-blocked first. One `other` row holds the blocked questions that the list leaves out, so the rows add
-up to the blocked questions of the range.
+`{ "names": [...], "exact": true, "names_since": 1789134000000 }`. Each name has its `key` and its
+`blocked` count, the most blocked first. `names_since` is the oldest hour that names a blocked
+name, as on `/api/stats/top`. One `other` row holds the blocked questions that the list leaves out,
+so the rows add up to the blocked questions of the range.
 
 Both top lists count the hour that holds now, and the hour before it in the minutes after it ended,
 from the query log, as `/api/stats/hourly` does, so in the normal case they are at most 10 seconds

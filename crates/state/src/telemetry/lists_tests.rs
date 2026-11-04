@@ -1022,11 +1022,15 @@ fn a_blocked_name_outside_the_busiest_names_is_first_in_a_range() {
                 key: String::from("tracker.example."),
                 blocked: 50
             }],
-            exact: true
+            exact: true,
+            names_since: Some(HOUR),
         }
     );
     // A limit past the 1100 busy names, so a name that is absent is in `other`.
-    let names = reader.top(Top::Domains, 0, HOUR + HOUR_MS, 2000).unwrap();
+    let names = reader
+        .top(Top::Domains, 0, HOUR + HOUR_MS, 2000)
+        .unwrap()
+        .ranked;
     assert!(names.iter().all(|ranked| ranked.key != "tracker.example."));
     let other = names.iter().find(|ranked| ranked.key == OTHER).unwrap();
     // The 100 busy names past the 1000 of the hour, and the 50 blocked questions.
@@ -1125,7 +1129,8 @@ fn the_blocked_names_and_the_totals_are_read_in_one_snapshot() {
                 key: String::from("ads.example."),
                 blocked: 2
             }],
-            exact: true
+            exact: true,
+            names_since: Some(HOUR),
         }
     );
     let after = reader.top_blocked(HOUR, HOUR, 10).unwrap();
