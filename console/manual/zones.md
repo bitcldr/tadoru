@@ -251,8 +251,9 @@ those servers. The panel shows:
 A zone transfer copies the whole zone to a secondary server, which then answers for it too. NOTIFY
 is a short message that tells a secondary server that the zone changed, so that it asks for the new
 version at once. Click the title of the panel to read both meanings. Every role reads the panel.
-The console does not change these settings of a zone yet. On the server, they are in the file
-`zones/<zone-id>/zone.toml` of the configuration root.
+An operator and an admin change "Servers to notify" with "Edit" ("Change the transfers of a
+zone" below). The console does not change "Who can transfer" of a zone yet. On the server, both
+settings are in the file `zones/<zone-id>/zone.toml` of the configuration root.
 
 The panel has two rows. Each row first says where its value comes from:
 
@@ -288,6 +289,50 @@ A line under the rows says when the server does not transfer the zone:
 The first one that is true shows. A server that does not know a row gives no row, and a server
 that knows neither row gives no panel. If the console cannot read what the server knows, it shows
 no panel. On a phone, each row has two lines: the label, then the value.
+
+### Change the transfers of a zone
+
+An operator and an admin click "Edit" beside the title of the panel. The panel "Transfers and
+NOTIFY of home.arpa" opens at the right side of the page. On a phone, it rises from the bottom.
+A frozen zone has no "Edit", because the server does not change a frozen zone. The panel says
+"Thaw the zone first." in its place. A viewer gets neither. A zone that is off keeps "Edit".
+
+"Servers to notify" is a group of three choices: "The list of the DNS settings", "Nobody" and
+"Only these servers". The Tab key moves to the group, and the arrow keys move between its
+choices. The form opens with the choice that the zone has now. Under "Only these servers",
+"Servers" takes one server on each line, such as `192.0.2.53` or `[2001:db8::53]:5300`. Without
+a port, the server uses port 53.
+
+A switch to another choice keeps what you typed until the panel closes. The save sends only the
+choice that shows. "Review" is off while the form holds no change. Click "Review". The panel
+first looks for "Only these servers" with no server, and for more servers than the limit of the
+server. The problem shows under "Servers". The server checks the form of each address.
+
+The review takes the place of the form. It lists each setting that you changed, with its "Old
+value" and its "New value". "Back" returns to the form with what you typed. "Cancel" stays in the
+review. The server cannot
+check a change of `zone.toml` before the save, so the review says nothing about a check. Click
+"Save changes":
+
+- The save works. The panel closes with the toast "Transfers of home.arpa saved as revision
+  45", with "Show in History".
+- Another change came first. The form stays and says "Another change came first. The review now
+  compares your values with revision 46." A setting that you did not change takes the value of
+  the other change. A setting that you changed keeps your value, and the review shows the value
+  of the other change as its old value. A save then writes your value over it.
+- The zone is frozen. The panel closes with the toast "Thaw the zone first." The line "Thaw the
+  zone first." takes the place of "Edit", and the focus goes to it.
+- The zone is gone. The toast says "home.arpa is gone. Another change removed it.", and the page
+  goes back to the list.
+- The server refuses a value. The form comes back, with the words of the server under
+  "Servers", or above the fields.
+- The server does not say whether it saved. The review stays and says so. Click "Save changes"
+  again to ask: it sends the same change again, and the server gives its first answer. The same
+  change cannot apply twice.
+
+"Cancel" and the other ways to close work as in "Add zone": with a change, the first one turns
+"Cancel" into "Discard changes". While the save sends, nothing closes the panel. When the panel
+closes, the focus goes back to "Edit".
 
 ## ANAME records
 

@@ -99,6 +99,8 @@ test("the page and the table use the keys of the table", () => {
     "features/zones/records-table.tsx",
     "features/zones/stub-panel.tsx",
     "features/zones/transfers-panel.tsx",
+    "features/zones/transfers-form.tsx",
+    "features/zones/use-transfers-save.ts",
     "features/zones/transfers.ts",
     "features/zones/aname-table.tsx",
     "features/zones/zone-menu.tsx",
@@ -377,6 +379,13 @@ test("the page and the table use the keys of the table", () => {
     "zones.transfers.off",
     "zones.transfers.stopped",
     "zones.transfers.aname",
+    "zones.transfers.titleOf",
+    "zones.transfers.servers",
+    "zones.transfers.serversHelp",
+    "zones.transfers.review",
+    "zones.transfers.saved",
+    "zones.transfers.moved",
+    "zones.edit.edit",
     "settings.table.ruleFrom",
   ]
   for (const key of used) {
