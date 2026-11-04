@@ -456,10 +456,20 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         its log (R-RET-004). That checkpoint does not wait for a reader, and neither does the one after
         each thousand rows that give way by size, so a reader that pins the log does not hold the
         writer for its busy wait again and again (R-RET2-003, R-RET3-001).
-- [ ] The share of the lists: a quarter of `retention_mib`, measured after a fold, the lists of the
-      oldest hours out of the three tables together, and the rows by size after them, with a crash
-      test of the step and the warning when no row is left. `13-stats.md`, `11-query-log.md` and
-      `manual/query-log.md` say what is kept and for how long.
+- [x] The measure and the cut of the lists: `Retention::share`, a quarter of `max_bytes`, the
+      measure of the three lists by `dbstat`, and the cut of the lists of the oldest hours out of
+      the three tables together, with the test at the share and the crash test of the step.
+      - What it built, beyond the line. `share::lists_bytes` measures `stats_domains`,
+        `stats_clients` and `stats_blocked` and their indexes, one query a tree, so `dbstat` reads
+        only their pages. `share::hold_lists` cuts the share of the rows of the lists that the
+        excess is of their bytes, oldest hour first, at least one hour and at most `PRUNE_ROWS`
+        rows. It counts rows and not bytes, so a cut answers `Cut` and never "within": only a new
+        measure says that (review R-RET-002). Its fold of the log after a cut does not wait for a
+        reader (R-RET3-001). The pass calls it from the next line.
+- [ ] The share of the lists in the pass: a quarter of `retention_mib`, measured after a fold and
+      after a reload of another size, and the rows by size only after a measure within the share,
+      with the test at 64 MiB and the warning when no row is left. `13-stats.md`,
+      `11-query-log.md` and `manual/query-log.md` say what is kept and for how long.
 - [ ] The prune of the counts and the lists by `Retention::stats_max_age`, 1826 days by default, in
       place of `BUCKET_DAYS`, in one transaction per pass. `stats_retention_days` sets it in the
       next line.
