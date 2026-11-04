@@ -371,6 +371,7 @@ impl ConfigManager {
                 reason = super::witness::reason_word(reason),
                 "moved the serial of a zone past the serial it served"
             );
+            super::witness::count_move(reason);
         }
         // The generation commits the thaw. Where its append failed, the start finishes it, and
         // the answer says why the append failed.

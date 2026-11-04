@@ -285,7 +285,7 @@ impl ConfigManager {
             return Err(String::from("the serial witness is not open"));
         };
         let Err(error) = held.store.record(&[WitnessWrite::Serve(row.clone())]) else {
-            held.take_written(row);
+            held.take_written([row]);
             return Ok(());
         };
         let reloaded = held.reload();
@@ -316,4 +316,5 @@ pub(in crate::command) fn log_moved(id: &zone::ZoneId, moved: &Moved, to: u32) {
         reason = super::gate::reason_word(moved.reason),
         "moved the serial of a zone past the serial it served"
     );
+    super::gate::count_move(moved.reason);
 }

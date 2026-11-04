@@ -450,17 +450,24 @@ impl ConfigManager {
         self.witness_lock().as_ref().is_some_and(|held| held.lost)
     }
 
-    /// Write `row` through the store, one transaction and one sync, and hold it in memory.
+    /// Write `row` through the store, one transaction and one sync, and hold it in memory. A write
+    /// that fails can be on the disk all the same, as after a failed sync, so the rows read back
+    /// from the store, as for a writer: the copy of the serials and the warning of a spent arc
+    /// follow what the disk holds. The caller stops the zone either way. Where the rows do not
+    /// read back, the error says so too.
     fn write_row(&self, row: &WitnessRow) -> Result<(), String> {
         let mut held = self.witness_lock();
         let Some(held) = held.as_mut() else {
             return Err(String::from("the serial witness is not open"));
         };
-        held.store
-            .record(&[WitnessWrite::Serve(row.clone())])
-            .map_err(|error| error.to_string())?;
-        held.take_written(row);
-        Ok(())
+        let Err(error) = held.store.record(&[WitnessWrite::Serve(row.clone())]) else {
+            held.take_written([row]);
+            return Ok(());
+        };
+        match held.reload() {
+            Ok(()) => Err(error.to_string()),
+            Err(read) => Err(format!("{error}. {}", super::unread_reason(&read))),
+        }
     }
 
     /// Lift the wait of zone `id` with no move: the judgment under the lock found it at its row,

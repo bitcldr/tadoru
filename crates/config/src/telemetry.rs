@@ -1,6 +1,40 @@
 //! The names of the metrics that `config` records. The binary serves them (`manual/observability.md`).
+//!
+//! Each move of a serial past the serial witness, and the zones that the witness stops
+//! (`docs/12-zone-replication/01-serial-witness.md`, "What an operator sees"). The store records
+//! its own in `state::telemetry::names`. The binary describes each one.
 
 /// Each list of differences that started empty at a publish that landed, by `reason`: `start`,
 /// `served-nothing`, `move`, `apex`, `whole-zone-time`, `bound`, `budget`, `refused` or `digest`
 /// (`12-zone-replication/03-ixfr.md`, "Log lines").
 pub const DIFFERENCES_EMPTIED: &str = "dns_zone_differences_emptied_total";
+/// Each move of the serial of a zone past the serial that its apex served, by [`REASON`]:
+/// `behind`, `same-serial-other-records`, `undefined` or `digest-version`.
+pub const SERIAL_MOVES: &str = "dns_zone_serial_moves_total";
+/// The zones of an operator that the serial witness stops now, by [`REASON`], the first word of
+/// the reason of the stop: `witness-bound`, `witness-fenced`, `witness-history-lost`,
+/// `freeze-uncertain` or `witness`. Each publish of a new view of the zones sets all five.
+pub const WITNESS_STOPS: &str = "dns_zone_witness_stops";
+/// The label of [`SERIAL_MOVES`] and of [`WITNESS_STOPS`].
+pub const REASON: &str = "reason";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dashboard breaks when a metric is renamed, so the names follow the rule of
+    /// `pipeline::telemetry`: the prefix, lowercase, and `_total` for a counter alone.
+    #[test]
+    fn every_name_follows_the_convention() {
+        for name in [DIFFERENCES_EMPTIED, SERIAL_MOVES, WITNESS_STOPS] {
+            assert!(name.starts_with("dns_"), "{name} lacks the prefix");
+            assert!(
+                name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{name} is not lowercase with underscores"
+            );
+        }
+        assert!(DIFFERENCES_EMPTIED.ends_with("_total"), "a counter says so");
+        assert!(SERIAL_MOVES.ends_with("_total"), "a counter says so");
+        assert!(!WITNESS_STOPS.ends_with("_total"), "a gauge does not");
+    }
+}

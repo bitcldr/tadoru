@@ -397,8 +397,17 @@ impl ConfigManager {
     /// zones at their files: a refused update leaves the view that it found. A view of the same
     /// revision as the last keeps what the last read of the record of the revision gave, where
     /// that read worked. A read that failed is tried again by the next writer.
+    ///
+    /// A view that is new sets the gauges of the serial witness: the zones that it stops, from the
+    /// zones of the view, and its rows. So they follow each change of the zones that a reader can
+    /// see, and they reach a recorder that the publish of a start or of a reload installed after
+    /// the witness was read.
     pub(super) fn publish_view(&self) {
         if let Some(view) = self.built_view() {
+            let last = self.view.load();
+            if !last.as_ref().is_some_and(|last| Arc::ptr_eq(last, &view)) {
+                self.set_witness_gauges(&view.snapshot.zones);
+            }
             self.view.store(Some(view));
         }
     }

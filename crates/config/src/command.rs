@@ -642,6 +642,10 @@ pub struct ConfigManager {
     /// The serial witness and its rows, from [`ConfigManager::open_witness`] at the start of the
     /// server (ADR-194, `command/witness.rs`). `None` for the command line, which never opens it.
     witness: Mutex<Option<witness::Held>>,
+    /// The copy of the first and the last serial of each row of the witness, which the witness
+    /// stores again at each change of its rows, so a reader takes no lock of the witness.
+    /// `None` until [`ConfigManager::open_witness`].
+    witness_serials: std::sync::Arc<arc_swap::ArcSwapOption<witness::Serials>>,
     /// Each quarantine row, with its `until`, its arc of old serials and its command, by apex in
     /// lowercased wire form, which [`ConfigManager::open_witness`] reads at the start. A leaf lock
     /// of its own, so a publish takes no lock of the witness (`command/lists.rs`, `03-ixfr.md`
@@ -815,6 +819,7 @@ impl ConfigManager {
             clock: None,
             ledger_frame: Mutex::default(),
             witness: Mutex::default(),
+            witness_serials: std::sync::Arc::default(),
             whole_zone_times: Mutex::default(),
             histories_said: lists::Said::default(),
             freeze_doubts: Mutex::default(),

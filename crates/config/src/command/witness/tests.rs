@@ -986,6 +986,7 @@ mod lines;
 #[cfg(debug_assertions)]
 mod move_lists;
 mod moves;
+mod operator;
 mod restore_frozen;
 // The tests of a restore reach the seams of a hand-written row and of a crashed command, which
 // build with debug assertions.
@@ -1024,15 +1025,15 @@ fn a_held_row_keeps_its_mark_where_its_serial_stays() {
     let mut witness = manager.witness_lock();
     let held = witness.as_mut().unwrap();
     let written = held.rows.get(&apex).unwrap().clone();
-    held.take_written(&written);
+    held.take_written([&written]);
     assert_eq!(held.rows.get(&apex).unwrap().spent_at, None);
     held.rows.get_mut(&apex).unwrap().spent_at = Some(NOW);
-    held.take_written(&written);
+    held.take_written([&written]);
     assert_eq!(held.rows.get(&apex).unwrap().spent_at, Some(NOW));
     let moved = WitnessRow {
         serial: written.serial + 1,
         ..written
     };
-    held.take_written(&moved);
+    held.take_written([&moved]);
     assert_eq!(held.rows.get(&apex).unwrap().spent_at, None);
 }
