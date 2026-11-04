@@ -136,13 +136,48 @@ fn expire_words(expire: Option<u32>) -> String {
     expire.map_or_else(|| String::from("unknown"), |expire| expire.to_string())
 }
 
-/// The line of the whole-zone time of one apex (ADR-195): the deadline that the quarantine row
-/// records. It says nothing that holds only while zone transfers are open, since the binary can
-/// open the witness while transfers stay shut (decision 91).
+/// The line of the whole-zone time of one apex (ADR-195, ADR-322): the deadline that the
+/// quarantine row records, and the serials that the zone must serve past its arc of old serials.
+/// An arc that no serial passes names `raise` with `--old-serials` (IX14B-P-003). It says nothing
+/// that holds only while zone transfers are open, since the binary can open the witness while
+/// transfers stay shut (decision 91).
 fn quarantine_line(row: &QuarantineRow) -> String {
+    let past = match (row.old.ahead(), row.old.is_every()) {
+        (Some(ahead), _) if ahead.span() == 0 => format!(
+            "it serves serial {}, the one serial ahead of every serial from {} to {}",
+            ahead.first(),
+            row.old.first(),
+            row.old.last()
+        ),
+        (Some(ahead), _) => format!(
+            "it serves a serial from {} to {}, ahead of {}",
+            ahead.first(),
+            ahead.last(),
+            match row.old.span() {
+                0 => row.old.first().to_string(),
+                _ => format!(
+                    "every serial from {} to {}",
+                    row.old.first(),
+                    row.old.last()
+                ),
+            }
+        ),
+        (None, true) => String::from(
+            "`tadoru zone witness raise` with `--old-serials` names the serials that its \
+             secondaries can hold and it serves past them, since the serials of its old history \
+             are not known",
+        ),
+        (None, false) => format!(
+            "`tadoru zone witness raise` with `--old-serials` names the serials that its \
+             secondaries can hold and it serves past them, since its old serials from {} to {} \
+             span 2^31 - 1 steps or more, and no serial is ahead of them",
+            row.old.first(),
+            row.old.last()
+        ),
+    };
     format!(
-        "{}: its whole-zone time ends at {} (max-expire {}): until then, no IXFR answer of \
-         this node sends differences of the apex",
+        "{}: its whole-zone time ends at {} (max-expire {}) and once {past}: until then, no \
+         IXFR answer of this node sends differences of the apex",
         apex_shown(&row.apex),
         utc_text(row.until),
         expire_words(row.max_expire)

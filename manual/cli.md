@@ -1030,7 +1030,7 @@ of a lost history, as a start does. Where no start of this build made the witnes
 `zone witness list` prints each row: the apex, the first and the last serial, whether it holds a
 digest, its state, the id of its zone, the time and the largest SOA EXPIRE that it served. Then each
 row at or past 2^31 from its first serial with its way out, and the end of the whole-zone time of
-each apex that has one. It writes nothing, not even the log beside the file, which the next start
+each apex that has one, with the serials that its zone must serve past. It writes nothing, not even the log beside the file, which the next start
 or command folds in, so it lists no row while one waits.
 
 ```bash
@@ -1067,7 +1067,7 @@ fresh transfer of the whole zone, or a wait until its copy expires.
 ```bash
 tadoru zone witness raise home.arpa 2026110204
 # home.arpa.: first 2026110204, serial 2026110204, served, a new row
-# home.arpa.: its whole-zone time ends at 2026-11-30 10:01:44 UTC (max-expire 2419200): until then, no IXFR answer of this node sends differences of the apex
+# home.arpa.: its whole-zone time ends at 2026-11-30 10:01:44 UTC (max-expire 2419200) and once `tadoru zone witness raise` with `--old-serials` names the serials that its secondaries can hold and it serves past them, since the serials of its old history are not known: until then, no IXFR answer of this node sends differences of the apex
 # raise landed as command 7d1e…
 ```
 
@@ -1078,6 +1078,16 @@ the largest EXPIRE that the row served, whichever is later. Left out, `accept` a
 EXPIRE of the SOA of the zone at the apex in the running revision. A `raise` of an apex that no zone
 holds needs the flag, and is refused without it. After a lost witness, no row says what EXPIRE this
 node gave out, so give the largest that any copy of the zone carried. The server cannot check it.
+
+The whole-zone time also waits for a serial. A secondary that can reach this node, or one that
+comes back before the deadline, finds a serial equal to its own or behind it and keeps its old
+copy. So the apex also sends the whole zone until both the zone before a change and the zone after
+it serve a serial ahead of every serial that a secondary can still hold of the old history. `reset`
+counts the first and the last serial of the history that it ends, with the serials of an earlier
+whole-zone time of the apex. `accept`, `raise` with no `--old-serials`, and a `reset` of a fenced
+row or of a row from a restore or from a build before this one cannot know them, so they count
+every serial: the apex then sends whole zones until `raise` names them. The line of each command,
+and `zone witness list`, say what ends the wait.
 
 ## `tadoru blocking`
 

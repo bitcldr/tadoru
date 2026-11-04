@@ -1495,7 +1495,7 @@ A task that needs an ADR says so.
       writes it, and its summary names the arc (ADR-322 point 8).
       - Tests: two intents that differ in the arc alone give two fingerprints; a row of version
         2 reads and settles as before; the summary names the arc.
-- [ ] 14b8. `config`: the rule of a publish, the deadlines that the start holds after its prune
+- [x] 14b8. `config`: the rule of a publish, the deadlines that the start holds after its prune
       (R-14B-002), the lines of the commands and of the list, and `manual/cli.md` (the lines) and
       `manual/backup.md` (ADR-322 points 4 and 7).
       - Test of IX5P-005: an apex served 100 to 104 is deleted and reset, and a zone made again at

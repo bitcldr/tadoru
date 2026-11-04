@@ -642,10 +642,10 @@ pub struct ConfigManager {
     /// The serial witness and its rows, from [`ConfigManager::open_witness`] at the start of the
     /// server (ADR-194, `command/witness.rs`). `None` for the command line, which never opens it.
     witness: Mutex<Option<witness::Held>>,
-    /// The `until` of each quarantine row, by apex in lowercased wire form, which
-    /// [`ConfigManager::open_witness`] reads at the start. A leaf lock of its own, so a publish
-    /// takes no lock of the witness (`command/lists.rs`, `03-ixfr.md` task 11a).
-    whole_zone_times: Mutex<std::collections::BTreeMap<Vec<u8>, i64>>,
+    /// The `until` and the arc of old serials of each quarantine row, by apex in lowercased wire
+    /// form, which [`ConfigManager::open_witness`] reads at the start. A leaf lock of its own, so a
+    /// publish takes no lock of the witness (`command/lists.rs`, `03-ixfr.md` tasks 11a and 14b5).
+    whole_zone_times: Mutex<std::collections::BTreeMap<Vec<u8>, (i64, state::OldSerials)>>,
     /// What the start and the generations of this process found of the freeze state of each zone
     /// that they read (ADR-309, `command/witness/freeze.rs`).
     freeze_doubts: Mutex<witness::FreezeDoubts>,

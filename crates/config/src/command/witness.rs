@@ -340,6 +340,21 @@ impl ConfigManager {
             .store
             .prune_quarantine(now)
             .map_err(WitnessStartError::Prune)?;
+        // The rows that the publishes hold come from after the prune, so a row that it deleted
+        // holds no apex in its whole-zone time for the life of the process (R-14B-002).
+        let quarantine = match pruned_quarantine {
+            0 => start.rows.quarantine.clone(),
+            _ => {
+                start
+                    .store
+                    .read_all()
+                    .map_err(|error| WitnessStartError::Open {
+                        path: path.clone(),
+                        error,
+                    })?
+                    .quarantine
+            }
+        };
         let lost = start
             .store
             .file()
@@ -410,7 +425,7 @@ impl ConfigManager {
             #[cfg(test)]
             crash_before_mark: false,
         };
-        self.hold_whole_zone_times(&start.rows.quarantine);
+        self.hold_whole_zone_times(&quarantine);
         *self.witness_lock() = Some(held);
         Ok(started)
     }

@@ -67,6 +67,17 @@ fn stopped(dir: &tempfile::TempDir) -> ConfigManager {
     ConfigManager::open(&roots_of(dir)).unwrap()
 }
 
+/// Take every mark of the table `uncovered` in `dir` out by hand, with the server stopped. The
+/// first start seeds the zones of these tests, which marks them, so a reset would count every
+/// serial (decision 122). A test of the arc of a reset takes them out, as for a zone that was
+/// first served after the witness, whose history the witness knows whole.
+fn known(dir: &tempfile::TempDir) {
+    rusqlite::Connection::open(dir.path().join("state").join("serials.sqlite"))
+        .unwrap()
+        .execute("DELETE FROM uncovered", [])
+        .unwrap();
+}
+
 /// `example.test` of [`kept`], and `lab.test` beside it where `lab`, after a start that seeded
 /// their rows and one update that served `example.test` at 3, with the server stopped. The row of
 /// `example.test` then holds F at 2 and W at 3, so a reset changes it and writes its quarantine
@@ -82,6 +93,7 @@ fn served_once(lab: bool) -> tempfile::TempDir {
     update(&manager, EXAMPLE, "h03", NOW + 6);
     assert_eq!(zone_of(&live, "example-test").soa().serial, 3);
     drop((manager, live));
+    known(&dir);
     dir
 }
 
@@ -291,6 +303,7 @@ fn deleted_and_made_again(reset: bool) -> (tempfile::TempDir, Arc<ConfigManager>
     generation(&manager, "add-example", long_lived(2), 100);
     drop((manager, live));
     drop(start(&dir, NOW));
+    known(&dir);
     let files = ["zone.toml", "records.zone"].map(|name| Payload::DeleteFile {
         path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
     });
@@ -347,8 +360,9 @@ fn a_zone_made_again_after_a_reset_with_no_zone_waits_for_the_deadline() {
     assert_eq!(serials(&live, "example-test"), Some(vec![(20, 21)]));
 }
 
-/// After a lost witness, the run of `accept` with `max_expire`, then a start at `NOW + 60`, with
-/// the directory that holds them.
+/// After a lost witness, the run of `accept` with `max_expire`, then the arc of the serial that it
+/// wrote, by hand, as `raise --old-serials` states one, then a start at `NOW + 60`, with the
+/// directory that holds them. The arc of `accept` alone holds every serial (ADR-322).
 fn accepted(max_expire: Option<u32>) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
     let (dir, manager, live) = kept();
     drop((manager, live));
@@ -361,6 +375,7 @@ fn accepted(max_expire: Option<u32>) -> (tempfile::TempDir, Arc<ConfigManager>, 
         .unwrap();
     assert!(accepted.left_out.is_empty(), "{:?}", accepted.left_out);
     assert!(accepted.written.is_some());
+    example_old_at(&dir, state::OldSerials::one(2));
     let (manager, live, _) = start(&dir, NOW + 60);
     (dir, manager, live)
 }
@@ -432,4 +447,192 @@ fn the_seeds_of_a_first_start_are_uncovered() {
     };
     assert_eq!(arc("example.test"), Some(state::OldSerials::EVERY));
     assert_eq!(arc("lab.test"), Some(state::OldSerials::new(5, 6)));
+}
+
+/// Write the arc of old serials of the quarantine row of `example.test` in `dir` by hand, with the
+/// server stopped, as `raise --old-serials` writes it (ADR-322 point 2).
+fn example_old_at(dir: &tempfile::TempDir, old: state::OldSerials) {
+    let apex = Name::from_text("example.test").unwrap().wire().to_vec();
+    let changed = rusqlite::Connection::open(dir.path().join("state").join("serials.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE quarantine SET old_first = ?1, old_last = ?2 WHERE apex = ?3",
+            rusqlite::params![old.first(), old.last(), apex],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+/// Delete each quarantine row in `dir` by hand: the control of a run with no row.
+fn no_quarantine(dir: &tempfile::TempDir) {
+    rusqlite::Connection::open(dir.path().join("state").join("serials.sqlite"))
+        .unwrap()
+        .execute("DELETE FROM quarantine", [])
+        .unwrap();
+}
+
+/// The quarantine rows in `dir`.
+fn quarantined(dir: &tempfile::TempDir) -> usize {
+    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+    store.read_all().unwrap().quarantine.len()
+}
+
+/// The delete of `example.test` at `now`, with the server stopped, as the command `name`.
+fn delete_example(dir: &tempfile::TempDir, name: &str, now: i64) {
+    let files = ["zone.toml", "records.zone"].map(|name| Payload::DeleteFile {
+        path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
+    });
+    offline(dir, name, Payload::Batch(files.into()), now);
+}
+
+/// `count` updates of `example.test` from `now` on, one second apart, and the list after each.
+fn updates(manager: &ConfigManager, live: &Live, count: u8, now: i64) -> Vec<Vec<(u32, u32)>> {
+    (0..count)
+        .map(|at| {
+            update(manager, EXAMPLE, &format!("n{at}"), now + i64::from(at));
+            serials(live, "example-test").unwrap()
+        })
+        .collect()
+}
+
+/// IX5P-005: an apex served from 100 to 104 is deleted and reset with no zone, which keeps the arc
+/// from 100 to 104, and a zone made again at 101 sends whole zones past `until` too. The changes
+/// from 101 to 105 leave the list empty, so no difference starts at a serial of the arc; the change
+/// from 105 to 106 adds the first one. The change from 104 to 105 is the check of the zone before:
+/// its zone after is ahead of the arc. The control, the same run with the quarantine row deleted by
+/// hand, adds a difference at the first change. Breaks: drop the check of the serials, and the list
+/// holds a difference from 101; check the zone after alone, and it holds one from 104.
+#[test]
+fn a_zone_made_again_inside_its_old_serials_waits_until_it_serves_past_them() {
+    for kept in [true, false] {
+        let (dir, manager, live) = manager_with(DifferenceLists::Kept);
+        generation(&manager, "add-example", long_lived(100), 100);
+        drop((manager, live));
+        drop(start(&dir, NOW));
+        known(&dir);
+        example_row_at(&dir, 100, 104);
+        delete_example(&dir, "delete-example", NOW + 5);
+        reset(&dir, NOW + 10);
+        if !kept {
+            no_quarantine(&dir);
+        }
+        offline(&dir, "make-example", long_lived(101), NOW + 20);
+        let (manager, live, _) = start(&dir, NOW + 60);
+        let lists = updates(&manager, &live, 5, NOW + 10 + LONG_EXPIRE);
+        assert_eq!(zone_of(&live, "example-test").soa().serial, 106);
+        match kept {
+            true => {
+                assert_eq!(lists[..4], [vec![], vec![], vec![], vec![]], "{lists:?}");
+                assert_eq!(lists[4], [(105, 106)]);
+            }
+            false => assert_eq!(lists[0], [(101, 102)]),
+        }
+    }
+}
+
+/// IX14B-P-001: after a lost witness, `accept` at 100 holds every serial, because a secondary can
+/// hold a serial of the old history, such as 103, that no statement names. The zone serves 101
+/// before `until`, then 102 to 105 after it, and its list stays empty: no difference starts at
+/// 103. The control writes the arc from 100 to 103 by hand, as `raise --old-serials 100..103`
+/// states it: the zone passes the arc at 104, and the change from 104 to 105 adds the difference.
+/// Break, in `state`: `accept` writes the one serial that it writes as its arc, and the run adds a
+/// difference from 103.
+#[test]
+fn after_accept_no_difference_starts_at_a_serial_that_no_statement_names() {
+    for stated in [false, true] {
+        let (dir, manager, live) = manager_with(DifferenceLists::Kept);
+        generation(&manager, "add-example", long_lived(100), 100);
+        drop((manager, live));
+        drop(start(&dir, NOW));
+        for name in ["serials.sqlite", "serials.sqlite-wal", "serials.sqlite-shm"] {
+            let _ = std::fs::remove_file(dir.path().join("state").join(name));
+        }
+        stopped(&dir)
+            .accept_witness(None, "test", NOW + 10)
+            .unwrap();
+        if stated {
+            example_old_at(&dir, state::OldSerials::new(100, 103));
+        }
+        let (manager, live, _) = start(&dir, NOW + 60);
+        update(&manager, EXAMPLE, "u1", NOW + 120);
+        let lists = updates(&manager, &live, 4, NOW + 10 + LONG_EXPIRE);
+        assert_eq!(zone_of(&live, "example-test").soa().serial, 105);
+        let last = match stated {
+            false => vec![],
+            true => vec![(104, 105)],
+        };
+        assert_eq!(lists, [vec![], vec![], vec![], last], "{stated}");
+    }
+}
+
+/// IX14B-P-002: a quarantine row stays through a start after its deadline while a witness row
+/// stands at its apex, so a second reset takes its arc with the next history. The history: 10,
+/// deleted and reset; made again at 2^31 + 20, which a secondary at 10 sees behind its own serial,
+/// so it keeps its old copy; past the deadline, deleted and reset again; made again at 10. The
+/// change from 10 to 11 stays `Fresh`: the shortest arc that holds 10 and 2^31 + 20 runs from
+/// 2^31 + 20 to 10. The control deletes the first quarantine row before the second reset: 10 is
+/// ahead of the arc of 2^31 + 20 alone, and the change adds a difference. Break, in `state`: the
+/// prune by the deadline alone deletes the first row at the start after its deadline.
+#[test]
+fn a_row_past_its_deadline_holds_its_old_serials_for_a_later_reset() {
+    let high = (1_u32 << 31) + 20;
+    for kept in [true, false] {
+        let (dir, manager, live) = manager_with(DifferenceLists::Kept);
+        generation(&manager, "add-example", long_lived(10), 100);
+        drop((manager, live));
+        drop(start(&dir, NOW));
+        known(&dir);
+        delete_example(&dir, "delete-example", NOW + 5);
+        reset(&dir, NOW + 10);
+        offline(&dir, "make-example", long_lived(high), NOW + 20);
+        drop(start(&dir, NOW + 60));
+        let past = NOW + 10 + LONG_EXPIRE;
+        drop(start(&dir, past + 10));
+        assert_eq!(quarantined(&dir), 1, "the row stays past its deadline");
+        if !kept {
+            no_quarantine(&dir);
+        }
+        delete_example(&dir, "delete-again", past + 20);
+        reset(&dir, past + 30);
+        offline(&dir, "make-again", long_lived(10), past + 40);
+        let (manager, live, _) = start(&dir, past + 60);
+        update(&manager, EXAMPLE, "u1", past + 30 + LONG_EXPIRE);
+        let expected = match kept {
+            true => Vec::new(),
+            false => vec![(10, 11)],
+        };
+        assert_eq!(serials(&live, "example-test"), Some(expected), "{kept}");
+    }
+}
+
+/// R-14B-002: a passed quarantine row of every serial whose apex has no witness row goes at the
+/// start, and the start holds the rows that the prune left, so a zone made at the apex in the same
+/// process adds a difference at its first update. The control: before the deadline, the same run
+/// keeps the row, and the zone sends whole zones. Break: hold the rows that the start read before
+/// its prune, and the list after the deadline stays empty.
+#[test]
+fn a_row_that_the_start_prunes_holds_no_whole_zone_time() {
+    for passed in [true, false] {
+        let (dir, manager, live) = manager_with(DifferenceLists::Kept);
+        generation(&manager, "add-example", long_lived(2), 100);
+        drop((manager, live));
+        drop(start(&dir, NOW));
+        delete_example(&dir, "delete-example", NOW + 5);
+        reset(&dir, NOW + 10);
+        assert_eq!(quarantined(&dir), 1);
+        let at = match passed {
+            true => NOW + 10 + LONG_EXPIRE,
+            false => NOW + 20,
+        };
+        let (manager, live, _) = start(&dir, at);
+        assert_eq!(quarantined(&dir), usize::from(!passed));
+        wall_at(at + 1);
+        generation(&manager, "make-example", long_lived(20), at + 1);
+        update(&manager, EXAMPLE, "u1", at + 2);
+        let expected = match passed {
+            true => vec![(20, 21)],
+            false => Vec::new(),
+        };
+        assert_eq!(serials(&live, "example-test"), Some(expected), "{passed}");
+    }
 }
