@@ -82,6 +82,11 @@ Our conventions (no RFC):
 - Metrics via the `metrics` facade crate + `metrics-exporter-prometheus`; the
   exporter serves `/metrics` on a localhost dev port (real API server takes over
   in phase 03). The facade keeps `pipeline`/`server` free of exporter choice.
+- The binary registers descriptions after it installs the exporter. Each metric that appears
+  includes a `# HELP` line with its meaning. Descriptions live in
+  `tadoru/src/metric_descriptions.rs`, beside the exporter setup. Registration creates no samples,
+  so an unused metric stays absent. Tests compare the catalogue with the metric names and
+  render counter, gauge, histogram and summary samples through the exporter.
 - Histogram buckets tuned for DNS: 50us to 5s, log-spaced - the defaults are
   built for web requests and would flatten everything interesting into one
   bucket.
@@ -133,6 +138,8 @@ a query with its full context.
       showed the right number and the connection gauge returned to zero. Three of
       the four answers landed under 50 microseconds, which the default buckets of
       an exporter put in a single bar.
+- [x] Register a description for each metric and test the exported `# HELP` lines.
+      Keep unused metrics absent, and update `manual/observability.md`.
 - [ ] One static label per response code and per opcode, rather than a `String` built for
       each query. Every value is known at compile time. It waits on the same measurement the
       paragraph above names, and review asked for the task to exist rather than the argument to
