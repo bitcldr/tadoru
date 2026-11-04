@@ -71,6 +71,9 @@ pub(crate) mod between_reads {
 #[cfg(test)]
 mod migration_tests;
 mod page;
+mod prune;
+#[cfg(test)]
+mod prune_tests;
 mod room;
 #[cfg(test)]
 mod start_tests;
@@ -263,37 +266,59 @@ impl Privacy {
 
 /// The retention the writer is using, which a change can move.
 ///
-/// Two atomics rather than a lock, for the same reason the cache's bounds are:
-/// the writer reads them once a pass and a change writes them from another
-/// thread, so there is nothing to serialize (`07-hot-reload.md`).
+/// The writer reads it once a pass and a change writes it from another thread
+/// (`07-hot-reload.md`).
 #[derive(Debug)]
 pub struct Limits {
-    /// Both bounds behind one lock, so a pruning pass gets a pair that was
+    /// Every bound behind one lock, so a pruning pass gets a set that was
     /// written together. Two atomics gave one pass an old age and a new size,
     /// which is a configuration that never existed. Found by review.
     ///
     /// A lock is free here: it is read once a pass and written once a change, and
     /// neither is the query path.
-    current: std::sync::Mutex<Retention>,
+    current: std::sync::Mutex<Current>,
+}
+
+/// The bounds, and whether a generation gave them.
+#[derive(Debug, Clone, Copy)]
+struct Current {
+    retention: Retention,
+    /// False until the first [`Limits::set`]. The store opens before the configuration is read,
+    /// with bounds that stand in for it, and a prune with those could delete what a larger
+    /// configured bound keeps (plan pass RET-P-002).
+    given: bool,
 }
 
 impl Limits {
     fn new(retention: Retention) -> Self {
         Self {
-            current: std::sync::Mutex::new(retention),
+            current: std::sync::Mutex::new(Current {
+                retention,
+                given: false,
+            }),
         }
     }
 
     /// Use these from the next pass on.
     pub fn set(&self, retention: Retention) {
-        *self.locked() = retention;
+        *self.locked() = Current {
+            retention,
+            given: true,
+        };
     }
 
     fn get(&self) -> Retention {
-        *self.locked()
+        self.locked().retention
     }
 
-    fn locked(&self) -> std::sync::MutexGuard<'_, Retention> {
+    /// The bounds of one pass, read once, or `None` while no generation has given any. No pass
+    /// prunes with the bounds that stand in until then.
+    fn for_a_pass(&self) -> Option<Retention> {
+        let current = *self.locked();
+        current.given.then_some(current.retention)
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, Current> {
         self.current
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2111,14 +2136,13 @@ fn write_rows(
     stopping: &Arc<std::sync::atomic::AtomicBool>,
 ) {
     let mut batch = Vec::with_capacity(BATCH);
-    let mut last_prune = Instant::now();
+    let mut pruning = prune::Pruning::new();
     // Set back by a whole interval, so the first pass folds rather than waiting five
     // minutes. A restart then catches up whatever the last run left, and a dashboard
     // opened a minute after a start has something to draw.
     let mut last_fold = Instant::now()
         .checked_sub(AGGREGATE_EVERY)
         .unwrap_or_else(Instant::now);
-    let mut over_the_limit = false;
     // Set when a folding pass stopped at its bound, so the next one follows at once
     // rather than in five minutes: a server catching up on a month of rows would
     // otherwise take days to do it.
@@ -2169,12 +2193,8 @@ fn write_rows(
         // One pass removes a bounded number of rows, so a busy server that is over
         // the limit needs several, and waiting a minute between them means never
         // catching up. Found by review.
-        if last_prune.elapsed() >= PRUNE_EVERY || over_the_limit {
-            over_the_limit = prune(&connection, retention.get(), path);
-            if let Err(error) = prune_buckets(&connection) {
-                tracing::warn!(%error, "could not prune the hourly buckets");
-            }
-            last_prune = Instant::now();
+        if pruning.due() {
+            pruning.run(&connection, retention, path);
         }
 
         // The folding, on the writer thread because it writes. Every five minutes,
@@ -2718,8 +2738,10 @@ fn record_drops(connection: &Connection, window: Window) -> Result<(), StoreErro
     Ok(())
 }
 
-/// Remove what is past the limits, oldest first.
-fn prune(connection: &Connection, retention: Retention, path: &Path) -> bool {
+/// Remove the rows and the gap records past the limits, oldest first.
+///
+/// [`prune::pass`] calls it with the bounds that it read once for the whole pass.
+fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::Pruned {
     let cutoff = now_millis()
         .saturating_sub(i64::try_from(retention.max_age.as_millis()).unwrap_or(i64::MAX));
 
@@ -2749,26 +2771,36 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> bool {
     // threw away recent gaps while old queries stayed, which leaves an interval
     // that has a hole in it looking complete. Found by review.
     let mut removed_total = 0;
+    // Whether the size loop found nothing left to remove while still over, and whether a delete
+    // failed. Only a delete that ran and removed nothing, from both tables, is nothing left: an
+    // error read as zero rows said "spent" of a store full of rows (review A-RET-002).
+    let mut spent = false;
+    let mut failed = false;
     while live_bytes(connection, path) > retention.max_bytes && removed_total < PRUNE_ROWS {
-        let mut removed = connection
-            .execute(
-                "DELETE FROM queries WHERE id IN
-                     (SELECT id FROM queries ORDER BY at LIMIT 1000)",
+        let removed = match connection.execute(
+            "DELETE FROM queries WHERE id IN
+                 (SELECT id FROM queries ORDER BY at LIMIT 1000)",
+            [],
+        ) {
+            Ok(0) => connection.execute(
+                "DELETE FROM drops WHERE rowid IN
+                     (SELECT rowid FROM drops ORDER BY last_at LIMIT 1000)",
                 [],
-            )
-            .unwrap_or(0);
-        if removed == 0 {
-            removed = connection
-                .execute(
-                    "DELETE FROM drops WHERE rowid IN
-                         (SELECT rowid FROM drops ORDER BY last_at LIMIT 1000)",
-                    [],
-                )
-                .unwrap_or(0);
-        }
-        if removed == 0 {
-            break;
-        }
+            ),
+            other => other,
+        };
+        let removed = match removed {
+            Ok(0) => {
+                spent = true;
+                break;
+            }
+            Ok(removed) => removed,
+            Err(error) => {
+                tracing::warn!(%error, "could not prune the query log by size");
+                failed = true;
+                break;
+            }
+        };
         removed_total += i64::try_from(removed).unwrap_or(0);
 
         // Pages a deletion freed, back to the filesystem. This is what
@@ -2781,7 +2813,10 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> bool {
         // The log holds every deletion until it is folded back in, so a big prune
         // without this trades table space for log space. A reader holding a
         // snapshot stops it, and then the log stays until that reader finishes.
-        checkpoint(connection);
+        // Without a wait: one that waited spent the busy wait of five seconds after
+        // each thousand rows while a reader pinned the log, and the writer took no row
+        // meanwhile (review R-RET3-001). The log that the reader holds still counts.
+        checkpoint_without_waiting(connection, path);
     }
 
     // Space back to the filesystem, but only when there is a lot of it. A file
@@ -2807,7 +2842,15 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> bool {
     #[allow(clippy::cast_precision_loss)]
     metrics::gauge!(names::BYTES).set(file_bytes(path) as f64);
 
-    live_bytes(connection, path) > retention.max_bytes
+    if live_bytes(connection, path) <= retention.max_bytes {
+        prune::Pruned::Under
+    } else if spent {
+        prune::Pruned::Spent
+    } else if failed {
+        prune::Pruned::Failed
+    } else {
+        prune::Pruned::Over
+    }
 }
 
 /// Fold the write-ahead log back into the database.
@@ -2826,6 +2869,27 @@ fn checkpoint(connection: &Connection) {
              stays until that reader finishes"
         ),
         Err(error) => tracing::warn!(%error, "could not fold in the query log's write-ahead log"),
+    }
+}
+
+/// Fold the write-ahead log back into the database without waiting for a reader, on the path of
+/// the prune.
+///
+/// The only writer of the query log runs the prune, so a checkpoint that waited for a reader that
+/// pins the log held every row in the queue for the busy wait. A log that a reader holds stays,
+/// and it counts against the size as before (reviews R-RET2-003 and R-RET3-001).
+fn checkpoint_without_waiting(connection: &Connection, path: &Path) {
+    match room::checkpoint_now(connection, path) {
+        room::Checkpointed::Truncated => {}
+        room::Checkpointed::Held { wal_bytes } => tracing::debug!(
+            wal_bytes,
+            "a reader holds the query log's write-ahead log, so its space stays until that \
+             reader finishes"
+        ),
+        room::Checkpointed::Failed { wal_bytes } => tracing::debug!(
+            wal_bytes,
+            "could not fold in the query log's write-ahead log"
+        ),
     }
 }
 
@@ -7472,18 +7536,20 @@ fn write_blocked(connection: &Connection, hour: i64, reading: Reading) -> Result
 /// One transaction for every table, so a crash or an error never leaves the lists of an hour
 /// whose bucket went, or a bucket whose lists went. A read of the blocked names would otherwise
 /// answer the names of an hour that no longer counts (plan pass of migration 16).
-fn prune_buckets(connection: &Connection) -> Result<(), StoreError> {
+fn prune_buckets(connection: &Connection) -> Result<usize, StoreError> {
     prune_buckets_before(
         connection,
         now_millis().saturating_sub(BUCKET_DAYS.saturating_mul(24 * HOUR_MS)),
     )
 }
 
-/// [`prune_buckets`] at a cutoff that the caller gives, so a test can choose it.
-fn prune_buckets_before(connection: &Connection, cutoff: i64) -> Result<(), StoreError> {
+/// [`prune_buckets`] at a cutoff that the caller gives, so a test can choose it. Answers how many
+/// rows of every table went.
+fn prune_buckets_before(connection: &Connection, cutoff: i64) -> Result<usize, StoreError> {
     connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| StoreError::failed("starting the prune of the buckets", &error))?;
+    let mut removed = 0;
     for table in [
         "stats_hourly",
         "stats_clients",
@@ -7493,16 +7559,20 @@ fn prune_buckets_before(connection: &Connection, cutoff: i64) -> Result<(), Stor
         "stats_rcodes",
         "stats_blocked",
     ] {
-        if let Err(error) = connection.execute(
+        match connection.execute(
             &format!("DELETE FROM {table} WHERE hour < ?1"),
             params![cutoff],
         ) {
-            let _ = connection.execute_batch("ROLLBACK");
-            return Err(StoreError::failed("pruning the buckets", &error));
+            Ok(rows) => removed += rows,
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                return Err(StoreError::failed("pruning the buckets", &error));
+            }
         }
     }
     connection.execute_batch("COMMIT").map_err(|error| {
         let _ = connection.execute_batch("ROLLBACK");
         StoreError::failed("finishing the prune of the buckets", &error)
-    })
+    })?;
+    Ok(removed)
 }

@@ -428,3 +428,8 @@ That bound is not a setting. [Configuration](configuration.md) has the settings 
 are. A row of an answer that came from upstream carries its path, so it is larger than the
 others. On a server that forwards or walks most of its queries, the size bound can end the log
 before `retention_days` does.
+
+Nothing is pruned until the server has read its configuration, so a start never prunes to
+limits that you did not set. Where the counts and the lists of the hours take all the room and
+no row is left to remove, the log says once: `the query log is over its size limit and has no
+row left to remove`.
