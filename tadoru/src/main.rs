@@ -1401,6 +1401,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     if let Some(notifying) = notifying {
         runtime.block_on(notifying.stop());
     }
+    // No NOTIFY goes out from here on, for any serial: this, and not the signal, is where NOTIFY
+    // stops. An update can commit between the signal and here, and its round can send.
+    held_for_tests("TADORU_TEST_HOLD_AFTER_NOTIFY");
     // The state of the API holds the applier, and the listener set that keeps it for the doors is
     // a hook of the applier. Forgetting it breaks that loop, so the applier and its database close
     // when the stop drops them. Found by the test of `zone export` after a stop.
@@ -2825,7 +2828,11 @@ async fn run(
     // A signal that came at any step of the start up to here stops it before NOTIFY, the updates
     // and the timer begin, and before the doors and the socket of the API serve, so a client that
     // waits on the socket gets no answer and changes nothing (review R-NTB2-001). Nothing from
-    // this look to the serve below waits, so a later signal is one that came while the server ran.
+    // this look to the serve below waits, so a later signal is one that came while the server ran
+    // (review R-NTS-001): `begin` and the reports spawn tasks; the snapshot is a pointer; a log
+    // line goes into the queue of the log, which never waits (ADR-326); `serve_doors` swaps one
+    // pointer under the write lock of its channel, which a door holds for the copy of a pointer
+    // alone; and the socket of the API is spawned, not served here.
     if let Some(signal) = stops.pending() {
         tracing::info!(%signal, "stopping before the start ends");
         return Ok(());

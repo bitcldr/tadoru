@@ -431,6 +431,9 @@ warning `asked again to stop, so the stop ends here`. The stop goes on in that h
 the log writes the lines that wait. The writer that the stop waited for is cut off then, so send
 it only to a stop that does not end.
 
+NOTIFY stops at a step of the stop, and not at the signal. An update that commits between the
+signal and that step can still send its NOTIFY, and after that step no NOTIFY goes out.
+
 A reader of the log that stops reading does not hold the stop. At its end, the stop gives the lines
 that wait 2 seconds to reach standard output. After a second signal they get half a second, and the
 process ends with exit status 1. Lines that still wait then are lost, and no counter counts them.
