@@ -385,6 +385,13 @@ test("the page and the table use the keys of the table", () => {
     "zones.transfers.review",
     "zones.transfers.saved",
     "zones.transfers.moved",
+    "zones.transfers.whoThisZone",
+    "zones.transfers.rule",
+    "zones.transfers.networks",
+    "zones.transfers.networksHelp",
+    "zones.transfers.addRule",
+    "zones.transfers.removeRule",
+    "zones.transfers.moreConditions",
     "zones.edit.edit",
     "settings.table.ruleFrom",
   ]

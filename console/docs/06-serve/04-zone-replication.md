@@ -483,7 +483,7 @@ said that the server does not send the notice yet.
 - [x] Add "Edit" to the panel: the form drawer, the review and the save of "Servers to notify", in
       `features/zones/transfers-form.tsx`. Update `manual/zones.md`. Route:
       `PATCH /api/zones/{id}` with `notify`, on `main`. (about 450 lines, the second part)
-- [ ] Add "Who can transfer this zone" to the drawer, with the rules in place: "Networks", "Remove
+- [x] Add "Who can transfer this zone" to the drawer, with the rules in place: "Networks", "Remove
       rule", "Add a rule", the checks of each rule and the place of a refusal under the Networks
       of its rule. Update `manual/zones.md`, and remove the row of `transfer.allow` from
       `server-requests.md`. Route: `PATCH /api/zones/{id}` with `transfer.allow`, on `main`.
