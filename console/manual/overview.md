@@ -138,6 +138,25 @@ Each list has three columns:
 A long name ends with "…". To see the full name, put the pointer on it. If the range has no
 queries, the list says "No queries in this range".
 
+The server keeps the names and the devices of each hour for a shorter time than the counts. When
+the lists pass their share of the size of the query log, a quarter of it at most, the server
+removes the lists of the oldest hours first. The server also keeps no list of names for an hour while "Store the names" is
+off in the DNS settings, and no list of devices while "Store the clients" is off. "Clear names"
+and "Clear devices" in the query log can clear the lists too. The cards still count the queries of
+those hours.
+
+When a list misses the queries of some hours, a gray line under the list says so:
+
+- "The list counts from 10:00 on. Older hours lost their lists to the size of the query log or to
+  the privacy settings." Some hours with queries before 10:00 have no list. The cards still count
+  their queries. In the ranges "7 days" and "30 days", the line gives the date
+  too, for example "2026-10-30 10:00".
+- "This range has no list. Its hours lost their lists to the size of the query log or to the
+  privacy settings." No hour of the range has a list. This line takes the place of the rows.
+
+An hour with no query has no list either, so a quiet night gives no line. If an hour without a
+list comes after the first hour with a list, the console cannot tell, and no line shows.
+
 ## How answered
 
 The panel "How answered" shows a ring with the parts of all queries in the time range. The parts

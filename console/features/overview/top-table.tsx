@@ -6,6 +6,7 @@ import { PanelSection, PanelState, type Retry } from "@/components/feedback/stat
 import { NavLink } from "@/components/nav/link"
 import type { TopList } from "@/lib/api/stats"
 import { formatCount, formatShare } from "@/lib/format"
+import type { Phrase } from "@/lib/phrase"
 import type { OverviewRange } from "@/lib/polling/overview-range"
 import { deviceHref, type TopRow } from "@/lib/top-rows"
 import type { Panel } from "@/lib/polling/panel"
@@ -19,6 +20,9 @@ type TopTableProps = {
   // and each one links to its queries in the query log, over the range.
   list: TopList
   panel: Panel<TopRow[]>
+  // How far back the list reaches, where it lost names (`namesNote`). A list
+  // with no row shows it in place of "No queries in this range".
+  note: Phrase | null
   range: OverviewRange
   // Reads again after a failed first read.
   retry: Retry
@@ -26,8 +30,9 @@ type TopTableProps = {
 
 // One top list of the overview: the key, its queries, and the share that a
 // blocklist answered. Names and addresses use the mono face.
-export function TopTable({ title, list, panel, range, retry }: TopTableProps) {
+export function TopTable({ title, list, panel, note, range, retry }: TopTableProps) {
   const { t } = useTranslation()
+  const noteText = note && t(note.key, note.values)
   return (
     <PanelSection title={title} className="gap-2">
       <PanelState
@@ -35,9 +40,14 @@ export function TopTable({ title, list, panel, range, retry }: TopTableProps) {
         retry={retry}
         loadingRows={5}
         loadingClass="h-6"
-        empty={{ when: (rows) => rows.length === 0, text: t("overview.noQueries") }}
+        empty={{ when: (rows) => rows.length === 0, text: noteText ?? t("overview.noQueries") }}
       >
-        {(rows) => <Rows list={list} rows={rows} range={range} />}
+        {(rows) => (
+          <>
+            <Rows list={list} rows={rows} range={range} />
+            {noteText ? <p className="text-muted-foreground text-sm">{noteText}</p> : null}
+          </>
+        )}
       </PanelState>
     </PanelSection>
   )

@@ -6,7 +6,7 @@ import type { QueryFunctionContext } from "@tanstack/query-core"
 
 import { unwrap } from "../../lib/api/client.ts"
 import { keys } from "../../lib/api/keys.ts"
-import { type Hour, type Range, readHourly, readTop, type TopList } from "../../lib/api/stats.ts"
+import { type Hour, type Range, readHourly, readTop, type TopList, type TopRanks } from "../../lib/api/stats.ts"
 import { type OverviewRange, rangeOf } from "../../lib/polling/overview-range.ts"
 
 // The rows that a top list shows. The server sends no more than this.
@@ -15,6 +15,10 @@ const TOP_LIMIT = 10
 // The hours of a read, with the ends of the range that the read asked for. The chart needs the
 // ends to fill the hours that have no bucket.
 export type HoursRead = Range & { hours: Hour[] }
+
+// A top list, with the ends of the range that the read asked for. The note of how far back the
+// list reaches counts only the hours of that range (`names-reach.ts`).
+export type TopRead = Range & TopRanks
 
 export function hourlyQuery(range: OverviewRange, send?: typeof fetch) {
   // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
@@ -33,9 +37,9 @@ export function topQuery(list: TopList, range: OverviewRange, send?: typeof fetc
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.top(list, range),
-    queryFn: async ({ signal }: QueryFunctionContext) => {
+    queryFn: async ({ signal }: QueryFunctionContext): Promise<TopRead> => {
       const span = rangeOf(range, Date.now())
-      return unwrap(await readTop({ list, ...span, limit: TOP_LIMIT }, signal, send))
+      return { ...span, ...unwrap(await readTop({ list, ...span, limit: TOP_LIMIT }, signal, send)) }
     },
   }
 }

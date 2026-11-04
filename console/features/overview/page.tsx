@@ -17,11 +17,11 @@ import { sourcesQuery } from "@/lib/api/blocklists"
 import { healthQuery } from "@/lib/api/health"
 import { infoQuery } from "@/lib/api/info"
 import { keys } from "@/lib/api/keys"
-import type { TopRanks } from "@/lib/api/stats"
 import { rulesCard } from "@/features/overview/card-data"
 import { answeredDonut } from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
-import { hourlyQuery, topQuery } from "@/features/overview/reads"
+import { namesNote } from "@/features/overview/names-reach"
+import { hourlyQuery, topQuery, type TopRead } from "@/features/overview/reads"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
 import { hourlySeries } from "@/features/overview/series"
 import { topRows } from "@/lib/top-rows"
@@ -59,9 +59,10 @@ function RangedOverview() {
   return <OverviewPanels key={range} range={range} control={control} />
 }
 
-// The rows of a top list, from the ranks of its answer. The function is the
-// same at each render, so `select` runs again only for a new answer.
-const rowsOf = (answer: TopRanks) => topRows(answer.ranks)
+// The rows of a top list, from the ranks of its answer, and the read for the
+// note of its reach. The function is the same at each render, so `select`
+// runs again only for a new answer.
+const viewOf = (read: TopRead) => ({ rows: topRows(read.ranks), read })
 
 // Each route is a query, and each poll reads them all again in parallel.
 // Each query fills its own panel, so a failed route fails only its panel.
@@ -72,8 +73,8 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const info = useQuery(infoQuery())
   const hourly = useQuery(hourlyQuery(range))
   const sources = useQuery(sourcesQuery())
-  const names = useQuery({ ...topQuery("names", range), select: rowsOf })
-  const devices = useQuery({ ...topQuery("devices", range), select: rowsOf })
+  const names = useQuery({ ...topQuery("names", range), select: viewOf })
+  const devices = useQuery({ ...topQuery("devices", range), select: viewOf })
   const polling = usePolling({
     keys: [
       keys.health,
@@ -100,8 +101,12 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const series = panelOf({ data: points, error: hourly.error })
   const answered = panelOf({ data: donut, error: hourly.error })
   const rules = rulesCard(sources)
-  const topNames = panelOf(names)
-  const topDevices = panelOf(devices)
+  const topNames = panelOf({ data: names.data?.rows, error: names.error })
+  const topDevices = panelOf({ data: devices.data?.rows, error: devices.error })
+  // The note of a list needs the hours too. Without them, the list shows no note.
+  const reachOf = (read: TopRead | undefined) => (hoursData && read ? namesNote(hoursData.hours, read, range) : null)
+  const namesReach = reachOf(names.data?.read)
+  const devicesReach = reachOf(devices.data?.read)
   const retry: Retry = { onRetry: polling.readNow, busy: polling.reading }
   const { t } = useTranslation()
 
@@ -118,9 +123,23 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
       <QueriesChart panel={series} range={range} retry={retry} />
       <WaitingPanel title={t("overview.devices")} panel="devicesPerHour" />
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-        <TopTable title={t("overview.top.names")} list="names" panel={topNames} range={range} retry={retry} />
+        <TopTable
+          title={t("overview.top.names")}
+          list="names"
+          panel={topNames}
+          note={namesReach}
+          range={range}
+          retry={retry}
+        />
         <WaitingPanel title={t("overview.top.blocked")} panel="topBlocked" />
-        <TopTable title={t("overview.top.devices")} list="devices" panel={topDevices} range={range} retry={retry} />
+        <TopTable
+          title={t("overview.top.devices")}
+          list="devices"
+          panel={topDevices}
+          note={devicesReach}
+          range={range}
+          retry={retry}
+        />
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <Donut
