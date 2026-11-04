@@ -13,8 +13,9 @@ Above the filter bar are four buttons: "Last hour", "Last 24 hours", "Last 7 day
 "Everything". The page starts with "Last hour". Click a button to show the queries of that time
 range. The button of the range that is open is shaded.
 
-The page first shows the newest 1,000 queries of the range. To see more, use "Load older
-queries" under the rows.
+The page first shows the newest 100 queries of the range. To see more, use "Load older
+queries" under the rows. To read 50 or 250 queries at a time, pick the count in "Rows per page"
+under the rows. The address of the page keeps it, for example `/queries/?size=250`.
 
 ## Show the queries of one device
 
@@ -45,7 +46,7 @@ cannot use them yet. Put the pointer on one, or move to it with the Tab key, and
 with a later Tadoru release".
 
 The server cannot filter by these yet. The console does not filter the rows in your browser
-either. Such a filter sees only the 1,000 rows on the page, so it can miss queries and still look
+either. Such a filter sees only the rows on the page, so it can miss queries and still look
 complete.
 
 ## The rows
@@ -85,8 +86,8 @@ device keeps the sort.
 
 In an order other than newest first:
 
-- The button under the rows is "Load more queries". It adds the next 1,000 rows in the same
-  order.
+- The button under the rows is "Load more queries". It adds the next rows in the same order, as
+  many as "Rows per page" says.
 - New queries do not go into the rows, because their place in the order can be anywhere. A line
   above the rows counts them, for example "3 new queries since this sort. Sort again". Click it
   to read the first page of the order again.
@@ -230,7 +231,7 @@ The panel "Path of this answer" takes the whole width of the screen.
 
 ## Older queries
 
-Under the rows is the button "Load older queries". Click it to add the next 1,000 older queries
+Under the rows is the button "Load older queries". Click it to add the next page of older queries
 of the range under the rows. When no older query is left in the range, the button goes away.
 
 ## New queries
@@ -242,8 +243,8 @@ At each read, the page asks the server for the queries that came after the newes
 - If you scrolled down, the rows do not move. A line above the rows says how many new queries
   wait, for example "3 new queries. Show them". Click the line to put them on top and go to the
   top of the rows.
-- If more than 1,000 new queries came in, the line says "More than 1,000 new queries. Show the
-  newest". Click it to read the newest 1,000 queries again. They take the place of the rows. Until
+- If more new queries came in than "Rows per page" says, the line says for example "More than 100
+  new queries. Show the newest". Click it to read the newest queries again. They take the place of the rows. Until
   you click it, the page does not read new queries.
 
 ## Dropped queries

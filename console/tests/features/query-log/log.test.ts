@@ -14,9 +14,10 @@ import {
   pageParts,
   pollPlan,
 } from "../../../features/query-log/log.ts"
-import { PAGE_SIZE } from "../../../features/query-log/paging.ts"
 
 const NOW = 1_760_000_000_000
+// The size of a page of the filters of these tests.
+const PAGE_SIZE = 100
 
 function row(at: number, name: string): Query {
   return {
@@ -51,7 +52,7 @@ function answer(rows: Query[], dropped = 0, cursors: Partial<Queries> = {}): Que
   }
 }
 
-const SORTED = { sort: "time", order: "desc" } as const
+const SORTED = { sort: "time", order: "desc", size: 100 } as const
 
 // A full page of rows, one per millisecond, newest first, from `newest` down.
 function fullPage(newest: number): Query[] {
@@ -62,7 +63,7 @@ function log(parts: Partial<LogState> = {}): LogState {
   return { rows: [], pending: [], full: false, dropped: 0, complete: false, cursor: null, origin: {}, ...parts }
 }
 
-const ANY_HOUR = { range: "1h", device: null, sort: "time", order: "desc" } as const
+const ANY_HOUR = { range: "1h", device: null, sort: "time", order: "desc", size: 100 } as const
 
 test("the first page gives the rows, the dropped count, and whether older rows exist", () => {
   const short = firstLog(answer([row(NOW, "a"), row(NOW - 1, "b")], 120), ANY_HOUR)
@@ -87,7 +88,7 @@ test("the poll reads from the newest row, with the device, and no to", () => {
   const top = row(NOW, "a")
   const step = newerQuery(
     log({ rows: [top, row(NOW - 1, "b")] }),
-    { range: "1h", device: "fd00::1", sort: "time", order: "desc" },
+    { range: "1h", device: "fd00::1", sort: "time", order: "desc", size: 100 },
     NOW + 9,
   )
   assert.ok(step)
@@ -144,13 +145,13 @@ test("a full poll at the top becomes the new first page, with older rows to load
 test("a full poll that ends with the known rows of its millisecond leaves them to the older read", () => {
   const known = row(NOW - 2000, "known")
   const state = log({ rows: [known], complete: true })
-  const step = newerQuery(state, { range: "all", device: null, sort: "time", order: "desc" }, NOW + 9)
+  const step = newerQuery(state, { range: "all", device: null, sort: "time", order: "desc", size: 100 }, NOW + 9)
   assert.ok(step)
   const page = [...fullPage(NOW).slice(0, PAGE_SIZE - 1), known]
   const next = applyNewer(state, step, answer(page), true)
   assert.deepEqual(names(next.rows), names(page.slice(0, PAGE_SIZE - 1)))
   assert.equal(next.complete, false)
-  const older = olderQuery(next, { range: "all", device: null, sort: "time", order: "desc" }, NOW + 9)
+  const older = olderQuery(next, { range: "all", device: null, sort: "time", order: "desc", size: 100 }, NOW + 9)
   assert.ok(older)
   const filled = applyOlder(next, older, answer([row(NOW - PAGE_SIZE + 2, "r" + String(NOW - PAGE_SIZE + 2)), known]))
   assert.equal(filled.rows.at(-1), known)
@@ -175,7 +176,7 @@ test("a poll further down keeps the old rows under the reader", () => {
 
 test("the range all drops no row", () => {
   const state = log({ rows: [row(NOW, "a"), row(1, "first")] })
-  const step = newerQuery(state, { range: "all", device: null, sort: "time", order: "desc" }, NOW + 9)
+  const step = newerQuery(state, { range: "all", device: null, sort: "time", order: "desc", size: 100 }, NOW + 9)
   assert.ok(step)
   assert.equal(step.start, null)
   const next = applyNewer(state, step, answer([row(NOW + 1, "new")]), true)
@@ -204,7 +205,7 @@ test("the older read keeps the oldest millisecond inside the range", () => {
   const oldest = row(NOW - 1, "b")
   const step = olderQuery(
     log({ rows: [row(NOW, "a"), oldest] }),
-    { range: "1h", device: "10.0.0.2", sort: "time", order: "desc" },
+    { range: "1h", device: "10.0.0.2", sort: "time", order: "desc", size: 100 },
     NOW,
   )
   assert.ok(step?.kind === "time")
@@ -223,7 +224,7 @@ test("the older read still runs when the range starts at the oldest row", () => 
 test("no older read once the range starts after the oldest row", () => {
   const state = log({ rows: [row(NOW - 3_600_001, "a")] })
   assert.equal(olderQuery(state, ANY_HOUR, NOW), null)
-  assert.ok(olderQuery(state, { range: "all", device: null, sort: "time", order: "desc" }, NOW))
+  assert.ok(olderQuery(state, { range: "all", device: null, sort: "time", order: "desc", size: 100 }, NOW))
   assert.equal(olderQuery(log(), ANY_HOUR, NOW), null)
 })
 
@@ -239,7 +240,7 @@ test("older rows go below, without the known rows of the oldest millisecond", ()
 
 test("a full older page leaves more rows to load", () => {
   const state = log({ rows: [row(NOW + PAGE_SIZE, "a")] })
-  const step = olderQuery(state, { range: "all", device: null, sort: "time", order: "desc" }, NOW)
+  const step = olderQuery(state, { range: "all", device: null, sort: "time", order: "desc", size: 100 }, NOW)
   assert.ok(step)
   const next = applyOlder(state, step, answer(fullPage(NOW + PAGE_SIZE - 1)))
   assert.equal(next.rows.length, PAGE_SIZE + 1)
@@ -275,7 +276,7 @@ test("the poll reads nothing while the table is full", () => {
 
 // A sort other than newest first pages with the cursor of the server, and its poll counts the
 // rows written since. The table never changes under a sort until the first page is read again.
-const SLOWEST = { range: "1h", device: null, sort: "duration", order: "desc" } as const
+const SLOWEST = { range: "1h", device: null, sort: "duration", order: "desc", size: 100 } as const
 
 test("a sorted first page keeps the cursors, and an answer without before is the last page", () => {
   const first = firstLog(answer([row(NOW, "a")], 0, { before: "b1", after: "a1" }), SLOWEST)
@@ -340,4 +341,13 @@ test("newest first, a page with no row is empty, and under a sort it can still h
     empty: true,
     next: false,
   })
+})
+
+// The server says in `limit` the size that it used, so a page of 50 rows is full at 50.
+test("a page of the size that the server used is full, and older rows can wait", () => {
+  const filters = { ...ANY_HOUR, size: 50 } as const
+  const rows = fullPage(NOW).slice(0, 50)
+  assert.equal(firstLog(answer(rows, 0, { limit: 50 }), filters).complete, false)
+  assert.equal(firstLog(answer(rows.slice(1), 0, { limit: 50 }), filters).complete, true)
+  assert.equal(olderQuery(firstLog(answer(rows, 0, { limit: 50 }), filters), filters, NOW)?.query.limit, 50)
 })

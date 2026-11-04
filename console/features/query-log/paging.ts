@@ -5,14 +5,11 @@
 import type { Query, QueryFilter } from "../../lib/api/queries.ts"
 import { type LogFilters, newestFirst, RANGE_MS } from "../../lib/polling/log-filters.ts"
 
-// The most rows that the server sends in one answer.
-export const PAGE_SIZE = 1000
-
 // The first page. It sends no `to`, so the server reads up to its own clock,
 // and a browser clock behind the server does not hide the newest rows. `now`
 // is the clock of the browser in epoch milliseconds. A sort other than newest
 // first sends its `sort` and `order`. Newest first sends neither, as before.
-export function firstPage({ range, device, sort, order }: LogFilters, now: number): QueryFilter {
+export function firstPage({ range, device, sort, order, size }: LogFilters, now: number): QueryFilter {
   const length = RANGE_MS[range]
   const read: QueryFilter = {}
   if (length !== null) {
@@ -21,7 +18,7 @@ export function firstPage({ range, device, sort, order }: LogFilters, now: numbe
   if (device !== null) {
     read.device = device
   }
-  read.limit = PAGE_SIZE
+  read.limit = size
   if (!newestFirst({ sort, order })) {
     read.sort = sort
     read.order = order
@@ -43,7 +40,7 @@ export type NewerRead = { from: number; skip: number }
 // page of that millisecond, no read with the same `to` can give a new row. The
 // read then moves one millisecond back, and the rest of that millisecond is
 // lost until a cursor exists.
-export function olderPage(rows: readonly Query[], limit: number = PAGE_SIZE): OlderRead | null {
+export function olderPage(rows: readonly Query[], limit: number): OlderRead | null {
   const oldest = rows.at(-1)
   if (oldest === undefined) {
     return null
