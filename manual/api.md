@@ -1633,7 +1633,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
@@ -5634,6 +5634,7 @@ One zone of an operator, as the server runs it.
 | --- | --- | --- | --- |
 | `anames` | array of [`AnameRow`](#schema-anamerow) | no | Each ANAME owner of the zone, in the canonical order of its names, with where its set stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone. |
 | `enabled` | boolean | yes | Whether `zone.toml` turns the zone on. A zone turned off answers no name. |
+| `first_serial` | integer | no | The first serial of the history of the apex in the serial witness: every serial that the apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present with it alone. |
 | `frozen_since` | integer | no | When the freeze was made, in seconds since 1970. Present for a frozen zone alone. |
 | `id` | string | yes | The id of the zone, the name of its directory under `zones/`. |
 | `kind` | [`ZoneKind`](#schema-zonekind) | yes | What kind of zone it is. |
@@ -5643,6 +5644,7 @@ One zone of an operator, as the server runs it.
 | `records_off` | integer | no | How many records `;off` lines turn off, counted as `records` is, and absent where it is. |
 | `replication` | [`ReplicationRow`](#schema-replicationrow) | no | What `zone.toml` of the zone names for zone transfers and NOTIFY, in place of `[zones]` of `server.toml`. Present for a primary zone on `GET /api/zones/{id}` alone, so the list stays small. A stub zone takes none of these keys, so it has none. Where it is absent, it says nothing of the rules of the zone: it does not mean that the zone takes those of `[zones]`. |
 | `serial` | integer | no | The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of its own. |
+| `served_serial` | integer | no | The last serial that the apex of the zone served, from its row in the serial witness. A zone of the apex never serves a serial behind it. The value is the last copy of the rows that the witness published, so a write in flight can leave it behind the row on the disk for a moment. It can be ahead of `serial`: the row is written before the zone serves its new serial, and a zone that the witness stops can hold a serial behind its row until its serial moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or past the bound too. A row stays after its zone goes, so a zone made again at the apex, under any id, counts from it. |
 | `serving` | [`ZoneState`](#schema-zonestate) | no | What the zone answers where it is not served as usual: turned off, stopped for its journal, at its files, or unsettled. Absent where the zone answers from its records and takes the changes that its state says. |
 | `state` | [`ZoneEdits`](#schema-zoneedits) | yes | How the records of the zone change. |
 | `stub` | [`StubRow`](#schema-stubrow) | no | Where the servers of a stub zone come from, and where its last refresh stands. Present for a stub zone on `GET /api/zones/{id}` alone, so the list stays small. |

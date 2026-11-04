@@ -795,7 +795,9 @@ a fresh transfer of the whole zone.
 Where less than an eighth of that room is left, the server logs `a zone has used most of its serial
 space`, and [A history near its end](troubleshooting.md#a-history-near-its-end) says what to do.
 
-[Logs and metrics](observability.md#the-serial-witness) lists the metrics of the witness:
+`GET /api/zones/{id}` answers the row of the apex of the zone: `served_serial`, the last serial
+that it served, and `first_serial`, the first serial of its history. A zone with no row has
+neither. [Logs and metrics](observability.md#the-serial-witness) lists the metrics of the witness:
 the moves, the zones that it stops, its writes and its rows.
 
 A thaw keeps the serial ahead of the witness as well. `tadoru zone thaw --serial-bump` moves the

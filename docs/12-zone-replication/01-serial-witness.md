@@ -1566,7 +1566,16 @@ reaches a recorder that the publish of a start or a reload installs after the st
 (task 19).
 
 **API.** `GET /api/zones/{id}` gains `served_serial` and `first_serial`, from the row of its apex,
-and the state `stopped` with its reason. `manual/api.md` is generated again. No route is new.
+and the state `stopped` with its reason. `manual/api.md` is generated again. No route is new. Both
+fields are absent where the apex has no row, or where the process holds no witness, and present for
+a fenced row and a row past the bound too. The list of `GET /api/zones` carries neither. The route
+takes no lock of the witness, which a writer holds through one write and its sync: it reads a copy
+of the first and the last serial of each row, which the witness stores again whole at each change
+of its rows, once for a batch, and at each read back after a failed write, a `SerialMove` included.
+The two fields are that last published copy. A write in flight can leave them behind the row on
+the disk for a moment, between its commit and the store of the copy. The copy can also be of a
+moment after the view of the zones, and `served_serial` can be ahead of `serial`: a row is written
+before its zone serves (task 19).
 
 **Command line.** `manual/cli.md` lists five commands, each with the server stopped, under the lock
 of the state root:
@@ -3433,7 +3442,7 @@ sees. Its line says so with "(ADR-194)".
         2^31 - 2 past 1: the held zone meets the refusal of a zone frozen here, and the others
         restore. `tests/witness_restore.rs` runs the held kind through the built binary, with the
         same control. Breaks run: no check with `--yes`, and a check only where the manager opens.
-- [ ] 19. What an operator sees (ADR-194).
+- [x] 19. What an operator sees (ADR-194).
       - The log lines, the health report, the five metrics, and `served_serial` and `first_serial`
         with the state of `GET /api/zones/{id}`.
       - `manual/zones.md`, `manual/troubleshooting.md` with the line of "What the guarantee covers",
@@ -3611,6 +3620,10 @@ sees. Its line says so with "(ADR-194)".
       `manual/troubleshooting.md` and `manual/zones.md`. Tests: the line and the counter of one
       move, the line, the gauge and the health report of one lost witness, a stopped zone turned
       off, a late recorder, the warning, and the word of each reason of a stop.
+- [x] 19i. `api`: `served_serial` and `first_serial` of `GET /api/zones/{id}`, from the copy, with
+      no lock of the witness. `manual/api.md` generated again. Tests: no witness, no row, a seeded
+      row and a later serial, a fenced row, a row past the bound, a stub zone, and reads while a
+      writer holds the witness.
 - [ ] 20. Benchmarks of the cost.
       - The update path at the 50th and the 99th percentile and its rate, with and without the sync
         of the witness, on an SSD and on an SD card where one is at hand.
