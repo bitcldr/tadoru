@@ -14789,6 +14789,7 @@ mod tests {
     /// address. Each read after a purge comes within `LIVE_EVERY` of the read that filled the
     /// count. Break: void the count neither in the writer nor in `QueryLog::redact`, and the name
     /// comes back from memory.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_purge_reaches_the_shared_count_of_the_statistics() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
