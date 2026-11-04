@@ -114,6 +114,36 @@ fn refused(name: &'static str, file: u8, text: &str, setting: &str) -> Seed {
     }
 }
 
+/// A valid `server.toml` whose comments hold `# max_retries = =` and `# max_retries.a = 1`.
+const UNREAD_COMMENTS: &str = "max_retries = 3\n# max_retries = =\n# max_retries.a = 1\n";
+
+/// The two crash files of `setting_write`, the input that the fuzzer found and the five bytes of
+/// text it comes down to, `==\n.=`, are each the refusal of the content of `clients.toml`. A
+/// dotted key over a value that does not read panicked `toml_edit` 0.23.10, and the strict read
+/// of `config::toml_text` refuses the text first.
+#[test]
+fn a_dotted_key_over_a_broken_value_is_a_refusal_of_content() {
+    let dir = fuzz_dir("regressions");
+    for name in [
+        "crash-7608c50cc9e799a250509c601ede29fb8f6c2734",
+        "dotted-key-over-broken-value",
+    ] {
+        let bytes = std::fs::read(dir.join(name)).expect("the crash file");
+        let input = setting_write::decode(&bytes).expect("it decodes");
+        match setting_write::check(&input) {
+            Err(config::CommandError::Invalid(error)) => {
+                assert_eq!(error.setting.as_deref(), Some("content"), "{name}");
+                assert!(error.file.ends_with("clients.toml"), "{name}: {error}");
+                assert!(
+                    error.problem.contains("TOML parse error"),
+                    "{name}: {error}"
+                );
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
 /// The seeds: the default files with a change each, and small texts.
 fn seeds() -> Vec<Seed> {
     let server = ConfigFile::Server.default_text();
@@ -210,6 +240,15 @@ fn seeds() -> Vec<Seed> {
             Some(rule),
         ),
         refused("zone-unset-inline", 3, &zone_inline, "transfer.allow"),
+        // Comments that read as TOML of their own once the `#` is off, and panicked `toml_edit`
+        // 0.23.10 then (`config::toml_text`).
+        gives(
+            "server-unset-unread-comments",
+            0,
+            UNREAD_COMMENTS,
+            "max_retries",
+            None,
+        ),
     ]
 }
 
@@ -235,17 +274,12 @@ fn seeds_are_written_and_hold() {
     }
 }
 
-/// Every file under `regressions/setting_write/` holds the rules of the target. The target has
-/// found no crash, so the directory holds no input, and this says so rather than passing on
-/// nothing. When the first crash file arrives with its named test, replace the first assertion
-/// with the one of the other crates: at least one input.
+/// Every file under `regressions/setting_write/` holds the rules of the target. The directory
+/// holds at least one input, so this does not pass on nothing.
 #[test]
 fn every_regression_holds() {
     let dir = fuzz_dir("regressions");
-    assert!(
-        inputs(&dir).is_empty(),
-        "flip this assertion with the first crash file"
-    );
+    assert!(!inputs(&dir).is_empty(), "no input to replay");
     for (name, bytes) in inputs(&dir) {
         if let Some(input) = setting_write::decode(&bytes) {
             // A refusal is an answer; a broken rule panics, after the name of its file.

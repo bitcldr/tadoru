@@ -4201,23 +4201,21 @@ fn set_in_text(
     setting: &str,
     value: &str,
 ) -> Result<String, CommandError> {
-    let mut document: toml_edit::DocumentMut =
-        text.parse().map_err(|error: toml_edit::TomlError| {
-            ConfigError::invalid(file, "content", error.to_string())
-        })?;
+    // Each read goes through `toml_text`, whose strict read keeps a text that `toml_edit` cannot
+    // recover from away from it.
+    let mut document = crate::toml_text::editable(text)
+        .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
 
     // The value is parsed as TOML rather than taken as a string, so `3` is a
     // number and `"3"` is text, exactly as the file spells them. A caller that
     // sends nonsense finds out here rather than at the next start.
-    let parsed = format!("value = {value}")
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|error: toml_edit::TomlError| {
-            ConfigError::invalid(
-                file,
-                setting,
-                format!("{value} is not a value this file can hold: {error}"),
-            )
-        })?;
+    let parsed = crate::toml_text::editable(&format!("value = {value}")).map_err(|error| {
+        ConfigError::invalid(
+            file,
+            setting,
+            format!("{value} is not a value this file can hold: {error}"),
+        )
+    })?;
     // One value, and nothing after it. `4\nmax_udp_payload = 512` parses as two settings
     // here, and reading the first quietly accepted a payload that asked for two changes
     // while the audit row named one. It also let the write below build a line with a second
@@ -4257,7 +4255,7 @@ fn set_in_text(
     if path.len() == 1
         && document.get(setting).is_none()
         && let Some(uncommented) = uncomment_default(text, setting, value)
-        && let Ok(parsed) = uncommented.parse::<toml_edit::DocumentMut>()
+        && let Ok(parsed) = crate::toml_text::editable(&uncommented)
         && parsed.get(setting).is_some()
         && only_this_setting_arrived(&document, &parsed, setting)
     {
@@ -4274,7 +4272,7 @@ fn set_in_text(
         && document.get(parent).is_none()
     {
         if let Some(uncommented) = uncomment_table_default(text, parent, key, value, false)
-            && let Ok(parsed) = uncommented.parse::<toml_edit::DocumentMut>()
+            && let Ok(parsed) = crate::toml_text::editable(&uncommented)
             && only_this_table_key_arrived(&document, &parsed, parent, key)
         {
             return Ok(uncommented);
@@ -4304,7 +4302,7 @@ fn set_in_text(
         let in_place = uncomment_table_default(text, parent, key, value, false);
         let beside = || header_above_blocks(text, parent, key, value);
         for written in [in_place, beside()].into_iter().flatten() {
-            if let Ok(parsed) = written.parse::<toml_edit::DocumentMut>()
+            if let Ok(parsed) = crate::toml_text::editable(&written)
                 && only_this_table_key_arrived(&document, &parsed, parent, key)
             {
                 return Ok(written);
@@ -4320,7 +4318,7 @@ fn set_in_text(
         && let Some(live) = document.get(parent).and_then(toml_edit::Item::as_table)
         && live.get(key).is_none()
         && let Some(uncommented) = uncomment_table_default(text, parent, key, value, true)
-        && let Ok(parsed) = uncommented.parse::<toml_edit::DocumentMut>()
+        && let Ok(parsed) = crate::toml_text::editable(&uncommented)
         && one_key_joined(live, &document, &parsed, parent, key)
     {
         return Ok(uncommented);
@@ -4400,7 +4398,7 @@ fn unset_in_text(
     setting: &str,
     documented: Option<&str>,
 ) -> Result<String, CommandError> {
-    let document = toml_edit::Document::parse(text)
+    let document = crate::toml_text::spanned(text)
         .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
     let path = toml_edit::Key::parse(setting).map_err(|error| {
         ConfigError::invalid(
@@ -4486,7 +4484,7 @@ fn unset_in_text(
         changed.insert_str(start, &format!("{}{line_end}", block.join(between)));
     }
     // What is left reads, and its table holds every other setting and none of this one.
-    let left = toml_edit::Document::parse(changed.as_str())
+    let left = crate::toml_text::spanned(changed.as_str())
         .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
     let left_table = match names.as_slice() {
         [_] => Some(left.as_table()),
@@ -4538,7 +4536,9 @@ fn commented_block<'t>(lines: &[&'t str], key: &str) -> Option<Vec<&'t str>> {
         let bare = line.trim_start_matches('\u{feff}').trim_start();
         value.push_str(bare.strip_prefix('#')?);
         value.push('\n');
-        if toml_edit::Document::parse(value.as_str()).is_ok_and(|read| read.contains_key(key)) {
+        // Through the strict read too: the text of comments is any text at all, and two lines such
+        // as `# a = =` and `# a.b = 1` panicked `toml_edit` 0.23.10 (`toml_text`).
+        if crate::toml_text::spanned(value.as_str()).is_ok_and(|read| read.contains_key(key)) {
             return Some(lines[..=count].to_vec());
         }
     }
@@ -12487,6 +12487,95 @@ mod tests {
             manager.generations.current().unwrap(),
             Some(applied.revision)
         );
+    }
+
+    /// A valid `server.toml` whose comments hold `# max_retries = =` and `# max_retries.a = 1`,
+    /// adopted from the config root, takes an `Unset` of `max_retries`: the revision activates
+    /// with both comments kept, and the next command lands on it. The comments, read as TOML,
+    /// panicked `toml_edit` 0.23.10 in the write path, with the row left at `received`
+    /// (`toml_text`).
+    #[test]
+    fn an_unset_beside_comments_that_do_not_read_activates() {
+        let (_dir, manager) = manager();
+        let comments = "# max_retries = =\n# max_retries.a = 1\n";
+        std::fs::write(
+            manager.roots.config.path.join("server.toml"),
+            format!("max_retries = 3\n{comments}"),
+        )
+        .unwrap();
+        let adopted = manager.adopt(100).unwrap().expect("a revision");
+        let unset = Payload::Unset {
+            path: PathBuf::from("server.toml"),
+            setting: "max_retries".into(),
+        };
+        let applied = manager.submit(command("unset", unset), 110).unwrap();
+        assert_eq!(applied.revision, adopted + 1);
+        assert_eq!(running(&manager, "server.toml"), comments);
+        let row = manager
+            .control
+            .by_revision(applied.revision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, CommandState::Activated);
+        assert_eq!(
+            manager
+                .snapshot_of(applied.revision)
+                .unwrap()
+                .server
+                .max_retries(),
+            2
+        );
+        let set = Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: "max_retries".into(),
+            value: "4".into(),
+        };
+        let next = manager.submit(command("set", set), 120).unwrap();
+        assert_eq!(
+            running(&manager, "server.toml"),
+            "max_retries = 4\n# max_retries.a = 1\n"
+        );
+        assert_eq!(manager.generations.current().unwrap(), Some(next.revision));
+    }
+
+    /// A broken text that reaches the edit is refused and recorded as `failed`: a value whose
+    /// dotted key reaches over a broken value, and a batch that writes a broken file and then sets
+    /// a key of it. The running revision stays, and the next command lands. Each panicked
+    /// `toml_edit` 0.23.10 before the strict read of `toml_text`.
+    #[test]
+    fn a_broken_text_in_a_command_is_a_failed_row_and_the_next_command_lands() {
+        let (_dir, manager) = manager();
+        let running_before = manager.adopt(100).unwrap().expect("a revision");
+        let set = |value: &str| Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: "max_retries".into(),
+            value: value.into(),
+        };
+        let cases = [
+            ("value", set("=\nvalue.a = 1"), "max_retries"),
+            (
+                "batch",
+                Payload::Batch(vec![replace("server.toml", "==\n.="), set("4")]),
+                "content",
+            ),
+        ];
+        for (name, payload, field) in cases {
+            let refused = manager
+                .submit(command(name, payload), 110)
+                .expect_err("a broken text");
+            match &refused {
+                CommandError::Invalid(error) => {
+                    assert_eq!(error.setting.as_deref(), Some(field), "{name}");
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+            let row = manager.command_of(&id(name)).unwrap().expect("a row");
+            assert_eq!(row.state, CommandState::Failed, "{name}");
+            assert_eq!(manager.generations.current().unwrap(), Some(running_before));
+        }
+        let next = manager.submit(command("next", set("4")), 120).unwrap();
+        assert_eq!(manager.generations.current().unwrap(), Some(next.revision));
+        assert!(running(&manager, "server.toml").contains("\nmax_retries = 4\n"));
     }
 
     /// An `Unset` of a key of `[zones]` takes the key out of the table and puts its commented line

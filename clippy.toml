@@ -1,0 +1,5 @@
+disallowed-methods = [
+    { path = "toml_edit::Document::parse", reason = "read through config::toml_text" },
+    # The name of the type before toml_edit 0.23. Kept for a downgrade.
+    { path = "toml_edit::ImDocument::parse", reason = "read through config::toml_text", allow-invalid = true },
+]
