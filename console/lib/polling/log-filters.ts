@@ -25,33 +25,56 @@ export type LogOrder = "desc" | "asc"
 const LOG_SORTS: readonly LogSort[] = ["time", "duration"]
 const LOG_ORDERS: readonly LogOrder[] = ["desc", "asc"]
 
+// The counts of rows on one page that the user can pick, and the default
+// (ADR-053).
+export const PAGE_SIZES = [50, 100, 250] as const
+export type PageSize = (typeof PAGE_SIZES)[number]
+const DEFAULT_SIZE: PageSize = 100
+
 // The filters of the page. `device` is the text of `?device=`, or `null` for
 // any device. The page checks it with `isAddress` of
-// features/query-log/address.ts before a read.
-export type LogFilters = { range: LogRange; device: string | null; sort: LogSort; order: LogOrder }
+// features/query-log/address.ts before a read. `size` is the count of rows
+// on one page.
+export type LogFilters = { range: LogRange; device: string | null; sort: LogSort; order: LogOrder; size: PageSize }
 
-// The search of the query log, for its route: `?range=`, `?device=`, `?sort=`
-// and `?order=`. A key that the address does not hold, a value that the page
-// does not know and an empty device stay out, so the page applies its default.
-export type LogSearch = { range?: LogRange; device?: string; sort?: LogSort; order?: LogOrder }
+// The search of the query log, for its route: `?range=`, `?device=`,
+// `?sort=`, `?order=` and `?size=`. A key that the address does not hold, a
+// value that the page does not know and an empty device stay out, so the page
+// applies its default. The router keeps each value as text, so the size is
+// text too.
+export type LogSearch = {
+  range?: LogRange
+  device?: string
+  sort?: LogSort
+  order?: LogOrder
+  size?: `${PageSize}`
+}
 
 export function logSearch(search: Record<string, unknown>): LogSearch {
   const range = LOG_RANGES.find((each) => each === search.range)
   const device = typeof search.device === "string" && search.device !== "" ? search.device : undefined
   const sort = LOG_SORTS.find((each) => each === search.sort)
   const order = LOG_ORDERS.find((each) => each === search.order)
+  const size = PAGE_SIZES.map((each) => `${each}` as const).find((each) => each === search.size)
   return {
     ...(range === undefined ? {} : { range }),
     ...(device === undefined ? {} : { device }),
     ...(sort === undefined ? {} : { sort }),
     ...(order === undefined ? {} : { order }),
+    ...(size === undefined ? {} : { size }),
   }
 }
 
 // The filters of the page. No range gives the last hour, no device gives any
-// device, and the rows come newest first.
-export function parseFilters({ range, device, sort, order }: LogSearch): LogFilters {
-  return { range: range ?? "1h", device: device ?? null, sort: sort ?? "time", order: order ?? "desc" }
+// device, the rows come newest first, and a page holds 100 rows.
+export function parseFilters({ range, device, sort, order, size }: LogSearch): LogFilters {
+  return {
+    range: range ?? "1h",
+    device: device ?? null,
+    sort: sort ?? "time",
+    order: order ?? "desc",
+    size: PAGE_SIZES.find((each) => `${each}` === size) ?? DEFAULT_SIZE,
+  }
 }
 
 // Whether the rows come newest first, the default. Only that order merges new
@@ -84,14 +107,21 @@ export function logSpan(range: LogRange, now: number): { from: number; to: numbe
 }
 
 // The link target of the query log with these filters. The defaults, the
-// last hour, any device and newest first, stay out of the query string. A
-// link that names no sort gives newest first.
-export function logHref({ range, device, sort, order }: Pick<LogFilters, "range" | "device"> & Partial<LogFilters>) {
+// last hour, any device, newest first and 100 rows a page, stay out of the
+// query string. A link that names no sort gives newest first.
+export function logHref({
+  range,
+  device,
+  sort,
+  order,
+  size,
+}: Pick<LogFilters, "range" | "device"> & Partial<LogFilters>) {
   const search: LogSearch = {}
   if (range !== "1h") search.range = range
   if (device !== null) search.device = device
   if (sort !== undefined && sort !== "time") search.sort = sort
   if (order !== undefined && order !== "desc") search.order = order
+  if (size !== undefined && size !== DEFAULT_SIZE) search.size = `${size}`
   return { to: "/queries/", search } as const
 }
 

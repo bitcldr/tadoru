@@ -58,11 +58,12 @@ test("parseFilters reads the range and the device of the query string", () => {
     device: "192.168.1.20",
     sort: "time",
     order: "desc",
+    size: 100,
   })
 })
 
 test("parseFilters gives the last hour and any device by default", () => {
-  assert.deepEqual(read(""), { range: "1h", device: null, sort: "time", order: "desc" })
+  assert.deepEqual(read(""), { range: "1h", device: null, sort: "time", order: "desc", size: 100 })
 })
 
 test("logSearch leaves out a key that the address does not hold, and an unknown range", () => {
@@ -79,7 +80,7 @@ test("parseFilters gives the last hour for an unknown range", () => {
 })
 
 test("parseFilters keeps a device that is not an address, so the field can name it", () => {
-  assert.deepEqual(read("device=laptop"), { range: "1h", device: "laptop", sort: "time", order: "desc" })
+  assert.deepEqual(read("device=laptop"), { range: "1h", device: "laptop", sort: "time", order: "desc", size: 100 })
   assert.equal(read("device=").device, null)
 })
 
@@ -101,23 +102,42 @@ test("logHref keeps the filters in the query string, and leaves out the defaults
     const { to, search } = logHref(filters)
     return `${to}${stringifySearch(search)}`
   }
-  assert.equal(address({ range: "1h", device: null, sort: "time", order: "desc" }), "/queries/")
-  assert.equal(address({ range: "24h", device: null, sort: "time", order: "desc" }), "/queries/?range=24h")
-  assert.equal(address({ range: "1h", device: "10.0.0.7", sort: "time", order: "desc" }), "/queries/?device=10.0.0.7")
+  assert.equal(address({ range: "1h", device: null, sort: "time", order: "desc", size: 100 }), "/queries/")
+  assert.equal(address({ range: "24h", device: null, sort: "time", order: "desc", size: 100 }), "/queries/?range=24h")
   assert.equal(
-    address({ range: "all", device: "fd00::1", sort: "time", order: "desc" }),
+    address({ range: "1h", device: "10.0.0.7", sort: "time", order: "desc", size: 100 }),
+    "/queries/?device=10.0.0.7",
+  )
+  assert.equal(
+    address({ range: "all", device: "fd00::1", sort: "time", order: "desc", size: 100 }),
     "/queries/?range=all&device=fd00%3A%3A1",
   )
 })
 
 test("logHref gives back the filters that parseFilters reads", () => {
-  const filters = { range: "7d", device: "2001:db8::7", sort: "time", order: "desc" } as const
+  const filters = { range: "7d", device: "2001:db8::7", sort: "time", order: "desc", size: 250 } as const
   assert.deepEqual(read(stringifySearch(logHref(filters).search)), filters)
+})
+
+// ADR-053. The router keeps `?size=250` as text, and a size that the pager
+// does not offer gives 100.
+test("the size of a page lives in the query string, and 100 stays out", () => {
+  assert.equal(read("size=50").size, 50)
+  assert.equal(read("size=250").size, 250)
+  for (const text of ["", "10", "1000", "100.5", "big", "true"]) {
+    assert.equal(read(`size=${text}`).size, 100, text)
+  }
+  assert.deepEqual(logSearch({ size: "250" }), { size: "250" })
+  assert.deepEqual(logSearch({ size: 250 }), {})
+  const big = read("range=24h&size=250")
+  assert.equal(stringifySearch(logHref(big).search), "?range=24h&size=250")
+  assert.equal(stringifySearch(logHref({ ...big, size: 100 }).search), "?range=24h")
+  assert.equal(stringifySearch(logHref({ ...big, device: "10.0.0.7" }).search), "?range=24h&device=10.0.0.7&size=250")
 })
 
 test("the sort and the order live in the query string, and the defaults stay out", () => {
   const slowest = read("sort=duration&order=desc")
-  assert.deepEqual(slowest, { range: "1h", device: null, sort: "duration", order: "desc" })
+  assert.deepEqual(slowest, { range: "1h", device: null, sort: "duration", order: "desc", size: 100 })
   assert.equal(stringifySearch(logHref(slowest).search), "?sort=duration")
   assert.equal(stringifySearch(logHref({ ...slowest, order: "asc" }).search), "?sort=duration&order=asc")
   assert.equal(stringifySearch(logHref({ ...slowest, sort: "time" }).search), "")

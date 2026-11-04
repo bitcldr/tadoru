@@ -4,7 +4,6 @@ import { afterEach, test } from "node:test"
 import { MutationObserver, QueryObserver } from "@tanstack/query-core"
 
 import type { LogState } from "../../../features/query-log/log.ts"
-import { PAGE_SIZE } from "../../../features/query-log/paging.ts"
 import { clearChange, logQuery, pollLog, readNewest, readOlder } from "../../../features/query-log/reads.ts"
 import { keys } from "../../../lib/api/keys.ts"
 import type { LogFilters } from "../../../lib/polling/log-filters.ts"
@@ -14,7 +13,9 @@ import * as session from "../../../lib/session/store.ts"
 import { json, problem } from "../../helpers.ts"
 
 const NOW = 1_760_000_000_000
-const ALL = { range: "all", device: null, sort: "time", order: "desc" } as const
+// The size of a page of the filters of these tests.
+const PAGE_SIZE = 100
+const ALL = { range: "all", device: null, sort: "time", order: "desc", size: 100 } as const
 const OPERATOR = { identity: { id: "1", user: "ada", role: "operator" as const }, csrf: "token-1" }
 
 afterEach(() => {
@@ -40,7 +41,7 @@ function row(at: number, name: string): Query {
 const page =
   (...rows: Query[]) =>
   () =>
-    json({ rows, dropped_in_range: 0 })
+    json({ rows, dropped_in_range: 0, limit: 100 })
 
 // A server that answers each call with the next answer of its list, and keeps the method, the
 // path and the query of each call. An answer can wait for a promise of the test.
@@ -131,7 +132,7 @@ test("a poll that answers after a reset changes nothing, and the new first page 
   const polled = pollLog(client, ALL, () => true, signal(), send)
   await pause()
   const reset = client.resetQueries({ queryKey: keys.queries })
-  answer(json({ rows: [row(NOW + 1, "new")], dropped_in_range: 0 }))
+  answer(json({ rows: [row(NOW + 1, "new")], dropped_in_range: 0, limit: 100 }))
   await Promise.all([polled, reset])
   assert.deepEqual(names(data()), ["fresh"])
   stop()
@@ -140,7 +141,7 @@ test("a poll that answers after a reset changes nothing, and the new first page 
 test("an older read with no step left marks the log complete", async () => {
   const { urls, send } = server(page(row(NOW, "a")))
   const client = makeQueryClient()
-  const filters = { range: "1h", device: null, sort: "time", order: "desc" } as const
+  const filters = { range: "1h", device: null, sort: "time", order: "desc", size: 100 } as const
   const stop = new QueryObserver(client, logQuery(filters, send)).subscribe(() => undefined)
   await pause()
   client.setQueryData<LogState>(
@@ -193,7 +194,7 @@ test("a late answer of show the newest after a clear keeps the rows of the reset
   await clear.mutate({ column: "name", purge: false })
   await pause()
   assert.deepEqual(names(data()), ["reset"])
-  answer(json({ rows: [row(NOW, "a")], dropped_in_range: 0 }))
+  answer(json({ rows: [row(NOW, "a")], dropped_in_range: 0, limit: 100 }))
   assert.equal(await newest, null)
   assert.deepEqual(names(data()), ["reset"])
   stop()
@@ -232,9 +233,9 @@ test("a clear reads the first page again, and a refusal or an old session reads 
 const sortedPage =
   (cursors: { before?: string; after: string }, ...rows: Query[]) =>
   () =>
-    json({ rows, dropped_in_range: 0, ...cursors })
+    json({ rows, dropped_in_range: 0, limit: 100, ...cursors })
 
-const SLOWEST = { range: "all", device: null, sort: "duration", order: "desc" } as const
+const SLOWEST = { range: "all", device: null, sort: "duration", order: "desc", size: 100 } as const
 
 test("a change of sort drops the cursor of the old sort and reads its own first page", async () => {
   const { urls, send } = server(
@@ -247,15 +248,15 @@ test("a change of sort drops the cursor of the old sort and reads its own first 
   assert.equal(await readOlder(slowest.client, SLOWEST, signal(), send), null)
   assert.deepEqual(names(slowest.data()), ["slow", "less"])
   assert.equal(slowest.data()?.complete, true)
-  const fastest = watch(send, { ...SLOWEST, order: "asc" }, slowest.client)
+  const fastest = watch(send, { ...SLOWEST, order: "asc", size: 100 }, slowest.client)
   await pause()
   assert.deepEqual(urls, [
-    "GET /api/queries?limit=1000&sort=duration&order=desc",
-    "GET /api/queries?limit=1000&sort=duration&order=desc&before=b1",
-    "GET /api/queries?limit=1000&sort=duration&order=asc",
+    "GET /api/queries?limit=100&sort=duration&order=desc",
+    "GET /api/queries?limit=100&sort=duration&order=desc&before=b1",
+    "GET /api/queries?limit=100&sort=duration&order=asc",
   ])
   assert.deepEqual(fastest.data()?.cursor, { before: "c1", after: "a1", fresh: 0 })
-  assert.notDeepEqual(keys.queryPage(SLOWEST), keys.queryPage({ ...SLOWEST, order: "asc" }))
+  assert.notDeepEqual(keys.queryPage(SLOWEST), keys.queryPage({ ...SLOWEST, order: "asc", size: 100 }))
   slowest.stop()
   fastest.stop()
 })
@@ -269,7 +270,7 @@ test("a poll under a sort counts the new rows, and sort again reads the first pa
   const { client, stop, data } = watch(send, SLOWEST)
   await pause()
   assert.equal(await pollLog(client, SLOWEST, () => true, signal(), send), null)
-  assert.equal(urls[1], "GET /api/queries?limit=1000&sort=duration&order=desc&after=a1")
+  assert.equal(urls[1], "GET /api/queries?limit=100&sort=duration&order=desc&after=a1")
   assert.deepEqual(names(data()), ["a"])
   assert.equal(data()?.cursor?.fresh, 2)
   assert.equal(await readNewest(client, SLOWEST, signal(), send), null)
@@ -296,7 +297,7 @@ for (const between of ["count", "next page"] as const) {
     if (between === "count") await pollLog(client, SLOWEST, () => true, signal(), send)
     else await readOlder(client, SLOWEST, signal(), send)
     assert.notDeepEqual(names(data()), ["top"])
-    answer(json({ rows: [row(NOW + 1, "top")], dropped_in_range: 0, after: "a3" }))
+    answer(json({ rows: [row(NOW + 1, "top")], dropped_in_range: 0, limit: 100, after: "a3" }))
     assert.equal(await again, null)
     assert.deepEqual(names(data()), ["top"])
     assert.deepEqual(data()?.cursor, { before: null, after: "a3", fresh: 0 })
@@ -321,7 +322,7 @@ for (const read of ["count", "next page"] as const) {
         : await readOlder(client, SLOWEST, signal(), send)
     assert.equal(given, null)
     await pause()
-    assert.equal(urls[2], "GET /api/queries?limit=1000&sort=duration&order=desc")
+    assert.equal(urls[2], "GET /api/queries?limit=100&sort=duration&order=desc")
     assert.deepEqual(names(data()), ["fresh"])
     stop()
   })

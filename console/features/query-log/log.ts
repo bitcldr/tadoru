@@ -12,7 +12,6 @@ import {
   newerRead,
   type OlderRead,
   olderPage,
-  PAGE_SIZE,
   type RowsState,
   takeNewer,
   takeOlder,
@@ -61,7 +60,7 @@ export function firstLog(answer: Queries, filters: LogFilters): LogState {
     pending: [],
     full: false,
     dropped: answer.dropped_in_range,
-    complete: sorted ? !answer.before : answer.rows.length < PAGE_SIZE,
+    complete: sorted ? !answer.before : answer.rows.length < answer.limit,
     cursor: sorted ? { before: answer.before ?? null, after: answer.after, fresh: 0 } : null,
     origin: {},
   }
@@ -105,7 +104,7 @@ export function applyNewer(state: LogState, step: NewerStep, answer: Queries, at
   if (newestRow(state) !== step.newest) {
     return state
   }
-  const full = answer.rows.length >= PAGE_SIZE
+  const full = answer.rows.length >= answer.limit
   const merged = mergeNewRows(state, { rows: takeNewer(answer.rows, step.read), full }, atTop)
   const { start } = step
   const rows = atTop && start !== null ? merged.rows.filter((row) => row.at >= start) : merged.rows
@@ -154,7 +153,7 @@ export function olderQuery(state: LogState, filters: LogFilters, now: number): O
     return before === null ? null : { kind: "cursor", query: { ...firstPage(filters, now), before }, before }
   }
   const oldest = state.rows.at(-1)
-  const read = olderPage(state.rows)
+  const read = olderPage(state.rows, filters.size)
   if (oldest === undefined || read === null) {
     return null
   }
@@ -181,6 +180,6 @@ export function applyOlder(state: LogState, step: OlderStep, answer: Queries): L
   return {
     ...state,
     rows: [...state.rows, ...takeOlder(answer.rows, step.read)],
-    complete: answer.rows.length < PAGE_SIZE,
+    complete: answer.rows.length < answer.limit,
   }
 }

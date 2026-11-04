@@ -8,6 +8,7 @@ import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { PollBar } from "@/components/polling/poll-bar"
 import { ClearLog } from "@/features/query-log/clear-log"
 import { Filters } from "@/features/query-log/filters"
+import { Pager } from "@/features/query-log/pager"
 import { QueryTable, ROW_HEIGHT } from "@/features/query-log/table"
 import { NavLink } from "@/components/nav/link"
 import { Button } from "@/components/ui/button"
@@ -20,7 +21,15 @@ import type { Query } from "@/lib/api/queries"
 import { failed } from "@/lib/feedback/toast"
 import { pollFailure } from "@/lib/polling/panel"
 import { isAddress } from "@/features/query-log/address"
-import { type LogFilters, logHref, type LogSort, newestFirst, nextSort, parseFilters } from "@/lib/polling/log-filters"
+import {
+  type LogFilters,
+  logHref,
+  type LogSort,
+  newestFirst,
+  nextSort,
+  type PageSize,
+  parseFilters,
+} from "@/lib/polling/log-filters"
 import { type LogState, newestRow, pageParts } from "@/features/query-log/log"
 import { showPending } from "@/features/query-log/paging"
 import { logOf, logQuery, pollLog, readNewest, readOlder } from "@/features/query-log/reads"
@@ -50,11 +59,22 @@ export function QueryLog() {
 // through a portal. So a new poll does not mount the device field again, and
 // the text in the field stays. A new sort mounts a new poll too, so the
 // cursor of the old sort goes, and the page reads the first page of the new one.
+// A new size mounts a new poll too. The select of the old panel goes with it,
+// so the select of the new panel takes the focus when it mounts (`sizing`).
 function FilteredLog() {
   const filters = parseFilters(useSearch({ from: "/dashboard/queries" }))
   const navigate = useNavigate()
   const valid = filters.device === null || isAddress(filters.device)
   const [pollPlace, setPollPlace] = useState<HTMLDivElement | null>(null)
+  const [sized, setSized] = useState(false)
+  const sizing: Sizing = {
+    focus: sized,
+    onFocused: () => setSized(false),
+    onSize: (size) => {
+      setSized(true)
+      void navigate({ ...logHref({ ...filters, size }), resetScroll: false })
+    },
+  }
   const onSort = (sort: LogSort) =>
     void navigate({ ...logHref({ ...filters, ...nextSort(filters, sort) }), resetScroll: false })
   return (
@@ -62,10 +82,11 @@ function FilteredLog() {
       <Filters filters={filters} invalid={!valid} pollPlace={setPollPlace} />
       {valid ? (
         <LogPanel
-          key={`${filters.range} ${filters.device ?? ""} ${filters.sort} ${filters.order}`}
+          key={`${filters.range} ${filters.device ?? ""} ${filters.sort} ${filters.order} ${filters.size}`}
           filters={filters}
           pollPlace={pollPlace}
           onSort={onSort}
+          sizing={sizing}
         />
       ) : null}
     </>
@@ -78,9 +99,18 @@ type PollProblem = { problem: Problem; newest: Query | undefined }
 
 // The rows are the query of features/query-log/reads.ts. The poll, "Load older queries" and
 // "Show the newest" merge their rows into it.
-type LogPanelProps = { filters: LogFilters; pollPlace: HTMLDivElement | null; onSort: (sort: LogSort) => void }
+type LogPanelProps = {
+  filters: LogFilters
+  pollPlace: HTMLDivElement | null
+  onSort: (sort: LogSort) => void
+  sizing: Sizing
+}
 
-function LogPanel({ filters, pollPlace, onSort }: LogPanelProps) {
+// The choice of a size. `focus` says that the user just picked a size, so the
+// select of the new panel takes the focus, and `onFocused` ends that.
+type Sizing = { focus: boolean; onFocused: () => void; onSize: (size: PageSize) => void }
+
+function LogPanel({ filters, pollPlace, onSort, sizing }: LogPanelProps) {
   const { t } = useTranslation()
   const phone = useIsMobile()
   const client = useQueryClient()
@@ -172,7 +202,7 @@ function LogPanel({ filters, pollPlace, onSort }: LogPanelProps) {
             </Button>
           ) : full ? (
             <Button variant="link" className="h-auto p-0" disabled={newestBusy} onClick={showNewest}>
-              {t("queries.newRowsFull")}
+              {t("queries.newRowsFull", { size: filters.size })}
             </Button>
           ) : pending.length > 0 ? (
             <Button variant="link" className="h-auto p-0" onClick={showWaiting}>
@@ -189,11 +219,16 @@ function LogPanel({ filters, pollPlace, onSort }: LogPanelProps) {
         ) : parts.empty ? (
           <Empty title={t("queries.empty")} />
         ) : null}
-        {parts.next ? (
-          <Button variant="outline" className="self-center" disabled={olderBusy} onClick={loadOlder}>
-            {t(cursor ? "queries.more" : "queries.older")}
-          </Button>
-        ) : null}
+        {parts.empty ? null : (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <Pager size={filters.size} {...sizing} />
+            {parts.next ? (
+              <Button variant="outline" disabled={olderBusy} onClick={loadOlder}>
+                {t(cursor ? "queries.more" : "queries.older")}
+              </Button>
+            ) : null}
+          </div>
+        )}
       </>
     )
   }
