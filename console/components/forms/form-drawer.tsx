@@ -73,6 +73,10 @@ type FormDrawerProps = {
   // Every close: the action of the form, a close with no change, and a
   // second click on "Discard changes".
   onClose: () => void
+  // Where the focus goes as the drawer closes, such as the row that a
+  // refusal names. Without it, the focus goes back to the button that opened
+  // the drawer.
+  finalFocus?: () => HTMLElement | boolean | null
   // The form: FormDrawerBody, then FormDrawerFooter, in one <form>.
   children: ReactNode
 }
@@ -99,7 +103,7 @@ type FormDrawerProps = {
 // open starts a new form, also an open while the drawer slides out. A form
 // that opens from a panel shows alone: the panel hides until `onClosed`
 // (features/query-log/path-view.ts).
-export function FormDrawer({ open, title, description, onClosed, onClose, children }: FormDrawerProps) {
+export function FormDrawer({ open, title, description, onClosed, onClose, finalFocus, children }: FormDrawerProps) {
   const { t } = useTranslation()
   const mobile = useIsMobile()
   const link = useRef<FormLink>({ edited: false, sending: false })
@@ -163,6 +167,7 @@ export function FormDrawer({ open, title, description, onClosed, onClose, childr
               ? (form.current?.closest<HTMLElement>('[data-slot="drawer-popup"]') ?? true)
               : (form.current?.querySelector<HTMLElement>(FIRST_FIELD) ?? true)
           }
+          finalFocus={finalFocus}
           className={cn(
             "data-[swipe-axis=x]:md:[--drawer-content-width:32rem]",
             // The keyboard of a phone lifts the sheet, and the sheet gets

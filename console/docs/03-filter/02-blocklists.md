@@ -301,12 +301,12 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
   of revision N" gives the draft the keys of the new read. "Keep your list" gives each entry of the
   new read the key of an equal entry of the draft, then of the draft entry with the same id
   (ADR-042).
-- "Add a list" opens the dialog of a new source, and "Done" puts it at the end of the list. The menu
+- "Add a list" opens the form of a new source, and "Done" puts it at the end of the list. The menu
   of a row holds "Edit", "Move up", "Move down" and "Remove". "Done" puts the entry in the draft,
   and nothing goes to the server before "Save changes".
-- The dialog of a source:
+- The form of a source opens in the form drawer (ADR-049):
   - "Name": the id, in the mono face, only for a new source. The id of a source does not change
-    (ADR-040.5). The dialog refuses an id that the draft holds already.
+    (ADR-040.5). The form refuses an id that the draft holds already.
   - "Where the list is": "A web address" (`url`) or "A file in the configuration folder" (`path`).
     The body holds only the one that the user picks. The help of the file says that the file must be
     in the folder already, because the console cannot upload it (C10).
@@ -319,6 +319,11 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
       so.
   - The limits, the closed choices and the defaults come from the schema `BlockingSource`. A test
     holds the members to it.
+  - The form tells the drawer whether it holds a change: `inputsEdited` of `lib/form-close.ts`
+    compares the inputs with those that it opened with. With a change, the first Cancel, Escape or
+    click outside arms "Discard changes", as "The form drawer" of `04-feedback.md` says. The page
+    keeps the source that the form opened with while the drawer slides out (`nextShown`), and
+    "Done" adds or edits only while the form is open (`takesDone`).
 - An entry keeps the members that the console does not know (ADR-033.4). A member left empty is left
   out of the entry. A new entry leaves out `subtree`, `exceptions` and `format` while they hold the
   default of the schema. An entry of the read keeps them as the read gave them, unless the user
@@ -353,7 +358,8 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
 - A 409 of the save reads the file again and keeps the edits. The toast of the merge says so, and
   the review stays open with the line of a stale check.
 - A place in a refusal of the check marks the line of that entry in the review. A new check wins
-  over an older refusal. "Cancel" moves a check refusal that names an entry to its row, and moves
+  over an older refusal. The review shows in the form drawer, with "Back", as "The form drawer" of
+  `04-feedback.md` says. "Back" moves a check refusal that names an entry to its row, and moves
   the focus to the menu button of that row (ADR-040.6).
 - A read that lands while the review is open runs the check again. A read that started before a save
   or a pick drops its answer (ADR-036.9).

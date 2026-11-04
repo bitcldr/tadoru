@@ -72,8 +72,9 @@ A change stays in your browser until you save it. One save sends every list that
 4. To remove a name, click the button with three dots, then "Remove". The page asks "Remove
    ads.example.com?" first. Then the row stays, struck out, with "Undo", until the save. A name
    that you added after the last save goes at once, with no row.
-5. Click "Review and save" in the bar at the bottom of the page. The review lists each change, by
-   list. Click "Save changes".
+5. Click "Review and save" in the bar at the bottom of the page. The review opens in a panel at
+   the right side of the page. It lists each change, by list. Click "Save changes". Click "Back" to
+   close the panel: your changes stay on the page.
 
 A changed row has a line at its left edge and a word: "new", "changed" or "removed". A tab with a
 change shows a pencil next to its count.
@@ -101,7 +102,7 @@ that you did not save.
 The review checks the change with the server as it opens. When the server refuses the change, its
 words show in red in the review.
 
-- If the words are about one name, they show under the line of that name. Click "Cancel". The page
+- If the words are about one name, they show under the line of that name. Click "Back". The page
   opens the tab of the name and shows its row, with the words under it. The tab shows a red mark.
 - Any other refusal shows above the tabs, such as a name that the server cannot read, or a list
   over the size that the server accepts.

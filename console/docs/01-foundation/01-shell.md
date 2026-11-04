@@ -279,7 +279,7 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         name form opened from the path panel of the query log: Escape and a click outside close
         the name form only, and the focus goes back to "Allow this name". Move the path panel to
         the drawer primitive if Base UI does not stack a drawer on a sheet. (about 300)
-  - [ ] Move the source form of the Blocklists page to the form drawer, and show the review of
+  - [x] Move the source form of the Blocklists page to the form drawer, and show the review of
         the lists of Blocklists and Rules in a form drawer with "Back". (about 300)
   - [ ] Move the entry form of a list of tables in a settings form to the form drawer, and show
         the review of a settings form in a form drawer with "Back". (about 300)

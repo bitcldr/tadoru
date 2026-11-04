@@ -83,14 +83,18 @@ held, so it closes the drawer also during a send. The request still runs to its 
 saved change still shows its toast. The page then keeps no pending key for it
 (`pendingAfterSend` of `features/zones/add.ts` for the zones), so the text of a file does not
 stay in memory. `closeStep`, `cancelStep`, `holds`, `closeAction`, `cancelLook`, `cancelWord`,
-`afterBlur`, `afterGone`, `nextShown` and `takesDone` in `lib/form-close.ts` hold the rules.
+`afterBlur`, `afterGone`, `nextShown`, `takesDone`, `reviewFooter` and `inputsEdited` in
+`lib/form-close.ts` hold the rules.
 
 A review before a save shows in the same drawer, with "Back" (`feedback.back`) in place of Cancel
-(`FormDrawerCancel back`, `cancelWord`). The review of the records of a zone opens from the save
-bar, so its "Back" closes the drawer and keeps the draft on the page. A review holds no change, so
-it closes at once, and it holds only while the save sends (`reviewFooter` of
-`features/zones/review-rows.ts`). The back gesture of a phone cannot be held, but the page keeps
-the review open until the outcome of the save.
+(`FormDrawerCancel back`, `cancelWord`). The review of the records of a zone, and the review of the
+lists of the Blocklists page and of the Rules page (`ListsReview` of
+`components/forms/list-parts.tsx`), open from the save bar. So their "Back" closes the drawer and
+keeps the draft on the page. A review holds no change, so it closes at once. While the save sends,
+nothing closes it (`reviewFooter`), and the page ignores a close. The back gesture of a phone
+cannot be held, but the page keeps the review open until the save answers. A page can pass `finalFocus` to the drawer,
+such as the review of the lists, which gives the focus to the row that a refusal of the check
+names.
 
 A form that opens from a panel, such as the name form from the path of an answer, shows alone.
 The panel hides for as long as the form is on screen, and the form is as wide as any other form.
