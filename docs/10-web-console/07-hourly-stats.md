@@ -228,9 +228,11 @@ the state holds the rule against the first three.
 | `to`      | To this moment, in milliseconds. Now by default   |
 | `limit`   | How many at most, 100 by default and 1000 at most |
 
-- **200, `application/json`:** `TopBlocked { names: Vec<BlockedRank>, exact: bool, names_since }`.
-  `BlockedRank` holds `key` and `blocked`, the most blocked first. `names_since` is below. One
-  `other` row holds what the answer left out, as `top` builds its own remainder. No `ETag`.
+- **200, `application/json`:**
+  `TopBlocked { names: Vec<BlockedRank>, exact: bool, names_since, names_missing: bool }`.
+  `BlockedRank` holds `key` and `blocked`, the most blocked first. `names_since` and
+  `names_missing` are below. One `other` row holds what the answer left out, as `top` builds its
+  own remainder. No `ETag`.
 - **400, `application/problem+json`:** a range or a limit that this cannot read.
 - **401, 429, `application/problem+json`:** as on every route.
 - **500, `application/problem+json`:** reading the buckets failed.
@@ -314,13 +316,13 @@ holds one. In each state:
 
 The range is the one of the lists: the hours that start in `from..=to`. An hour after
 `names_since` can still hold no list, where a switch was off or the hour had no question, so it is
-the reach of the names and not a promise that each later hour holds them. `names_missing` of
-`top` says that, and `exact` of `top-blocked`. A later `names_since` alone does not mean lost names:
-a quiet night has no list and loses nothing. Names were lost only where the range holds a bucket
-with questions that starts before `names_since`, or a later bucket with questions whose list is
-missing, which `names_missing` covers for `top` and `exact` for `top-blocked`. Each list has its own `names_since`, and not the oldest hour of the three tables
-together, as the share counts them: an hour counted with `store_names` off holds clients and no
-names.
+the reach of the names and not a promise that each later hour holds them. `names_missing` of each
+list says that. A later `names_since` alone does not mean lost names: a quiet night has no list
+and loses nothing. Names were lost only where the range holds a bucket with questions that starts
+before `names_since`, or a later bucket with questions whose list is missing, which
+`names_missing` covers. Each list has its own `names_since`, and not the oldest hour of the three
+tables together, as the share counts them: an hour counted with `store_names` off holds clients
+and no names.
 
 One walk of the key of the table, `(hour, key)`, from `from`, finds it. It stops at the first row
 whose key is not `other`, and passes the counted clock hours. An hour holds one `other` row at
@@ -329,17 +331,26 @@ hours. It runs in the snapshot of the list.
 
 ### Missing names after the reach
 
-`names_missing` of `top` says whether names were lost after `names_since`: it is true where an
-hour of the range that starts after `names_since` had questions, and its list names no key other
-than `other`. That hour holds no list, because `store_names` or `store_clients` was off when it
-was counted or a purge dropped it, or it holds `other` alone, because its questions named nothing.
-A quiet hour has no question and loses nothing. Each list answers for itself, as `names_since`
-does. A clock hour counted from the rows answers with its questions from the rows and with its
-list from the rows, or with its folded list where the switch is off. `names_missing` is false where
-`names_since` is absent: then no hour names a key, which the absence says already. `exact` of
-`top-blocked` keeps its broader rule, so a list of 1001 blocked names makes it false, where
-`names_missing` is about names that are gone. One probe of the key of the list for each bucket
+`names_missing` of `top` and of `top-blocked` says whether names were lost after `names_since`:
+it is true where an hour of the range that starts after `names_since` had questions, and its list
+names no key other than `other`. That hour holds no list, because `store_names` or `store_clients`
+was off when it was counted or a purge dropped it, or, for `top-blocked`, an older build counted
+it before `stats_blocked`. Or it holds `other` alone, because its questions named nothing. A quiet hour has no question and loses nothing. Each list answers for
+itself, as `names_since` does, and counts its own questions: `queries` of the bucket for the
+busiest names and clients, and `blocked` for the blocked names. So an hour with questions and no
+blocked question loses no blocked name, also where `store_names` was off. A clock hour counted
+from the rows answers with its questions from the rows and with its list from the rows, or with
+its folded list where the switch is off. A clock hour that the read did not count answers with
+its bucket and its folded list. `names_missing` is false where `names_since` is absent: then no
+hour names a key, which the absence says already. One probe of the key of the list for each bucket
 after `names_since` finds it.
+
+`exact` of `top-blocked` stays, with its broader rule. `exact` says whether the list can be wrong:
+it is false where any hour of the range holds less than its whole list. That is also an hour of
+more than 1000 blocked names, whose list is cut but names them, an hour before `names_since` that
+had blocked questions, and a clock hour that the read did not count. `names_missing` says whether names are gone after
+`names_since`, so a cut list and an older hour do not make it true. A range can answer
+`exact: false` with `names_missing: false`. Where `names_missing` is true, `exact` is false.
 
 ### The current hour
 
@@ -683,8 +694,9 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
       is to fold the hour in steps.
 - [x] Each list of `GET /api/stats/top` says whether a later hour of its range had questions but
       holds no list, because `store_names` or `store_clients` was off then or a purge cleared it.
-      `GET /api/stats/top-blocked` says this with `exact`, the domains and clients lists do not, so
-      the overview cannot show a hole after the start of the range. The maintainer placed this
+      `GET /api/stats/top-blocked` says this with `exact` (until decision 138 gave it
+      `names_missing`, below), the domains and clients lists do not, so the overview cannot show a
+      hole after the start of the range. The maintainer placed this
       need of the console in this phase on 2026-11-04 (its row in `server-requests.md` of the
       console).
       - What it built, beyond the line. `TopList` gains `names_missing`, a boolean that is always in
@@ -695,6 +707,22 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         hour counted with each switch off, an hour before `names_since`, a purge, an hour whose
         list holds `other` alone, the hour that holds now from its rows, an hour of updates, a
         range with no hole and an empty store.
+- [x] `GET /api/stats/top-blocked` says whether a later hour of its range had blocked questions
+      and its list of blocked names names none, with `names_missing`, as `top` does. The
+      maintainer decided it on 2026-11-04 (decision 138), for the row "names_missing on
+      TopBlocked" in `server-requests.md` of the console.
+      - What it built, beyond the line. `TopBlocked` gains `names_missing`, a boolean that is
+        always in the answer, by the rule of `top` with the blocked questions of each hour
+        ("Missing names after the reach" above). `Reader::names_missing` takes the column of the
+        questions of the bucket. It is additive, so `CONTRACT_VERSION` stays 3 (ADR-020). `exact`
+        stays as it was, and the section above says how the two differ. The tests: an hour
+        counted with `store_names` off, a purge, an hour whose list holds `other` alone, the hour
+        that holds now counted from its rows and not counted, an hour with questions and no
+        blocked question, a range with no hole, an hour before `names_since`, an hour that an
+        older build folded, an hour before `names_since` with no blocked question that keeps the
+        list exact, and a cut list that is not exact and misses no name. Every answer of
+        `top_blocked_at` in those tests and in the random rounds of the live read holds that a
+        list that misses names is not exact.
 - [ ] The console fills its five waiting panels from the fields, and the pin of
       `01-console-listener.md` moves to a console release that has them (needs the release
       workflow).

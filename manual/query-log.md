@@ -309,7 +309,7 @@ always mean lost names, because a quiet hour has no list. Names were lost only w
 questions that the list does not name. `names_missing` says the second: it is true where an hour
 after `names_since` had questions and its list names nothing, because the setting was off then, a
 purge cleared it, or its questions named nothing. It is false where `names_since` is absent.
-`exact` of `/api/stats/top-blocked` says it for the blocked names. For `kind=clients`, both follow
+`/api/stats/top-blocked` has both fields too, for the blocked names. For `kind=clients`, both follow
 the clients, and `store_clients` and a purge of `client` move them. An earlier release answered
 the list alone, so a script that reads it needs `.ranks` now.
 
@@ -368,10 +368,13 @@ curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top-blocked?limit=2
 ```
 
 It takes `from`, `to` and `limit` as `/api/stats/top` does, and every role reads it. The answer is
-`{ "names": [...], "exact": true, "names_since": 1789134000000 }`. Each name has its `key` and its
-`blocked` count, the most blocked first. `names_since` is the oldest hour that names a blocked
-name, as on `/api/stats/top`. One `other` row holds the blocked questions that the list leaves out,
-so the rows add up to the blocked questions of the range.
+`{ "names": [...], "exact": true, "names_since": 1789134000000, "names_missing": false }`. Each
+name has its `key` and its `blocked` count, the most blocked first. `names_since` is the oldest
+hour that names a blocked name, as on `/api/stats/top`. `names_missing` is true where a later hour
+had blocked questions and its list names none, because `store_names` was off then, a purge of
+`name` cleared it, an earlier release counted it, or its blocked questions named nothing. An hour with questions and no blocked
+question loses no blocked name. One `other` row holds the blocked questions that the list leaves
+out, so the rows add up to the blocked questions of the range.
 
 Both top lists count the hour that holds now, and the hour before it in the minutes after it ended,
 from the query log, as `/api/stats/hourly` does, so in the normal case they are at most 10 seconds
@@ -388,6 +391,13 @@ read that waited a second for another count. A home network blocks tens or hundr
 names an hour, so it is `true` in the normal case. An hour that the server counts with
 `store_names` off adds no name, and its blocked questions are in `other`. Hours that it counted
 with the setting on keep their names.
+
+`exact` and `names_missing` answer two questions. `exact` says whether the list can be wrong, so an
+hour with more than 1000 blocked names, or an hour before `names_since` that had blocked questions,
+makes it `false` too.
+`names_missing` says whether names are gone after `names_since`. So `exact: false` with
+`names_missing: false` means a list that can miss a name, and no later hour that lost its names.
+Where `names_missing` is `true`, `exact` is `false`.
 
 ### Sort by time taken
 
