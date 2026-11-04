@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use super::prune::{Known, Pruned, Pruning, in_a_pass, pass};
+use super::recount::Recount;
 use super::share::{Lists, hold_lists};
 use super::*;
 
@@ -56,7 +57,15 @@ fn rows_at(connection: &Connection, at: i64, many: usize) {
 
 /// A pass that knows nothing of the lists, and what it left.
 fn pruned(connection: &Connection, limits: &Limits, path: &Path) -> Option<Pruned> {
-    pass(connection, limits, path, Known::Unmeasured, true).map(|passed| passed.pruned)
+    pass(
+        connection,
+        limits,
+        path,
+        Known::Unmeasured,
+        true,
+        &mut Recount::new(),
+    )
+    .map(|passed| passed.pruned)
 }
 
 fn rows(connection: &Connection) -> i64 {
@@ -411,13 +420,13 @@ fn the_lists_at_their_share_stay_and_one_byte_past_it_lose_their_oldest_hour() {
     };
 
     assert_eq!(
-        hold_lists(&connection, at(4 * bytes), &path).unwrap(),
+        hold_lists(&connection, at(4 * bytes), &path, &mut Recount::new()).unwrap(),
         Lists::Within
     );
     assert_eq!(hours_in(&connection, "stats_blocked"), hours);
 
     assert_eq!(
-        hold_lists(&connection, at(4 * bytes - 4), &path).unwrap(),
+        hold_lists(&connection, at(4 * bytes - 4), &path, &mut Recount::new()).unwrap(),
         Lists::Cut
     );
     for table in LISTS_OF_TEST {
@@ -450,13 +459,16 @@ fn a_cut_of_the_lists_that_fails_changes_no_list() {
         ..days(30)
     };
 
-    hold_lists(&connection, tight, &path).unwrap_err();
+    hold_lists(&connection, tight, &path, &mut Recount::new()).unwrap_err();
     for table in LISTS_OF_TEST {
         assert_eq!(hours_in(&connection, table), hours, "{table}");
     }
 
     connection.execute_batch("DROP TRIGGER fail").unwrap();
-    assert_eq!(hold_lists(&connection, tight, &path).unwrap(), Lists::Cut);
+    assert_eq!(
+        hold_lists(&connection, tight, &path, &mut Recount::new()).unwrap(),
+        Lists::Cut
+    );
     for table in LISTS_OF_TEST {
         assert_eq!(hours_in(&connection, table), [] as [i64; 0], "{table}");
     }
@@ -489,7 +501,10 @@ fn a_cut_of_the_lists_does_not_wait_for_a_reader() {
     };
 
     let began = std::time::Instant::now();
-    assert_eq!(hold_lists(&connection, tight, &path).unwrap(), Lists::Cut);
+    assert_eq!(
+        hold_lists(&connection, tight, &path, &mut Recount::new()).unwrap(),
+        Lists::Cut
+    );
     let took = began.elapsed();
     assert!(
         took < Duration::from_millis(900),

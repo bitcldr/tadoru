@@ -108,7 +108,7 @@ fn reserve_of(connection: &Connection) -> Result<u64, StoreError> {
         .map_or(0, |&reserve| u64::from(reserve)))
 }
 
-fn number(connection: &Connection, name: &str) -> rusqlite::Result<u64> {
+pub(super) fn number(connection: &Connection, name: &str) -> rusqlite::Result<u64> {
     connection
         .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0))
         .map(|value| u64::try_from(value).unwrap_or(0))

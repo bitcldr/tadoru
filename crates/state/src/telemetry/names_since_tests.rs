@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::live_tests::{HOUR, Log, NOW, asked, log};
+use super::recount::Recount;
 use super::share::{Lists, hold_lists, lists_bytes};
 use super::*;
 
@@ -105,7 +106,7 @@ fn the_share_moves_names_since_to_the_oldest_hour_it_kept() {
         ..Retention::default()
     };
     assert_eq!(
-        hold_lists(&log.writer, tight, &log.path).unwrap(),
+        hold_lists(&log.writer, tight, &log.path, &mut Recount::new()).unwrap(),
         Lists::Cut
     );
     assert_eq!(hours_of(&log, "stats_hourly"), [back(3), back(2), back(1)]);

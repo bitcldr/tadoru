@@ -12,6 +12,7 @@ use rand::{Rng, SeedableRng};
 use super::live::Live;
 use super::live_tests::{HOUR, Log, asked, log, log_in};
 use super::pages::{Count, Layout};
+use super::recount::Recount;
 use super::share::{Lists, hold_lists, measures};
 use super::*;
 
@@ -199,6 +200,7 @@ fn step(log: &Log, rng: &mut StdRng, pool: &[String]) -> Step {
                     ..Retention::default()
                 },
                 &log.path,
+                &mut Recount::new(),
             )
             .unwrap();
         }
@@ -443,12 +445,12 @@ fn a_known_count_measures_the_lists_once() {
     log.write(&rows_in(HOUR - 2 * HOUR_MS, 100, &pool, 1));
     log.fold();
     let before = measures::taken();
-    hold_lists(&log.writer, roomy(), &log.path).unwrap();
+    hold_lists(&log.writer, roomy(), &log.path, &mut Recount::new()).unwrap();
     assert_eq!(measures::taken(), before + 1, "control: the first measures");
     for back in [1, 0] {
         log.write(&rows_in(HOUR - back * HOUR_MS, 100, &pool, 2));
         log.fold();
-        hold_lists(&log.writer, roomy(), &log.path).unwrap();
+        hold_lists(&log.writer, roomy(), &log.path, &mut Recount::new()).unwrap();
     }
     assert_eq!(measures::taken(), before + 1);
     assert_eq!(count(&log.writer).pages, dbstat_pages(&log.writer));
@@ -509,11 +511,11 @@ fn a_log_of_migration_16_measures_its_lists_once() {
         ..Retention::default()
     };
     assert_eq!(
-        hold_lists(&log.writer, tight, &log.path).unwrap(),
+        hold_lists(&log.writer, tight, &log.path, &mut Recount::new()).unwrap(),
         Lists::Cut
     );
     assert_eq!(measures::taken(), before + 1);
-    hold_lists(&log.writer, roomy(), &log.path).unwrap();
+    hold_lists(&log.writer, roomy(), &log.path, &mut Recount::new()).unwrap();
     assert_eq!(
         measures::taken(),
         before + 1,
@@ -540,7 +542,7 @@ fn a_forgotten_count_is_measured_by_the_next_step() {
         .execute("DELETE FROM stats_domains WHERE rowid % 2 = 0", [])
         .unwrap();
     let before = measures::taken();
-    hold_lists(&log.writer, roomy(), &log.path).unwrap();
+    hold_lists(&log.writer, roomy(), &log.path, &mut Recount::new()).unwrap();
     assert_eq!(measures::taken(), before + 1);
     let measured = count(&log.writer);
     assert!(measured.known);
@@ -720,7 +722,7 @@ fn the_cut_stops_at_the_hour_that_brings_the_lists_within_their_share() {
         ..Retention::default()
     };
     assert_eq!(
-        hold_lists(&log.writer, tight, &log.path).unwrap(),
+        hold_lists(&log.writer, tight, &log.path, &mut Recount::new()).unwrap(),
         Lists::Cut
     );
     let left: Vec<i64> = log
@@ -739,7 +741,7 @@ fn the_cut_stops_at_the_hour_that_brings_the_lists_within_their_share() {
         .unwrap();
     assert_eq!(buckets, 10);
     assert_eq!(
-        hold_lists(&log.writer, tight, &log.path).unwrap(),
+        hold_lists(&log.writer, tight, &log.path, &mut Recount::new()).unwrap(),
         Lists::Within
     );
 }
@@ -777,12 +779,12 @@ fn a_cut_of_lists_of_clients_alone_stops_at_its_budget() {
             .unwrap()
     };
     assert_eq!(
-        hold_lists(&log.writer, none, &log.path).unwrap(),
+        hold_lists(&log.writer, none, &log.path, &mut Recount::new()).unwrap(),
         Lists::Cut
     );
     assert_eq!(hours(&log.writer), 30 - 14);
     assert_eq!(
-        hold_lists(&log.writer, none, &log.path).unwrap(),
+        hold_lists(&log.writer, none, &log.path, &mut Recount::new()).unwrap(),
         Lists::Cut
     );
     assert_eq!(hours(&log.writer), 30 - 28);

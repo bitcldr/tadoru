@@ -86,6 +86,9 @@ mod pages_tests;
 mod prune;
 #[cfg(test)]
 mod prune_tests;
+mod recount;
+#[cfg(test)]
+mod recount_tests;
 mod room;
 mod share;
 #[cfg(test)]
@@ -2920,7 +2923,7 @@ fn record_drops(connection: &Connection, window: Window) -> Result<(), StoreErro
 /// Remove the rows and the gap records past the limits, oldest first.
 ///
 /// [`prune::pass`] calls it with the bounds that it read once for the whole pass.
-fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::Pruned {
+fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::Swept {
     let cutoff = now_millis()
         .saturating_sub(i64::try_from(retention.max_age.as_millis()).unwrap_or(i64::MAX));
 
@@ -3007,6 +3010,7 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::P
     // there rewrote the file on a disk the copy had just filled (review CA-01).
     // `VACUUM` rewrites the database and needs room for a second copy while it
     // runs, so only a file without incremental vacuum takes it.
+    let mut vacuumed = false;
     if mostly_free(connection) {
         if room::incremental(connection) {
             room::give_back(connection, path, &|| false);
@@ -3022,6 +3026,9 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::P
                     tracing::warn!(%error, "could not give the query log's free space back");
                 }
                 Ok(()) => {
+                    #[cfg(test)]
+                    recount_tests::before_a_vacuum::run();
+                    vacuumed = true;
                     if let Err(error) = connection.execute_batch("VACUUM") {
                         tracing::warn!(%error, "could not give the query log's free space back");
                     }
@@ -3042,7 +3049,7 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::P
     #[allow(clippy::cast_precision_loss)]
     metrics::gauge!(names::BYTES).set(file_bytes(path) as f64);
 
-    if live_bytes(connection, path) <= retention.max_bytes {
+    let pruned = if live_bytes(connection, path) <= retention.max_bytes {
         prune::Pruned::Under
     } else if spent {
         prune::Pruned::Spent
@@ -3050,7 +3057,8 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::P
         prune::Pruned::Failed
     } else {
         prune::Pruned::Over
-    }
+    };
+    prune::Swept { pruned, vacuumed }
 }
 
 /// Fold the write-ahead log back into the database.
