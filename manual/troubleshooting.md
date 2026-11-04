@@ -660,11 +660,17 @@ through after the thaw. The server records a refused request that carried an `Id
 under that key, so after the thaw, send it again with a new key, or with none.
 
 A stub zone can sit over the journal of a primary that once had its id, after a restore, a rollback
-or files moved by hand. `tadoru zone delete <zone-id>` or `DELETE /api/zones/{id}` always deletes
-the stub, and keeps the journal. A deletion of its files by hand waits for the start to read the
-journal, as for any zone over a frozen journal. Where the journal ends in a freeze, a primary made
-again at the id is published frozen: write its files in the configuration root, and run
-`tadoru zone thaw <zone-id>`.
+or files moved by hand. `PATCH /api/zones/{id}` refuses every change of the settings of such a
+stub with 422 and the words `this stub holds the journal of a primary zone; delete the stub first,
+then make the zone again`, with what it found: the journal file, a row of the ledger, or a statement
+of its freeze state. A change that equals what the stub holds is refused the same way. The journal
+stays when the stub goes, so a stub made again under the id holds it too: it keeps the settings that
+`POST /api/zones` gave it, and takes no `PATCH` after. This build has no way to delete that journal
+yet. A primary made again at the id takes the journal back. `tadoru zone delete <zone-id>` or
+`DELETE /api/zones/{id}` always deletes the stub, and keeps the journal. A deletion of its files by
+hand waits for the start to read the journal, as for any zone over a frozen journal. Where the
+journal ends in a freeze, a primary made again at the id is published frozen: write its files in the
+configuration root, and run `tadoru zone thaw <zone-id>`.
 
 While the server runs, `POST /api/zones/{id}/freeze` and `POST /api/zones/{id}/thaw` freeze and
 thaw a zone. A freeze of a frozen zone is a `409` with the type `/problems/zone-frozen`, and a thaw

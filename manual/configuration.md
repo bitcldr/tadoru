@@ -2091,8 +2091,8 @@ from = ["198.51.100.0/28"]
 `[]` and `null` differ. `{"transfer.allow": []}` keeps or writes a `[transfer]` table with no rule,
 so the zone is closed. `{"transfer.allow": null}` takes the `[transfer]` table out, so the zone
 takes the rules of `[zones]` again. A list that checks to the rules of the file changes nothing.
-`transfer`, the table by its own name, is refused with 400: send the list. The route does not serve
-a stub zone.
+`transfer`, the table by its own name, is refused with 400: send the list. On a stub zone, a list
+and `[]` are refused with 422 as a key of a primary zone, and `null` changes nothing.
 
 `GET /api/zones/{id}` answers the rules of the zone in `replication.transfer`. `{"allow": [...]}`
 holds the rules of `zone.toml`, in the order of the file. `null` means that the zone writes no
