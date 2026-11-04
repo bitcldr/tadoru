@@ -251,7 +251,7 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 
 - The header line: the kind, the state of the list, the serial, and the count of records. A stub
   has its own header, such as "Stub, learned from its primaries.", with no state and no serial.
-- `splitRecord(line, apex)` in `features/zones/view.ts` gives `{ owner, ttl, type, data }`. The first
+- `splitRecord(line, apex)` in `lib/record-line.ts` gives `{ owner, ttl, type, data }`. The first
   four fields are the owner, the TTL, the class and the type. The data is the rest of the line
   after the type, as the server wrote it, with its quotes and its spaces. A line with fewer than
   five fields shows whole in the Data column.
@@ -520,7 +520,9 @@ draft as one request (ADR-038).
   change its records.", with "Turn on" beside it.
 - The code is in `features/zones/records-draft.ts`, `records-outcome.ts`, `review-rows.ts` and
   `records-save.ts`, `features/zones/use-records-save.ts`, and `features/zones/record-actions.tsx`,
-  `record-dialog.tsx`, `new-records.tsx`, `records-review.tsx` and `labeled-record.tsx`.
+  `record-dialog.tsx`, `new-records.tsx` and `records-review.tsx`. `LabeledRecord` is in the
+  core, in `components/records/labeled-record.tsx`, with `splitRecord`, `labeledParts` and
+  `relativeOwner` in `lib/record-line.ts`, because the Cache page shows record lines too.
   `records-save.ts` holds the state around a save as pure functions, and the hook runs their
   effects. The save is the mutation `recordsChange(id)`. The page takes the outcome first, and where
   the outcome asks for a read, the mutation reads the zone, the list and the first page of the
@@ -576,6 +578,10 @@ for a moment. The maintainer asked for the name on
 the feature fills it. Another page of one object can use the same slot.
 
 ### Words on the screen
+
+The labels of a record line, such as a line of "New records", are `recordLine.*` of "Record lines"
+in `01-foundation/01-shell.md`. `zones.owner`, `zones.type`, `zones.ttl` and `zones.data` below are
+the header of the records table and the fields of the record dialog.
 
 | Key                            | Text                                                                                                                                                  |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -834,11 +840,12 @@ the feature fills it. Another page of one object can use the same slot.
   `home.arpa.` and of a name with capitals. `idFromName` of a name with characters that an id
   refuses, of one with no character that an id takes, and of one longer than 40. `needsAddresses`
   of an empty name server, of `ns.home.arpa`, of `myhome.arpa`, and of names with and without a
-  final dot. `splitRecord` of the apex, of a name in the zone and of a name outside it.
-  `splitRecord` of an SOA line, of a TXT line with quotes and spaces, and of a generic line of RFC
-  3597 (`\# 4 0a000001`). `splitRecord` of a line of the class `CH`, and of a line with fewer than
-  five fields. `lineTypeInfoKey` of `MX`, of `CH TXT`, which gives the description of `TXT`,
-  and of a type with none. `canChangeZone` of each role, of a stub and of a frozen zone.
+  final dot. `canChangeZone` of each role, of a stub and of a frozen zone.
+- `tests/lib/record-line.test.ts`: `splitRecord` of the apex, of a name in the zone and of a name
+  outside it. `splitRecord` of an SOA line, of a TXT line with quotes and spaces, and of a generic
+  line of RFC 3597 (`\# 4 0a000001`). `splitRecord` of a line of the class `CH`, and of a line with
+  fewer than five fields. `lineTypeInfoKey` of `MX`, of `CH TXT`, which gives the description of
+  `TXT`, and of a type with none. `relativeOwner` and `withoutFinalDot`.
 - `tests/features/zones/outcome.test.ts`: each row of the table of outcomes, and `fieldOfZoneProblem`
   of `zone-exists`, and of an `invalid-zone` and a `new-zone`, which show above the fields.
 - `tests/features/zones/add.test.ts`: Id follows the name until the user edits it. An empty name server
@@ -873,7 +880,7 @@ the feature fills it. Another page of one object can use the same slot.
 - `tests/lib/navigation.test.ts`: `findPage("/zones/home-arpa/")` gives Serve and Zones.
   `oldZoneAddress` gives the id of an old address, and `null` for `/zones/zone/` with no `?id=`.
   `findPage("/account/")` stays `null`, and `/` matches itself alone.
-- `tests/features/zones/view.test.ts` also: `splitRecord` of a line with no TTL, and with no apex,
+- `tests/lib/record-line.test.ts` also: `splitRecord` of a line with no TTL, and with no apex,
   which keeps the whole name. `labeledParts` of a full line, of a line with no TTL, of a set with no
   data, and of a line that does not read. `tests/features/zones/review-rows.test.ts`: `shownSet`
   gives the name and the type. `newRecordParts` and `newRecordLine` are in `records-draft.test.ts`.

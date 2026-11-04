@@ -92,16 +92,16 @@ pages, of one item of the page map, with the parts, the hooks and the pure rules
 uses. The core is what several features use. `01-foundation/08-feature-folders.md` gives the old
 path of each file that moved.
 
-| Layer                 | Holds                                                                                                | Imports from                                           |
-| --------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `app/`                | `main.tsx`, `root.tsx` and the route table `router.tsx`                                              | Every layer below                                      |
-| `features/<feature>/` | The page of one feature, its parts, its hooks and its pure rules                                     | Its own folder and the core. Never another feature     |
-| `components/`         | Shared parts: `ui/` (shadcn), `shell/`, `feedback/`, `nav/`, `polling/`, `forms/`, `providers.tsx`   | `components/`, `hooks/`, `contexts/`, `lib/`           |
-| `hooks/`              | Shared hooks: polling, a read, the size of a node, a phone screen, the end of a component, the lists | `hooks/`, `contexts/`, `lib/`                          |
-| `contexts/`           | The session, the API document, the blocking switch, the leave guard, the theme, the crumb            | `components/`, `hooks/`, `lib/`                        |
-| `i18n/`               | i18next and `common.json`                                                                            | Packages only                                          |
-| `lib/api/`            | The API client and the code generated from the OpenAPI document                                      | `lib/api/`, `lib/session/store.ts` and `lib/latest.ts` |
-| `lib/`                | Shared pure helpers: formats, words, feedback, polling, the session store, drafts and saves          | `lib/` only                                            |
+| Layer                 | Holds                                                                                                          | Imports from                                           |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `app/`                | `main.tsx`, `root.tsx` and the route table `router.tsx`                                                        | Every layer below                                      |
+| `features/<feature>/` | The page of one feature, its parts, its hooks and its pure rules                                               | Its own folder and the core. Never another feature     |
+| `components/`         | Shared parts: `ui/` (shadcn), `shell/`, `feedback/`, `nav/`, `polling/`, `forms/`, `records/`, `providers.tsx` | `components/`, `hooks/`, `contexts/`, `lib/`           |
+| `hooks/`              | Shared hooks: polling, a read, the size of a node, a phone screen, the end of a component, the lists           | `hooks/`, `contexts/`, `lib/`                          |
+| `contexts/`           | The session, the API document, the blocking switch, the leave guard, the theme, the crumb                      | `components/`, `hooks/`, `lib/`                        |
+| `i18n/`               | i18next and `common.json`                                                                                      | Packages only                                          |
+| `lib/api/`            | The API client and the code generated from the OpenAPI document                                                | `lib/api/`, `lib/session/store.ts` and `lib/latest.ts` |
+| `lib/`                | Shared pure helpers: formats, words, feedback, polling, the session store, drafts and saves                    | `lib/` only                                            |
 
 The features are `accounts`, `blocklists`, `cache`, `devices`, `history`, `overview`,
 `query-log`, `rules`, `session`, `settings` and `zones`. Every folder outside `app/` and

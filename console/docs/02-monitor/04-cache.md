@@ -49,8 +49,9 @@ and to remove it. Without this page, the user must wait for the time to live to 
 +----------------------------------------------------------------------------+
 | example.com.                                                               |
 | Type   What        TTL     DNSSEC    Records                               |
-| A      Records     212 s   Secure    example.com. 212 IN A 93.184.215.14   |
-| AAAA   No records  40 s    Insecure  (SOA ...)                             |
+| A      Records     212 s   Secure    Name example.com.  TTL 212  Type A    |
+|                                      Data 93.184.215.14                    |
+| AAAA   No records  40 s    Insecure  (SOA, with the same labels)           |
 +----------------------------------------------------------------------------+
 | Below this name                                                            |
 | www   3 names                                                              |
@@ -99,7 +100,15 @@ The design stays small, so a change after the review is cheap.
 ### The entries
 
 - The entries table uses TanStack Table. Its columns are the type, what the entry holds (Records,
-  No records, Failed), the time to live, and DNSSEC. The records are last, in the mono face.
+  No records, Failed), the time to live, and DNSSEC. The records are last, one line each.
+- Each record line labels each part, "Name", "TTL" with its tip, "Type" with the tip of the type,
+  and "Data" for the whole data. "Record lines" of `01-foundation/01-shell.md` holds the part and
+  its words. The labels are in the interface face, and the values in the mono face. The name
+  stays whole, because the cache names no zone. The TTL of a line is the time to live that is
+  left, with the tip `cache.ttlInfo`. A stale entry and a stale denial go out with the TTL of a
+  stale answer, so their lines carry that TTL, with the tip `cache.staleTtlInfo`. The parts wrap, and a long value, such as the strings of a TXT record, wraps anywhere. The
+  records of an entry stack, one line each. The same lines show for the records of an answer for a
+  client network and for the SOA of a denial. The maintainer asked for the labels on 2026-11-04.
 - On a narrow screen, the entries table scrolls sideways inside its box, and the page does not.
 - A stale entry shows "Stale" in `ochre`. DNSSEC shows Secure in `pine`, Bogus in `crimson`, and
   the other states as words.
@@ -153,6 +162,8 @@ The design stays small, so a change after the review is cheap.
 
 ### Words on the screen
 
+The labels of a record line are `recordLine.*` of "Record lines" in `01-foundation/01-shell.md`.
+
 | Key                              | Text                                                              |
 | -------------------------------- | ----------------------------------------------------------------- |
 | `cache.title`                    | Cache                                                             |
@@ -175,6 +186,7 @@ The design stays small, so a change after the review is cheap.
 | `cache.what`                     | What                                                              |
 | `cache.ttl`                      | TTL                                                               |
 | `cache.ttlInfo`                  | Time to live: how long the answer stays in the cache              |
+| `cache.staleTtlInfo`             | The TTL that a client gets with a stale answer                    |
 | `cache.seconds`                  | {{ttl, number}} s                                                 |
 | `cache.timeLeft`                 | Time left                                                         |
 | `cache.soa`                      | Record of the zone (SOA)                                          |
@@ -237,9 +249,11 @@ in the form of the language, such as "4,120".
 - [x] Show the forwarder whose part of the cache holds the name, and an entry of another forwarder.
 - [x] Name the root "All names" in the breadcrumb and the heading, with a line that says what the
       root is. Give the empty box of a name a line that says how an answer gets in.
-- [ ] Label each part of a record line in "Records": "Name", "TTL", "Type" and "Data", as
-      `03-design-system.md` asks since 2026-11-04 (needs `LabeledRecord` and `lineTypeInfoKey`
-      moved from `features/zones/` to the core first, ADR-048).
+- [x] Label each part of a record line in "Records": "Name", "TTL", "Type" and "Data", as
+      `03-design-system.md` asks since 2026-11-04. `LabeledRecord`, `splitRecord`,
+      `labeledParts`, `lineTypeInfoKey` and the names of a zone moved from `features/zones/` to
+      `components/records/` and `lib/record-line.ts` first (ADR-048). The records of an answer for
+      a client network and the SOA of a denial take the labels too.
 
 ## Testing
 
@@ -255,6 +269,12 @@ in the form of the language, such as "4,120".
   "Read again" runs. A 429 of a read and of "Show more" is read once more after a second. A flush
   reads the first page again, a 429 flush reads nothing, and a flush that answers after the
   session ended reads nothing.
+- `tests/lib/record-line.test.ts`: `splitRecord` of the lines of a cache entry with no apex, of
+  the class `CH`, and of long data. `labeledParts` gives the four labels of an SOA line.
+  `tests/components/labels.test.ts` finds `LabeledRecord` for the records of an entry, of an
+  answer for a client network and for the SOA of a denial, with the tip of a stale TTL where the
+  entry or the denial is stale. `tests/features/cache/words.test.ts`
+  holds the labels of a record line to the table of `01-foundation/01-shell.md`.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, and a flush as `viewer` and as `operator`.
 - Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh

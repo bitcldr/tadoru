@@ -55,12 +55,11 @@ import {
   draftWaits,
   type RecordMenuItem,
   recordMenu,
-  splitRecord,
   turnOnToEdit,
-  withoutFinalDot,
   zoneGone,
   zoneMenu,
 } from "@/features/zones/view"
+import { splitRecord, withoutFinalDot } from "@/lib/record-line"
 
 // The page of one zone, /zones/<id>/: its header, its records page by page,
 // and "Download zone file". The id comes from the path (ADR-047). The page

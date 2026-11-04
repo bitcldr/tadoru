@@ -42,41 +42,65 @@ test("the title of a card is the one title at 400", () => {
 
 // A record shown as a line of a zone file labels each part: the name, the
 // TTL, the type and the data (03-design-system.md, "Words"). The maintainer
-// chose this on 2026-11-04. LabeledRecord draws a label for each part that
-// labeledParts gives (view.test.ts), and each list of records draws it in
-// place of the bare line.
+// chose this on 2026-11-04. LabeledRecord of the core draws a label for each
+// part that labeledParts gives (tests/lib/record-line.test.ts), and each list
+// of records draws it in place of the bare line. The page gives the
+// description of the TTL, because the TTL means another thing on each page:
+// in a zone, how long other servers keep the record, and in the cache, the
+// time that is left or the TTL of a stale answer.
 test("a record shown as a line labels its name, its TTL, its type and its data", () => {
-  const source = sourceOf("features/zones/labeled-record.tsx")
+  const source = sourceOf("components/records/labeled-record.tsx")
   assert.match(source, /\{labeledParts\(record\)\.map\(/)
   assert.ok(source.includes("t(part.key)"), "LabeledRecord draws no label of a part")
-  assert.match(source, /<CodeTip info=\{t\("zones\.ttlInfo"\)\}>\{t\("zones\.ttl"\)\}<\/CodeTip>/)
+  assert.match(source, /<CodeTip info=\{ttlInfo\}>\{t\("recordLine\.ttl"\)\}<\/CodeTip>/)
+})
+
+// Each record of the cache is a line with its labels: the records of an
+// entry, of an answer for a client network, and the SOA of a denial. The
+// cache names no zone, so the name stays whole. A stale value goes out with
+// the TTL of a stale answer, so its lines take the tip of that TTL, not the
+// tip of the time that is left.
+test("the records of the cache label each part", () => {
+  const source = sourceOf("features/cache/entries.tsx")
+  const staleTip = (flag: string) => `ttlInfo={${flag} ? t("cache.staleTtlInfo") : t("cache.ttlInfo")}`
+  assert.match(source, /<LabeledRecord\s+key=\{index\}\s+record=\{splitRecord\(line, null\)\}/)
+  assert.ok(source.includes(staleTip("stale")), "the lines of an entry do not follow stale")
+  assert.match(source, /<RecordList lines=\{lines\} muted=\{entry\.kind !== "records"\} stale=\{entry\.stale\} \/>/)
+  assert.match(source, /<RecordList lines=\{answer\.records\} \/>/)
+  assert.match(source, /<LabeledRecord\s+record=\{splitRecord\(denial\.soa, null\)\}/)
+  assert.ok(source.includes(staleTip("denial.stale")), "the SOA of a denial does not follow stale")
+  assert.doesNotMatch(source, /\{line\}<\/div>/)
+  assert.doesNotMatch(source, /\{denial\.soa\}/)
 })
 
 test("the new records, the new TTLs, the review and the line of the record dialog label each part", () => {
   const newRecords = sourceOf("features/zones/new-records.tsx")
-  assert.equal(newRecords.split("<LabeledRecord ").length - 1, 2, "new-records.tsx draws a bare record")
+  assert.equal(newRecords.match(/<LabeledRecord\s/g)?.length, 2, "new-records.tsx draws a bare record")
   assert.doesNotMatch(newRecords, />\{edit\.line\}</)
   assert.doesNotMatch(newRecords, />\s*\{set\}/)
   const review = sourceOf("features/zones/records-review.tsx")
   assert.match(
     review,
-    /<span className="font-medium">\{t\(row\.verb\)\}<\/span>\s*<LabeledRecord record=\{row\.record\} \/>/,
+    /<span className="font-medium">\{t\(row\.verb\)\}<\/span>\s*<LabeledRecord record=\{row\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
   )
   assert.match(
     review,
-    /<p className=\{`font-medium \$\{className\}`\}>\{note\.text\}<\/p>\s*<LabeledRecord record=\{note\.record\} \/>/,
+    /<p className=\{`font-medium \$\{className\}`\}>\{note\.text\}<\/p>\s*<LabeledRecord record=\{note\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
   )
   assert.equal(review.split("<Note ").length - 1, 2, "the review draws a dropped line or an empty set with no labels")
   // The note of an empty set ends with ":" before the record, and its
   // instruction comes after the record.
-  assert.match(review, /<LabeledRecord record=\{note\.record\} \/>\s*\{note\.after \?/)
+  assert.match(
+    review,
+    /<LabeledRecord record=\{note\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>\s*\{note\.after \?/,
+  )
   const page = sourceOf("features/zones/zone-page.tsx")
   assert.ok(page.includes('text: t("zones.edit.emptySetLead")'), "the empty set has no short note")
   assert.ok(page.includes('after: t("zones.edit.emptySetUndo")'), "the empty set has no instruction after it")
   const dialog = sourceOf("features/zones/record-dialog.tsx")
   assert.match(
     dialog,
-    /<p className="text-muted-foreground">\{t\("zones\.fields\.line"\)\}<\/p>\s*<LabeledRecord record=\{preview\} \/>/,
+    /<p className="text-muted-foreground">\{t\("zones\.fields\.line"\)\}<\/p>\s*<LabeledRecord record=\{preview\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
   )
 })
 
@@ -135,5 +159,8 @@ test("the new token has a label on the screen", () => {
 // review of the records does: LabeledRecord labels it with its tip.
 test("the new TTLs of a zone label their number", () => {
   const source = sourceOf("features/zones/new-records.tsx")
-  assert.match(source, /<LabeledRecord record=\{\{ \.\.\.shownSet\(entry, apex\), ttl: String\(entry\.ttl\) \}\}/)
+  assert.match(
+    source,
+    /<LabeledRecord\s+record=\{\{ \.\.\.shownSet\(entry, apex\), ttl: String\(entry\.ttl\) \}\}\s+ttlInfo=\{t\("zones\.ttlInfo"\)\}/,
+  )
 })

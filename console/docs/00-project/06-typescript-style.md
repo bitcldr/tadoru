@@ -69,6 +69,10 @@ do not.
   header stays for a screen reader (`sr-only`), the label is `hidden` from it. A label that is a
   code, such as "TTL", takes the `info` of its header and opens it as `CodeTip` does.
   `tests/components/phone-label.test.ts` holds each such table to its labels.
+- A record that shows as a line of a zone file goes in `LabeledRecord` of
+  `components/records/labeled-record.tsx`, with the parts of `splitRecord` of `lib/record-line.ts`
+  and the TTL description of the page as `ttlInfo`. It labels each part (`03-design-system.md`,
+  "Words").
 - A component that shows server data handles its loading state, its empty state and its error
   state.
 - Every string that a user reads comes from i18next. Review refuses a bare string in JSX.

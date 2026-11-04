@@ -12,7 +12,7 @@ import { sameValue } from "../../lib/drafts/values.ts"
 import { aplItemsOf } from "./record-forms.ts"
 import { dataWords } from "./record-text.ts"
 import { ipv6 } from "./value-checks.ts"
-import { type RecordParts, relativeOwner } from "./view.ts"
+import { type RecordParts, relativeOwner } from "../../lib/record-line.ts"
 
 // One thing that the user did to one record. `line` of a row is the record
 // as the server gave it, with every name absolute, so the server finds the

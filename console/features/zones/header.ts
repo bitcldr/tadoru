@@ -4,7 +4,8 @@
 import type { ZoneRow } from "../../lib/api/zones.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import { textOf } from "../../lib/phrase.ts"
-import { kindWord, withoutFinalDot, zoneState } from "./view.ts"
+import { withoutFinalDot } from "../../lib/record-line.ts"
+import { kindWord, zoneState } from "./view.ts"
 
 // `name` has no final dot. `line` is "Primary. Takes updates. Serial 7." or
 // "Stub, learned from its primaries.", or "Stub." `records` is the count line, or null

@@ -32,7 +32,7 @@ import {
   type TransfersRow,
   transfersRows,
 } from "@/features/zones/transfers"
-import { withoutFinalDot } from "@/features/zones/view"
+import { withoutFinalDot } from "@/lib/record-line"
 
 // The panel "Transfers and NOTIFY" of a primary zone: who can transfer the
 // zone, the servers that it notifies, and the two serials that the serial

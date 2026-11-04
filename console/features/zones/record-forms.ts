@@ -8,7 +8,7 @@ import { type DataWord, dataWords, MAX_STRING_BYTES, quoted, splitString, string
 import { absoluteName, type RecordFields } from "./records-draft.ts"
 import { paramErrors, paramsData, paramsOf, type SvcParam } from "./svc-params.ts"
 import { base64Error, ipv6, serverIpv6, strictIpv4 } from "./value-checks.ts"
-import { relativeOwner } from "./view.ts"
+import { relativeOwner } from "../../lib/record-line.ts"
 
 // The fields of one record type, as the user typed them.
 export type RecordForm =

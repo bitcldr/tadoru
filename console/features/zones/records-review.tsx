@@ -6,11 +6,11 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { Button } from "@/components/ui/button"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { reviewFooter } from "@/lib/form-close"
-import { LabeledRecord } from "@/features/zones/labeled-record"
+import { LabeledRecord } from "@/components/records/labeled-record"
 import type { saveBlock } from "@/features/zones/records-draft"
 import type { ReviewRow } from "@/features/zones/review-rows"
 import type { ReviewShown } from "@/features/zones/records-save"
-import type { RecordParts } from "@/features/zones/view"
+import type { RecordParts } from "@/lib/record-line"
 
 const PROBLEM_ID = "records-review-problem"
 
@@ -96,7 +96,7 @@ export function RecordsReview({
                 <li key={row.id} className={`flex flex-col gap-1 px-3 py-2 ${refused ? "bg-crimson/5" : ""}`}>
                   <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                     <span className="font-medium">{t(row.verb)}</span>
-                    <LabeledRecord record={row.record} />
+                    <LabeledRecord record={row.record} ttlInfo={t("zones.ttlInfo")} />
                   </div>
                   {row.data !== null ? (
                     <p className="text-muted-foreground">
@@ -129,10 +129,11 @@ export function RecordsReview({
 // A line about a record in the color of its state, the record under it, and
 // its instruction.
 function Note({ note, className }: { note: RecordNote; className: string }) {
+  const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-0.5 text-sm">
       <p className={`font-medium ${className}`}>{note.text}</p>
-      <LabeledRecord record={note.record} />
+      <LabeledRecord record={note.record} ttlInfo={t("zones.ttlInfo")} />
       {note.after ? <p className={`font-medium ${className}`}>{note.after}</p> : null}
     </div>
   )

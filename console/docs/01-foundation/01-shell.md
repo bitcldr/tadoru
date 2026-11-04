@@ -184,6 +184,15 @@ element is still in the files, but the console does not call it.
 The sidebar sets its style properties from script after the page loads. The policy does not block
 a style that script sets this way, so the sidebar is not on the list.
 
+### Record lines
+
+A record that shows as a line of a zone file labels each part, as `03-design-system.md` asks under
+"Words". `LabeledRecord` of `components/records/labeled-record.tsx` draws the labels "Name", "TTL",
+"Type" and "Data" (`recordLine.*`), and `splitRecord` and `labeledParts` of `lib/record-line.ts`
+give the parts. The page gives the description of the TTL as `ttlInfo`, because the TTL means
+another thing on each page. The Zones page and the Cache page use them. The maintainer asked for
+the labels on 2026-11-04.
+
 ### The states
 
 The pages of this phase show no server data, so each one has only its empty state. The layout
@@ -237,6 +246,10 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `notFound.home`         | Go to the overview                                                                                                       |
 | `crash.title`           | The console failed                                                                                                       |
 | `crash.description`     | Something in the console broke. Try again. If it fails again, reload the page.                                           |
+| `recordLine.owner`      | Name                                                                                                                     |
+| `recordLine.ttl`        | TTL                                                                                                                      |
+| `recordLine.type`       | Type                                                                                                                     |
+| `recordLine.data`       | Data                                                                                                                     |
 
 `app.name` and `app.description` are the title and the description of the page. `index.html` has
 no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` directly.

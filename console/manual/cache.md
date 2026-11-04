@@ -76,8 +76,10 @@ the cache holds at the name:
 - "TTL": the seconds left before the entry ends. "Stale" in yellow-brown means that the time is
   over, and the server keeps the entry to answer while its sources do not.
 - "DNSSEC": "Secure" in green, "Bogus" in red, or "Insecure", "Unchecked" or "Indeterminate".
-- "Records": the records, one line each. For "No records", the line is the SOA record that came
-  with the answer.
+- "Records": the records, one line each. Each part of a line has its label: "Name", "TTL", "Type"
+  and "Data". The TTL of a line is the seconds left. For a stale entry, it is the TTL that a client
+  gets with the stale answer. "TTL" and the type open their description.
+  For "No records", the line is the SOA record that came with the answer.
 
 The page can also show the parts below. The cache does not always hold them, and the page shows only the parts that it holds.
 
@@ -86,12 +88,13 @@ The page can also show the parts below. The cache does not always hold them, and
   own part of the cache. An entry from another part says so under "What", as "Kept for ..." or
   "Kept in the main cache".
 - "The name does not exist, for any type.": the cache holds a denial of the whole name. Its
-  lines give the "TTL", "DNSSEC" and the "Record of the zone (SOA)" that came with the denial. A
+  lines give the "TTL", "DNSSEC" and the "Record of the zone (SOA)" that came with the denial, with
+  a label on each part of the SOA. A
   stale denial says "Stale, sent with a TTL of 30 s" in place of its TTL.
 - "The cache holds a denial of ..., which covers this name too.": a name above does not exist,
   so this name does not exist either.
 - "Answers for client networks": an answer for each client network, with the labels "Network",
-  "Type" and "TTL", and the records. When the privacy settings keep no client addresses, the
+  "Type" and "TTL", and the records, with a label on each part. When the privacy settings keep no client addresses, the
   network says "Hidden by privacy settings".
 - "Zone cut": the "Time left" of the names of its servers, then "Servers": each server of the
   zone at this name, with its "Addresses". "Every server of this
