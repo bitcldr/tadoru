@@ -278,8 +278,9 @@ fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
 /// A ledger of migration 21 that holds an audit row of version 2 keeps it whole through migration
 /// 22: the row and the rows of its intent read back with their fingerprint, the index of the rows
 /// at `received` stands again, and the key of `witness_command_rows` still deletes with its
-/// command. The control: a fresh ledger takes a row of version 3, whose arcs read back. Break:
-/// leave the index out of the migration, or the arcs out of the write of the rows.
+/// command. The control: a fresh ledger takes a row of version 3, whose arcs read back, and whose
+/// summary names them. Break: leave the index out of the migration, the arcs out of the write of
+/// the rows, or the arc out of the summary.
 #[test]
 fn migration_22_keeps_every_audit_row_and_takes_version_3() {
     let dir = tempfile::tempdir().unwrap();
@@ -341,4 +342,10 @@ fn migration_22_keeps_every_audit_row_and_takes_version_3() {
         read.intent.rows[0].stated_old,
         Some(OldSerials::new(10, 39))
     );
+    assert!(
+        read.summary.contains("stated old serials 10..39"),
+        "{}",
+        read.summary
+    );
+    assert!(read.summary.contains("and past 10..39"), "{}", read.summary);
 }

@@ -1491,7 +1491,7 @@ A task that needs an ADR says so.
       - Tests: a ledger of migration 21 keeps its audit rows of version 2 through migration 22,
         and a row of version 3 reads back; a row out of its form does not read; a build of
         migration 21 refuses the ledger.
-- [ ] 14b7. `state`: the intent of version 3: its fingerprint covers the arcs, each command
+- [x] 14b7. `state`: the intent of version 3: its fingerprint covers the arcs, each command
       writes it, and its summary names the arc (ADR-322 point 8).
       - Tests: two intents that differ in the arc alone give two fingerprints; a row of version
         2 reads and settles as before; the summary names the arc.

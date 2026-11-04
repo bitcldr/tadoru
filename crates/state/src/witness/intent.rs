@@ -165,13 +165,16 @@ impl WitnessIntent {
     /// version, of the kind and of each apex with its old and new row, in order. Each side is a
     /// mark of absence, or F, W, the mark of a digest and its octets, the version and the state.
     /// Version 2 follows each apex with the stated EXPIRE and the quarantine row, before and
-    /// after, each behind a mark of absence. Version 3 hashes as version 2 under its own context.
+    /// after, each behind a mark of absence. Version 3 follows the stated EXPIRE with the stated
+    /// arc, and the EXPIRE of each side of the quarantine row with its arc, each behind a mark of
+    /// absence, as its first and its last serial.
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new_derive_key(match self.version {
             IntentVersion::One => FINGERPRINT,
             IntentVersion::Two => FINGERPRINT_2,
             IntentVersion::Three => FINGERPRINT_3,
         });
+        let arcs = self.version == IntentVersion::Three;
         hasher.update(self.kind.label().as_bytes());
         hasher.update(&(self.rows.len() as u64).to_be_bytes());
         for row in &self.rows {
@@ -203,10 +206,28 @@ impl WitnessIntent {
                     hasher.update(&[1]).update(&expire.to_be_bytes());
                 }
             };
+            let arc = |hasher: &mut blake3::Hasher, arc: Option<OldSerials>| {
+                if !arcs {
+                    return;
+                }
+                match arc {
+                    None => {
+                        hasher.update(&[0]);
+                    }
+                    Some(arc) => {
+                        hasher
+                            .update(&[1])
+                            .update(&arc.first().to_be_bytes())
+                            .update(&arc.last().to_be_bytes());
+                    }
+                }
+            };
             expire(&mut hasher, row.stated);
+            arc(&mut hasher, row.stated_old);
             let quarantine = |hasher: &mut blake3::Hasher, side: &QuarantineContent| {
                 hasher.update(&side.until.to_be_bytes());
                 expire(hasher, side.max_expire);
+                arc(hasher, side.old);
             };
             match &row.quarantine {
                 None => {

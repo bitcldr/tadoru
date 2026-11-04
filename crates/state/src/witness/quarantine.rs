@@ -236,14 +236,14 @@ pub(super) fn write(
     let before = old.map(|old| QuarantineContent {
         until: old.until,
         max_expire: old.max_expire,
-        old: None,
+        old: Some(old.old),
     });
     Ok((
         before,
         QuarantineContent {
             until,
             max_expire,
-            old: None,
+            old: Some(old_serials),
         },
     ))
 }
