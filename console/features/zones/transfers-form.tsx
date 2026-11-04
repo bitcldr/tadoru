@@ -175,9 +175,11 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
       ? problemText(refusal.problem, t)
       : null
 
+  // Each view has its own key, so a change of view always mounts a new
+  // footer, and the Cancel that goes ends the arm (ADR-052).
   if (view === "review") {
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div key={view} className="flex min-h-0 flex-1 flex-col">
         <FormDrawerBody className="gap-3">
           {movedLine}
           {shown.kind === "unknown" ? (
@@ -205,8 +207,9 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
             </ul>
           ) : null}
         </FormDrawerBody>
-        {/* Cancel stays in the review, so a close that it arms shows on it,
-            and the arm ends when the focus moves to Back (ADR-049.4). */}
+        {/* Cancel stays in the review, so a close that it arms shows on it.
+            The arm ends when the focus moves to Back (ADR-049.4), and when
+            the view changes (ADR-052). */}
         <FormDrawerFooter edited={edited} sending={saving}>
           <FormDrawerCancel />
           <Button
@@ -237,7 +240,7 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
 
   const { transfer, notify } = inputs
   return (
-    <form onSubmit={onReview} noValidate className="flex min-h-0 flex-1 flex-col">
+    <form key={view} onSubmit={onReview} noValidate className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody className="gap-6">
         {refusal?.place.kind === "above" ? <ProblemLines problem={refusal.problem} id={PROBLEM_ID} /> : null}
         {movedLine}

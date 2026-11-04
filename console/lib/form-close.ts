@@ -98,6 +98,15 @@ export function afterBlur(state: CancelState, toControl: boolean): CancelState {
   return toControl ? "idle" : state
 }
 
+// The state of Cancel after the Cancel that the drawer shows goes, such as
+// when a review takes the place of its form, or the form comes back. The
+// Cancel that shows next says "Cancel". The armed state cannot wait for a
+// blur: a browser that does not focus a clicked button, such as Safari and
+// Firefox on macOS, gives a blur to no control when the user clicks "Back".
+export function afterGone(): CancelState {
+  return "idle"
+}
+
 // Whether "Done" or the action of a form runs. It runs only while the drawer
 // is open. While the drawer slides out, its popup still takes a click, and
 // that click does nothing: it adds no entry and sends no save.

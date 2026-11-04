@@ -87,7 +87,7 @@ type PanelSectionProps = {
   // The words of the title, or a part that holds them, such as a CodeTip.
   title: React.ReactNode
   // A card has a small gray title. Another panel has a title in the weight
-  // of a heading.
+  // of a heading, 600 (03-design-system.md).
   card?: boolean
   // Content beside the title, such as the legend of a chart.
   aside?: React.ReactNode
@@ -98,7 +98,7 @@ type PanelSectionProps = {
 
 // The frame of one panel of a page: a box with its title.
 export function PanelSection({ title, card = false, aside, className, children }: PanelSectionProps) {
-  const heading = <h2 className={card ? "text-muted-foreground text-sm" : "font-medium"}>{title}</h2>
+  const heading = <h2 className={card ? "text-muted-foreground text-sm" : "font-semibold"}>{title}</h2>
   return (
     <section className={cn("flex min-w-0 flex-col rounded-lg border p-4", className)}>
       {aside ? (

@@ -134,7 +134,7 @@ export function Accounts() {
       </header>
       {body}
       <section className="flex flex-col gap-3" aria-labelledby="accounts-tokens">
-        <h2 id="accounts-tokens" className="font-medium">
+        <h2 id="accounts-tokens" className="font-semibold">
           {t("tokens.title")}
         </h2>
         <StaleProblem problem={tokenViews ? tokens.error : null} />
@@ -149,7 +149,7 @@ export function Accounts() {
         </PanelState>
       </section>
       <section className="flex flex-col gap-3" aria-labelledby="accounts-history">
-        <h2 id="accounts-history" className="font-medium">
+        <h2 id="accounts-history" className="font-semibold">
           {t("accounts.history")}
         </h2>
         <StaleProblem problem={historyViews && history.isRefetchError ? historyError : null} />
