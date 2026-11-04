@@ -458,6 +458,7 @@ pub mod record_change;
 mod record_prune;
 mod record_recovery;
 pub mod record_submit;
+pub mod record_times;
 mod remake;
 mod rollback;
 mod room;
