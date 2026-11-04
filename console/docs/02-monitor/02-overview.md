@@ -39,7 +39,14 @@ cover a range one hour later than the hours. The next poll reads them all again 
   `{ hour, queries, blocked, cached, failed, counting, p50_us, p95_us, p99_us }`. `counting` is
   `true` for the current hour, and for the hour before it until the server folds it, which the
   server counts from the rows of the query log. `hour` is the start of a UTC hour in epoch
-  milliseconds. A `from` after `to` answers 400. A query log that does not run answers 503.
+  milliseconds. A `from` after `to` answers 400. A query log that does not run answers 503. The
+  page also uses `devices`, `qtypes`, `transports`, and the sources `stale`, `synthesized`,
+  `forwarded`, `recursed`, `local` and `authoritative`, the part of `local` with the AA bit. The
+  schema `Hour` of `manual/api.md` in the server repository says what each one counts. A query has
+  one source, so `cached`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` and `blocked`
+  add up to `queries`. An hour that an older build counted has none of these fields. `devices` is
+  also absent for an hour where no question names a client, and for an hour first counted with
+  `store_clients` off.
 - `GET /api/stats/top` answers `{ ranks, names_since, names_missing }` since contract 3
   (ADR-055). `ranks` is `[{ key, queries, blocked }]`, busiest first. One last row with the key
   `other` sums the rest. The page sends `limit=10`. `names_since` is the start of the oldest hour
@@ -53,11 +60,6 @@ cover a range one hour later than the hours. The next poll reads them all again 
   part of its list of blocked names, or none. A body without `names` gives a problem of the type
   `console/bad-body`.
 - A server that keeps no lists answers 503 to `GET /api/blocking/sources`.
-
-The server on `main` now answers each of these, but the console does not draw them yet. Each one
-keeps its row in `docs/99-reference/server-requests.md` until a release of the console uses it:
-
-- Queries per hour by source: authoritative, resolved and forwarded.
 
 ## Design
 
@@ -299,26 +301,47 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   The tenths that rounding leaves go to the parts with the biggest remainders, so the percents of
   one donut add up to 100. A donut has at most 6 parts. `fixedParts(parts)` does the same in the
   order given, for the donuts of categories below.
-- The "How answered" donut has four parts today: Cached, Answered, Blocked and Failed. Each part
-  has the key of its part of the chart, so it takes the words and the color of that part
-  (ADR-018). A line under it names the parts that wait. The line shows until the console draws
-  those parts. The probe `answerParts` does not decide it, because the server can have the field
-  before the console draws the parts.
+- The "How answered" donut has six parts by source, which add up to the queries (decision 140 of
+  the maintainer, ADR-059). `sourcesDonut(hours)` gives them, in the order of the ring: Cached
+  (`cached`, `stale` and `synthesized`), Authoritative (`authoritative`), Written by this server
+  (`local` less `authoritative`, never below 0), such as a REFUSED of the server, Blocked,
+  Forwarded (`forwarded`) and Resolved (`recursed`). `SOURCE_LOOKS` gives their looks: Cached and
+  Blocked keep the words and the colors of their parts of the chart, and Cached has its own
+  meaning. The other four take `category-1`, `category-2`, `category-5` and `category-4`, which no
+  part of the chart uses. The order is fixed, so each part keeps its place and its color.
+- The Cached of the donut also holds the stale and the synthesized answers, so it can be more than
+  the card "Answered from cache" and the Cached of the chart.
+- A question of an older build has no AA bit. So in the hour of an upgrade, answers from a zone
+  can show as Written by this server, not as Authoritative.
+- Failed is a response code, not a source: a SERVFAIL can come from a forwarded, a resolved or a
+  written answer. So it is no part. `failedPhrase(failed)` gives a line under the ring, "3 queries
+  failed with SERVFAIL.", where some failed.
+- An hour that an older build counted has no sources. Its cached and blocked queries keep their
+  parts, and the rest of its queries are `missing`, with the line "120 queries have no source."
+  under the legend, as for the record types (`SOURCES_DONUT`).
+- `howAnswered(view, hours)` chooses the donut from the view of the probe `answerParts` (`forwarded`
+  in `Hour`) and the hours, and the page only draws it. While the OpenAPI document loads, the donut
+  shows its gray bars. Where the probe waits, the donut keeps its four parts of the chart: Cached,
+  Answered, Blocked and Failed, with the words and the colors of the chart (ADR-018), biggest first
+  (`answeredDonut`), and the line "Authoritative, resolved and forwarded arrive with a later Tadoru
+  release." Where it is ready, the donut has the parts by source and the line of the failed
+  queries.
 - The legend sits beside the ring when the panel is 21rem wide or more, and under the ring in a
   narrower panel. A container query decides, so the width of the panel counts, not of the
   window. Each row of the
   legend gives the words, the number and the percent of its part, and under them a line that says
-  what the part means, such as "Answered from the cache". The key of that line is the `meaning`
-  of the part in `SERIES`. `partDetail(part, look, lang)` in `features/overview/donuts.ts` gives
+  what the part means, such as "Answered from a zone of this server". The key of that line is the
+  `meaning` of the look of the part. `partDetail(part, look, lang)` in `features/overview/donuts.ts` gives
   the words, the number and the percent of a row and of a tip. `look` is the `PartLook` of the
   part: its words or its code, its meaning and its color. `ANSWER_LOOKS`, `TYPE_LOOKS` and
-  `TRANSPORT_LOOKS` give them, and `Donut` takes them as `looks`.
+  `TRANSPORT_LOOKS` and `SOURCE_LOOKS` give them, and `Donut` takes them as `looks`.
 - A part above 0 whose percent rounds to 0.0 shows "<0.1%", so a part that is there never reads
   as 0.
-- The hole of the ring gives the queries of the range, the number of the card "Queries", with the
-  word "queries" under it. `answeredDonut(hours)` gives the parts and this `total`. The percents
-  stay shares of the sum of the parts, which can be more than the queries: the server can count
-  one query in two parts, such as a cached failure, and `answered` never goes below 0.
+- The hole of "How answered" gives the queries of the range, the number of the card "Queries", with
+  the word "queries" under it, where every query has a source. The parts by source add up to it.
+  In the four parts of an older server, the hole gives the queries too, and the percents stay
+  shares of the sum of the parts, which can be more than the queries: the server can count one
+  query in two parts, such as a cached failure, and `answered` never goes below 0.
 - The pointer on a part of the ring shows a tip, and the pointer that leaves the part closes it.
   On a phone, a tap on a part shows its tip, and a second tap on the same part closes it. A press
   outside the ring, or Escape, closes it too. The tip gives the words, the number, the percent and
@@ -539,6 +562,19 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 | `overview.meaning.blocked`                     | Blocked by a blocklist                                                                                                                               |
 | `overview.meaning.failed`                      | SERVFAIL, a timeout, or no upstream that answered                                                                                                    |
 | `overview.donut.answered`                      | How answered                                                                                                                                         |
+| `overview.parts.cached.meaning`                | Answered from the cache, also past its time to live or from a denial proved before                                                                   |
+| `overview.parts.authoritative.label`           | Authoritative                                                                                                                                        |
+| `overview.parts.authoritative.meaning`         | Answered from a zone of this server                                                                                                                  |
+| `overview.parts.resolved.label`                | Resolved                                                                                                                                             |
+| `overview.parts.resolved.meaning`              | Walked from the root by this server                                                                                                                  |
+| `overview.parts.forwarded.label`               | Forwarded                                                                                                                                            |
+| `overview.parts.forwarded.meaning`             | Asked of an upstream server                                                                                                                          |
+| `overview.parts.written.label`                 | Written by this server                                                                                                                               |
+| `overview.parts.written.meaning`               | An answer with no zone, such as a refusal of this server                                                                                             |
+| `overview.parts.failed_one`                    | {{count, number}} query failed with SERVFAIL.                                                                                                        |
+| `overview.parts.failed`                        | {{count, number}} queries failed with SERVFAIL.                                                                                                      |
+| `overview.parts.missing_one`                   | {{count, number}} query has no source. An older Tadoru release counted it.                                                                           |
+| `overview.parts.missing`                       | {{count, number}} queries have no source. An older Tadoru release counted them.                                                                      |
 | `overview.donut.queries_one`                   | query                                                                                                                                                |
 | `overview.donut.queries`                       | queries                                                                                                                                              |
 | `overview.donut.waitingParts`                  | Authoritative, resolved and forwarded arrive with a later Tadoru release.                                                                            |
@@ -624,7 +660,8 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
       each donut, and the queries that no part counts.
 - [x] Draw the transports as a donut from `transports` of `GET /api/stats/hourly`, with the
       colors of ADR-058, and the queries with no transport.
-- [ ] Draw the parts of "How answered" from `authoritative`, `recursed` and `forwarded`.
+- [x] Draw "How answered" with six parts by source that add up to the queries, and Failed as a
+      line under the ring (decision 140 of the maintainer, ADR-059).
 - [ ] Give the chart of queries the title of its panel as its name, and a line for a screen
       reader that sums it up, as the chart of devices has.
 
@@ -667,7 +704,13 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
   entry of a null hour, both charts take `timeAxis` and `Y_AXIS_WIDTH`, the bars take
   `series-devices`, the legend, the bands, the name and the line for a screen reader, and the page
   gives the chart to its `WaitingPanel`.
-- `tests/features/overview/donuts.test.ts`: the transports sum the hours in their order, with the
+- `tests/features/overview/donuts.test.ts`: the six parts by source in the order of the ring add
+  up to the queries of the card, Failed is no part and gives its line, an hour of an older build
+  gives its cached and blocked queries and the rest as missing, Written by this server never goes
+  below 0, Cached is more than the cached answers of the chart, Cached and Blocked keep the looks
+  of the chart, and no other part takes a color of the chart. `howAnswered` gives gray bars while
+  the document loads, the four parts with the waiting line on an older server, and the parts by
+  source with or without the line of the failed queries. The transports sum the hours in their order, with the
   queries of no transport apart, and their looks, words, colors and whole swatches. The record
   types sum the hours in their order, with
   Other last, the queries with no part, the looks with their words, meanings and

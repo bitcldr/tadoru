@@ -18,12 +18,13 @@ import { usePolling } from "@/hooks/use-polling"
 import { sourcesQuery } from "@/lib/api/blocklists"
 import { healthQuery } from "@/lib/api/health"
 import { infoQuery } from "@/lib/api/info"
+import { probeView } from "@/lib/api/capabilities"
 import { keys } from "@/lib/api/keys"
 import { rulesCard } from "@/features/overview/card-data"
 import { deviceSeries } from "@/features/overview/device-series"
 import {
-  ANSWER_LOOKS,
-  answeredDonut,
+  howAnswered,
+  SOURCE_LOOKS,
   TRANSPORT_DONUT,
   transportsDonut,
   TYPES_DONUT,
@@ -34,7 +35,7 @@ import { blockedListNotes, listNotes } from "@/features/overview/names-reach"
 import { hourlyQuery, topBlockedQuery, type TopBlockedRead, topQuery, type TopRead } from "@/features/overview/reads"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
 import { hourlySeries } from "@/features/overview/series"
-import { panelReady } from "@/features/overview/waiting"
+import { PANEL_PROBES, panelReady } from "@/features/overview/waiting"
 import { blockedRows, topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
@@ -119,11 +120,9 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
     () => hoursData && deviceSeries(hoursData.hours, hoursData.from, hoursData.to),
     [hoursData],
   )
-  const donut = useMemo(() => hoursData && answeredDonut(hoursData.hours), [hoursData])
   const types = useMemo(() => hoursData && typesDonut(hoursData.hours), [hoursData])
   const transports = useMemo(() => hoursData && transportsDonut(hoursData.hours), [hoursData])
   const series = panelOf({ data: points, error: hourly.error })
-  const answered = panelOf({ data: donut, error: hourly.error })
   const activeDevices = panelOf({ data: devicePoints, error: hourly.error })
   const rules = rulesCard(sources)
   const topNames = panelOf({ data: names.data?.rows, error: names.error })
@@ -131,6 +130,10 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const topBlocked = panelOf({ data: blocked.data?.rows, error: blocked.error })
   const retry: Retry = { onRetry: polling.readNow, busy: polling.reading }
   const { t } = useTranslation()
+  // The donut of "How answered", from the probe of the sources (`howAnswered`).
+  const answerView = probeView(api, PANEL_PROBES.answerParts)
+  const how = useMemo(() => howAnswered(answerView, hoursData?.hours), [answerView, hoursData])
+  const howNote = how.kind === "loading" || how.note === null ? undefined : t(how.note.key, how.note.values)
 
   return (
     <>
@@ -176,16 +179,28 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
         />
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-        <Donut
-          title={t("overview.donut.answered")}
-          panel={answered}
-          looks={ANSWER_LOOKS}
-          // The donut does not split "Answered" into its sources yet. The line
-          // that says so goes with the task that draws those parts, not with
-          // the field of the server.
-          note={t("overview.donut.waitingParts")}
-          retry={retry}
-        />
+        {how.kind === "chart" ? (
+          <Donut
+            title={t("overview.donut.answered")}
+            panel={panelOf({ data: how.donut, error: hourly.error })}
+            looks={how.looks}
+            note={howNote}
+            retry={retry}
+          />
+        ) : (
+          // While the OpenAPI document loads, the donut has no data, so it shows its gray bars.
+          <Donut
+            title={t("overview.donut.answered")}
+            panel={panelOf({
+              data: how.kind === "sources" ? how.donut : undefined,
+              error: how.kind === "sources" ? hourly.error : null,
+            })}
+            looks={SOURCE_LOOKS}
+            missingKey={how.kind === "sources" ? how.missingKey : undefined}
+            note={howNote}
+            retry={retry}
+          />
+        )}
         <WaitingPanel title={t("overview.qtypes")} panel="recordTypes">
           <Donut
             title={t("overview.qtypes")}

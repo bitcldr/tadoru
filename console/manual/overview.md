@@ -216,36 +216,46 @@ at most:
 
 ## How answered
 
-The panel "How answered" shows a ring with the parts of all queries in the time range. The parts
-and their colors are the same as in the chart of queries: "Cached", "Answered", "Blocked" and
-"Failed". The list beside or under the ring gives each part with its number of queries and its percent.
-The biggest part comes first. The percents add up to 100%. Under the name of each part, a line
-says what the part means:
+The panel "How answered" shows a ring with the parts of all queries in the time range, by where
+each answer came from. The parts add up to the queries, so the percents add up to 100%. The list
+beside or under the ring gives each part with its number of queries and its percent. The parts keep
+one order, so a part keeps its place and its color. Under the name of each part, a line says what
+the part means:
 
-- "Cached": "Answered from the cache".
-- "Answered": "Answered by another server or a local zone".
-- "Blocked": "Blocked by a blocklist".
-- "Failed": "SERVFAIL, a timeout, or no upstream that answered".
+- "Cached": "Answered from the cache, also past its time to live or from a denial proved before".
+  The color is the color of "Cached" in the chart of queries. Because it holds those answers too,
+  it can be more than the card "Answered from cache" and the part "Cached" of the chart.
+- "Authoritative": "Answered from a zone of this server".
+- "Written by this server": "An answer with no zone, such as a refusal of this server". In the
+  hour of an upgrade from an older Tadoru release, some answers from a zone can show here.
+- "Blocked": "Blocked by a blocklist". The color is the color of "Blocked" in the chart.
+- "Forwarded": "Asked of an upstream server".
+- "Resolved": "Walked from the root by this server".
 
-"Answered" is what is left of the queries after "Cached", "Blocked" and "Failed". The server can
-count one query in two parts, such as a cached answer with an error. Then "Answered" of that hour
-is 0, and the parts add up to more than the queries.
+A failed query is in the part of its source, because a failure can come from any of them. A line
+under the list gives the number of queries that failed, for example "3 queries failed with
+SERVFAIL.".
 
 The hole of the ring gives the number of queries in the time range, the same number as the card
-"Queries". The percents are shares of the sum of the parts. A part that is less than 0.1% shows
-"<0.1%".
+"Queries". A part that is less than 0.1% shows "<0.1%".
+
+An older Tadoru release did not count the sources. Its cached and blocked queries are in their
+parts, and a gray line gives the number of the other queries, for example "120 queries have no
+source. An older Tadoru release counted them.". The hole then gives only the queries that the ring
+counts.
 
 To see one part, put the pointer on it, or tap it on a phone. A box then gives its name, its number
 of queries, its percent and what it means. The box sits beside the ring, or under it when the list
 is beside the ring. The part grows out of the ring, and the other parts fade. Its line in the list
 is shaded. To close the box on a phone, tap the part again, or tap outside the ring. Escape closes
-it too. The pointer on a line of the list shows the part on the
-ring the same way. With the keyboard or a screen reader, read the list: it holds all that the box
-shows.
+it too. The pointer on a line of the list shows the part on the ring the same way. With the
+keyboard or a screen reader, read the list: it holds all that the box shows.
 
-Under the list, a line says "Authoritative, resolved and forwarded arrive with a later Tadoru
-release.". The console does not yet show these parts of "Answered". The line goes away when it
-does.
+While the page reads the description of the server, the ring shows gray bars. An older server does
+not count the sources. Then the ring has the four parts of the chart of queries: "Cached", "Answered", "Blocked" and "Failed", biggest first. "Answered" is what is left
+of the queries, and a cached answer with an error counts in two parts, so these parts can add up to
+more than the queries. A line under the list then says "Authoritative, resolved and forwarded
+arrive with a later Tadoru release.".
 
 ## Record types
 

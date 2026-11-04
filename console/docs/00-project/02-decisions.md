@@ -224,7 +224,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The console never writes a `style` attribute or a `<style>` element itself. A style that
     script sets through the DOM stays legal, because the policy does not block it.
 
-## ADR-018: The colors of the parts of the chart of queries (the colors of the donuts of categories superseded by ADR-058)
+## ADR-018: The colors of the parts of the chart of queries (the colors of the donuts of categories superseded by ADR-058, the parts of the donut "How answered" by ADR-059)
 
 - **Context:** The chart "Queries per hour, by answer" stacks four parts: Cached, Answered,
   Blocked and Failed. Crimson already means "blocked or failed" (03-design-system.md). Most
@@ -1662,3 +1662,41 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   second blue in the dark theme, so the legend with its numbers is the relief. The second blue of
   the light theme is a little lighter than the band of the check. `chart-1` to `chart-5` keep their
   shadcn values and have no use in the console.
+
+## ADR-059: "How answered" has six parts by source, and Failed is a line under the ring (supersedes the parts of the donut in ADR-018)
+
+- **Context:** The donut "How answered" had the four parts of the chart of queries: Cached,
+  Answered, Blocked and Failed. Answered was what was left of the queries, and a cached failure
+  counted in two parts, so the parts could add up to more than the queries. The server now counts
+  each query in one source: `cached`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` and
+  `blocked`, and `authoritative` is the part of `local` with the AA bit. Failed (SERVFAIL) is a
+  response code, and it overlaps the sources. The maintainer chose the parts on 2026-11-04
+  (decision 140).
+- **Decision:**
+  1. Six parts that add up to the queries, in this order on the ring: Cached (`cached`, `stale`
+     and `synthesized`), Authoritative, Written by this server (`local` less `authoritative`),
+     Blocked, Forwarded, and Resolved (`recursed`).
+  2. Failed is no part. A line under the ring says "3 queries failed with SERVFAIL.".
+  3. Cached and Blocked keep the colors of the chart, `series-cached` and `series-blocked`.
+     Authoritative takes `category-1`, Written by this server `category-2`, Forwarded
+     `category-5` and Resolved `category-4`. No new token, no color of a state, and no color of
+     another part of the chart above.
+  4. The order keeps each pair of parts side by side apart, with the last next to the first. The
+     check of the `dataviz` skill gives at least 15.6 for a reader who cannot see red or green and
+     16.5 for full color vision in the light theme, and 10.0 and 15.9 in the dark theme. A part of 0
+     leaves the ring, and its neighbors meet. The check of the rings with Authoritative, Written by
+     this server, Forwarded or Resolved at 0 passes too. Its worst pair is Blocked next to Resolved
+     at 9.6 in the light theme, where Forwarded is 0, and Forwarded next to Cached at 15.6 for full
+     color vision in the dark theme, where Resolved is 0.
+  5. A server without the sources keeps the four parts of the chart, and the line that names the
+     parts that wait (ADR-013).
+- **Consequences:** The donut no longer shows the parts of the chart above it: the chart keeps
+  Cached, Answered, Blocked and Failed. The Cached of the donut also holds the stale and the
+  synthesized answers, so it can be more than the cached answers of the card "Answered from cache"
+  and of the chart. The colors of Authoritative, Written by this server, Forwarded and Resolved are
+  also the colors of A, AAAA, TXT and PTR in the donut of record types, and of UDP, TCP, DoQ and DoH
+  in the donut of transports. Each donut has its own legend with words. The second blue of Written
+  by this server and the cyan of Resolved are below 3:1 against the page in the light theme, so the
+  legend with its numbers is the relief. Rings with two parts or more at 0 were not checked. An
+  hour that an older build counted has no sources, so its queries other than cached and blocked
+  have no part, and a line says how many.

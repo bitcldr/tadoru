@@ -9,8 +9,13 @@ import {
   type DonutPart,
   donutParts,
   donutSummary,
+  failedPhrase,
+  howAnswered,
   missingPhrase,
   partDetail,
+  SOURCE_LOOKS,
+  SOURCES_DONUT,
+  sourcesDonut,
   TRANSPORT_DONUT,
   TRANSPORT_LOOKS,
   transportsDonut,
@@ -392,4 +397,154 @@ test("each donut of categories gives its own line of the queries with no part", 
   const types = missingPhrase(TYPES_DONUT.missingKey, 3)
   assert.ok(types)
   assert.match(english(types.key) as string, /queries have no record type/)
+})
+
+// Decision 140 of the maintainer: "How answered" has six parts by source that add up to the
+// queries, and Failed is a line under the ring.
+const BY_SOURCE: Partial<Hour> = {
+  queries: 90,
+  cached: 30,
+  stale: 2,
+  synthesized: 3,
+  authoritative: 10,
+  local: 14,
+  recursed: 20,
+  forwarded: 16,
+  blocked: 5,
+  failed: 4,
+}
+
+test("sourcesDonut gives six parts by source, in the order of the ring, that add up to the queries", () => {
+  const donut = sourcesDonut([hour(0, BY_SOURCE)])
+  assert.deepEqual(
+    donut.parts.map(({ key, count }) => [key, count]),
+    [
+      ["cached", 35],
+      ["authoritative", 10],
+      ["written", 4],
+      ["blocked", 5],
+      ["forwarded", 16],
+      ["resolved", 20],
+    ],
+  )
+  assert.equal(donut.total, 90)
+  assert.equal(donut.total, overviewCards([hour(0, BY_SOURCE)]).queries)
+  assert.equal(donut.missing, 0)
+  assert.equal(tenthsOf(donut.parts), 1000)
+})
+
+test("sourcesDonut keeps Failed out of the ring, and sums it for the line under it", () => {
+  const donut = sourcesDonut([hour(0, BY_SOURCE), hour(1, { ...BY_SOURCE, failed: 1 })])
+  assert.ok(donut.parts.every((part) => (part.key as string) !== "failed"))
+  assert.equal(donut.failed, 5)
+  assert.equal(donut.total, 180)
+})
+
+// An hour that an older build counted has no sources. Its cached and blocked queries have their
+// parts, and the rest has none.
+test("sourcesDonut counts the queries of an hour of an older build that have no source apart", () => {
+  const donut = sourcesDonut([hour(0, { queries: 50, cached: 20, blocked: 5, failed: 2 }), hour(1, BY_SOURCE)])
+  assert.equal(donut.parts.find((part) => part.key === "cached")?.count, 55)
+  assert.equal(donut.parts.find((part) => part.key === "blocked")?.count, 10)
+  assert.equal(donut.total, 115)
+  assert.equal(donut.missing, 25)
+  assert.equal(donut.failed, 6)
+  assert.deepEqual(sourcesDonut([]), { parts: [], total: 0, missing: 0, failed: 0 })
+  assert.equal(donutSummary(donut, SOURCE_LOOKS, donut.missing, "en")?.total.key, "overview.donut.counted")
+})
+
+test("sourcesDonut never gives a part below 0, where local is less than authoritative", () => {
+  const donut = sourcesDonut([hour(0, { ...BY_SOURCE, queries: 86, local: 8, authoritative: 10 })])
+  assert.equal(
+    donut.parts.find((part) => part.key === "written"),
+    undefined,
+  )
+})
+
+test("failedPhrase gives the line of the failed queries only where some failed", () => {
+  assert.equal(failedPhrase(0), null)
+  assert.deepEqual(failedPhrase(3), { key: "overview.parts.failed", values: { count: 3 } })
+  assert.equal(english("overview.parts.failed_one"), "{{count, number}} query failed with SERVFAIL.")
+  assert.equal(english("overview.parts.failed"), "{{count, number}} queries failed with SERVFAIL.")
+  const missing = missingPhrase(SOURCES_DONUT.missingKey, 2)
+  assert.ok(missing)
+  assert.match(english(missing.key) as string, /queries have no source/)
+})
+
+// Cached and Blocked keep their words and colors of the chart. The other parts take colors of the
+// categories and of the series (ADR-059), and no color of a state.
+test("the parts by source keep the looks of the chart for Cached and Blocked, and have their own words", () => {
+  assert.deepEqual(Object.keys(SOURCE_LOOKS), [
+    "cached",
+    "authoritative",
+    "written",
+    "blocked",
+    "forwarded",
+    "resolved",
+  ])
+  assert.equal(SOURCE_LOOKS.cached.color, ANSWER_LOOKS.cached.color)
+  assert.deepEqual(SOURCE_LOOKS.cached.label, ANSWER_LOOKS.cached.label)
+  assert.deepEqual(SOURCE_LOOKS.blocked, ANSWER_LOOKS.blocked)
+  assert.deepEqual(
+    [SOURCE_LOOKS.authoritative, SOURCE_LOOKS.written, SOURCE_LOOKS.forwarded, SOURCE_LOOKS.resolved].map(
+      (look) => look.color,
+    ),
+    ["var(--category-1)", "var(--category-2)", "var(--category-5)", "var(--category-4)"],
+  )
+  // A part that the chart above does not have takes no color of the chart, so no color means two
+  // things on one page.
+  const chartColors = new Set(SERIES.map((series) => series.color))
+  for (const [key, look] of Object.entries(SOURCE_LOOKS)) {
+    if (key === "cached" || key === "blocked") continue
+    assert.ok(!chartColors.has(look.color), key)
+  }
+  const source = readFileSync(new URL("../../../features/overview/donuts.ts", import.meta.url), "utf8")
+  for (const look of Object.values(SOURCE_LOOKS)) {
+    if (typeof look.label !== "string") assert.equal(typeof english(look.label.key), "string", look.label.key)
+    assert.equal(typeof english(look.meaning.key), "string", look.meaning.key)
+    assert.ok(
+      source.includes(`swatch: "${look.swatch}"`) || look === SOURCE_LOOKS.cached || look === SOURCE_LOOKS.blocked,
+    )
+  }
+  assert.equal(english("overview.parts.written.label"), "Written by this server")
+})
+
+// The donut's Cached also holds the stale and the synthesized answers, so it can be more than the
+// cached answers of the card and of the chart.
+test("the Cached part of the donut by source is more than the cached answers of the chart", () => {
+  const hours = [hour(0, BY_SOURCE)]
+  const cached = sourcesDonut(hours).parts.find((part) => part.key === "cached")?.count ?? 0
+  const chart = answeredDonut(hours).parts.find((part) => part.key === "cached")?.count ?? 0
+  assert.equal(chart, 30)
+  assert.equal(cached, 35)
+})
+
+// The page asks howAnswered which donut to show, from the probe of the sources and the hours.
+test("howAnswered shows gray bars while the OpenAPI document loads", () => {
+  assert.deepEqual(howAnswered("loading", [hour(0, BY_SOURCE)]), { kind: "loading" })
+})
+
+test("howAnswered keeps the four parts of the chart, with the line of the parts that wait, on an older server", () => {
+  const view = howAnswered("waiting", [hour(0, BY_SOURCE)])
+  assert.equal(view.kind, "chart")
+  if (view.kind !== "chart") return
+  assert.deepEqual(view.donut, answeredDonut([hour(0, BY_SOURCE)]))
+  assert.equal(view.looks, ANSWER_LOOKS)
+  assert.deepEqual(view.note, { key: "overview.donut.waitingParts", values: {} })
+  assert.equal(howAnswered("waiting", undefined).kind, "chart")
+})
+
+test("howAnswered gives the parts by source, with the line of the failed queries where some failed", () => {
+  const failing = howAnswered("ready", [hour(0, BY_SOURCE)])
+  assert.equal(failing.kind, "sources")
+  if (failing.kind !== "sources") return
+  assert.deepEqual(failing.donut, sourcesDonut([hour(0, BY_SOURCE)]))
+  assert.equal(failing.looks, SOURCE_LOOKS)
+  assert.equal(failing.missingKey, SOURCES_DONUT.missingKey)
+  assert.deepEqual(failing.note, { key: "overview.parts.failed", values: { count: 4 } })
+  const fine = howAnswered("ready", [hour(0, { ...BY_SOURCE, failed: 0 })])
+  assert.equal(fine.kind === "sources" ? fine.note : "no", null)
+  // Before the hours are read, the donut has no data and shows its gray bars.
+  const unread = howAnswered("ready", undefined)
+  assert.equal(unread.kind === "sources" ? unread.donut : "no", undefined)
 })

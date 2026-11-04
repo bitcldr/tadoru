@@ -23,7 +23,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | Routes that forward a per-node request to another node (14.09)             | none    | Phase 05                              |
 | Which list or rule blocks a name for a device (10.05)                      | E6      | Search lists                          |
 | `names_missing` on `TopBlocked`, as on `TopList`                           | none    | The note of the top blocked names     |
-| Queries per hour by source: authoritative, resolved, forwarded             | none    | The overview                          |
 | The settings of `zone.toml` in `GET /api/zones/{id}`                       | none    | The page of one zone                  |
 | A filter of the records of a zone by name and by type                      | none    | The page of one zone                  |
 | Per record, the time of its last change (09.07)                            | none    | The records table of a zone           |
@@ -99,8 +98,8 @@ that the probes look for.
 | By source              | Field `forwarded` of the schema `Hour`  | `features/overview/waiting.ts` |
 
 The filter by group of D4 has no probe yet. The top blocked names of D7, the devices per hour of
-D8, the record types of D9 and the transports draw where their probe is ready. The parts of "How
-answered" keep their waiting line, also with a ready probe, until the console draws them. A filter of D4 keeps its waiting chip, because its shape is not
+D8, the record types of D9, the transports and the parts of "How answered" by source draw where
+their probe is ready. A filter of D4 keeps its waiting chip, because its shape is not
 known. A change of the console follows each server change.
 
 ## What phase 03 learned

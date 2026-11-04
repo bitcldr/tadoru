@@ -32,9 +32,9 @@ The error state of the console uses `crimson`. The shadcn token `destructive` st
 shadcn parts: a field with an error, and the button of an action that removes. The console does
 not edit those parts, so `destructive` keeps its shadcn value.
 
-The parts of the chart of queries, and of the donut "How answered", have four tokens of their own
-(ADR-018). The normal mass is two steps of gray, and the parts that went wrong are two steps of
-crimson. The one series of the chart "Active devices per hour" has a gray of its own (ADR-057),
+The parts of the chart of queries have four tokens of their own (ADR-018). The normal mass is two
+steps of gray, and the parts that went wrong are two steps of crimson. The donut "How answered" of
+an older server has the same four parts. The one series of the chart "Active devices per hour" has a gray of its own (ADR-057),
 and an hour that was not counted has a band in `muted`.
 
 | Token             | Light              | Dark               | Use                    |
@@ -50,6 +50,10 @@ parts on the ring: `category-1` to `category-5` are blue `#2a6fd0`, a second blu
 purple `#9a3fb8`, cyan `#22b8c2` and violet `#5b45cc` in the light theme, and `category-other` is a
 gray. The dark theme has its own steps. No category is green, yellow, orange or red, so none
 reads as a state.
+
+The donut "How answered" has six parts by source (ADR-059). Cached and Blocked keep the colors of
+the chart. Authoritative, Written by this server, Forwarded and Resolved take `category-1`,
+`category-2`, `category-5` and `category-4`, which no part of the chart uses.
 
 Each chart also has a legend with words, so a part of a chart is never named by its color alone.
 
