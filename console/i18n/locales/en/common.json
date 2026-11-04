@@ -1105,8 +1105,9 @@
       "device": "Device",
       "queries": "Queries",
       "blockedShare": "Blocked",
-      "reachSince": "The list counts from {{time}} on. Older hours lost their lists to the size of the query log or to the privacy settings.",
-      "reachNone": "This range has no list. Its hours lost their lists to the size of the query log or to the privacy settings."
+      "reachSince": "The list counts from {{time}} on. Older hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.",
+      "reachNone": "This range has no list. Its hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.",
+      "reachMissing": "Some hours after {{time}} lost their lists to the privacy settings or to a clear in the query log."
     },
     "donut": {
       "answered": "How answered",

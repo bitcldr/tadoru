@@ -20,7 +20,7 @@ import { keys } from "@/lib/api/keys"
 import { rulesCard } from "@/features/overview/card-data"
 import { answeredDonut } from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
-import { namesNote } from "@/features/overview/names-reach"
+import { listNotes } from "@/features/overview/names-reach"
 import { hourlyQuery, topQuery, type TopRead } from "@/features/overview/reads"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
 import { hourlySeries } from "@/features/overview/series"
@@ -101,10 +101,6 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const rules = rulesCard(sources)
   const topNames = panelOf({ data: names.data?.rows, error: names.error })
   const topDevices = panelOf({ data: devices.data?.rows, error: devices.error })
-  // The note of a list needs the hours too. Without them, the list shows no note.
-  const reachOf = (read: TopRead | undefined) => (hoursData && read ? namesNote(hoursData.hours, read, range) : null)
-  const namesReach = reachOf(names.data?.read)
-  const devicesReach = reachOf(devices.data?.read)
   const retry: Retry = { onRetry: polling.readNow, busy: polling.reading }
   const { t } = useTranslation()
 
@@ -129,7 +125,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           title={t("overview.top.names")}
           list="names"
           panel={topNames}
-          note={namesReach}
+          notes={listNotes(names.data?.read, hoursData?.hours, range)}
           range={range}
           retry={retry}
         />
@@ -138,7 +134,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           title={t("overview.top.devices")}
           list="devices"
           panel={topDevices}
-          note={devicesReach}
+          notes={listNotes(devices.data?.read, hoursData?.hours, range)}
           range={range}
           retry={retry}
         />
