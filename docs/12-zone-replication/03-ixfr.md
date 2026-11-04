@@ -1545,7 +1545,7 @@ A task that needs an ADR says so.
       - Tests: each form and its counts, each refusal that counts nothing, the old counter, the
         gauges of both paths and of a built server from its start, the counter of empty lists and
         a failed publish, and a refused publish. Each has a break.
-- [ ] 15a2. `pipeline` and `config`: the log lines of an IXFR answer.
+- [x] 15a2. `pipeline` and `config`: the log lines of an IXFR answer.
       - The fields `from`, `differences` and `reason` of the line `sent a zone transfer`. The debug
         line `answered an IXFR with the SOA` for each answer of one SOA, which the writer logs only
         where the SOA went out: none for the empty TC answer of the whole-zone time (IX15-P-005),

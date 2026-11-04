@@ -782,6 +782,144 @@ fn a_publish_that_fails_counts_no_empty_list() {
     assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
 }
 
+/// The lines of `logs` that say that an apex sends whole zones after a new history.
+fn histories(logs: &str) -> Vec<&str> {
+    logs.lines()
+        .filter(|line| line.contains("an apex sends whole zones after a new history"))
+        .collect()
+}
+
+/// The command id of the quarantine row of `example.test` in `dir`, in hexadecimal.
+fn quarantine_command(dir: &tempfile::TempDir) -> String {
+    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+    let rows = store.read_all().unwrap().quarantine;
+    let row = rows.first().unwrap();
+    row.command
+        .iter()
+        .map(|octet| format!("{octet:02x}"))
+        .collect()
+}
+
+/// After a reset, the start says once that the apex sends whole zones after a new history, with
+/// its `until`, its arc of old serials and the command of the reset. An update inside the time
+/// says it no more, and the zone at another apex never says it. The arc from 2 to 3 is passed by a
+/// serial, so the line names no way out. The control: `lab.test` has no row and says nothing.
+/// Break: drop the set of the apexes said, and the update says it again.
+#[test]
+fn a_new_history_says_once_that_its_apex_sends_whole_zones() {
+    let dir = served_once(true);
+    reset(&dir, NOW + 10);
+    let command = quarantine_command(&dir);
+    let (manager, _live, logs) = start(&dir, NOW + 60);
+    let said = histories(&logs);
+    assert_eq!(said.len(), 1, "{logs}");
+    let until = super::super::utc_text(NOW + 10 + EXPIRE);
+    for field in [
+        "apex=example.test.".to_owned(),
+        format!("until={until}"),
+        "old_first=2 old_last=3".to_owned(),
+        format!("command={command}"),
+    ] {
+        assert!(said[0].contains(&field), "{field}: {logs}");
+    }
+    assert!(!said[0].contains("way_out"), "{logs}");
+    let logs = logged_debug(|| update(&manager, EXAMPLE, "u1", NOW + 120));
+    assert_eq!(
+        emptied(&logs, "example-test"),
+        ["whole-zone-time"],
+        "{logs}"
+    );
+    assert_eq!(histories(&logs), Vec::<&str>::new(), "{logs}");
+    let logs = logged_debug(|| update(&manager, ("lab-test", "lab.test"), "l1", NOW + 130));
+    assert_eq!(histories(&logs), Vec::<&str>::new(), "{logs}");
+}
+
+/// Where no serial passes the arc of old serials, as after a reset that counts every serial, the
+/// line names `tadoru zone witness raise` with `--old-serials`, since no wait ends it alone
+/// (ADR-322 point 7, IX15-P-003). The control is the passable arc of the test above. Break: drop
+/// the way out.
+#[test]
+fn a_new_history_that_no_serial_passes_names_its_way_out() {
+    let dir = served_once(false);
+    reset(&dir, NOW + 10);
+    example_old_at(&dir, state::OldSerials::EVERY);
+    let (_manager, _live, logs) = start(&dir, NOW + 60);
+    let said = histories(&logs);
+    assert_eq!(said.len(), 1, "{logs}");
+    assert!(said[0].contains("old_first=1 old_last=0"), "{logs}");
+    assert!(
+        said[0].contains("way_out=tadoru zone witness raise example.test. <serial> --old-serials"),
+        "{logs}"
+    );
+}
+
+/// The line of a new history goes out at the first publish that lands inside the whole-zone time,
+/// and a publish that fails after its lists were decided says nothing and marks nothing. The zone
+/// served past its arc and its `until` at the start, so the start says nothing; then the wall
+/// clock goes back before `until`, as a clock can, and the next update enters the whole-zone time.
+/// The first try stops at the row of the witness; the next update lands and says it, once.
+/// Break: say it and mark it where the lists are decided, and the failed try says it.
+#[test]
+fn the_line_of_a_new_history_goes_out_once_its_publish_lands() {
+    let dir = served_once(false);
+    reset(&dir, NOW + 10);
+    let until = NOW + 10 + EXPIRE;
+    let (manager, live, _) = start(&dir, NOW + 60);
+    update(&manager, EXAMPLE, "u1", NOW + 120);
+    assert_eq!(zone_of(&live, "example-test").soa().serial, 4);
+    drop((manager, live));
+    let (manager, live, logs) = start(&dir, until + 60);
+    assert_eq!(histories(&logs), Vec::<&str>::new(), "{logs}");
+    assert!(!waits(&live, "example-test"));
+    let crash = crate::command::witness::writer::WriterCrash::Row;
+    crate::command::witness::writer::WRITER_CRASH.with(|step| step.set(Some(crash)));
+    let logs = logged_debug(|| {
+        wall_at(until - 100);
+        let update = update_of("example.test", &[("f1", 61, true)]);
+        assert!(
+            manager
+                .submit_update(sent("f1", "example-test", update), until - 100)
+                .is_err()
+        );
+    });
+    assert_eq!(histories(&logs), Vec::<&str>::new(), "{logs}");
+    let logs = logged_debug(|| update(&manager, EXAMPLE, "f2", until - 90));
+    assert_eq!(histories(&logs).len(), 1, "{logs}");
+    assert!(waits(&live, "example-test"));
+    let logs = logged_debug(|| update(&manager, EXAMPLE, "f3", until - 80));
+    assert_eq!(histories(&logs), Vec::<&str>::new(), "{logs}");
+}
+
+/// `zone.toml` of `example.test` with the update policy, turned on or off, as a generation.
+fn example_meta(enabled: bool) -> Payload {
+    let off = match enabled {
+        true => "",
+        false => "enabled = false\n",
+    };
+    Payload::ReplaceFile {
+        path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+        content: format!("{off}{}", policy("example.test", "")),
+    }
+}
+
+/// A zone turned off inside its whole-zone time sends nothing, so the publish of it says nothing
+/// of a new history and marks nothing; the generation that turns it on, which serves it inside
+/// the time, says it once (R-IX15-003). Break: take the rows of the line from the zones that the
+/// publish names, before the rule that gives a zone turned off no list, and the start says it.
+#[test]
+fn a_zone_that_serves_nothing_says_nothing_of_its_new_history() {
+    let dir = served_once(false);
+    reset(&dir, NOW + 10);
+    offline(&dir, "turn-off", example_meta(false), NOW + 20);
+    let (manager, live, logs) = start(&dir, NOW + 60);
+    assert_eq!(histories(&logs), Vec::<&str>::new(), "{logs}");
+    let logs = logged_debug(|| generation(&manager, "turn-on", example_meta(true), NOW + 70));
+    assert_eq!(histories(&logs).len(), 1, "{logs}");
+    assert!(waits(&live, "example-test"));
+    let logs = logged_debug(|| update(&manager, EXAMPLE, "u1", NOW + 80));
+    assert_eq!(histories(&logs), Vec::<&str>::new(), "{logs}");
+}
+
 /// A publish whose lists are refused still starts the list of each zone that waits empty for its
 /// whole-zone time, so the pipeline sends it whole, a client at its serial included, and every
 /// other zone keeps what the set after holds for it (A-IX15-004). The control: the same update

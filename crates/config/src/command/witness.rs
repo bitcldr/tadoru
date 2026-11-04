@@ -47,6 +47,7 @@ use gate::{Wait, WaitKind};
 pub(super) use gate::{judged_stop_reason, move_reason, reason_word, system_time, witnessed_of};
 pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
 pub use lines::command_settle_line;
+pub(in crate::command) use lines::{apex_shown, hex, utc_text};
 pub use restore::{
     RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight,
     WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored,

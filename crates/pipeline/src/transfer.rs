@@ -275,6 +275,8 @@ pub struct Transfer {
     kind: TransferKind,
     /// Why an IXFR of the kind `IxfrWhole` gets the whole zone, where the gate is open.
     reason: Option<WholeReason>,
+    /// The serial of the client of an IXFR, for the line of its end.
+    from: Option<u32>,
     deadline: tokio::time::Instant,
     gate: Option<Arc<ConnectionGate>>,
     /// The places of the transfer and the version it holds, which go back when it drops.
@@ -395,6 +397,10 @@ impl Transfer {
             payload_size: ctx.max_udp_payload,
             kind,
             reason,
+            from: match kind {
+                TransferKind::Axfr => None,
+                TransferKind::IxfrWhole | TransferKind::IxfrIncremental => client_serial(request),
+            },
             deadline: tokio::time::Instant::now() + TRANSFER_TIME,
             gate: ctx.gate.clone(),
             held,
@@ -502,8 +508,15 @@ impl Transfer {
         match ended {
             Ended::Sent => {
                 outcome(self.kind.family(), "sent");
+                // `from` for an IXFR, `differences` for an incremental one, and `reason` for a
+                // whole one where the gate is open: a field of `None` is not written.
+                let differences = match &self.body {
+                    Body::Incremental(run) => Some(run.run.len()),
+                    Body::Whole(_) => None,
+                };
                 tracing::info!(%zone, apex = %self.body.apex(), serial, %client,
-                    kind = self.kind.label(), records, messages, octets,
+                    kind = self.kind.label(), from = self.from, differences,
+                    reason = self.reason.map(WholeReason::label), records, messages, octets,
                     seconds = self.started.elapsed().as_secs_f64(), "sent a zone transfer");
             }
             Ended::Cut(reason) => {
@@ -735,7 +748,7 @@ impl DnsService {
                         true => IxfrAnswer::OverTcp(None),
                         false => IxfrAnswer::Current,
                     };
-                    with_the_soa(zone, ctx, answer)
+                    with_the_soa(zone, ctx, client_serial, answer)
                 }
             });
         }
@@ -772,7 +785,12 @@ impl DnsService {
                     // `dns_transfers_total` counts the SOA answer over TCP as sent, as it did
                     // before (IX15-P-007 of the plan pass).
                     outcome(TransferKind::IxfrWhole.family(), "sent");
-                    return Decision::answer(with_the_soa(zone, ctx, IxfrAnswer::Current));
+                    return Decision::answer(with_the_soa(
+                        zone,
+                        ctx,
+                        client_serial,
+                        IxfrAnswer::Current,
+                    ));
                 }
                 TransferKind::IxfrWhole
             }
@@ -931,10 +949,56 @@ fn kind_of(qtype: RecordType) -> &'static str {
     }
 }
 
-/// Count `answer`, an answer of one SOA to an IXFR, and give it.
-fn with_the_soa<'a>(zone: &zone::Zone, ctx: &QueryContext, answer: IxfrAnswer) -> Answer<'a> {
+/// Count `answer`, an answer of one SOA to an IXFR from `from`, and give it with its debug line,
+/// which the writer logs once the written answer carries the SOA: an SOA too large for the client
+/// over UDP goes as TC with no record, and says nothing (R-IX15-002 of the review).
+fn with_the_soa<'a>(
+    zone: &zone::Zone,
+    ctx: &QueryContext,
+    from: u32,
+    answer: IxfrAnswer,
+) -> Answer<'a> {
     answer.count(ctx);
-    current(zone)
+    let line = SoaLine {
+        zone: zone.id().clone(),
+        client: ctx.client_ip(),
+        from,
+        serial: zone.soa().serial,
+        transport: ctx.transport.label(),
+        kind: answer.label(),
+    };
+    Answer {
+        soa_line: Some(Box::new(line)),
+        ..current(zone)
+    }
+}
+
+/// The debug line of an answer of one SOA to an IXFR: the poll of a secondary sends one per
+/// refresh, so it is no line of `info` (`03-ixfr.md`, "Log lines").
+#[derive(Debug, Clone)]
+pub(crate) struct SoaLine {
+    zone: zone::ZoneId,
+    client: std::net::IpAddr,
+    from: u32,
+    serial: u32,
+    transport: &'static str,
+    kind: &'static str,
+}
+
+impl SoaLine {
+    /// Write the line, for an answer whose SOA went out.
+    pub(crate) fn log(&self) {
+        let Self {
+            zone,
+            client,
+            from,
+            serial,
+            transport,
+            kind,
+        } = self;
+        tracing::debug!(%zone, %client, from, serial, transport, kind,
+            "answered an IXFR with the SOA");
+    }
 }
 
 /// The serial of the client in the authority section of an IXFR query: exactly one SOA record,

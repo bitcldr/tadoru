@@ -382,7 +382,16 @@ with the zone, its serial, the client, the records, the messages, the octets and
 transfer that ends early logs `cut a zone transfer` with its reason, and [When something is
 refused](troubleshooting.md#a-transfer-that-stops-part-way) says what each reason means.
 `dns_transfers_total` counts a transfer of a stopped zone as `failed`, and one past a limit as
-`busy`. The records of a cut and `dns_transfer_bytes_total` count each message as the transfer
+`busy`. An IXFR adds `from`, the serial of the secondary, to the line, with `kind` as
+`ixfr-incremental` and the count of `differences`, or as `ixfr-whole` and its `reason`. An IXFR
+answered with the SOA alone logs `answered an IXFR with the SOA` at the level `debug`, once the
+SOA went out: an SOA too large for the client over UDP goes as TC with no record, and logs nothing.
+After `tadoru zone witness reset`, `accept` or `raise`, the first time an apex serves inside its
+whole-zone time, at the start or later, the server logs `an apex sends whole zones after a new
+history` once for that apex, at the level `info`, with the end of the time and the old serials. A
+zone that is stopped or turned off serves nothing, so it logs it once it serves. Where no serial
+can pass the old serials, `way_out` names `tadoru zone witness raise` with `--old-serials`.
+The records of a cut and `dns_transfer_bytes_total` count each message as the transfer
 queues it, so a cut counts up to 10 messages that never reached the client.
 
 A NOTIFY to a secondary ([Zones](zones.md#notify)) logs `notified a secondary` at the level `info`
