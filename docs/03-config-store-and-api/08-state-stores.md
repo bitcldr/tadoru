@@ -362,8 +362,9 @@ seeing the other.
 
 ### What the query log's limits mean exactly
 
-Three things about the size limit, because "512 megabytes" is not self-explaining
-and review found each of them.
+Three things about the size limit, `retention_mib` and 512 megabytes by default, because
+the number is not self-explaining and review found each of them. The limit covers the
+hourly counts and their lists as well as the rows (`10-web-console/07-hourly-stats.md`).
 
 It is measured against the **data**, not the file. A deletion puts pages on a free
 list and SQLite reuses them before growing the file again, so a file that stopped

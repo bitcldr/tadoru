@@ -595,8 +595,9 @@ mod tests {
     /// The settings whose ends meet a rule between two settings, and the others that the text
     /// writes with each, at the end of their own range that lets every end of the first pass. So the
     /// test reads no default: `upstream_timeout_ms` is at most `resolution_deadline_ms`,
-    /// `minimum_ttl` and `prefetch_minimum_ttl` are at most `maximum_ttl`, and `zones.expire` is at
-    /// least `zones.refresh` plus `zones.retry`.
+    /// `minimum_ttl` and `prefetch_minimum_ttl` are at most `maximum_ttl`, the counts of
+    /// `stats_retention_days` fit a quarter of `retention_mib`, and `zones.expire` is at least
+    /// `zones.refresh` plus `zones.retry`.
     const BESIDE: &[(&str, &[(&str, End)])] = &[
         (
             "upstream_timeout_ms",
@@ -615,6 +616,8 @@ mod tests {
                 ("prefetch_minimum_ttl", End::Least),
             ],
         ),
+        ("retention_mib", &[("stats_retention_days", End::Least)]),
+        ("stats_retention_days", &[("retention_mib", End::Most)]),
         (
             "zones.refresh",
             &[("zones.retry", End::Least), ("zones.expire", End::Most)],

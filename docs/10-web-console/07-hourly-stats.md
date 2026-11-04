@@ -489,9 +489,17 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
       next line.
       - What it built, beyond the line. `prune_buckets` takes the bounds that the pass read. A
         test reloads ten days and the next pass takes a bucket of 30 days with its lists.
-- [ ] `retention_mib` and `stats_retention_days` in `config`: defaults 512 and 1826, their ranges, the
+- [x] `retention_mib` and `stats_retention_days` in `config`: defaults 512 and 1826, their ranges, the
       check across settings, carried into `Retention` and reloaded at once (ADR-320).
       `manual/configuration.md` and `manual/troubleshooting.md`.
+      - What it built, beyond the line. The ranges are 64 to 65536 MiB and 30 to 3650 days. The
+        check asks `Retention::counts_fit` of the two values, so the quarter and the 60 KiB a day
+        live in `state` alone. Its refusal names the one key that the file writes, or
+        `stats_retention_days` where it writes both, and gives the two numbers that fix it. The
+        binary carries all three bounds into `Retention`, and the reload of a generation reaches
+        the next pass. `manual/configuration.md` says that the setting counts the data and the
+        write-ahead log and not the free pages, what a `VACUUM` of an old file needs, and what to
+        do before a downgrade (plan pass RET-P-003 and RET-P-007).
 - [ ] `top` and `top-blocked` answer an object with the list and `names_since`, the oldest hour that
       still holds names, so the console can say how far back the names reach (ADR-320).
 - [ ] The measure of the live read at 512 MiB, recorded in `docs/99-reference/benchmarks.md`, with the

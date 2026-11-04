@@ -539,6 +539,8 @@ it is about one machine.
 | `store_names`                 | `true`             | On or off                                | Whether the query log stores the name that was asked for, the upstream that answered, and the path of the answer                |
 | `store_clients`               | `true`             | On or off                                | Whether it stores who asked: address, client name, relay, group                                                                 |
 | `retention_days`              | `30`               | 1 to 3650 days                           | How long a query log row is kept                                                                                                |
+| `retention_mib`               | `512`              | 64 to 65536 MiB                          | The most room the data of the query log and its statistics take                                                                 |
+| `stats_retention_days`        | `1826`             | 30 to 3650 days                          | How long the hourly counts are kept                                                                                             |
 
 To forward, name some upstreams:
 
@@ -1029,8 +1031,29 @@ whole list as `forward`, a list of objects, and replaces every `[[forward]]` blo
 [Changing a file over the API](#changing-a-file-over-the-api) says what that does to your comments.
 The arrays of tables of `blocking.toml` and `clients.toml` go in the whole file for now.
 
-`store_names`, `store_clients` and `retention_days` are about the query log.
-[The query log](query-log.md) says what they do to the rows you already have.
+`store_names`, `store_clients`, `retention_days`, `retention_mib` and `stats_retention_days` are
+about the query log. [The query log](query-log.md) says what they do to the rows you already have.
+
+`retention_mib` counts the data of the log and its write-ahead log, which is what the prune
+measures. Free pages that SQLite reuses do not count, so the file on disk can be larger than the
+setting. When the file is mostly free space, the prune gives the space back. A log that an older
+build made without incremental vacuum is rewritten whole with `VACUUM` instead, which needs room
+for a second copy of the file while it runs, and which is not bounded the way a prune pass is. A
+give-back that fails leaves the file as it was, and the next prune tries again. Lowering the
+setting deletes the oldest rows within a minute, and the rows do not come back when you raise it.
+A prune that is running when you change it ends with the old values, and the next one uses the
+new ones.
+
+The hourly counts, at about 60 KiB a day, must fit a quarter of `retention_mib`, so the counts
+never push the rows out. At the default 512 MiB that is 2184 days at most. A file that asks for
+more is refused, with the two numbers that fix it. The lists of the hours, the busiest names and
+clients and the most blocked names, take another quarter at most, and the rows keep the rest.
+
+Before you go back to a build without these two settings, remove both from `server.toml`, because
+the older build refuses a key it does not know. It then prunes to its own fixed limits, 512 MiB
+and 400 days of counts, at its first prune. If you want to keep more than that, back up
+`telemetry.sqlite` first, with `tadoru backup --include-telemetry` ([Backup](backup.md)), or
+accept the prune.
 
 ### Taking a broken name out of validation
 

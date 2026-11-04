@@ -201,7 +201,8 @@ says when it does not.
 
 ### Retention runs on both age and size
 
-An age limit, 30 days by default, and a size limit, 512 megabytes by default.
+An age limit, `retention_days`, 30 days by default, and a size limit, `retention_mib`, 512
+megabytes by default.
 Whichever is reached first prunes, oldest rows first within each table. The size
 covers the hourly statistics too, and the lists of the hours give way to their
 quarter of it before the rows give way by size (`13-stats.md`). The gap

@@ -429,9 +429,10 @@ Only an operator or an administrator clears a column.
 ## How long a row is kept
 
 `retention_days` is 30 by default, and it takes 1 to 3650. Pruning has a size bound as
-well, fixed at 512 MiB, so a busy server does not fill a disk before the days run out.
-That bound is not a setting. [Configuration](configuration.md) has the settings that
-are. A row of an answer that came from upstream carries its path, so it is larger than the
+well, `retention_mib`, 512 MiB by default, so a busy server does not fill a disk before the days
+run out. The bound covers the hourly counts and their lists too. The counts are kept for
+`stats_retention_days`, five years by default. [Configuration](configuration.md) has the
+settings. A row of an answer that came from upstream carries its path, so it is larger than the
 others. On a server that forwards or walks most of its queries, the size bound can end the log
 before `retention_days` does.
 
