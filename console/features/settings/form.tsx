@@ -82,9 +82,9 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
         <StaleProblem problem={panel.problem} />
         {/* Without the rules of the server, no field shows its limits, and
             no change says that it waits for a restart. */}
-        {noRules ? <p className="text-ochre text-sm font-medium">{t("settings.noRules")}</p> : null}
+        {noRules ? <p className="text-ochre text-sm">{t("settings.noRules")}</p> : null}
         {unknown ? (
-          <p role="alert" className="text-crimson text-sm font-medium">
+          <p role="alert" className="text-crimson text-sm">
             {t("settings.unknown")}
           </p>
         ) : null}
@@ -269,7 +269,7 @@ function OtherSettings({ others }: { others: OtherSetting[] }) {
       <dl className="flex flex-col gap-3">
         {others.map(({ key, value }) => (
           <div key={key} className="flex flex-col gap-0.5">
-            <dt className="font-mono text-sm font-medium">{key}</dt>
+            <dt className="font-mono text-sm">{key}</dt>
             <dd className="text-muted-foreground font-mono text-sm break-all">{JSON.stringify(value)}</dd>
           </div>
         ))}

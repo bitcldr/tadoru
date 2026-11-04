@@ -25,7 +25,7 @@ export function PollBar({ polling, failure }: PollBarProps) {
       {lastReadAt === null ? null : (
         <span className="tabular-nums">{t("poll.readAt", { time: formatClock(lastReadAt) })}</span>
       )}
-      {paused ? <span className="text-ochre font-medium">{t("poll.paused")}</span> : null}
+      {paused ? <span className="text-ochre">{t("poll.paused")}</span> : null}
       {failure ? (
         <span role="alert" className="text-crimson">
           {t("poll.failed", { message: problemMessage(failure, t).title })}

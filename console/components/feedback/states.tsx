@@ -33,7 +33,7 @@ type EmptyProps = {
 export function Empty({ title, description, action }: EmptyProps) {
   return (
     <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-6">
-      <p className="font-medium">{title}</p>
+      <p className="font-semibold">{title}</p>
       {description ? <p className="text-muted-foreground max-w-prose text-sm">{description}</p> : null}
       {action}
     </div>
@@ -54,7 +54,7 @@ export function Failure({ problem, onRetry, busy = false }: FailureProps) {
   const { title, detail } = problemMessage(problem, t)
   return (
     <div role="alert" className="border-crimson/40 flex flex-col items-start gap-3 rounded-lg border p-6">
-      <p className="text-crimson font-medium">{title}</p>
+      <p className={detail ? "text-crimson font-semibold" : "text-crimson"}>{title}</p>
       {detail ? <p className="text-muted-foreground max-w-prose text-sm break-words">{detail}</p> : null}
       {onRetry ? (
         <Button variant="outline" disabled={busy} onClick={onRetry}>
@@ -147,7 +147,7 @@ export function StaleProblem({ problem }: { problem: Problem | null }) {
   const { t } = useTranslation()
   if (!problem) return null
   return (
-    <p role="alert" className="text-crimson text-sm font-medium">
+    <p role="alert" className="text-crimson text-sm">
       {problemMessage(problem, t).title}
     </p>
   )
@@ -169,7 +169,7 @@ export function ProblemLines({ problem, id, live = true }: { problem: Problem | 
       role={live ? "alert" : undefined}
       className="flex flex-col gap-1 text-sm outline-none"
     >
-      <p className="text-crimson font-medium">{title}</p>
+      <p className={detail ? "text-crimson font-semibold" : "text-crimson"}>{title}</p>
       {detail ? <p className="text-muted-foreground break-words">{detail}</p> : null}
     </div>
   )

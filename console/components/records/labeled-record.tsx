@@ -39,7 +39,7 @@ export function LabeledRecord({ record, ttlInfo, className = "" }: LabeledRecord
 function PartValue({ part }: { part: LabeledPart }) {
   switch (part.key) {
     case "recordLine.owner":
-      return <span className="font-medium">{part.value}</span>
+      return <span>{part.value}</span>
     case "recordLine.ttl":
       return <span className="tabular-nums">{part.value}</span>
     case "recordLine.type":

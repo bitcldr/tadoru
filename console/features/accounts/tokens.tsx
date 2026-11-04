@@ -56,7 +56,7 @@ export function TokenTable({ rows, onRevoke, waiting, withAccount = true }: Toke
               const token = row.original
               return (
                 <div className="flex min-w-0 flex-col">
-                  <span id={`${tokenId}-${token.id}`} className="font-mono font-medium max-md:break-all">
+                  <span id={`${tokenId}-${token.id}`} className="font-mono max-md:break-all">
                     {token.id}
                   </span>
                   {/* On a phone, the other columns follow on a second line. */}
@@ -125,7 +125,7 @@ export function TokenTable({ rows, onRevoke, waiting, withAccount = true }: Toke
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id} className="h-10 border-b">
               {group.headers.map((header) => (
-                <th key={header.id} scope="col" className="px-3 font-medium whitespace-nowrap">
+                <th key={header.id} scope="col" className="px-3 font-normal whitespace-nowrap">
                   <table.FlexRender header={header} />
                 </th>
               ))}

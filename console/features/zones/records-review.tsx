@@ -74,7 +74,7 @@ export function RecordsReview({
         <FormDrawerBody className="gap-3">
           {edit === null ? <ProblemLines problem={problem} id={PROBLEM_ID} /> : null}
           {unknown ? (
-            <p role="alert" className="text-crimson text-sm font-medium">
+            <p role="alert" className="text-crimson text-sm">
               {t("zones.edit.unknown")}
             </p>
           ) : null}
@@ -85,9 +85,7 @@ export function RecordsReview({
             <Note key={index} note={note} className="text-crimson" />
           ))}
           {block === "noTag" || block === "tooMany" ? (
-            <p className="text-ochre text-sm font-medium">
-              {t(block === "noTag" ? "zones.edit.noTag" : "zones.edit.tooMany")}
-            </p>
+            <p className="text-ochre text-sm">{t(block === "noTag" ? "zones.edit.noTag" : "zones.edit.tooMany")}</p>
           ) : null}
           <ul className="divide-y rounded-lg border text-sm">
             {rows.map((row) => {
@@ -95,7 +93,7 @@ export function RecordsReview({
               return (
                 <li key={row.id} className={`flex flex-col gap-1 px-3 py-2 ${refused ? "bg-crimson/5" : ""}`}>
                   <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                    <span className="font-medium">{t(row.verb)}</span>
+                    <span>{t(row.verb)}</span>
                     <LabeledRecord record={row.record} ttlInfo={t("zones.ttlInfo")} />
                   </div>
                   {row.data !== null ? (
@@ -132,9 +130,9 @@ function Note({ note, className }: { note: RecordNote; className: string }) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-0.5 text-sm">
-      <p className={`font-medium ${className}`}>{note.text}</p>
+      <p className={className}>{note.text}</p>
       <LabeledRecord record={note.record} ttlInfo={t("zones.ttlInfo")} />
-      {note.after ? <p className={`font-medium ${className}`}>{note.after}</p> : null}
+      {note.after ? <p className={className}>{note.after}</p> : null}
     </div>
   )
 }
@@ -143,13 +141,13 @@ function Note({ note, className }: { note: RecordNote; className: string }) {
 function Refusal({ problem }: { problem: NonNullable<ReviewShown["problem"]> }) {
   const { t } = useTranslation()
   const { title, detail } = problemMessage(problem, t)
+  // The server can give its title again as its detail, and then the detail
+  // does not show. A title is a heading only while its detail shows.
+  const shown = detail && detail.toLowerCase() !== title.toLowerCase() ? detail : null
   return (
     <div id={PROBLEM_ID} tabIndex={-1} role="alert" className="flex flex-col gap-0.5 outline-none">
-      <p className="text-crimson font-medium">{title}</p>
-      {/* The server can give its title again as its detail. */}
-      {detail && detail.toLowerCase() !== title.toLowerCase() ? (
-        <p className="text-muted-foreground break-words">{detail}</p>
-      ) : null}
+      <p className={shown ? "text-crimson font-semibold" : "text-crimson"}>{title}</p>
+      {shown ? <p className="text-muted-foreground break-words">{shown}</p> : null}
     </div>
   )
 }

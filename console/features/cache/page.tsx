@@ -137,7 +137,7 @@ function CacheName({ name }: { name: string }) {
     body = (
       <>
         {problem ? (
-          <p role="alert" className="text-crimson text-sm font-medium">
+          <p role="alert" className="text-crimson text-sm">
             {isBusy(problem) ? t("cache.busy") : problemMessage(problem, t).title}
           </p>
         ) : null}
@@ -208,7 +208,7 @@ function Totals({ view }: { view: CacheView }) {
   const { answers, tailored, delegations, spans } = view.totals
   return (
     <div className="flex flex-col gap-1">
-      <p className="flex flex-wrap gap-x-3 font-medium tabular-nums">
+      <p className="flex flex-wrap gap-x-3 tabular-nums">
         <span>{t("cache.totals", { count: answers.names })}</span>
         <span className="text-muted-foreground">
           {t("cache.totalSize", { size: formatBytes(answers.bytes, i18n.language) })}

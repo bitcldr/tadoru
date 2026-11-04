@@ -297,9 +297,20 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
 - [ ] Take the screenshots of the labels audit, before and after, in both themes and at 360 px:
       the token of "New token", "New TTLs" and the records of a zone on a phone, a question such
       as "Remove the account bob?", and the blocking switch on and off at 360 px.
-- [ ] `font-medium` (500) is used in about 100 places that are not headings, and in the `<th>`
-      cells of `features/zones/records-table.tsx`. The rule of type allows 400 and 600 only. Pick
-      one of them for each place. The maintainer decides whether emphasis gets an exception.
+- [ ] Give each place of `font-medium` (500) the weight 400 or 600, as the rule of type says. The
+      maintainer chose on 2026-11-04 that emphasis gets no exception.
+  - [x] Change the places outside `features/overview/`. The title of an empty state, and the
+        title of a problem while its detail shows, act as headings at 600. A column header, a
+        status line, a line in a box and a name in a table take 400. A part of `components/ui/`,
+        such as a button, a field label, a tab or a menu label, keeps the weight of shadcn, and
+        the console sets no weight on it, except on the title of a dialog, a sheet, a drawer or
+        a popover. `tests/components/font-weight.test.ts` holds both rules, and looks for 500 in
+        the style sheets of `app/` too. It skips `components/ui/` and, for now, the one line of 500 in each of
+        `queries-chart.tsx` and `donut.tsx` of the overview. (about 200)
+  - [ ] Give the overview 400 and 600 in place of 500, and remove its two files from `WAITING`
+        in the test.
+  - [ ] Take the screenshots of the weights, before and after, in both themes and at 360 px: a
+        table with its column headers, an empty state, a problem in a dialog, and the save bar.
 - [x] Open each form that adds or edits an item in a drawer, and keep each question a dialog
       (ADR-049). The design is in "The form drawer" of `04-feedback.md`.
   - [x] Add the shared form drawer, `components/forms/form-drawer.tsx`, from the shadcn drawer:

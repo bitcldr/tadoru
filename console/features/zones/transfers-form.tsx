@@ -165,7 +165,7 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
   const movedRevision = shown.kind === "moved" ? Math.max(shown.revision ?? 0, revisionOf(tag) ?? 0) : 0
   const movedLine =
     movedRevision > 0 ? (
-      <p id={MOVED_ID} tabIndex={-1} role="status" className="text-ochre text-sm font-medium outline-none">
+      <p id={MOVED_ID} tabIndex={-1} role="status" className="text-ochre text-sm outline-none">
         {t("zones.transfers.moved", { revision: movedRevision })}
       </p>
     ) : null
@@ -183,7 +183,7 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
         <FormDrawerBody className="gap-3">
           {movedLine}
           {shown.kind === "unknown" ? (
-            <p id={UNKNOWN_ID} tabIndex={-1} role="alert" className="text-crimson text-sm font-medium outline-none">
+            <p id={UNKNOWN_ID} tabIndex={-1} role="alert" className="text-crimson text-sm outline-none">
               {t("zones.edit.unknown")}
             </p>
           ) : null}
@@ -343,7 +343,7 @@ function ChoiceSet({
         className="gap-2"
       >
         {(["dns", "nobody", "these"] as const).map((choice) => (
-          <Label key={choice} className="font-normal">
+          <Label key={choice}>
             <RadioGroupItem value={choice} />
             {t(CHOICE_WORDS[row][choice])}
           </Label>

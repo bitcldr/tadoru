@@ -219,7 +219,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
       <FormDrawerBody>
         <ProblemLines problem={problem} id={PROBLEM_ID} />
         {unknown ? (
-          <p role="alert" className="text-crimson text-sm font-medium">
+          <p role="alert" className="text-crimson text-sm">
             {t("zones.addUnknown")}
           </p>
         ) : null}

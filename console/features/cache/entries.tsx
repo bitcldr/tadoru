@@ -56,12 +56,12 @@ export function Entries({ view }: { view: CacheView }) {
       {deniedBy ? <p className="text-sm">{t("cache.deniedBy", { name: deniedBy })}</p> : null}
       {denial ? (
         <div className="flex flex-col gap-1 rounded-lg border p-4 text-sm">
-          <p className="font-medium">{t("cache.doesNotExist")}</p>
+          <p>{t("cache.doesNotExist")}</p>
           <p className="flex flex-wrap gap-x-4">
             {/* A stale denial goes out with the TTL of a stale answer, so it
                 says so, and no label calls it the time left. */}
             {denial.stale ? (
-              <span className="text-ochre font-medium tabular-nums">{t("cache.staleSent", { ttl: denial.ttl })}</span>
+              <span className="text-ochre tabular-nums">{t("cache.staleSent", { ttl: denial.ttl })}</span>
             ) : (
               <span className="tabular-nums">
                 <span className="text-muted-foreground mr-2">
@@ -118,7 +118,7 @@ function Ttl({ ttl, stale }: { ttl: number; stale: boolean }) {
   return (
     <span className="tabular-nums">
       {t("cache.seconds", { ttl })}
-      {stale ? <span className="text-ochre ml-2 font-medium">{t("cache.stale")}</span> : null}
+      {stale ? <span className="text-ochre ml-2">{t("cache.stale")}</span> : null}
     </span>
   )
 }
@@ -220,7 +220,7 @@ function EntryTable({ view }: { view: CacheView }) {
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id} className="h-10 border-b">
               {group.headers.map((header) => (
-                <th key={header.id} scope="col" className="px-3 font-medium whitespace-nowrap">
+                <th key={header.id} scope="col" className="px-3 font-normal whitespace-nowrap">
                   <table.FlexRender header={header} />
                 </th>
               ))}
@@ -297,7 +297,7 @@ function Delegation({ delegation }: { delegation: NonNullable<CacheView["delegat
           {t("cache.seconds", { ttl: delegation.ttl })}
         </span>
       </h3>
-      {delegation.failing ? <p className="text-crimson text-sm font-medium">{t("cache.failing")}</p> : null}
+      {delegation.failing ? <p className="text-crimson text-sm">{t("cache.failing")}</p> : null}
       <p id={serversId} className="text-muted-foreground text-sm">
         {t("cache.servers")}
       </p>

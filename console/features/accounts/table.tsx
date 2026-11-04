@@ -57,7 +57,7 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
           const account = row.original
           return (
             <div className="flex min-w-0 flex-col">
-              <span className="font-mono font-medium max-md:break-all">{textOf(account.label, t)}</span>
+              <span className="font-mono max-md:break-all">{textOf(account.label, t)}</span>
               {/* On a phone, the other columns follow on a second line. */}
               <span className="text-muted-foreground flex flex-wrap gap-x-3 text-sm md:hidden">
                 {account.display !== null ? (
@@ -129,7 +129,7 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id} className="h-10 border-b">
               {group.headers.map((header) => (
-                <th key={header.id} scope="col" className="px-3 font-medium whitespace-nowrap">
+                <th key={header.id} scope="col" className="px-3 font-normal whitespace-nowrap">
                   <table.FlexRender header={header} />
                 </th>
               ))}

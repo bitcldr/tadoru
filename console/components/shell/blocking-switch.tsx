@@ -146,7 +146,7 @@ function SwitchOn({
   const state = (
     <>
       <RiShieldLine aria-hidden="true" className="text-pine size-4 shrink-0" />
-      <span className="text-pine font-medium max-sm:sr-only">{t("blocking.on")}</span>
+      <span className="text-pine max-sm:sr-only">{t("blocking.on")}</span>
     </>
   )
   if (!writer) {
@@ -203,7 +203,7 @@ function SwitchOff({
             shield of "on" in its shape too, not in its color alone
             (03-design-system.md, "Color"). */}
         <RiShieldCrossLine aria-hidden="true" className="text-ochre size-4 shrink-0" />
-        <span className="text-ochre font-medium max-sm:sr-only">{word}</span>
+        <span className="text-ochre max-sm:sr-only">{word}</span>
       </span>
       {end !== null ? <EndTime end={end} now={now} /> : null}
       {writer ? (
@@ -231,7 +231,7 @@ function EndTime({ end, now }: { end: number; now: number }) {
           hear each second. They read the end time. At 360 px, the end time
           shows in the tooltip only. */}
       <TooltipTrigger render={<span tabIndex={0} className={`flex items-baseline gap-2 ${FOCUS_RING} px-1`} />}>
-        <span aria-hidden="true" className="font-medium tabular-nums">
+        <span aria-hidden="true" className="tabular-nums">
           {t("blocking.left", { time: countdownOf(end, now) })}
         </span>
         <span className="text-muted-foreground text-xs max-sm:sr-only">{t(endWords.key, endWords.values)}</span>

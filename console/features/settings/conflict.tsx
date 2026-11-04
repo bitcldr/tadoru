@@ -50,10 +50,10 @@ export function ConflictChoice({ id, field, conflict, theirs, onPick }: Conflict
     >
       {/* Each choice sits inside its label, as Base UI labels a radio. */}
       {choices.map((choice) => (
-        <Label key={choice.pick} className="flex items-start gap-3 font-normal">
+        <Label key={choice.pick} className="flex items-start gap-3">
           <RadioGroupItem value={choice.pick} className="mt-0.5" />
           <span className="flex min-w-0 flex-col items-start gap-1">
-            <span className="font-medium">{choice.label}</span>
+            <span>{choice.label}</span>
             <ValueView value={choice.value} field={field} sent={choice.sent} />
           </span>
         </Label>

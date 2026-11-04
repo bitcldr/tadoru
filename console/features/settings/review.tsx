@@ -116,11 +116,7 @@ export function Review(props: ReviewProps) {
               {lines.map((line) => {
                 const { icon: Icon, color } = TONES[line.tone]
                 return (
-                  <p
-                    key={line.phrase.key}
-                    data-check={line.tone}
-                    className="flex items-start gap-2 text-sm font-medium"
-                  >
+                  <p key={line.phrase.key} data-check={line.tone} className="flex items-start gap-2 text-sm">
                     <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${color}`} />
                     <span>{t(line.phrase.key, line.phrase.values)}</span>
                   </p>
@@ -136,22 +132,22 @@ export function Review(props: ReviewProps) {
             {shown ? <ProblemLines problem={shown} /> : null}
             {/* Why "Save changes" waits, above the list, so it is in view. */}
             {tagged ? null : (
-              <p role="alert" className="text-crimson text-sm font-medium">
+              <p role="alert" className="text-crimson text-sm">
                 {t("settings.noRevision")}
               </p>
             )}
-            {restart ? <p className="text-sm font-medium">{t(restart.key, restart.values)}</p> : null}
+            {restart ? <p className="text-sm">{t(restart.key, restart.values)}</p> : null}
             <div className="overflow-x-auto rounded-lg border">
               <table className="w-full text-sm">
                 <thead className="bg-muted/50 text-left">
                   <tr>
-                    <th scope="col" className="px-3 py-1.5 font-medium">
+                    <th scope="col" className="px-3 py-1.5 font-normal">
                       {t("settings.reviewSetting")}
                     </th>
-                    <th scope="col" className="px-3 py-1.5 font-medium">
+                    <th scope="col" className="px-3 py-1.5 font-normal">
                       {t("settings.reviewOld")}
                     </th>
-                    <th scope="col" className="px-3 py-1.5 font-medium">
+                    <th scope="col" className="px-3 py-1.5 font-normal">
                       {t("settings.reviewNew")}
                     </th>
                   </tr>
@@ -171,9 +167,7 @@ export function Review(props: ReviewProps) {
                       <td className="px-3 py-2">
                         <ValueView value={change.new} field={tableOf(file, change.key)} sent />
                         {refused?.field === change.key ? (
-                          <p className="text-crimson mt-1 text-xs font-medium break-words">
-                            {problemText(refused.problem, t)}
-                          </p>
+                          <p className="text-crimson mt-1 text-xs break-words">{problemText(refused.problem, t)}</p>
                         ) : null}
                       </td>
                     </tr>

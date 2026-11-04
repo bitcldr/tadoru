@@ -40,7 +40,7 @@ export function StubSource({ draft, onDraft, missing, idPrefix }: StubSourceProp
         >
           {SOURCES.map((source) => (
             <div key={source.value} className="flex flex-col gap-1">
-              <Label className="font-medium">
+              <Label>
                 <RadioGroupItem value={source.value} aria-describedby={`${id}-${source.value}`} />
                 {t(source.label)}
               </Label>

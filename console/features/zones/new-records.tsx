@@ -83,7 +83,7 @@ export function NewTtls({ ttls, apex, empty, onUndo }: NewTtlsProps) {
               >
                 {t("zones.edit.undo")}
               </Button>
-              {empty.has(key) ? <p className="text-crimson w-full font-medium">{t("zones.edit.emptySet")}</p> : null}
+              {empty.has(key) ? <p className="text-crimson w-full">{t("zones.edit.emptySet")}</p> : null}
             </li>
           )
         })}

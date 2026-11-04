@@ -59,7 +59,7 @@ export function RemoveQuestion({ id, onClose, onRemove, finalFocus }: RemoveProp
       finalFocus={finalFocus}
     >
       {groups.length > 0 ? (
-        <p className="text-ochre text-sm font-medium">
+        <p className="text-ochre text-sm">
           {t("blocklists.askRemoveGroups", { count: groups.length, groups: groups.join(", ") })}
         </p>
       ) : null}

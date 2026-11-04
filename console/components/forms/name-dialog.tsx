@@ -116,10 +116,7 @@ function NameForm(props: FormProps) {
         {key === "name" ? (
           <div aria-live="polite">
             {both ? (
-              <p
-                id={line}
-                className={`text-sm font-medium ${list === "block" ? "text-ochre" : "text-muted-foreground"}`}
-              >
+              <p id={line} className={`text-sm ${list === "block" ? "text-ochre" : "text-muted-foreground"}`}>
                 {t(both.key, both.values)}
               </p>
             ) : null}

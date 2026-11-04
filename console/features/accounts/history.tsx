@@ -12,7 +12,7 @@ type ColumnId = "when" | "who" | "what"
 // header goes and each row stacks in two lines: the time and who, then what.
 const COLUMN_CLASS: Readonly<Record<ColumnId, string>> = {
   when: "whitespace-nowrap tabular-nums",
-  who: "font-medium break-words md:max-w-48 md:font-normal",
+  who: "break-words md:max-w-48",
   what: "w-full min-w-0 break-words max-md:basis-full",
 }
 
@@ -66,7 +66,7 @@ export function HistoryTable({ rows }: { rows: HistoryViewRow[] }) {
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id} className="h-10 border-b">
               {group.headers.map((header) => (
-                <th key={header.id} scope="col" className="px-3 font-medium whitespace-nowrap">
+                <th key={header.id} scope="col" className="px-3 font-normal whitespace-nowrap">
                   <table.FlexRender header={header} />
                 </th>
               ))}

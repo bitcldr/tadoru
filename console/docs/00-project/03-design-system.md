@@ -56,9 +56,18 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
 
 - Body text is 15 to 16 px. Lines stay under 80 characters.
 - Every number uses tabular figures, so columns line up.
-- One weight for headings (600) and one for body text (400).
+- One weight for headings (600) and one for body text (400). The code of the console never
+  uses 500, and emphasis gets no third weight: a color or a label marks it.
+- The parts that `components/ui/` draws keep the weight that shadcn ships: 500 for a button, a
+  field label and its legend, a tab, a menu label and a sidebar label. The console sets no
+  weight on such a part. The one exception is the title of a dialog, a sheet, a drawer or a
+  popover, which is a heading at 600. The maintainer chose this on 2026-11-04.
+- A heading at 600 is also the title of an empty state, such as a page with no items or a zone
+  that is gone, and the title of a problem while its detail shows under it. A problem with no
+  detail is one line of body text. Outside the parts of shadcn, a column header, a status line,
+  a line in a box and a name in a table are body text at 400.
 - The small gray title of a card of numbers, such as "Queries" on the overview, is the label of
-  its number, not a heading. It has the weight 400. It is the one title at 400.
+  its number, not a heading. It has the weight 400.
 
 ## Layout
 

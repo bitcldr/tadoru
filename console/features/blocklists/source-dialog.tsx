@@ -179,7 +179,7 @@ function SourceForm({ entry, added, taken, onDone }: Omit<SourceDialogProps, "op
           values: {},
         })}
         <details className="flex flex-col gap-4 text-sm" open={GATES.some((gate) => errors[gate] !== undefined)}>
-          <summary className="focus-visible:ring-ring/50 w-fit cursor-pointer rounded-sm font-medium outline-none focus-visible:ring-[3px]">
+          <summary className="focus-visible:ring-ring/50 w-fit cursor-pointer rounded-sm outline-none focus-visible:ring-[3px]">
             {t("blocklists.dialog.checks")}
           </summary>
           <div className="flex flex-col gap-4 pt-3">

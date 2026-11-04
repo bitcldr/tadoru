@@ -29,7 +29,7 @@ export function CodeTip({ children, info, className }: CodeTipProps) {
       >
         {children}
       </PopoverTrigger>
-      <PopoverContent aria-label={children} className="w-auto max-w-xs px-3 py-2 font-sans text-sm font-normal">
+      <PopoverContent aria-label={children} className="w-auto max-w-xs px-3 py-2 font-sans text-sm">
         <PopoverDescription className="text-popover-foreground">{info}</PopoverDescription>
       </PopoverContent>
     </Popover>

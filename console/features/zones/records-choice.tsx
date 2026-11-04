@@ -33,7 +33,7 @@ export function RecordsChoice({ value, onChange }: RecordsChoiceProps) {
         className="gap-2"
       >
         {CHOICES.map((choice) => (
-          <Label key={choice.value} className="font-medium">
+          <Label key={choice.value}>
             <RadioGroupItem value={choice.value} />
             {t(choice.label)}
           </Label>

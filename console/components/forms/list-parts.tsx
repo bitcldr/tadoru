@@ -142,7 +142,7 @@ export function ListsReview(props: ReviewProps) {
                 {lines.map((item) => {
                   const { icon: Icon, color } = TONES[item.tone]
                   return (
-                    <p key={item.phrase.key} className="flex items-center gap-2 text-sm font-medium">
+                    <p key={item.phrase.key} className="flex items-center gap-2 text-sm">
                       <Icon aria-hidden className={`size-4 shrink-0 ${color}`} />
                       {t(item.phrase.key, item.phrase.values)}
                     </p>
@@ -152,14 +152,14 @@ export function ListsReview(props: ReviewProps) {
             ) : null}
             {above ? <RefusalLines problem={above} /> : null}
             {/* Why "Save changes" waits, above the list, so it is in view. */}
-            {unknown ? <p className="text-ochre text-sm font-medium">{t("settings.unknown")}</p> : null}
-            {stale ? <p className="text-ochre text-sm font-medium">{t("settings.check.stale")}</p> : null}
+            {unknown ? <p className="text-ochre text-sm">{t("settings.unknown")}</p> : null}
+            {stale ? <p className="text-ochre text-sm">{t("settings.check.stale")}</p> : null}
             {conflict ? (
-              <p role="alert" className="text-ochre text-sm font-medium">
+              <p role="alert" className="text-ochre text-sm">
                 {pickFirst}
               </p>
             ) : ready ? null : (
-              <p role="alert" className="text-crimson text-sm font-medium">
+              <p role="alert" className="text-crimson text-sm">
                 {t("settings.noRevision")}
               </p>
             )}
@@ -171,9 +171,7 @@ export function ListsReview(props: ReviewProps) {
                     <li key={`${change.kind}-${change.key}`} className="px-3 py-2">
                       <span className="break-words">{t(...line(change))}</span>
                       {marked !== null && marked.key === change.key ? (
-                        <p className="text-crimson mt-1 text-xs font-medium break-words">
-                          {problemText(marked.problem, t)}
-                        </p>
+                        <p className="text-crimson mt-1 text-xs break-words">{problemText(marked.problem, t)}</p>
                       ) : null}
                     </li>
                   ))}

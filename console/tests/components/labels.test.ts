@@ -18,7 +18,7 @@ const sourceOf = (file: string) => readFileSync(`${ROOT}/${file}`, "utf8")
 const HEADING = /<(h[1-6]|AlertDialogTitle|DialogTitle|SheetTitle|DrawerTitle)\b([^>]*)>/g
 const SEMIBOLD = /className="[^"]*\bfont-semibold\b[^"]*"/
 
-// The one title at 400: the small gray title of a card of PanelSection is
+// A title at 400: the small gray title of a card of PanelSection is
 // the label of its number, not a heading (03-design-system.md, "Type").
 const CARD_FILE = "components/feedback/states.tsx"
 const CARD_TITLE = '<h2 className={card ? "text-muted-foreground text-sm" : "font-semibold"}>'
@@ -35,7 +35,7 @@ test("every heading and every title of a dialog has the weight 600", () => {
   }
 })
 
-test("the title of a card is the one title at 400", () => {
+test("the title of a card keeps the weight 400", () => {
   const source = sourceOf(CARD_FILE)
   assert.equal(source.split(CARD_TITLE).length - 1, 1)
 })
@@ -81,11 +81,11 @@ test("the new records, the new TTLs, the review and the line of the record dialo
   const review = sourceOf("features/zones/records-review.tsx")
   assert.match(
     review,
-    /<span className="font-medium">\{t\(row\.verb\)\}<\/span>\s*<LabeledRecord record=\{row\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
+    /<span>\{t\(row\.verb\)\}<\/span>\s*<LabeledRecord record=\{row\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
   )
   assert.match(
     review,
-    /<p className=\{`font-medium \$\{className\}`\}>\{note\.text\}<\/p>\s*<LabeledRecord record=\{note\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
+    /<p className=\{className\}>\{note\.text\}<\/p>\s*<LabeledRecord record=\{note\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
   )
   assert.equal(review.split("<Note ").length - 1, 2, "the review draws a dropped line or an empty set with no labels")
   // The note of an empty set ends with ":" before the record, and its

@@ -90,7 +90,7 @@ function ReplaceForm({ name, busy, shown, onReplace, download }: Omit<ReplacePro
       <FormDrawerBody>
         <ProblemLines problem={shown.problem} id={problemId} />
         {line === null ? null : (
-          <p id={lineId} tabIndex={-1} role="alert" className="text-crimson text-sm font-medium outline-none">
+          <p id={lineId} tabIndex={-1} role="alert" className="text-crimson text-sm outline-none">
             {line}
           </p>
         )}

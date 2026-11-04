@@ -36,7 +36,7 @@ export function Devices() {
     body = (
       <>
         {problem ? (
-          <p role="alert" className="text-crimson text-sm font-medium">
+          <p role="alert" className="text-crimson text-sm">
             {problemMessage(problem, t).title}
           </p>
         ) : null}

@@ -148,7 +148,7 @@ function Row({ line, dns }: { line: TransfersLine; dns: DnsRead }) {
     <>
       <dt className="text-muted-foreground">{t(ROW_LABELS[line.row])}</dt>
       <dd className="flex min-w-0 flex-col items-start gap-1">
-        <span className="font-medium">{t(CHOICE_WORDS[line.row][line.choice])}</span>
+        <span>{t(CHOICE_WORDS[line.row][line.choice])}</span>
         {line.choice === "these" ? <Entries row={line.row} entries={line.entries} /> : null}
         {line.choice === "dns" ? <DnsEntries row={line.row} dns={dns} /> : null}
       </dd>
