@@ -5948,9 +5948,12 @@ fn with_names(text: &str, which: Which, names: &[blocklist::Name]) -> Result<Wri
 }
 
 /// `blocking.toml` as a document to edit, or what is wrong with it.
+///
+/// Through the strict read of `config::toml_text`: with no revision running, the text is the
+/// checkout as somebody wrote it, and a broken one such as `==\n.=` panicked `toml_edit` 0.23.10.
 fn parsed(text: &str) -> Result<toml_edit::DocumentMut, String> {
-    text.parse()
-        .map_err(|error: toml_edit::TomlError| format!("{}: {error}", config::blocking::FILE))
+    config::toml_text::editable(text)
+        .map_err(|error| format!("{}: {error}", config::blocking::FILE))
 }
 
 /// One name as the reader gives it back: lower case, and no trailing dot.
@@ -9633,6 +9636,47 @@ mod tests {
             after.contains("allow = ["),
             "the list stays written the way the file writes it: {after}"
         );
+    }
+
+    /// A broken `blocking.toml` in a checkout that no revision runs yet is a refusal that names
+    /// the file, and the import changes nothing: the checkout keeps its bytes, and no revision and
+    /// no row are made. The text, `==\n.=`, panicked `toml_edit` 0.23.10 before the strict read of
+    /// `config::toml_text`. The control: the same import over a file that reads adds the name.
+    #[test]
+    fn an_import_over_a_broken_checkout_is_a_refusal_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        let file = roots.config.path.join(config::blocking::FILE);
+        std::fs::write(&file, "==\n.=").unwrap();
+        let list = dir.path().join("names.txt");
+        std::fs::write(&list, "tracker.example.net\n").unwrap();
+
+        let refused =
+            import(&roots, Place::Allow, list.to_str().unwrap()).expect_err("a broken file");
+        assert!(
+            refused.starts_with("blocking.toml: TOML parse error at line 1"),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "==\n.=");
+        let manager = ConfigManager::open(&roots).unwrap();
+        assert_eq!(manager.generations().current().unwrap(), None);
+        assert!(manager.revisions(None, 10).unwrap().is_empty());
+        drop(manager);
+
+        std::fs::write(&file, "# ours\n").unwrap();
+        import(&roots, Place::Allow, list.to_str().unwrap()).unwrap();
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(after.contains("# ours\n"), "{after}");
+        assert!(after.contains("name = \"tracker.example.net\""), "{after}");
     }
 
     /// A hosts line holding several names imports all of them.

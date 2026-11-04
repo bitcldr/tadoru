@@ -30,6 +30,7 @@ pub mod raw;
 pub mod roots;
 pub mod rules;
 pub mod server;
+pub mod toml_text;
 pub mod transfer;
 mod walk;
 pub mod watcher;

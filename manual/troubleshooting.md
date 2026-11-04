@@ -37,6 +37,22 @@ Where the log fills its room with counts and lists and has no row left to remove
 `the query log is over its size limit and has no row left to remove` once, and it tries again
 each minute. Raise `retention_mib`, or lower `stats_retention_days`.
 
+## A file or a value that does not read as TOML
+
+A change of one setting reads the file and the value as TOML before it edits them. This covers a
+`PATCH`, a `tadoru config` command, and `tadoru blocklist import`. A text that does not read is
+refused, and the running configuration keeps serving:
+
+| Where                     | What you see                                                                                       |
+| ------------------------- | -------------------------------------------------------------------------------------------------- |
+| The write path            | A revision that says `failed`. Its refusal names the file, `content` for the text of the file or the setting for its value. A TOML error gives the line and the column. A value of the wrong shape, such as a list that must hold tables, names the setting and the shape it needs. Over the API it is a `422` |
+| `tadoru blocklist import` | `tadoru blocklist: blocking.toml: TOML parse error at line 1, column 2`, before any revision. The file stays as it is |
+
+Fix the line that the message names, and check the file with `tadoru config validate <file>`.
+
+A commented line is a comment, whatever it holds. A `null` in a `PATCH` takes the setting out, and
+keeps lines such as `# max_retries = =` as they are.
+
 ## A file that is too large
 
 A configuration file holds 4 MiB at most, and a master file of a zone, such as `records.zone`,

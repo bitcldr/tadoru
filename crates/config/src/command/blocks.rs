@@ -155,7 +155,7 @@ fn blocks_in_text(
         ))
     };
     let parse = |text: &str| {
-        toml_edit::Document::parse(text.to_string()).map_err(|error| {
+        crate::toml_text::spanned(text.to_string()).map_err(|error| {
             CommandError::from(ConfigError::invalid(file, "content", error.to_string()))
         })
     };
@@ -453,9 +453,7 @@ fn before_blank_lines(kept: &str) -> usize {
 /// The tables of a TOML list of tables, or `None` where `value` is not one list of inline tables
 /// and nothing else.
 fn entries_of(value: &str) -> Option<Vec<toml_edit::InlineTable>> {
-    let parsed = format!("value = {value}")
-        .parse::<toml_edit::DocumentMut>()
-        .ok()?;
+    let parsed = crate::toml_text::editable(&format!("value = {value}")).ok()?;
     if parsed.as_table().len() != 1 {
         return None;
     }

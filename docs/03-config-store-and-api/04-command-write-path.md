@@ -346,6 +346,21 @@ the head of the journal into `records.zone`, and the generation records the new 
 (ADR-074). ADR-076 to ADR-080 set the rules for the marks, and for a journal that is lost.
 `09-authoritative-zones/05-dynamic-updates.md` has the design.
 
+The write path reads each text with the `toml` crate before `toml_edit` reads it
+(`config::toml_text`). The `toml` crate reads every generation too. This covers the file and the
+value of a `Set`. It covers each text that the edit builds and reads again. It covers each
+commented line that an `Unset` reads as TOML, to find the documented line of a setting. The import
+of `tadoru blocklist` reads its checkout the same way.
+
+`toml_edit` 0.23.10 is the pinned version, and it panics on some text that does not read. The text
+has a dotted key over a broken value, such as `==\n.=`. A valid file reached this through two
+comments, `# max_retries = =` and `# max_retries.a = 1`, on an `Unset` of `max_retries`. The
+`toml` crate refuses such a text, so only a text that both readers take reaches `toml_edit`. A
+broken file or value is still refused. The words of the refusal come from the reader that refused
+it. A commented line that does not read is not a documented line. So the `Unset` takes the setting
+out and keeps the comments. This guards against the defect of the pinned versions. It does not
+show that `toml_edit` has no other panic.
+
 ### Errors say what to do next
 
 ```rust
@@ -452,6 +467,19 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
       The window is small and the repair is one comparison; it is a task rather
       than a fix here because it belongs with the hot reload that reads the
       pointer at startup (`07-hot-reload.md`).
+- [x] Read each text with the `toml` crate before `toml_edit` reads it. For a `Set`, this is the
+      file, the value and each text that the edit builds. For an `Unset`, it is the file, the text
+      left and each commented line. It also covers the file and the value of an array of tables,
+      and the checkout of `tadoru blocklist import`. `toml_edit` 0.23.10 panics on a dotted key over
+      a value that does not read. The fuzz target `setting_write` found it in `clients.toml`. The
+      comments of a valid `server.toml` reached it on a `PATCH` of `null`. That answered 500 and
+      left the row at `received`. Now a broken text is a refusal, and its row says `failed`.
+      Comments that do not read stay as they are.
+- [ ] Move `toml_edit` to 0.25, which keeps a place for the value that its parser recovers. Check
+      the bytes that the writer gives, one case at a time. Cover comments, dotted tables, arrays of
+      tables, CRLF, a byte order mark and a file with no last line end. Cover an inline table over
+      several lines too: 0.23.10 drops its trailing comma on a `Set` (`config::toml_text` tests).
+      Keep the strict read of `config::toml_text` until fuzzing and these checks show it can go.
 
 ## Testing
 

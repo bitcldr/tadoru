@@ -15362,6 +15362,25 @@ mod tests {
         assert_eq!(manager.generations().current().unwrap(), revision);
     }
 
+    /// A `null` beside comments that do not read as TOML once the `#` is off takes the setting
+    /// out and keeps both comments, and the read gives the default. The comments of a valid file
+    /// that a `PUT` took, `# max_retries = =` and `# max_retries.a = 1`, panicked the edit of this
+    /// `PATCH` in `toml_edit` 0.23.10, and the answer was a 500 (`config::toml_text`).
+    #[tokio::test]
+    async fn a_null_beside_comments_that_do_not_read_puts_the_default_back() {
+        let (_dir, router, manager) = served();
+        let comments = "# max_retries = =\n# max_retries.a = 1\n";
+        put_server(&router, &format!("max_retries = 3\n{comments}")).await;
+        let held = manager.generations().current().unwrap().unwrap();
+        let (status, body) = call(&router, patch(r#"{"max_retries": null}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(server_text(&manager), comments);
+        assert_eq!(manager.generations().current().unwrap(), Some(held + 1));
+        let (_, body) = call(&router, get("/api/server")).await;
+        let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(read["max_retries"], 2, "{body}");
+    }
+
     /// A `null` and a value in one body are one revision, and a refusal of either leaves both
     /// undone. A `null` of a key that `server.toml` cannot hold is the 422 of an unknown key, a
     /// `null` of `zones` is a 422 whether the file holds it or not, and a `null`
