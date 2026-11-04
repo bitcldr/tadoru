@@ -37,9 +37,11 @@ fn top(
         .collect()
 }
 
-/// The most blocked names as key and blocked questions, and `exact`.
+/// The most blocked names as key and blocked questions, and `exact`. A list that misses names is
+/// never exact.
 fn blocked(log: &Log, from: i64, to: i64, now: i64) -> (Vec<(String, u64)>, bool) {
     let top = log.reader.top_blocked_at(from, to, 10, now).unwrap();
+    assert!(!(top.names_missing && top.exact), "{top:?}");
     let names = top
         .names
         .into_iter()

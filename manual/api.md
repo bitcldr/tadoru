@@ -2865,7 +2865,8 @@ Ranked by the blocked questions, so a name that is blocked often and asked less 
 busiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds
 now, and the hour before it in the minutes after it ended, come from the query log where the
 lists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is
-the whole truth, and `names_since` how far back it names anything.
+the whole truth, and `names_since` how far back it names anything. `names_missing` says
+whether a later hour with blocked questions names nothing.
 
 Role: any role.
 
@@ -2902,6 +2903,7 @@ curl -s --unix-socket $S -H "$A" \
       "key": "other"
     }
   ],
+  "names_missing": false,
   "names_since": 1789134000000
 }
 ```
@@ -5478,6 +5480,7 @@ The names with the most blocked questions across a range.
 | --- | --- | --- | --- |
 | `exact` | boolean | yes | Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a name that was 1001st in each of many hours can have the most blocks in the range and still be missing. It is `false` where any hour of the range holds a partial list or none: more than 1000 blocked names in an hour, an hour that an older build counted, an hour counted with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false` too for a current hour that the answer took from what was folded of it while rows of it wait: an hour of more than 30 000 rows, or a read that waited a second for another count. |
 | `names` | array of [`BlockedRank`](#schema-blockedrank) | yes | The most blocked first, then one `other` row for what the answer left out. |
+| `names_missing` | boolean | yes | Whether an hour of the range after `names_since` had blocked questions and its list names no blocked name: it holds no list, because `store_names` was off then, a purge cleared it or an older build counted it, or `other` alone, because its questions named nothing. Its blocked questions are in `other` alone. The hour that holds now counts as for `names_since`. False where `names_since` is absent: then no hour names a blocked name. It is narrower than `exact`, which is also false for a list cut at 1000 names, an hour before `names_since` that had blocked questions, and a current hour that the answer did not count from the query log. |
 | `names_since` | integer | no | The start of the oldest hour of the range whose list names a blocked name, in milliseconds since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names one. |
 
 <a id="schema-topkind"></a>

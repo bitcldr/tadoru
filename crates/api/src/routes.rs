@@ -5328,6 +5328,16 @@ pub struct TopBlocked {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, example = 1789134000000_i64)]
     pub names_since: Option<i64>,
+    /// Whether an hour of the range after `names_since` had blocked questions and its list names
+    /// no blocked name: it holds no list, because `store_names` was off then, a purge cleared it
+    /// or an older build counted it, or `other` alone, because its questions named nothing. Its
+    /// blocked questions are in `other` alone. The hour that holds now counts as for
+    /// `names_since`. False where `names_since` is absent: then no hour names a blocked name. It
+    /// is narrower than `exact`, which is also false for a list cut at 1000 names, an hour before
+    /// `names_since` that had blocked questions, and a current hour that the answer did not count
+    /// from the query log.
+    #[schema(example = false)]
+    pub names_missing: bool,
 }
 
 /// The names with the most blocked questions across a range.
@@ -5336,7 +5346,8 @@ pub struct TopBlocked {
 /// busiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds
 /// now, and the hour before it in the minutes after it ended, come from the query log where the
 /// lists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is
-/// the whole truth, and `names_since` how far back it names anything.
+/// the whole truth, and `names_since` how far back it names anything. `names_missing` says
+/// whether a later hour with blocked questions names nothing.
 ///
 /// Role: any role.
 #[utoipa::path(
@@ -5345,7 +5356,7 @@ pub struct TopBlocked {
     tag = "statistics",
     params(TopBlockedOf),
     responses(
-        (status = 200, body = TopBlocked, description = "The most blocked first, and whether the list is exact", example = json!({"names": [{"key": "ads.example.", "blocked": 412}, {"key": "other", "blocked": 18}], "exact": true, "names_since": 1789134000000_i64})),
+        (status = 200, body = TopBlocked, description = "The most blocked first, and whether the list is exact", example = json!({"names": [{"key": "ads.example.", "blocked": 412}, {"key": "other", "blocked": 18}], "exact": true, "names_since": 1789134000000_i64, "names_missing": false})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a limit this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -5394,6 +5405,7 @@ async fn top_blocked(
                 .collect(),
             exact: found.exact,
             names_since: found.names_since,
+            names_missing: found.names_missing,
         })
         .into_response(),
         Ok(Err(error)) => Problem::query_log(
@@ -14555,7 +14567,8 @@ mod tests {
     }
 
     /// An hour counted with `store_names` off holds blocks and no names, so the list of the most
-    /// blocked says `exact: false` and puts those blocks in `other`.
+    /// blocked says `exact: false` and puts those blocks in `other`. The hour comes after
+    /// `names_since`, so `names_missing` says it too.
     #[tokio::test]
     async fn top_blocked_is_not_exact_after_an_hour_counted_with_names_off() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
@@ -14597,6 +14610,7 @@ mod tests {
             ]),
             "{body}"
         );
+        assert_eq!(blocked["names_missing"], true, "{body}");
         drop(writer);
     }
 
@@ -14683,7 +14697,8 @@ mod tests {
             serde_json::json!({
                 "names": [{"key": "one.example.", "blocked": 1}],
                 "exact": true,
-                "names_since": 0
+                "names_since": 0,
+                "names_missing": false
             }),
             "{body}"
         );
@@ -14696,7 +14711,7 @@ mod tests {
             ),
             (
                 "/api/stats/top-blocked?from=1&to=2",
-                serde_json::json!({"names": [], "exact": true}),
+                serde_json::json!({"names": [], "exact": true, "names_missing": false}),
             ),
         ] {
             let (status, body) = call(&router, get(path)).await;
@@ -14747,20 +14762,23 @@ mod tests {
         }
     }
 
-    /// `names_missing` of a top list is always in the answer, a boolean. Break: make it optional.
+    /// `names_missing` of a top list and of the most blocked names is always in the answer, a
+    /// boolean. Break: make it optional in either.
     #[test]
-    fn the_top_list_says_always_whether_names_are_missing() {
+    fn the_top_lists_say_always_whether_names_are_missing() {
         use utoipa::PartialSchema as _;
-        let schema = serde_json::to_value(TopList::schema()).unwrap();
-        let required = schema["required"].as_array().unwrap();
-        assert!(
-            required.contains(&serde_json::json!("names_missing")),
-            "{schema}"
-        );
-        assert_eq!(
-            schema["properties"]["names_missing"]["type"], "boolean",
-            "{schema}"
-        );
+        for schema in [TopList::schema(), TopBlocked::schema()] {
+            let schema = serde_json::to_value(schema).unwrap();
+            let required = schema["required"].as_array().unwrap();
+            assert!(
+                required.contains(&serde_json::json!("names_missing")),
+                "{schema}"
+            );
+            assert_eq!(
+                schema["properties"]["names_missing"]["type"], "boolean",
+                "{schema}"
+            );
+        }
     }
 
     /// The hour that holds now is in the answer from the rows, before any fold, and `counting`

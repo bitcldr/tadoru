@@ -1024,6 +1024,7 @@ fn a_blocked_name_outside_the_busiest_names_is_first_in_a_range() {
             }],
             exact: true,
             names_since: Some(HOUR),
+            names_missing: false,
         }
     );
     // A limit past the 1100 busy names, so a name that is absent is in `other`.
@@ -1131,6 +1132,7 @@ fn the_blocked_names_and_the_totals_are_read_in_one_snapshot() {
             }],
             exact: true,
             names_since: Some(HOUR),
+            names_missing: false,
         }
     );
     let after = reader.top_blocked(HOUR, HOUR, 10).unwrap();
