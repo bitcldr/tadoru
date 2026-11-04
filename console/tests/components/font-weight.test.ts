@@ -27,13 +27,6 @@ const mediumIn = (line: string) => MEDIUM.some((pattern) => pattern.test(line))
 // app/fonts.css names the range of weights of the font files, 200 to 800.
 const SKIPPED = ["components/ui/", "app/fonts.css"]
 
-// Until the panels of the overview land, each of these files keeps one line
-// with the weight 500. This list is temporary: an entry goes when its file
-// takes 400 or 600, and the test fails until it goes.
-const WAITING: Readonly<Record<string, number>> = {
-  "features/overview/donut.tsx": 1,
-}
-
 function checkedFiles(): string[] {
   const code = sourceFiles()
     .map((path) => relative(ROOT, path))
@@ -53,17 +46,9 @@ test("no source file and no style sheet gives text the weight 500", () => {
     "the test found no style sheet",
   )
   for (const file of files) {
-    if (file in WAITING) continue
     linesOf(file).forEach((line, index) => {
       assert.ok(!mediumIn(line), `${file}:${index + 1} gives the weight 500`)
     })
-  }
-})
-
-test("each file of the overview that waits keeps exactly its lines with the weight 500", () => {
-  for (const [file, count] of Object.entries(WAITING)) {
-    const found = linesOf(file).filter(mediumIn).length
-    assert.equal(found, count, `${file} has ${found} lines with the weight 500; update WAITING`)
   }
 })
 

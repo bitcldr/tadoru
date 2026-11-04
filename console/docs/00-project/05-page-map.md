@@ -111,7 +111,7 @@ Each donut shows at most six parts, with the number and the percent of each in i
 | Donut        | Parts                                                       | Source today                                               |
 | ------------ | ----------------------------------------------------------- | ---------------------------------------------------------- |
 | How answered | Authoritative, resolved, forwarded, cached, blocked, failed | Cached, blocked and failed only. The rest needs the server |
-| Record types | A, AAAA, HTTPS, PTR, TXT, Other                             | Needs the server (D9)                                      |
+| Record types | A, AAAA, HTTPS, PTR, TXT, Other                             | `qtypes` of `/api/stats/hourly` (D9)                       |
 | Transports   | UDP, TCP, DoT, DoH, DoQ                                     | Needs the server                                           |
 
 Transports is better than UDP and TCP alone: with the encrypted listeners, it shows which devices

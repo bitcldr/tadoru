@@ -2,24 +2,33 @@
 // docs/02-monitor/02-overview.md.
 import type { Hour } from "../../lib/api/stats.ts"
 import { formatCount, formatShare } from "../../lib/format.ts"
-import { partsOf, SERIES, type Series, type SeriesKey } from "./series.ts"
+import type { Phrase } from "../../lib/phrase.ts"
+import { partsOf, SERIES, type SeriesKey } from "./series.ts"
 
 export type DonutInput<Key extends string = string> = { key: Key; count: number }
 
 // `percent` has one decimal, and the percents of one donut add up to 100.
 export type DonutPart<Key extends string = string> = DonutInput<Key> & { percent: number }
 
-// Every part, biggest first. A part of 0 is left out. The one donut of today
-// has four parts. A donut that can have more than 6 parts will fold the rest
-// into one "Other" part, and that rule comes with it.
+// Every part, biggest first. A part of 0 is left out. The donut "How answered" has four parts.
 export function donutParts<Key extends string>(parts: readonly DonutInput<Key>[]): DonutPart<Key>[] {
-  const kept = parts.filter((part) => part.count > 0).toSorted((a, b) => b.count - a.count)
+  return withPercents(parts.filter((part) => part.count > 0).toSorted((a, b) => b.count - a.count))
+}
+
+// Every part, in the order given. A part of 0 is left out. A donut of categories, such as the
+// record types, keeps one order, so each part keeps its place on the ring and its color (ADR-058).
+export function fixedParts<Key extends string>(parts: readonly DonutInput<Key>[]): DonutPart<Key>[] {
+  return withPercents(parts.filter((part) => part.count > 0))
+}
+
+function withPercents<Key extends string>(kept: readonly DonutInput<Key>[]): DonutPart<Key>[] {
   const tenths = tenthsOf(kept.map((part) => part.count))
   return kept.map((part, index) => ({ ...part, percent: (tenths[index] ?? 0) / 10 }))
 }
 
 // A donut: its parts, and the number in its hole.
-export type Donut<Key extends string = string> = { parts: DonutPart<Key>[]; total: number }
+// `missing` is the count of queries that no part counts, where the donut knows it.
+export type Donut<Key extends string = string> = { parts: DonutPart<Key>[]; total: number; missing?: number }
 
 // The "How answered" donut: the parts of the chart, summed over the range.
 // Each part is keyed by its part of the chart, so it takes its words and its
@@ -40,21 +49,97 @@ export function answeredDonut(hours: readonly Hour[]): Donut<SeriesKey> {
   return { parts: donutParts(counts), total }
 }
 
-// What one part shows in its row of the legend and in its tip. `label` and
-// `meaning` are keys of common.json. `count` and `share` are the number and
-// the percent, in the forms of the language, such as "48,210" and "18.0%".
-// A part too small for one tenth of a percent shows "<0.1%", so a part that
-// is there never reads as "0.0%".
-export type PartDetail = Pick<Series, "key" | "label" | "meaning" | "swatch"> & { count: string; share: string }
+// The look of one part: its words, the line that says what it means, and its color. `color`
+// fills the ring, and `swatch` is the class of the same color, for the legend and the tip.
+// Tailwind finds a class name only when it is written in full. A code, such as the record type
+// `AAAA`, is data and shows as it is.
+export type PartLook = { label: Phrase | string; meaning: Phrase; color: string; swatch: string }
 
-// SERIES has one entry for each key of SeriesKey.
-const LOOK = Object.fromEntries(SERIES.map((series) => [series.key, series])) as Record<SeriesKey, Series>
+const phrase = (key: string): Phrase => ({ key, values: {} })
 
-export function partDetail(part: DonutPart<SeriesKey>, lang: string): PartDetail {
-  const { key, label, meaning, swatch } = LOOK[part.key]
+// The parts of "How answered" take the words and the colors of their parts of the chart (ADR-018).
+export const ANSWER_LOOKS = Object.fromEntries(
+  SERIES.map((series) => [
+    series.key,
+    { label: phrase(series.label), meaning: phrase(series.meaning), color: series.color, swatch: series.swatch },
+  ]),
+) as Record<SeriesKey, PartLook>
+
+// The record types of the donut, in their order on the ring. Each other type goes to `other`,
+// with the `other` of the server.
+export type TypeKey = "A" | "AAAA" | "HTTPS" | "PTR" | "TXT" | "other"
+
+const TYPE_KEYS: readonly TypeKey[] = ["A", "AAAA", "HTTPS", "PTR", "TXT"]
+
+// The colors of a donut of categories, in the order of ADR-058: blue, a second blue, purple, cyan
+// and violet, and a gray for Other. Tailwind finds a class name only when it is written in full,
+// so each swatch is written out.
+const CATEGORY = {
+  1: { color: "var(--category-1)", swatch: "bg-category-1" },
+  2: { color: "var(--category-2)", swatch: "bg-category-2" },
+  3: { color: "var(--category-3)", swatch: "bg-category-3" },
+  4: { color: "var(--category-4)", swatch: "bg-category-4" },
+  5: { color: "var(--category-5)", swatch: "bg-category-5" },
+  other: { color: "var(--category-other)", swatch: "bg-category-other" },
+} as const
+
+// A record type is a code, shown as it is, with its plain description of the query log beside it.
+const typeLook = (code: string, category: { color: string; swatch: string }): PartLook => ({
+  label: code,
+  meaning: phrase(`queries.path.typeInfo.${code}`),
+  ...category,
+})
+
+export const TYPE_LOOKS: Readonly<Record<TypeKey, PartLook>> = {
+  A: typeLook("A", CATEGORY[1]),
+  AAAA: typeLook("AAAA", CATEGORY[2]),
+  HTTPS: typeLook("HTTPS", CATEGORY[3]),
+  PTR: typeLook("PTR", CATEGORY[4]),
+  TXT: typeLook("TXT", CATEGORY[5]),
+  other: {
+    label: phrase("overview.typeParts.other"),
+    meaning: phrase("overview.typeParts.otherMeaning"),
+    ...CATEGORY.other,
+  },
+}
+
+// A donut of categories: its parts, the queries in its hole, which are the sum of its parts, and
+// `missing`, the queries that the hours count in no part.
+export type CountedDonut<Key extends string> = Donut<Key> & { missing: number }
+
+// The record types of the range. An hour that an older build counted has no `qtypes`, so its
+// queries go to `missing`. Within an hour, the types sum to its queries.
+export function typesDonut(hours: readonly Hour[]): CountedDonut<TypeKey> {
+  const counts = new Map<TypeKey, number>([...TYPE_KEYS, "other" as const].map((key) => [key, 0]))
+  let missing = 0
+  for (const hour of hours) {
+    if (!hour.qtypes) {
+      missing += hour.queries
+      continue
+    }
+    for (const [name, count] of Object.entries(hour.qtypes)) {
+      const key = (TYPE_KEYS as readonly string[]).includes(name) ? (name as TypeKey) : "other"
+      counts.set(key, (counts.get(key) ?? 0) + count)
+    }
+  }
+  return countedDonut(counts, missing)
+}
+
+function countedDonut<Key extends string>(counts: ReadonlyMap<Key, number>, missing: number): CountedDonut<Key> {
+  const parts = fixedParts([...counts].map(([key, count]) => ({ key, count })))
+  return { parts, total: parts.reduce((sum, part) => sum + part.count, 0), missing }
+}
+
+// What one part shows in its row of the legend and in its tip. `count` and `share` are the
+// number and the percent, in the forms of the language, such as "48,210" and "18.0%". A part too
+// small for one tenth of a percent shows "<0.1%", so a part that is there never reads as "0.0%".
+export type PartDetail = Pick<PartLook, "label" | "meaning" | "swatch"> & { key: string; count: string; share: string }
+
+export function partDetail(part: DonutPart, look: PartLook, lang: string): PartDetail {
+  const { label, meaning, swatch } = look
   const share =
     part.count > 0 && part.percent === 0 ? `<${formatShare(0.1, 100, lang)}` : formatShare(part.percent, 100, lang)
-  return { key, label, meaning, swatch, count: formatCount(part.count, lang), share }
+  return { key: part.key, label, meaning, swatch, count: formatCount(part.count, lang), share }
 }
 
 // Each count as tenths of a percent, so that they add up to exactly 1,000.
@@ -75,4 +160,31 @@ function tenthsOf(counts: readonly number[]): number[] {
     left -= 1
   }
   return tenths
+}
+
+// The line of the queries that a donut counts in no part, or null where it counts them all. `key`
+// has a form for one, `_one`, and for more.
+export function missingPhrase(key: string, missing: number): Phrase | null {
+  return missing > 0 ? { key, values: { count: missing } } : null
+}
+
+// The line of a donut for a screen reader: the queries of the hole, "in all" where every query
+// has a part, and the biggest part with its percent, the first in the order of the parts in a tie.
+// Null for a donut with no part.
+export type DonutSummary = { total: Phrase; biggest: { label: Phrase | string; share: string } }
+
+export function donutSummary<Key extends string>(
+  donut: Donut<Key>,
+  looks: Readonly<Record<Key, PartLook>>,
+  missing: number,
+  lang: string,
+): DonutSummary | null {
+  const biggest = donut.parts.reduce<DonutPart<Key> | undefined>(
+    (best, part) => (best && best.count >= part.count ? best : part),
+    undefined,
+  )
+  if (!biggest) return null
+  const { label, share } = partDetail(biggest, looks[biggest.key], lang)
+  const key = missing > 0 ? "overview.donut.counted" : "overview.donut.total"
+  return { total: { key, values: { count: donut.total } }, biggest: { label, share } }
 }

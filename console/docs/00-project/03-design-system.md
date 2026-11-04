@@ -45,6 +45,12 @@ and an hour that was not counted has a band in `muted`.
 | `series-failed`   | `crimson`          | `crimson`          | Failed                 |
 | `series-devices`  | `#525252`          | `#d4d4d4`          | Devices (ADR-057)      |
 
+The donuts of record types and transports take the categories of ADR-058, in the order of their
+parts on the ring: `category-1` to `category-5` are blue `#2a6fd0`, a second blue `#7cc4f0`,
+purple `#9a3fb8`, cyan `#22b8c2` and violet `#5b45cc` in the light theme, and `category-other` is a
+gray. The dark theme has its own steps. No category is green, yellow, orange or red, so none
+reads as a state.
+
 Each chart also has a legend with words, so a part of a chart is never named by its color alone.
 
 The token `brand` (`#E0452B`, the same in both themes) is the red dot of the Tadoru mark. Nothing

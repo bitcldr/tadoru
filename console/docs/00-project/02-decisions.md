@@ -224,7 +224,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The console never writes a `style` attribute or a `<style>` element itself. A style that
     script sets through the DOM stays legal, because the policy does not block it.
 
-## ADR-018: The colors of the parts of the chart of queries
+## ADR-018: The colors of the parts of the chart of queries (the colors of the donuts of categories superseded by ADR-058)
 
 - **Context:** The chart "Queries per hour, by answer" stacks four parts: Cached, Answered,
   Blocked and Failed. Crimson already means "blocked or failed" (03-design-system.md). Most
@@ -1618,3 +1618,47 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   the band in both themes. It names both as grays with no hue, by design, as ADR-018 does. The
   band is below 3:1 against the page, on purpose: it is a faint background, and the legend and the
   tip name it.
+
+## ADR-058: The donuts of record types and transports take six colors of their own, five hues and a gray for Other (supersedes the colors of the donuts in ADR-018)
+
+- **Context:** ADR-018 kept `chart-1` to `chart-5` of shadcn for the donuts of record types and
+  transports. The palette check of the `dataviz` skill fails those colors: in the light theme, the
+  orange of `chart-5` and the yellow of `chart-4` are hard to tell apart even with full color
+  vision, and the orange of `chart-1` is close to `crimson`. These donuts have one part for each
+  category, such as AAAA or DNS over TLS, not a state. So their colors must also stay apart from
+  `pine` (hue 160), `ochre` (hue 72 to 81), `crimson` and `series-blocked` (hue 11 to 18).
+- **Decision:**
+  1. Six tokens in `app/globals.css`: `--category-1` to `--category-5` and `--category-other`.
+     Tailwind gives each one as a color, such as `bg-category-1`. Each theme has its own steps.
+
+     | Token            | Hue            | Light     | Dark      |
+     | ---------------- | -------------- | --------- | --------- |
+     | `category-1`     | Blue           | `#2a6fd0` | `#3987e5` |
+     | `category-2`     | Second blue    | `#7cc4f0` | `#1f5a9e` |
+     | `category-3`     | Purple-magenta | `#9a3fb8` | `#c06ad8` |
+     | `category-4`     | Cyan           | `#22b8c2` | `#178a9e` |
+     | `category-5`     | Violet         | `#5b45cc` | `#8f84ec` |
+     | `category-other` | Gray           | `#8c8c8c` | `#737373` |
+
+     The second blue has the hue of the first, and stands apart by its lightness: lighter in the
+     light theme, darker in the dark theme.
+
+  2. A donut of categories keeps its parts in one order, not sorted by size, so each category
+     keeps its place on the ring and its color at each read. The record types are A, AAAA, HTTPS,
+     PTR, TXT and Other. The transports are UDP, TCP, DoT, DoH and DoQ.
+  3. The order of the tokens is the order on the ring. Each pair of parts side by side, with the
+     last next to the first, passes the check in both themes: at least 9.4 for a reader who cannot
+     see red or green, and 15.9 for full color vision (OKLab times 100).
+  4. No hue is green, yellow, orange or red. The check of each of the five hues against `pine`,
+     `ochre`, `crimson` and `series-blocked` (`series-failed` is `crimson`) in its theme gives at
+     least 15 for full color vision and at least 6 for a reader who cannot see red or green. The
+     lowest is the dark cyan against the dark `crimson`, at 6.0.
+- **Consequences:** Two parts that are not side by side can be close in color: purple and violet
+  in the light theme (3.3 for a reader who cannot see red or green), and blue and violet in the
+  dark theme (1.8). A part of 0 leaves the ring, and then its neighbors meet. The legend with
+  words, the numbers, the tip and the line of the page color between the parts keep each part
+  apart. The gray of Other is near `ochre` and `series-blocked` in the light theme, and its words
+  name it. Below 3:1 against the page are the second blue and the cyan in the light theme, and the
+  second blue in the dark theme, so the legend with its numbers is the relief. The second blue of
+  the light theme is a little lighter than the band of the check. `chart-1` to `chart-5` keep their
+  shadcn values and have no use in the console.

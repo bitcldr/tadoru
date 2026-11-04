@@ -6,8 +6,8 @@ how many queries it answered. To open it, click "Overview" in the sidebar.
 From top to bottom, the page shows the title with the status icon, then the time range and the
 poll bar on one row, then five cards. On a narrow screen, such as a phone, the poll bar is under
 the time range. Under the cards are the chart "Queries per hour, by answer" and the panel "Active
-devices per hour". Under them are three top lists. At the bottom are the ring "How answered" and two panels
-that arrive later.
+devices per hour". Under them are three top lists. At the bottom are the rings "How answered" and
+"Record types", and the panel "Transports", which arrives later.
 
 ## Choose the time range
 
@@ -247,15 +247,30 @@ Under the list, a line says "Authoritative, resolved and forwarded arrive with a
 release.". The console does not yet show these parts of "Answered". The line goes away when it
 does.
 
-## Panels that arrive later
+## Record types
 
-The panels "Record types" and "Transports" say "Arrives with a later Tadoru release":
+The ring "Record types" works as the ring "How answered" does: the list gives each part with its
+number of queries and its percent, the pointer or a tap on a part shows its box, and a screen
+reader reads the list. The parts keep one order, so a part keeps its place and its color. The
+parts are the types that the questions asked for:
 
-- "Record types" will show the types of the questions, such as A, AAAA and HTTPS.
-- "Transports" will show how the queries came: UDP, TCP, or one of the encrypted ways.
+- "A" (IPv4 address), "AAAA" (IPv6 address), "HTTPS" (how to reach an HTTPS service), "PTR" (name
+  of an address) and "TXT" (free text).
+- "Other": every other record type.
 
-The server counts these. The console does not show them yet. Each panel keeps its place, and a
-later release of Tadoru fills it.
+The hole gives the number of queries that the ring counts. An older Tadoru release counted no
+record types, so the queries of its hours are in no part. A gray line under the list then gives
+their number, for example "120 queries have no record type. An older Tadoru release counted
+them.". If no query of the range has a record type, this line takes the place of the ring.
+
+An older server does not count the record types. Then the panel says "Arrives with a later
+Tadoru release".
+
+## Transports
+
+The panel "Transports" says "Arrives with a later Tadoru release". It will show how the queries
+came: UDP, TCP, or one of the encrypted ways. The server counts them, but the console does not show
+them yet.
 
 ## The reads of the page
 
@@ -272,11 +287,11 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
 ## Errors
 
 - While the page reads for the first time, the status icon is a gray circle, and the cards, the
-  charts, the top lists and the ring show gray bars.
+  charts, the top lists and the rings show gray bars.
 - If the first read of the health fails, the status icon is a red question mark. Its panel says
   "The health of the server is not known", names the problem, and shows "Try again". Click it to
   read again.
-- If the first read of a card, a chart, a top list or the ring fails, it names the problem in
+- If the first read of a card, a chart, a top list or a ring fails, it names the problem in
   red, for example "The console cannot reach the server.", and shows "Try again". Click it to
   read again. While a read runs, "Try again" is gray and waits for it. The next read of the poll
   also tries again.

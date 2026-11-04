@@ -1118,7 +1118,18 @@
       "answered": "How answered",
       "queries_one": "query",
       "queries": "queries",
-      "waitingParts": "Authoritative, resolved and forwarded arrive with a later Tadoru release."
+      "waitingParts": "Authoritative, resolved and forwarded arrive with a later Tadoru release.",
+      "total_one": "{{count, number}} query in all.",
+      "total": "{{count, number}} queries in all.",
+      "counted_one": "The ring counts {{count, number}} query.",
+      "counted": "The ring counts {{count, number}} queries.",
+      "biggest": "The biggest part is {{part}}, with {{share}}."
+    },
+    "typeParts": {
+      "other": "Other",
+      "otherMeaning": "Every other record type",
+      "missing_one": "{{count, number}} query has no record type. An older Tadoru release counted it.",
+      "missing": "{{count, number}} queries have no record type. An older Tadoru release counted them."
     },
     "devices": "Active devices per hour",
     "devicesCount": "Devices",

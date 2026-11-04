@@ -3,12 +3,12 @@
 ## What
 
 The overview is the first screen. A status icon beside the title says whether the server is
-healthy, and its popup names each problem. Five cards
-give the counts of the time range. A chart shows the queries per hour by how each was answered,
-and a chart under it shows the active devices per hour.
-Three top lists show the busiest names, the most blocked names and the busiest devices, and a
-donut shows how the queries were answered. Panels that wait for the server keep their place and
-say so (ADR-013). The page polls with `01-polling.md`.
+healthy, and its popup names each problem. Five cards give the counts of the time range. A chart
+shows the queries per hour by how each was answered, and a chart under it shows the active devices
+per hour. Three top lists show the busiest names, the most blocked names and the busiest devices.
+Two donuts show how the queries were answered and their record types, and a third panel waits for
+the transports. Panels that wait for the server keep their place and say so (ADR-013). The page
+polls with `01-polling.md`.
 
 ## Why
 
@@ -57,7 +57,6 @@ cover a range one hour later than the hours. The next poll reads them all again 
 The server on `main` now answers each of these, but the console does not draw them yet. Each one
 keeps its row in `docs/99-reference/server-requests.md` until a release of the console uses it:
 
-- Queries per hour by record type (D9).
 - Queries per hour by transport, and by source: authoritative, resolved and forwarded.
 
 ## Design
@@ -298,9 +297,8 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 - `donutParts(parts)` in `features/overview/donuts.ts` gives every part, biggest first. A part of 0 is
   left out. Each part has its number and its percent for the legend. The percent has one decimal.
   The tenths that rounding leaves go to the parts with the biggest remainders, so the percents of
-  one donut add up to 100. A donut has at most 6 parts. The one donut of today has four, so
-  `donutParts` has no fold yet. The first donut that can have more than 6 parts adds it: the top 5
-  parts, and one "Other" part for the rest.
+  one donut add up to 100. A donut has at most 6 parts. `fixedParts(parts)` does the same in the
+  order given, for the donuts of categories below.
 - The "How answered" donut has four parts today: Cached, Answered, Blocked and Failed. Each part
   has the key of its part of the chart, so it takes the words and the color of that part
   (ADR-018). A line under it names the parts that wait. The line shows until the console draws
@@ -311,8 +309,10 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   window. Each row of the
   legend gives the words, the number and the percent of its part, and under them a line that says
   what the part means, such as "Answered from the cache". The key of that line is the `meaning`
-  of the part in `SERIES`. `partDetail(part, lang)` in `features/overview/donuts.ts` gives the
-  words, the number and the percent of a row and of a tip.
+  of the part in `SERIES`. `partDetail(part, look, lang)` in `features/overview/donuts.ts` gives
+  the words, the number and the percent of a row and of a tip. `look` is the `PartLook` of the
+  part: its words or its code, its meaning and its color. `ANSWER_LOOKS`, `TYPE_LOOKS` and
+  `TRANSPORT_LOOKS` give them, and `Donut` takes them as `looks`.
 - A part above 0 whose percent rounds to 0.0 shows "<0.1%", so a part that is there never reads
   as 0.
 - The hole of the ring gives the queries of the range, the number of the card "Queries", with the
@@ -333,7 +333,35 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   and number of the tip as text, so the keyboard and the screen reader miss nothing. A row of the
   legend does nothing, so it is not a tab stop either. The maintainer asked for the tip on
   2026-11-01.
+- The legend has the title of the panel as its name. A line for a screen reader gives the queries
+  of the hole and the biggest part with its percent (`donutSummary`).
 - A donut draws only in the browser, after its data arrives, as the chart does.
+
+### The donut of record types
+
+- `typesDonut(hours)` sums `qtypes` over the range into six parts, in this order: A, AAAA, HTTPS,
+  PTR, TXT and Other. Other holds every other type and the `other` of the server. A type keeps
+  its place on the ring and its color at each read, so the parts keep the order and are not
+  sorted by size. Each code has its plain description beside it, from `recordTypeInfoKey` of
+  `lib/query-rows.ts`, such as "IPv6 address".
+- The hole gives the sum of the parts, the queries that the donut counts. An hour that an older
+  build counted has no `qtypes`, so its queries have no part. Those queries are `missing`, and a
+  gray line under the legend says how many: "120 queries have no record type." Where no part has
+  a count, the line takes the place of "No queries in this range". `CountedDonut` holds the
+  parts, the hole and `missing`, so the donut of transports can take it too.
+- The colors are the categories of ADR-058, which the transports will take too: blue, a second
+  blue, purple, cyan and violet, and a gray for Other, as the tokens `category-1` to `category-5`
+  and `category-other`. Each swatch is written out in full in `donuts.ts`, because Tailwind finds
+  only a whole class name. The order is the order on the ring, and two parts side by side stay
+  apart for a reader who cannot see red or green. No color is near `pine`, `ochre` or `crimson`.
+  Two parts that are not side by side can be close in color. A part of 0 leaves the ring, and
+  then its neighbors meet. The legend with words, the numbers, the tip and the line of the page
+  color between the parts keep each part apart.
+- `donutSummary(donut, looks, missing, lang)` gives the line for a screen reader: the queries "in
+  all", or "The ring counts" where some queries have no part, and the biggest part with its
+  percent, the first in the order of the parts in a tie. `missingPhrase(key, missing)` gives the
+  line of the missing queries, or none for 0. `Donut` is generic over the keys of its parts, so
+  each part has its look.
 
 ### Waiting panels
 
@@ -362,14 +390,13 @@ waiting line. The filters of the query log use the same function. A document tha
 cannot read keeps the panel waiting. A panel that the console draws gives its content as the
 children of `WaitingPanel`, which shows them in place of the waiting line where the probe is
 ready. A panel without children keeps its waiting line, also with a ready probe. The top blocked
-names and the active devices per hour draw. The other panels wait for their tasks.
+names, the active devices per hour and the record types draw. The transports and the parts of
+"How answered" wait for their tasks.
 
 ### Deferred
 
 - A "Show as table" switch for the charts. The approved design does not have it, and the legend
   with words already keeps a color from being alone.
-- The colors `chart-1` to `chart-5`, for the donuts of record types and transports. Those donuts
-  wait for the server.
 
 ### How far back a list reaches
 
@@ -509,6 +536,15 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 | `overview.donut.queries_one`                   | query                                                                                                                                                |
 | `overview.donut.queries`                       | queries                                                                                                                                              |
 | `overview.donut.waitingParts`                  | Authoritative, resolved and forwarded arrive with a later Tadoru release.                                                                            |
+| `overview.donut.total_one`                     | {{count, number}} query in all.                                                                                                                      |
+| `overview.donut.total`                         | {{count, number}} queries in all.                                                                                                                    |
+| `overview.donut.counted_one`                   | The ring counts {{count, number}} query.                                                                                                             |
+| `overview.donut.counted`                       | The ring counts {{count, number}} queries.                                                                                                           |
+| `overview.donut.biggest`                       | The biggest part is {{part}}, with {{share}}.                                                                                                        |
+| `overview.typeParts.other`                     | Other                                                                                                                                                |
+| `overview.typeParts.otherMeaning`              | Every other record type                                                                                                                              |
+| `overview.typeParts.missing_one`               | {{count, number}} query has no record type. An older Tadoru release counted it.                                                                      |
+| `overview.typeParts.missing`                   | {{count, number}} queries have no record type. An older Tadoru release counted them.                                                                 |
 | `overview.devices`                             | Active devices per hour                                                                                                                              |
 | `overview.devicesCount`                        | Devices                                                                                                                                              |
 | `overview.devicesUnknown`                      | Not counted                                                                                                                                          |
@@ -565,6 +601,12 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 - [x] Draw the active devices per hour from `devices` of `GET /api/stats/hourly`, where the probe
       of the panel is ready, with the time axis of the chart of queries and a band for an hour
       that has no count.
+- [x] Draw the record types as a donut from `qtypes` of `GET /api/stats/hourly`, where the probe
+      of the panel is ready, with the colors of ADR-058, a name and a line for a screen reader on
+      each donut, and the queries that no part counts.
+- [ ] Draw the transports as a donut from `transports` of `GET /api/stats/hourly`, with the
+      colors of ADR-058, and the queries with no transport.
+- [ ] Draw the parts of "How answered" from `authoritative`, `recursed` and `forwarded`.
 - [ ] Give the chart of queries the title of its panel as its name, and a line for a screen
       reader that sums it up, as the chart of devices has.
 
@@ -607,6 +649,12 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
   entry of a null hour, both charts take `timeAxis` and `Y_AXIS_WIDTH`, the bars take
   `series-devices`, the legend, the bands, the name and the line for a screen reader, and the page
   gives the chart to its `WaitingPanel`.
+- `tests/features/overview/donuts.test.ts`: the record types sum the hours in their order, with
+  Other last, the queries with no part, the looks with their words, meanings and
+  colors of ADR-058, the tokens of `app/globals.css`, and `partDetail` with a code and with words.
+  `donutSummary` gives the biggest part, the first of a tie, nothing for an empty donut, and "in
+  all" only where every query has a part. `missingPhrase` gives no line for 0, and its count
+  otherwise. Each swatch is a whole literal of the source.
 - `tests/features/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
   point still meet the buckets of the server. It sets the old zone back at the end.
