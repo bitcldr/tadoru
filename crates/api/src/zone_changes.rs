@@ -673,7 +673,7 @@ fn unlisted(why: &str) -> axum::response::Response {
     ),
     request_body(
         content = Object,
-        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name",
+        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing",
         example = json!({"enabled": false, "default_ttl": 600}),
     ),
     responses(
@@ -681,10 +681,10 @@ fn unlisted(why: &str) -> axum::response::Response {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -725,13 +725,18 @@ pub async fn patch(
         if let Some(answer) = repeated(&state, &headers, &payload, &caller, deadline).await {
             return answer;
         }
+        #[cfg(test)]
+        tests::VIEW_READS.with(|reads| reads.set(reads.get() + 1));
         let Some(view) = state.config.zone_view() else {
             return unpublished();
         };
         let base = view.snapshot.revision;
+        // A zone of an operator or a stub zone. The kind is the applier's to judge, on the files
+        // that land under its lock, and the base sends the change back here where another writer
+        // moved the revision (review ZRP-P-001).
         let refusal = match keep_name_and_kind(&id, &payload) {
             Err(problem) => Some(problem),
-            Ok(()) if !operator_zone(&view.snapshot, &id) => {
+            Ok(()) if !operator_zone(&view.snapshot, &id) && !stub_zone(&view.snapshot, &id) => {
                 Some(crate::zones::no_zone(&view.snapshot, &id))
             }
             Ok(()) => None,
@@ -830,6 +835,11 @@ mod transfer_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_changes/stub_tests.rs"]
+mod stub_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use axum::Router;
     use axum::body::Body;
@@ -837,6 +847,12 @@ mod tests {
     use tadoru_core::Role;
 
     use crate::zones::tests::{call, four_zones_as, get};
+
+    thread_local! {
+        /// How many times `patch` read the view of the zones on this thread, so a test can tell
+        /// a try again after the revision moved from a change made on its first read.
+        pub(super) static VIEW_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     /// A request with the token of the test server, and these headers.
     pub(super) fn send(
@@ -2791,7 +2807,10 @@ mod tests {
     /// Put back a view of the zones from before the last change, as a route that read the view
     /// just before another writer landed sees it.
     #[cfg(debug_assertions)]
-    fn stale_view(manager: &config::ConfigManager, view: &config::command::view::ZoneView) {
+    pub(super) fn stale_view(
+        manager: &config::ConfigManager,
+        view: &config::command::view::ZoneView,
+    ) {
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             std::sync::Arc::clone(&view.snapshot),
             view.zones().cloned().map_err(std::sync::Arc::from),
@@ -2839,58 +2858,76 @@ mod tests {
     }
 
     /// A route that checked a primary against a revision that another writer moved, so that the
-    /// zone is now a learned stub, checks again rather than submitting what it checked. A change
-    /// answers 404, and the stub stays as it is. A deletion, which takes a stub too, deletes the
-    /// stub by the files of the revision that runs, `zone.toml` alone. A deletion that submitted
-    /// the list it checked, with no revision under it, would ask for the `records.zone` of the
-    /// primary and fail. Review found the stub deleted or changed by a check made before it.
+    /// zone is now a learned stub, checks again rather than submitting what it checked. A deletion,
+    /// which takes a stub too, deletes the stub by the files of the revision that runs, `zone.toml`
+    /// alone. A deletion that submitted the list it checked, with no revision under it, would ask
+    /// for the `records.zone` of the primary and fail. Review found the stub deleted or changed by
+    /// a check made before it. A change lands on the stub as the applier judges its files: `enabled`
+    /// turns the stub off and brings no `records.zone` back, and `default_ttl`, a key of a primary,
+    /// is a 422 (review ZRP-P-001). These check the kind of the files that land; the try again
+    /// itself is held by `a_change_tries_again_where_the_revision_moved` (STB-P-001).
     #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_change_that_lands_after_the_check_is_checked_again() {
-        for (method, body) in [("DELETE", ""), ("PATCH", r#"{"enabled": false}"#)] {
+        for (method, body) in [
+            ("DELETE", ""),
+            ("PATCH", r#"{"enabled": false}"#),
+            ("PATCH", r#"{"default_ttl": 600}"#),
+        ] {
             let (_dir, router, manager) = four_zones_as(Role::Operator);
             let before = manager.zone_view().unwrap();
             turn_into_a_stub(&manager);
             assert!(stub_of_static(&manager));
-            let revision = manager.generations().current().unwrap();
+            let revision = manager.generations().current().unwrap().unwrap();
             stale_view(&manager, &before);
             let json = [("content-type", "application/json")];
             let (status, _, answer) =
                 call(&router, send(method, "/api/zones/static-zone", &json, body)).await;
-            if method == "DELETE" {
-                assert_eq!(status, StatusCode::OK, "{answer}");
-                assert!(!stub_of_static(&manager));
-                assert_eq!(files_of(&manager, "static-zone"), (None, None));
-                let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
-                assert_eq!(
-                    manager.generations().current().unwrap(),
-                    applied["revision"].as_u64()
-                );
-                continue;
+            let stub = || {
+                manager
+                    .live()
+                    .unwrap()
+                    .snapshot()
+                    .stubs
+                    .iter()
+                    .find(|stub| stub.id().as_str() == "static-zone")
+                    .cloned()
+            };
+            match (method, body.contains("enabled")) {
+                ("DELETE", _) => {
+                    assert_eq!(status, StatusCode::OK, "{answer}");
+                    assert!(!stub_of_static(&manager));
+                    assert_eq!(files_of(&manager, "static-zone"), (None, None));
+                    let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                    assert_eq!(
+                        manager.generations().current().unwrap(),
+                        applied["revision"].as_u64()
+                    );
+                }
+                (_, true) => {
+                    assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+                    let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                    assert_eq!(applied["revision"], revision + 1, "{body}");
+                    assert!(!stub().unwrap().enabled(), "{body}");
+                    let (meta, records) = files_of(&manager, "static-zone");
+                    assert!(meta.unwrap().contains("enabled = false"), "{body}");
+                    assert_eq!(records, None, "{body}");
+                }
+                (_, false) => {
+                    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+                    assert!(answer.contains("is a key of a primary zone"), "{answer}");
+                    assert_eq!(manager.generations().current().unwrap(), Some(revision));
+                    assert!(stub().unwrap().enabled(), "{body}");
+                }
             }
-            assert_eq!(status, StatusCode::NOT_FOUND, "{method}: {answer}");
-            assert!(stub_of_static(&manager), "{method}");
-            assert_eq!(
-                manager.generations().current().unwrap(),
-                revision,
-                "{method}"
-            );
-            let stub = manager.live().unwrap().snapshot();
-            let stub = stub
-                .stubs
-                .iter()
-                .find(|stub| stub.id().as_str() == "static-zone")
-                .unwrap();
-            assert!(stub.enabled(), "{method}");
         }
     }
 
     /// A request that names the newest revision in `If-Match` is still held to the view that its
     /// route checked: with `Live` at the revision that turned the primary into a learned stub and
     /// the view of the zones a revision behind, a change that names the newest revision checks
-    /// again and answers 404, and the stub stays. A deletion that names it checks again too, and
-    /// deletes the stub by the files of the revision that runs. Review found `If-Match` dropping
-    /// the base.
+    /// again and lands on the stub, and a deletion that names it checks again too, and deletes the
+    /// stub by the files of the revision that runs. Review found `If-Match` dropping the base.
     #[cfg(debug_assertions)]
     #[tokio::test]
     async fn if_match_does_not_skip_the_revision_of_the_check() {
@@ -2905,25 +2942,105 @@ mod tests {
                 ("content-type", "application/json"),
                 ("if-match", newest.as_str()),
             ];
+            VIEW_READS.with(|reads| reads.set(0));
             let (status, _, answer) = call(
                 &router,
                 send(method, "/api/zones/static-zone", &headers, body),
             )
             .await;
+            assert_eq!(status, StatusCode::OK, "{method}: {answer}");
             if method == "DELETE" {
-                assert_eq!(status, StatusCode::OK, "{answer}");
                 assert!(!stub_of_static(&manager));
                 assert_eq!(files_of(&manager, "static-zone"), (None, None));
                 continue;
             }
-            assert_eq!(status, StatusCode::NOT_FOUND, "{method}: {answer}");
-            assert!(stub_of_static(&manager), "{method}");
-            assert_eq!(
-                manager.generations().current().unwrap(),
-                Some(revision),
-                "{method}"
-            );
+            assert_eq!(VIEW_READS.with(std::cell::Cell::get), 2, "a try again");
+            let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(applied["revision"], revision + 1);
+            assert!(stub_of_static(&manager));
+            assert_eq!(files_of(&manager, "static-zone").1, None);
         }
+    }
+
+    /// A change whose first read of the view is a revision behind the one that runs tries again:
+    /// the applier refuses the base that moved, and the route reads the view again before it
+    /// submits, so `patch` reads the view twice. Where the zone is gone after the read, the try
+    /// again is the plain 404 of no zone, and nothing is written (STB-P-001). Break: the change
+    /// submitted with no base, which lands on its first read. Control: a change on a view that
+    /// runs reads it once.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_change_tries_again_where_the_revision_moved() {
+        let json = [("content-type", "application/json")];
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        VIEW_READS.with(|reads| reads.set(0));
+        let (status, _, answer) = call(
+            &router,
+            send(
+                "PATCH",
+                "/api/zones/static-zone",
+                &json,
+                r#"{"enabled": false}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(VIEW_READS.with(std::cell::Cell::get), 1, "the control");
+
+        let (_dir, router, manager) = {
+            drop((router, manager));
+            four_zones_as(Role::Operator)
+        };
+        let before = manager.zone_view().unwrap();
+        turn_into_a_stub(&manager);
+        let revision = manager.generations().current().unwrap().unwrap();
+        stale_view(&manager, &before);
+        VIEW_READS.with(|reads| reads.set(0));
+        let (status, _, answer) = call(
+            &router,
+            send(
+                "PATCH",
+                "/api/zones/static-zone",
+                &json,
+                r#"{"rebind_protection": false}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(VIEW_READS.with(std::cell::Cell::get), 2, "a try again");
+        let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(applied["revision"], revision + 1);
+
+        // The zone deleted after the read: the try again finds no zone.
+        let (_dir, router, manager) = {
+            drop((router, manager));
+            four_zones_as(Role::Operator)
+        };
+        let before = manager.zone_view().unwrap();
+        let (status, _, answer) =
+            call(&router, send("DELETE", "/api/zones/static-zone", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let revision = manager.generations().current().unwrap();
+        let rows = manager.audit(0, 10_000).unwrap().len();
+        stale_view(&manager, &before);
+        VIEW_READS.with(|reads| reads.set(0));
+        let (status, _, answer) = call(
+            &router,
+            send(
+                "PATCH",
+                "/api/zones/static-zone",
+                &json,
+                r#"{"enabled": false}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+        let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(problem["detail"], "no zone static-zone", "{answer}");
+        assert_eq!(VIEW_READS.with(std::cell::Cell::get), 2);
+        assert_eq!(manager.generations().current().unwrap(), revision);
+        assert_eq!(manager.audit(0, 10_000).unwrap().len(), rows);
+        assert_eq!(files_of(&manager, "static-zone"), (None, None));
     }
 
     /// A refusal of a check meets `If-Match` first: a stale one is the 409 of a revision that moved,

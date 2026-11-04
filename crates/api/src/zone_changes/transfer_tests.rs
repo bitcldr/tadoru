@@ -474,48 +474,6 @@ async fn the_check_bounds_the_rules_of_a_patch() {
     }
 }
 
-/// A stub zone takes no rules, and this route does not serve a stub: a list, `[]` and `null` are
-/// each the 404 that names the stub, and nothing is written. Review ZRP-P-001 asked that a list and
-/// `[]` meet the check of the revision, a 422, and that `null` change nothing. That waits: the check
-/// of an edit of a zone reads the running zone with its records, and a stub has none, so every
-/// change of a stub through this route would be refused with the words of a damaged revision (an
-/// open task line). Control: an id that no zone holds is the plain 404.
-#[tokio::test]
-async fn a_stub_zone_is_not_served_for_its_rules() {
-    let (_dir, router, manager) = four_zones_as(Role::Operator);
-    let stub = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
-    manager
-        .submit(
-            config::Command {
-                id: config::CommandId::new("stub").unwrap(),
-                origin: config::ChangeOrigin::Filesystem,
-                revision: None,
-                payload: config::Payload::CreateFile {
-                    path: std::path::PathBuf::from("zones/corp-stub/zone.toml"),
-                    content: stub.to_owned(),
-                },
-            },
-            200,
-        )
-        .unwrap();
-    let before = revision(&manager);
-    for value in [ONE, "[]", "null"] {
-        let body = format!(r#"{{"transfer.allow": {value}}}"#);
-        let (status, _, answer) = call(&router, patch("corp-stub", &body, &[])).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{value}: {answer}");
-        assert!(answer.contains("is a stub zone"), "{answer}");
-    }
-    assert_eq!(files_of(&manager, "corp-stub").0.as_deref(), Some(stub));
-    assert_eq!(revision(&manager), before);
-    let (status, _, answer) = call(
-        &router,
-        patch("no-such-zone", r#"{"transfer.allow": []}"#, &[]),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
-    assert!(!answer.contains("is a stub zone"), "{answer}");
-}
-
 /// The rules of the file sent again, in another spelling, spend no revision without a key, on the
 /// server and on a zone. With a key they spend one, recorded, and a repeat of the key answers the
 /// same. A stale `If-Match` is 409 though the list is equal. A frozen zone refuses a list that

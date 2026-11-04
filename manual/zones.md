@@ -52,6 +52,13 @@ does not hold is no change. `name` and `kind` are refused, also as `null`, becau
 another name or kind is another zone. A key that `zone.toml` cannot hold is refused. A table, such
 as `update`, takes no `null`, and neither does a key deeper than one table yet. A change of a
 frozen zone is refused. A `null` that finds nothing to take out is no change, frozen or not.
+On a stub zone the route takes the keys of a stub, such as `{"enabled": false}` or
+`{"primaries": ["192.0.2.10"]}`. A key of a primary, such as `default_ttl`, is refused there, as
+the file of a stub refuses it. A stub whose id still holds the journal of a primary zone takes no
+change of its settings, not even one that changes nothing, and the refusal says `this stub holds
+the journal of a primary zone; delete the stub first, then make the zone again`. Its deletion keeps
+the journal, so a stub made again under the id holds it too: it takes the settings of its
+`POST /api/zones`, and no `PATCH` after. This build has no way to delete that journal yet.
 
 ## The kinds of a zone
 
@@ -997,7 +1004,8 @@ zone turned off, and `tadoru zone list` shows it with `off` and the reason.
 
 With the server running, `tadoru zone disable home-arpa` sets `enabled = false` for you, as one
 revision, and `tadoru zone enable home-arpa` turns the zone on again. Neither changes a stub zone:
-edit its `zone.toml` instead. [The command line](cli.md) has both commands.
+send `PATCH /api/zones/{id}` with `{"enabled": false}` to turn it off, or with `{"enabled": true}`
+to turn it on. An edit of a stub's files by hand is refused while the stub runs. [The command line](cli.md) has both commands.
 
 ## Turning a record off
 
@@ -1112,8 +1120,8 @@ as a cut in the file does.
 `tadoru zone delete` deletes a stub as it deletes a zone. The other commands of `tadoru zone` act on
 primary zones alone. `records`, and `export` with the server running, answer that the id is a stub
 zone, which holds no records. With the server stopped, `export` answers that the revision holds no
-zone of that id. `enable` and `disable` refuse a stub with where it is changed: the files of its
-directory under `zones/`. A refusal of `create` says that the id can name a stub zone. [When something is refused](troubleshooting.md) has the messages.
+zone of that id. `enable` and `disable` refuse a stub, and `PATCH /api/zones/{id}` changes its
+settings. A refusal of `create` says that the id can name a stub zone. [When something is refused](troubleshooting.md) has the messages.
 
 ## A stub zone that learns its servers
 

@@ -1603,10 +1603,10 @@ pub(crate) mod tests {
         assert!(!body.contains("stub"), "{body}");
     }
 
-    /// Freeze, thaw, the checkpoint and `PATCH` of a stub zone answer the same 404 that names it as
-    /// a stub, so a client that sees the stub in the list does not read it as gone, and the
-    /// document of each route says so. Review found "no zone" there. `DELETE` deletes a stub
-    /// (`zone_changes.rs`).
+    /// Freeze, thaw and the checkpoint of a stub zone answer the same 404 that names it as a stub,
+    /// so a client that sees the stub in the list does not read it as gone, and the document of
+    /// each route says so. Review found "no zone" there. `DELETE` deletes a stub and `PATCH`
+    /// changes one (`zone_changes.rs`), so the 404 of `PATCH` names a stub zone as an id it takes.
     #[tokio::test]
     async fn the_changes_of_a_stub_zone_are_a_404_that_names_it() {
         let (_dir, router, _in_force, _) = with_stubs_as(Role::Operator);
@@ -1623,7 +1623,6 @@ pub(crate) mod tests {
             ("POST", "/api/zones/corp-stub/freeze", ""),
             ("POST", "/api/zones/corp-stub/thaw", ""),
             ("POST", "/api/zones/corp-stub/checkpoint", ""),
-            ("PATCH", "/api/zones/corp-stub", r#"{"enabled": false}"#),
         ] {
             let (status, _, answer) = call(&router, ask(method, path, body)).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {answer}");

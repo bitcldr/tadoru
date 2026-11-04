@@ -982,11 +982,12 @@ them with a list of rules, an empty list and `null` (ADR-310, decided on 2026-11
 
 Where the file holds no block, new blocks go at the end of the file, below any table that follows
 `[transfer]`. A stub zone takes no rules: an empty list writes `[transfer]`, which the check of the
-revision refuses with the message of a key of a primary zone, and `null` changes nothing. That row
-holds for the writer. `PATCH /api/zones/{id}` does not serve a stub yet, and answers each of the
-three with the 404 that names the stub. The check of an edit of a zone reads the running zone with
-its records, and a stub has none. So the route cannot take a stub until that check passes one over
-(review ZRP-P-001, an open task below).
+revision refuses with the message of a key of a primary zone, and `null` changes nothing.
+`PATCH /api/zones/{id}` takes a stub as it takes a primary, so the row holds for the route too. The
+check of a hand edit passes a change of the settings of a stub that runs, which holds no records of
+this server, and the check of the revision judges the files that land (review ZRP-P-001, decision
+130, the task below). A stub with any trace of a journal of a primary zone under its id takes no such
+change (decision 14).
 
 In `server.toml` an empty list and `null` both take the blocks out, as ADR-092 point 5, because no
 rule is the default there. An equal list keeps the text, compared on the checked rules, so no table
@@ -1427,13 +1428,51 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
           is 409 though the list is equal. A frozen zone is 409 for a change, and takes a `null`
           that changes nothing.
         - A zone with an ANAME takes rules, and its revision warns. A viewer gets 403.
-- [ ] `api` and `config`: `PATCH /api/zones/{id}` takes a stub zone, so a list and `[]` of
+- [x] `api` and `config`: `PATCH /api/zones/{id}` takes a stub zone, so a list and `[]` of
       `transfer.allow` meet the check of the revision (422) and `null` changes nothing (review
-      ZRP-P-001). Today the route answers 404 for a stub. The check of an edit of a zone
-      (`ConfigManager::check_zone_edit`) reads the running zone with its records, and a stub has
-      none. So it refuses every change of a stub's `zone.toml` with the words of a damaged revision.
-      That check must pass over a stub first. Tests: the three bodies on a stub, `enabled` on a
-      stub, and the race tests of a zone turned into a stub.
+      ZRP-P-001). The task is the route alone (decision 130).
+      - What it built: the route takes `stub_zone` beside `operator_zone`. In the applier
+        (`crates/config/src/command/hand_edit.rs`), a change whose every edit of a zone is a `Set`
+        or an `Unset` of its `zone.toml`, the change of the routes of settings, of a stub that runs
+        (read with every check of a stub, `zones::reads_as_stub`) passes the check of a hand edit
+        and of the freeze where no journal left a trace under its id. A trace is a freeze state that
+        is not free, a journal file in the state root, whatever it holds, a `journals` row of the
+        ledger that names the zone, or a statement of its freeze state read from its own table, so
+        one whose command row is gone counts (review R-SN-002); a look that fails counts as one. A
+        stub with a trace takes no such change, one equal to the files that run included (R-SN-001):
+        422, `this stub holds the journal of a primary zone; delete the stub first, then make the
+        zone again`, with what it found (decision 14), and that a stub made again under the id holds
+        the same journal and takes no change of its settings either (decision 137): only the
+        deletion of that journal, a parked task of `09-authoritative-zones/10-dynamic-updates-later.md`,
+        unlocks it. A command that deletes a stub whole, as `DELETE /api/zones/{id}` and
+        `tadoru zone delete` make it, always lands and keeps the journal, and the zone made again
+        over a journal that ends in a freeze is published frozen (decision 8). A deletion of its
+        files by hand still meets the watcher, which holds a zone over a frozen journal before the
+        replay (R-SN-003). A hand edit of a stub's files keeps the refusal of a running revision
+        that does not read as a zone with records, and a rollback and a restore keep their own
+        checks: the change does not reach them. `name` and `kind` stay refused on the route, so a
+        `PATCH` keeps a stub a stub.
+      - Tests: `crates/config/src/command/updates/tests/stub_patch.rs` (a `Set` and an `Unset` of a
+        learned and a static stub land; each trace refuses both and the deletion lands; a change
+        that does not build meets the traces first; a stub over a frozen journal in the process,
+        before the replay and after it, deleted and made again frozen; an equal change with and
+        without a key; a stub made twice over the journal of a primary; hand edits keep their
+        refusal; a rollback and a restore keep their checks), `zones::reads_as_stub_tests`,
+        `holds_freeze_statement` in `crates/state`, and
+        `crates/api/src/zone_changes/stub_tests.rs` (the three bodies of `transfer.allow` on each
+        kind of stub, the keys of a stub and of a primary, the guards, a stub with a journal, the
+        race of a stub made a primary). The race tests of a zone turned into a stub see the change
+        land or meet the 422 of a key of a primary.
+- [ ] `config`: a hand edit of a stub's files, a rollback and a restore that touch a stub keep the
+      checks they had before `PATCH` took a stub (decision 130). A hand edit of a stub's `zone.toml`
+      or `records.zone` is refused as a running revision that does not read as a zone with records,
+      so the files of a stub change only through `PATCH` or a deletion and a new make. A deletion
+      of a stub's files by hand waits before the replay where its journal ends in a freeze
+      (R-SN-003). A rollback or a restore can change a stub
+      over the journal of a primary without the rule of decision 14 (r-stb4 R-STB4-001, R-STB4-002),
+      and the refusal of a restore over a stub with a frozen journal names a thaw, which takes no
+      stub (R-STB4-005). Decide the rule for these paths, then build it with the traces of a damaged
+      ledger (R-STB4-003, R-STB4-004).
 - [x] `api`: `GET /api/zones/{id}` answers the rules of `[[transfer.allow]]` of the zone, `null`
       where it takes those of `[zones]`, and an empty list where it is closed (decided on
       2026-11-01).

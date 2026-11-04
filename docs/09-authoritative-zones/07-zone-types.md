@@ -628,9 +628,11 @@ builds the view again.
 
 As built, the list and one zone hold the stub zones of the view too, with the kind `stub` and the
 state `static`, because a stub takes no update and no change of records. A stub has no `serial`
-and no counts, so `serial` is optional now. `/records`, `/export`, the freeze, the thaw and `PATCH`
-of a stub answer one 404 that names it as a stub zone, so a client that sees it in the list does not
-read it as gone. `DELETE` deletes a stub, as the paragraph of `POST /api/zones` below says.
+and no counts, so `serial` is optional now. `/records`, `/export`, the freeze and the thaw of a stub
+answer one 404 that names it as a stub zone, so a client that sees it in the list does not read it
+as gone. `DELETE` deletes a stub, as the paragraph of `POST /api/zones` below says. `PATCH` changes
+the settings of a stub's `zone.toml`, and the check of the revision refuses a key of a primary there
+(`12-zone-replication/02-axfr.md`, review ZRP-P-001, decision 130).
 
 `GET /api/zones/{id}` of a stub adds `stub`: where its servers come from, the primaries of
 `zone.toml`, and for a learned stub the state of its last refresh (`fresh`, `due`, `expired`, or
