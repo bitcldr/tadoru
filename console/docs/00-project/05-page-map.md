@@ -217,7 +217,7 @@ The server cannot read these yet, so they are not in the navigation (ADR-007):
 These additions are a draft of 2026-10-21 for the review of the maintainer
 (`07-parity/00-phase.md`).
 
-Forwards of one suffix are `[[forward]]` tables. The DNS page edits each entry in a dialog, and the
+Forwards of one suffix are `[[forward]]` tables. The DNS page edits each entry in a form drawer, and the
 save sends the whole list (ADR-033).
 
 ## The settings forms

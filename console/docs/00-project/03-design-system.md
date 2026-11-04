@@ -79,12 +79,17 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   slides in from the right, beside the table, over a light dim with no blur. On a phone, it rises
   from the bottom. Its title and its buttons stay in place, and only the fields scroll. The review
   before a save takes the place of the form in the same drawer. A review that opens from a save
-  bar, not from a form, closes to the page on "Back", and keeps the draft. To close a form with changes, the
-  first Cancel turns into "Discard changes", in the destructive style, with a line that says what
-  a second click does. In a form whose own action is destructive, such as "Replace records", the
-  armed Cancel keeps the outline and only its text turns red, so the footer does not show two red
-  actions. There is no dialog for it. A question before an action, such as "Remove
-  this record?", stays a small dialog in the middle.
+  bar, not from a form, closes to the page on "Back", and keeps the draft. To close a form with
+  changes, the first Cancel turns into "Discard changes", in the destructive style, with a line
+  that says what a second click does. In a form whose own action is destructive, such as "Replace
+  records", the armed Cancel keeps the outline and only its text turns red, so the footer does not
+  show two red actions. There is no dialog for it. A view that shows what the server shows only
+  once, such as a new token, says "Close" in place of Cancel, and asks before it closes. Its armed
+  button and line say what the close loses, such as "Close without copying", not "Discard
+  changes". A question before an action, such as "Remove this record?", stays a small dialog in the
+  middle.
+- The manual says "panel" for a drawer. It keeps the word "dialog" for a question, such as
+  "Thaw", and never calls a form or a review a dialog.
 - A form that opens from another panel, such as "Allow this name" from the path of an answer,
   shows alone. The panel hides while the form is on screen, so one drawer never lies over
   another, and the form has the width of any form. When the form is gone, whatever closed it, the

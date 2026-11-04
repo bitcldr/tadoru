@@ -264,7 +264,7 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         pointer open: the cache and the records of a zone, and the labels Type and TTL of a
         record on a phone. A row of the query log opens the path sheet, which describes its type
         and its code, so its cells hold no second control. (about 250)
-- [ ] Open each form that adds or edits an item in a drawer, and keep each question a dialog
+- [x] Open each form that adds or edits an item in a drawer, and keep each question a dialog
       (ADR-049). The design is in "The form drawer" of `04-feedback.md`.
   - [x] Add the shared form drawer, `components/forms/form-drawer.tsx`, from the shadcn drawer:
         the right side from 768 px, a bottom sheet above the keyboard below, the sticky footer, the
@@ -286,7 +286,7 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
   - [x] Move the four account forms to the form drawer: New account, Edit, Set password and New
         token. New token counts a token that it shows as a change, so a close asks before it drops
         the token. (about 300)
-  - [ ] Remove the word "dialog" for a form or a review from the manual pages, and check the
+  - [x] Remove the word "dialog" for a form or a review from the manual pages, and check the
         design system. (about 100)
 
 ## Testing
