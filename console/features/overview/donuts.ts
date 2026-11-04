@@ -1,6 +1,6 @@
 // The parts of a donut and of its legend. The rules are in
 // docs/02-monitor/02-overview.md.
-import type { Hour } from "../../lib/api/stats.ts"
+import type { Hour, HourTransports } from "../../lib/api/stats.ts"
 import { formatCount, formatShare } from "../../lib/format.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { partsOf, SERIES, type SeriesKey } from "./series.ts"
@@ -103,6 +103,33 @@ export const TYPE_LOOKS: Readonly<Record<TypeKey, PartLook>> = {
   },
 }
 
+// The transports of the donut, by their names in `HourTransports`. A transport that a newer server
+// adds fails the type check of TRANSPORT_LOOKS until it has its look.
+export type TransportKey = keyof HourTransports
+
+// A transport has a short name, such as DoT, and a meaning that says what it is.
+const transportLook = (key: TransportKey, category: { color: string; swatch: string }) => ({
+  label: phrase(`overview.transportParts.${key}.label`),
+  meaning: phrase(`overview.transportParts.${key}.meaning`),
+  ...category,
+})
+
+export const TRANSPORT_LOOKS: Readonly<Record<TransportKey, PartLook & { label: Phrase }>> = {
+  udp: transportLook("udp", CATEGORY[1]),
+  tcp: transportLook("tcp", CATEGORY[2]),
+  tls: transportLook("tls", CATEGORY[3]),
+  https: transportLook("https", CATEGORY[4]),
+  quic: transportLook("quic", CATEGORY[5]),
+}
+
+// The transports in their order on the ring, the order of TRANSPORT_LOOKS.
+const TRANSPORT_KEYS = Object.keys(TRANSPORT_LOOKS) as TransportKey[]
+
+// Each donut of categories with its looks and the key of its line of the queries with no part, so
+// the page gives each donut its own words.
+export const TYPES_DONUT = { looks: TYPE_LOOKS, missingKey: "overview.typeParts.missing" } as const
+export const TRANSPORT_DONUT = { looks: TRANSPORT_LOOKS, missingKey: "overview.transportParts.missing" } as const
+
 // A donut of categories: its parts, the queries in its hole, which are the sum of its parts, and
 // `missing`, the queries that the hours count in no part.
 export type CountedDonut<Key extends string> = Donut<Key> & { missing: number }
@@ -121,6 +148,28 @@ export function typesDonut(hours: readonly Hour[]): CountedDonut<TypeKey> {
       const key = (TYPE_KEYS as readonly string[]).includes(name) ? (name as TypeKey) : "other"
       counts.set(key, (counts.get(key) ?? 0) + count)
     }
+  }
+  return countedDonut(counts, missing)
+}
+
+// The transports of the range. A question of an older build, or one written with
+// `store_clients` off, has no transport, so the queries of an hour that its transports do not
+// cover go to `missing`, and so do all the queries of an hour with no `transports`.
+export function transportsDonut(hours: readonly Hour[]): CountedDonut<TransportKey> {
+  const counts = new Map<TransportKey, number>(TRANSPORT_KEYS.map((key) => [key, 0]))
+  let missing = 0
+  for (const hour of hours) {
+    const transports = hour.transports
+    if (!transports) {
+      missing += hour.queries
+      continue
+    }
+    let counted = 0
+    for (const key of TRANSPORT_KEYS) {
+      counts.set(key, (counts.get(key) ?? 0) + transports[key])
+      counted += transports[key]
+    }
+    missing += Math.max(0, hour.queries - counted)
   }
   return countedDonut(counts, missing)
 }

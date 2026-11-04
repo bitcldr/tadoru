@@ -7,6 +7,8 @@ import type * as Gen from "./gen/types.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 
 export type Hour = Gen.Hour
+// The questions of one hour by the transport that they came over.
+export type HourTransports = Gen.HourTransports
 export type Rank = Gen.Rank
 // A top list as the server answers it: the ranks, `names_since`, the start of the oldest hour of
 // the range whose list names a key, and `names_missing`, whether a later hour with questions names

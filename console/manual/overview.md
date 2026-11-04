@@ -6,8 +6,8 @@ how many queries it answered. To open it, click "Overview" in the sidebar.
 From top to bottom, the page shows the title with the status icon, then the time range and the
 poll bar on one row, then five cards. On a narrow screen, such as a phone, the poll bar is under
 the time range. Under the cards are the chart "Queries per hour, by answer" and the panel "Active
-devices per hour". Under them are three top lists. At the bottom are the rings "How answered" and
-"Record types", and the panel "Transports", which arrives later.
+devices per hour". Under them are three top lists. At the bottom are three rings: "How answered",
+"Record types" and "Transports".
 
 ## Choose the time range
 
@@ -268,9 +268,19 @@ Tadoru release".
 
 ## Transports
 
-The panel "Transports" says "Arrives with a later Tadoru release". It will show how the queries
-came: UDP, TCP, or one of the encrypted ways. The server counts them, but the console does not show
-them yet.
+The ring "Transports" works as the ring "Record types" does. Its parts show how the queries came:
+
+- "UDP" and "TCP": plain DNS, which anybody on the network can read.
+- "DoT", "DoH" and "DoQ": DNS over TLS, over HTTPS and over QUIC, which are encrypted.
+
+The hole gives the number of queries that the ring counts. An older Tadoru release kept no
+transport. The server also keeps no transport for a query while "Store the clients" is off in the
+DNS settings. A gray line under the list then gives the number of those queries, for example "120
+queries have no transport. An older Tadoru release or the privacy settings left it out.". If no
+query of the range has a transport, this line takes the place of the ring.
+
+An older server does not count the transports. Then the panel says "Arrives with a later Tadoru
+release".
 
 ## The reads of the page
 

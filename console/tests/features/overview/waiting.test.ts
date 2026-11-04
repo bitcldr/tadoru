@@ -51,7 +51,7 @@ for (const panel of panels) {
 
 // The panels whose content the console draws. The others keep their waiting line, whatever the
 // probe says.
-const DRAWN: readonly PanelName[] = ["topBlocked", "devicesPerHour", "recordTypes"]
+const DRAWN: readonly PanelName[] = ["topBlocked", "devicesPerHour", "recordTypes", "transports"]
 
 test("panelReady is true only for a document that has the probe of the panel", () => {
   assert.equal(panelReady({ kind: "loading" }, "topBlocked"), false)

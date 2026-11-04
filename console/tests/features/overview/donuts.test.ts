@@ -11,6 +11,10 @@ import {
   donutSummary,
   missingPhrase,
   partDetail,
+  TRANSPORT_DONUT,
+  TRANSPORT_LOOKS,
+  transportsDonut,
+  TYPES_DONUT,
   TYPE_LOOKS,
   typesDonut,
 } from "../../../features/overview/donuts.ts"
@@ -306,4 +310,86 @@ test("the meaning of each record type is its description in the query log", () =
   for (const key of ["A", "AAAA", "HTTPS", "PTR", "TXT"] as const) {
     assert.equal(TYPE_LOOKS[key].meaning.key, recordTypeInfoKey(key))
   }
+})
+
+// The transports of the range: UDP, TCP, DoT, DoH and DoQ, in this order, so each transport
+// keeps its color and its place on the ring.
+test("transportsDonut sums the transports of the hours, in a fixed order", () => {
+  const donut = transportsDonut([
+    hour(0, { queries: 100, transports: { udp: 70, tcp: 5, tls: 20, https: 5, quic: 0 } }),
+    hour(1, { queries: 10, transports: { udp: 4, tcp: 0, tls: 0, https: 6, quic: 0 } }),
+  ])
+  assert.deepEqual(
+    donut.parts.map(({ key, count }) => [key, count]),
+    [
+      ["udp", 74],
+      ["tcp", 5],
+      ["tls", 20],
+      ["https", 11],
+    ],
+  )
+  assert.equal(tenthsOf(donut.parts), 1000)
+  assert.equal(donut.total, 110)
+  assert.equal(donut.missing, 0)
+})
+
+// A question of an older build, or one written with store_clients off, has no transport. So the
+// transports of an hour can sum to less than its queries, and an older hour has none.
+test("transportsDonut counts the queries with no transport apart", () => {
+  const donut = transportsDonut([
+    hour(0, { queries: 50, transports: { udp: 30, tcp: 0, tls: 0, https: 0, quic: 0 } }),
+    hour(1, { queries: 12 }),
+  ])
+  assert.equal(donut.total, 30)
+  assert.equal(donut.missing, 32)
+  assert.deepEqual(transportsDonut([]), { parts: [], total: 0, missing: 0 })
+  // Where some queries have no transport, the line for a screen reader does not say "in all".
+  assert.equal(donutSummary(donut, TRANSPORT_LOOKS, donut.missing, "en")?.total.key, "overview.donut.counted")
+  assert.deepEqual(missingPhrase("overview.transportParts.missing", donut.missing), {
+    key: "overview.transportParts.missing",
+    values: { count: 32 },
+  })
+})
+
+test("each transport has its words, its meaning and a color of ADR-058, in the order of the ring", () => {
+  assert.deepEqual(
+    Object.entries(TRANSPORT_LOOKS).map(([key, look]) => [key, english(look.label.key), look.color]),
+    [
+      ["udp", "UDP", "var(--category-1)"],
+      ["tcp", "TCP", "var(--category-2)"],
+      ["tls", "DoT", "var(--category-3)"],
+      ["https", "DoH", "var(--category-4)"],
+      ["quic", "DoQ", "var(--category-5)"],
+    ],
+  )
+  for (const look of Object.values(TRANSPORT_LOOKS)) {
+    assert.equal(typeof english(look.meaning.key), "string", look.meaning.key)
+    assert.equal(look.swatch, `bg-${look.color.slice(6, -1)}`)
+  }
+  const source = readFileSync(new URL("../../../features/overview/donuts.ts", import.meta.url), "utf8")
+  for (const look of Object.values(TRANSPORT_LOOKS)) {
+    assert.ok(source.includes(`swatch: "${look.swatch}"`), look.swatch)
+  }
+  assert.equal(
+    english("overview.transportParts.missing_one"),
+    "{{count, number}} query has no transport. An older Tadoru release or the privacy settings left it out.",
+  )
+  assert.equal(
+    english("overview.transportParts.missing"),
+    "{{count, number}} queries have no transport. An older Tadoru release or the privacy settings left it out.",
+  )
+})
+
+// Each donut of categories keeps its looks and the key of its line of missing queries together, so
+// the page cannot give a donut the words of another.
+test("each donut of categories gives its own line of the queries with no part", () => {
+  assert.equal(TRANSPORT_DONUT.looks, TRANSPORT_LOOKS)
+  assert.equal(TYPES_DONUT.looks, TYPE_LOOKS)
+  const transports = missingPhrase(TRANSPORT_DONUT.missingKey, 3)
+  assert.ok(transports)
+  assert.match(english(transports.key) as string, /queries have no transport/)
+  assert.match(english(`${transports.key}_one`) as string, /query has no transport/)
+  const types = missingPhrase(TYPES_DONUT.missingKey, 3)
+  assert.ok(types)
+  assert.match(english(types.key) as string, /queries have no record type/)
 })

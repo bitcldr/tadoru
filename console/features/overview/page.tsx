@@ -21,7 +21,14 @@ import { infoQuery } from "@/lib/api/info"
 import { keys } from "@/lib/api/keys"
 import { rulesCard } from "@/features/overview/card-data"
 import { deviceSeries } from "@/features/overview/device-series"
-import { ANSWER_LOOKS, answeredDonut, TYPE_LOOKS, typesDonut } from "@/features/overview/donuts"
+import {
+  ANSWER_LOOKS,
+  answeredDonut,
+  TRANSPORT_DONUT,
+  transportsDonut,
+  TYPES_DONUT,
+  typesDonut,
+} from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
 import { blockedListNotes, listNotes } from "@/features/overview/names-reach"
 import { hourlyQuery, topBlockedQuery, type TopBlockedRead, topQuery, type TopRead } from "@/features/overview/reads"
@@ -114,6 +121,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   )
   const donut = useMemo(() => hoursData && answeredDonut(hoursData.hours), [hoursData])
   const types = useMemo(() => hoursData && typesDonut(hoursData.hours), [hoursData])
+  const transports = useMemo(() => hoursData && transportsDonut(hoursData.hours), [hoursData])
   const series = panelOf({ data: points, error: hourly.error })
   const answered = panelOf({ data: donut, error: hourly.error })
   const activeDevices = panelOf({ data: devicePoints, error: hourly.error })
@@ -182,12 +190,18 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           <Donut
             title={t("overview.qtypes")}
             panel={panelOf({ data: types, error: hourly.error })}
-            looks={TYPE_LOOKS}
-            missingKey="overview.typeParts.missing"
+            {...TYPES_DONUT}
             retry={retry}
           />
         </WaitingPanel>
-        <WaitingPanel title={t("overview.transports")} panel="transports" />
+        <WaitingPanel title={t("overview.transports")} panel="transports">
+          <Donut
+            title={t("overview.transports")}
+            panel={panelOf({ data: transports, error: hourly.error })}
+            {...TRANSPORT_DONUT}
+            retry={retry}
+          />
+        </WaitingPanel>
       </div>
     </>
   )
