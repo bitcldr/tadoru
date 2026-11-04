@@ -28,9 +28,12 @@ use super::room::{self, Checkpointed};
 use super::{StoreError, gate, names};
 
 /// The pages that one chunk of the scrub gives back: 4 MiB at the page of 4 KiB, the chunk of the
-/// prune. The tests take chunks of 16 pages, so a small log spans many.
+/// prune.
+pub(super) const SCRUB_PAGES: u64 = 1024;
+
+/// The chunk of a scrub. The tests take chunks of 16 pages, so a small log spans many.
 #[cfg(not(test))]
-const CHUNK: u64 = 1024;
+const CHUNK: u64 = SCRUB_PAGES;
 #[cfg(test)]
 pub(super) const CHUNK: u64 = 16;
 
@@ -96,9 +99,15 @@ impl Scrub {
     /// The scrub of a start: owed, because a crash or a stop can have left the write-ahead log of
     /// a redaction, and an upgrade or a restore free pages with bytes in them.
     pub(super) fn owed_at_start() -> Self {
+        Self::owed_in_chunks_of(CHUNK)
+    }
+
+    /// [`Scrub::owed_at_start`] with chunks of `chunk` pages, for the measure of the tests at the
+    /// chunk of a server.
+    pub(super) fn owed_in_chunks_of(chunk: u64) -> Self {
         Self {
             owed: true,
-            chunk: CHUNK,
+            chunk,
             told_held: false,
             retry_at: None,
         }
