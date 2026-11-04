@@ -112,10 +112,10 @@ Each donut shows at most six parts, with the number and the percent of each in i
 | ------------ | ----------------------------------------------------------- | ---------------------------------------------------------- |
 | How answered | Authoritative, resolved, forwarded, cached, blocked, failed | Cached, blocked and failed only. The rest needs the server |
 | Record types | A, AAAA, HTTPS, PTR, TXT, Other                             | `qtypes` of `/api/stats/hourly` (D9)                       |
-| Transports   | UDP, TCP, DoT, DoH, DoQ                                     | Needs the server                                           |
+| Transports   | UDP, TCP, DoT, DoH, DoQ                                     | `transports` of `/api/stats/hourly`                        |
 
-Transports is better than UDP and TCP alone: with the encrypted listeners, it shows which devices
-use private DNS.
+Transports is better than UDP and TCP alone: with the encrypted listeners, it shows how many
+queries use an encrypted transport. It does not say which devices use one.
 
 A panel that waits for the server keeps its place and says "Arrives with a later Tadoru release"
 (ADR-013).

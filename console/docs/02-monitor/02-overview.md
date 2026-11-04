@@ -6,9 +6,9 @@ The overview is the first screen. A status icon beside the title says whether th
 healthy, and its popup names each problem. Five cards give the counts of the time range. A chart
 shows the queries per hour by how each was answered, and a chart under it shows the active devices
 per hour. Three top lists show the busiest names, the most blocked names and the busiest devices.
-Two donuts show how the queries were answered and their record types, and a third panel waits for
-the transports. Panels that wait for the server keep their place and say so (ADR-013). The page
-polls with `01-polling.md`.
+Three donuts show how the queries were answered, their record types and their transports. Panels
+that wait for the server keep their place and say so (ADR-013). The page polls with
+`01-polling.md`.
 
 ## Why
 
@@ -57,7 +57,7 @@ cover a range one hour later than the hours. The next poll reads them all again 
 The server on `main` now answers each of these, but the console does not draw them yet. Each one
 keeps its row in `docs/99-reference/server-requests.md` until a release of the console uses it:
 
-- Queries per hour by transport, and by source: authoritative, resolved and forwarded.
+- Queries per hour by source: authoritative, resolved and forwarded.
 
 ## Design
 
@@ -337,19 +337,25 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   of the hole and the biggest part with its percent (`donutSummary`).
 - A donut draws only in the browser, after its data arrives, as the chart does.
 
-### The donut of record types
+### The donuts of record types and transports
 
 - `typesDonut(hours)` sums `qtypes` over the range into six parts, in this order: A, AAAA, HTTPS,
   PTR, TXT and Other. Other holds every other type and the `other` of the server. A type keeps
   its place on the ring and its color at each read, so the parts keep the order and are not
   sorted by size. Each code has its plain description beside it, from `recordTypeInfoKey` of
   `lib/query-rows.ts`, such as "IPv6 address".
+- `transportsDonut(hours)` sums `transports` into five parts, in this order: UDP, TCP, DoT, DoH and
+  DoQ. Each has a meaning, such as "DNS over TLS, encrypted". `TransportKey` is `keyof
+HourTransports`, so a transport that a newer server adds fails the type check of
+  `TRANSPORT_LOOKS` until it has its look. `TYPES_DONUT` and `TRANSPORT_DONUT` hold the looks of a
+  donut with the key of its line of the missing queries, and the page spreads them into `Donut`.
 - The hole gives the sum of the parts, the queries that the donut counts. An hour that an older
-  build counted has no `qtypes`, so its queries have no part. Those queries are `missing`, and a
-  gray line under the legend says how many: "120 queries have no record type." Where no part has
-  a count, the line takes the place of "No queries in this range". `CountedDonut` holds the
-  parts, the hole and `missing`, so the donut of transports can take it too.
-- The colors are the categories of ADR-058, which the transports will take too: blue, a second
+  build counted has no `qtypes` and no `transports`, so its queries have no part. A question
+  written with `store_clients` off has no transport either, so the transports of an hour can sum
+  to less than its queries. Those queries are `missing`, and a gray line under the legend says how
+  many: "120 queries have no record type." Where no part has a count, the line takes the place of
+  "No queries in this range". `CountedDonut` holds the parts, the hole and `missing`.
+- The colors are the categories of ADR-058, in the same order for both donuts: blue, a second
   blue, purple, cyan and violet, and a gray for Other, as the tokens `category-1` to `category-5`
   and `category-other`. Each swatch is written out in full in `donuts.ts`, because Tailwind finds
   only a whole class name. The order is the order on the ring, and two parts side by side stay
@@ -390,8 +396,8 @@ waiting line. The filters of the query log use the same function. A document tha
 cannot read keeps the panel waiting. A panel that the console draws gives its content as the
 children of `WaitingPanel`, which shows them in place of the waiting line where the probe is
 ready. A panel without children keeps its waiting line, also with a ready probe. The top blocked
-names, the active devices per hour and the record types draw. The transports and the parts of
-"How answered" wait for their tasks.
+names, the active devices per hour, the record types and the transports draw. The parts of "How
+answered" wait for their task.
 
 ### Deferred
 
@@ -545,6 +551,18 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 | `overview.typeParts.otherMeaning`              | Every other record type                                                                                                                              |
 | `overview.typeParts.missing_one`               | {{count, number}} query has no record type. An older Tadoru release counted it.                                                                      |
 | `overview.typeParts.missing`                   | {{count, number}} queries have no record type. An older Tadoru release counted them.                                                                 |
+| `overview.transportParts.udp.label`            | UDP                                                                                                                                                  |
+| `overview.transportParts.udp.meaning`          | Plain DNS over UDP, which anybody on the network can read                                                                                            |
+| `overview.transportParts.tcp.label`            | TCP                                                                                                                                                  |
+| `overview.transportParts.tcp.meaning`          | Plain DNS over TCP, which anybody on the network can read                                                                                            |
+| `overview.transportParts.tls.label`            | DoT                                                                                                                                                  |
+| `overview.transportParts.tls.meaning`          | DNS over TLS, encrypted                                                                                                                              |
+| `overview.transportParts.https.label`          | DoH                                                                                                                                                  |
+| `overview.transportParts.https.meaning`        | DNS over HTTPS, encrypted                                                                                                                            |
+| `overview.transportParts.quic.label`           | DoQ                                                                                                                                                  |
+| `overview.transportParts.quic.meaning`         | DNS over QUIC, encrypted                                                                                                                             |
+| `overview.transportParts.missing_one`          | {{count, number}} query has no transport. An older Tadoru release or the privacy settings left it out.                                               |
+| `overview.transportParts.missing`              | {{count, number}} queries have no transport. An older Tadoru release or the privacy settings left it out.                                            |
 | `overview.devices`                             | Active devices per hour                                                                                                                              |
 | `overview.devicesCount`                        | Devices                                                                                                                                              |
 | `overview.devicesUnknown`                      | Not counted                                                                                                                                          |
@@ -604,7 +622,7 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 - [x] Draw the record types as a donut from `qtypes` of `GET /api/stats/hourly`, where the probe
       of the panel is ready, with the colors of ADR-058, a name and a line for a screen reader on
       each donut, and the queries that no part counts.
-- [ ] Draw the transports as a donut from `transports` of `GET /api/stats/hourly`, with the
+- [x] Draw the transports as a donut from `transports` of `GET /api/stats/hourly`, with the
       colors of ADR-058, and the queries with no transport.
 - [ ] Draw the parts of "How answered" from `authoritative`, `recursed` and `forwarded`.
 - [ ] Give the chart of queries the title of its panel as its name, and a line for a screen
@@ -649,7 +667,9 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
   entry of a null hour, both charts take `timeAxis` and `Y_AXIS_WIDTH`, the bars take
   `series-devices`, the legend, the bands, the name and the line for a screen reader, and the page
   gives the chart to its `WaitingPanel`.
-- `tests/features/overview/donuts.test.ts`: the record types sum the hours in their order, with
+- `tests/features/overview/donuts.test.ts`: the transports sum the hours in their order, with the
+  queries of no transport apart, and their looks, words, colors and whole swatches. The record
+  types sum the hours in their order, with
   Other last, the queries with no part, the looks with their words, meanings and
   colors of ADR-058, the tokens of `app/globals.css`, and `partDetail` with a code and with words.
   `donutSummary` gives the biggest part, the first of a tie, nothing for an empty donut, and "in

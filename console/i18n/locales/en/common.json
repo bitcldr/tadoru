@@ -1125,6 +1125,15 @@
       "counted": "The ring counts {{count, number}} queries.",
       "biggest": "The biggest part is {{part}}, with {{share}}."
     },
+    "transportParts": {
+      "udp": { "label": "UDP", "meaning": "Plain DNS over UDP, which anybody on the network can read" },
+      "tcp": { "label": "TCP", "meaning": "Plain DNS over TCP, which anybody on the network can read" },
+      "tls": { "label": "DoT", "meaning": "DNS over TLS, encrypted" },
+      "https": { "label": "DoH", "meaning": "DNS over HTTPS, encrypted" },
+      "quic": { "label": "DoQ", "meaning": "DNS over QUIC, encrypted" },
+      "missing_one": "{{count, number}} query has no transport. An older Tadoru release or the privacy settings left it out.",
+      "missing": "{{count, number}} queries have no transport. An older Tadoru release or the privacy settings left it out."
+    },
     "typeParts": {
       "other": "Other",
       "otherMeaning": "Every other record type",
