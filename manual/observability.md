@@ -234,6 +234,7 @@ These lines say that a part of the server is not working, while the rest goes on
 | `the clock reads earlier than this build, so no signature can be judged and signed names outside the grace names fail` | Set the clock, or start the time client. [DNSSEC](dnssec.md) explains the grace names |
 | `cannot watch the configuration directory; falling back to the timer`                   | A change to a file takes effect at the next pass, at most 30 seconds later |
 | `a record is too large for a zone transfer`                                             | A record of the zone fits no message, so each transfer of the zone ends with SERVFAIL. Make the record smaller. The line names its owner and its type |
+| `a write of the serial witness failed, so the change of a zone is refused`              | Look at the disk of the state root. The `error` says what failed. [A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) has the rest |
 
 The first start after an upgrade copies the query log once, and then gives the space of the old
 copy back to the disk, before the log is ready. While much of the file is still free space after
@@ -317,7 +318,8 @@ These queries answer the usual questions:
 | Whether an edit took effect                    | `dns_config_running_revision`                                                 |
 
 The histogram of `dns_query_duration_seconds` has bucket edges from 50 microseconds to 5 seconds,
-so a cached answer and a slow walk fall in different buckets.
+so a cached answer and a slow walk fall in different buckets. The histogram of
+`dns_zone_witness_sync_seconds` has edges from 0.5 milliseconds to 5 seconds.
 
 These alerts catch what goes wrong most often:
 
@@ -340,11 +342,11 @@ about the numbers of the encrypted transports.
 
 A counter only goes up, and its name ends in `_total`. A gauge says a value now. A histogram counts
 how long something took, in buckets, and Prometheus reads it as `_bucket`, `_sum` and `_count`.
-`dns_query_duration_seconds` is the one histogram. A summary also measures how long something took,
-but the server works out its quantiles itself. It comes as series with a `quantile` label, from 0
-to 1, beside `_sum` and `_count`, and it has no `_bucket` series. A summary of one server cannot be
-added to the summary of another. A time is in seconds, and a point in time is a Unix time in
-seconds.
+`dns_query_duration_seconds` and `dns_zone_witness_sync_seconds` are the two histograms. A summary
+also measures how long something took, but the server works out its quantiles itself. It comes as
+series with a `quantile` label, from 0 to 1, beside `_sum` and `_count`, and it has no `_bucket`
+series. A summary of one server cannot be added to the summary of another. A time is in seconds, and
+a point in time is a Unix time in seconds.
 
 ### Queries and answers
 
@@ -610,6 +612,21 @@ once in `dns_ledger_prune_failures_total`. While the batches fail, the server lo
 hour, "the prune of the ledger failed, and the next tick tries again", with the error. A batch
 that commits starts the hour again, also when it changed no row.
 [A ledger that keeps growing](troubleshooting.md#a-ledger-that-keeps-growing) says what to do.
+
+### The serial witness
+
+The serial witness, `serials.sqlite` in the state root, holds the first and the last serial that the
+apex of each zone served. [The serial](zones.md#the-serial) says what it does.
+
+| Metric                            | Type    | Labels             | What it counts                                                    |
+| --------------------------------- | ------- | ------------------ | ----------------------------------------------------------------- |
+| `dns_zone_witness_failures_total` | counter |                    | Writes of the witness that failed. A write that the store refuses counts, and so does a write that fails after its commit |
+| `dns_zone_witness_sync_seconds`   | histogram |                  | How long each write of the witness took, its sync included        |
+| `dns_zone_witness_rows`           | gauge   |                    | The rows of the witness at its last read or write. A row stays after its zone goes |
+
+Alert on a rise of `dns_zone_witness_failures_total`: a write that fails refuses the change of a
+zone. A sync that takes long makes every change of a zone slow, because each change writes the
+witness first. Look at the disk of the state root then.
 
 ### The query log and the configuration
 
