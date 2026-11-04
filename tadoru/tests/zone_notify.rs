@@ -24,6 +24,8 @@ mod witness;
 
 use witness::{BINARY, a_zone_in, command, logged, records_of, said, started_on, stop};
 // For the tests of the debug holds alone.
+#[cfg(all(debug_assertions, target_os = "linux"))]
+use witness::soa;
 #[cfg(debug_assertions)]
 use witness::{Server, revision};
 
@@ -884,6 +886,83 @@ fn an_early_stop(case: Early) {
     }
 }
 
+/// The stop of NOTIFY is the return of `Notifier::stop`, and not the signal (review R-NTS-001).
+/// The zone of REFRESH 0 notifies the fake at once. SIGTERM, then the debug hold right after that
+/// return keeps the stop there, while an update commits: NOERROR, and serial 2 in a query answer.
+/// The fake gets no NOTIFY of serial 2 while the hold lasts, and the server ends with status 0.
+/// Control: the same update before the signal gets a NOTIFY of serial 2. A third case runs with
+/// standard output a pipe that the test filled before the start, and the stop ends within its
+/// bound all the same. Break: a stop of NOTIFY that leaves the task running, and the fake gets a
+/// NOTIFY of serial 2 in the hold.
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[test]
+fn no_notify_goes_out_after_the_stop_of_notify() {
+    for (signal, full) in [(true, false), (false, false), (true, true)] {
+        let case = format!("signal {signal}, full {full}");
+        let secondary = Secondary::new(true);
+        let dir = data_dir();
+        a_zone_in(
+            dir.path(),
+            "lab-test",
+            "lab.test",
+            &format!("{}{OPEN}", secondary.listed()),
+            1,
+        );
+        notifying_at_once_records(dir.path());
+        let (listen, _) = node_of(dir.path(), "");
+        let hold = dir.path().join("hold-notify");
+        let (_read, stdout) = match full {
+            true => {
+                let (read, write) =
+                    rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe");
+                let size = rustix::pipe::fcntl_getpipe_size(&write).expect("its size");
+                let filler = vec![b'.'; size];
+                let mut written = 0;
+                while written < size {
+                    written += rustix::io::write(&write, &filler[written..]).expect("it fills");
+                }
+                (Some(read), Some(Stdio::from(write)))
+            }
+            false => (None, None),
+        };
+        let holds: &[(&str, &Path)] = match signal {
+            true => &[("TADORU_TEST_HOLD_AFTER_NOTIFY", &hold)],
+            false => &[],
+        };
+        let process = spawned_to(dir.path(), 1, holds, stdout);
+        let mut server = Server { process };
+        let first = secondary.next(COMES).and_then(|got| got.serial);
+        assert_eq!(first, Some(1), "{case}: {}", logged(dir.path(), 1));
+        if !signal {
+            assert_eq!(update(&listen), 0, "{case}");
+            let got = secondary.next(COMES).and_then(|got| got.serial);
+            assert_eq!(got, Some(2), "{case}: {}", logged(dir.path(), 1));
+            stop(server);
+            continue;
+        }
+        terminated(&server.process);
+        assert!(appears(&hold), "{case}: the hold was not reached");
+        assert_eq!(
+            update(&listen),
+            0,
+            "{case}: the update after the stop of NOTIFY"
+        );
+        assert_eq!(soa(&listen), (0, Some(2)), "{case}");
+        let held = secondary.during(QUIET);
+        std::fs::remove_file(&hold).expect("the hold goes");
+        let status = ended(&mut server.process, Duration::from_secs(12));
+        assert!(
+            held.iter().all(|got| got.serial != Some(2)),
+            "{case}: a NOTIFY after the stop of NOTIFY: {held:?}"
+        );
+        assert!(
+            status.is_some_and(|status| status.success()),
+            "{case}: {status:?} {}",
+            logged(dir.path(), 1)
+        );
+    }
+}
+
 /// Whether the log of run `run` of `dir` holds `words` within `bound`.
 #[cfg(debug_assertions)]
 fn logs_within(dir: &Path, run: usize, words: &str, bound: Duration) -> bool {
@@ -999,7 +1078,20 @@ fn a_failed_start_stops(failing: Failing) {
 /// debug holds, and its log in `run-<run>.log`.
 #[cfg(debug_assertions)]
 fn spawned(dir: &Path, run: usize, holds: &[(&str, &Path)]) -> std::process::Child {
+    spawned_to(dir, run, holds, None)
+}
+
+/// [`spawned`], with `stdout` as its standard output where it is given. Its standard error stays
+/// in `run-<run>.log`.
+#[cfg(debug_assertions)]
+fn spawned_to(
+    dir: &Path,
+    run: usize,
+    holds: &[(&str, &Path)],
+    stdout: Option<Stdio>,
+) -> std::process::Child {
     let log = std::fs::File::create(dir.join(format!("run-{run}.log"))).expect("a log file");
+    let stdout = stdout.unwrap_or_else(|| log.try_clone().expect("the log file again").into());
     let mut command = Command::new(BINARY);
     command
         .arg("--data-dir")
@@ -1009,7 +1101,7 @@ fn spawned(dir: &Path, run: usize, holds: &[(&str, &Path)]) -> std::process::Chi
         .env("TADORU_LOG", "info")
         .env_remove("TADORU_LOG_FORMAT")
         .env_remove("RUST_LOG")
-        .stdout(log.try_clone().expect("the log file again"))
+        .stdout(stdout)
         .stderr(log)
         .stdin(Stdio::null());
     for (variable, path) in holds {

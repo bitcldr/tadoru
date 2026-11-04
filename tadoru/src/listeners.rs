@@ -460,8 +460,9 @@ pub struct Listeners {
     serves: Arc<std::sync::atomic::AtomicBool>,
     /// What the doors of the API serve with, which [`Listeners::serve_doors`] sends once. The start
     /// commits its first revision before the API exists, so a door bound by that commit waits
-    /// here, and the kernel holds its first clients meanwhile.
-    api: tokio::sync::watch::Sender<Option<api::ApiState>>,
+    /// here, and the kernel holds its first clients meanwhile. Behind an `Arc`, so a door holds
+    /// the read lock of the channel for the copy of a pointer alone.
+    api: tokio::sync::watch::Sender<Option<Arc<api::ApiState>>>,
 }
 
 impl Listeners {
@@ -1426,13 +1427,20 @@ impl Listeners {
     }
 
     /// Give the doors of the API what they serve with. A door that a commit bound before this waits
-    /// for it, and one bound after it serves at once.
+    /// for it, and one bound after it serves at once. Each door takes the first state that it
+    /// finds, and does not follow a later one.
+    ///
+    /// The start calls this after its last look for a stop (review R-NTS-001). It takes the write
+    /// lock of the channel for the swap of one pointer, and does no IO. A door holds the read lock
+    /// for the copy of the `Arc` alone, and copies the state after the lock is gone, so the swap
+    /// waits for no work of a door.
     pub fn serve_doors(&self, state: api::ApiState) {
-        self.api.send_replace(Some(state));
+        self.api.send_replace(Some(Arc::new(state)));
     }
 
     /// Drop what [`Listeners::serve_doors`] gave, at the stop. A door that serves keeps its own
-    /// copy until the runtime ends it, and a door that waits stays waiting.
+    /// copy until the runtime ends it, and a door that waits stays waiting. Like the swap of
+    /// [`Listeners::serve_doors`], this does no IO and waits for no work of a door.
     pub fn forget_doors(&self) {
         self.api.send_replace(None);
     }
@@ -1458,13 +1466,14 @@ impl Listeners {
             let mut stopping = std::pin::pin!(async {
                 let _ = stopping.await;
             });
-            let state = tokio::select! {
+            let shared = tokio::select! {
                 () = &mut stopping => return,
                 state = api.wait_for(Option::is_some) => {
-                    state.ok().and_then(|state| Option::clone(&state))
+                    state.ok().and_then(|state| state.as_ref().map(Arc::clone))
                 }
             };
-            let Some(state) = state else {
+            // The copy of the state, after the read lock of the channel is gone.
+            let Some(state) = shared.map(|shared| api::ApiState::clone(&shared)) else {
                 return;
             };
             tracing::debug!(%address, "a door of the API serves");
@@ -4361,6 +4370,52 @@ pub(crate) mod tests {
         let (status, leaf) = client.await.unwrap().expect("the door answers");
         assert_eq!(status, http::StatusCode::OK);
         assert_eq!(leaf, made(0).leaf);
+        assert!(
+            stopping.try_recv().is_err(),
+            "a dropped door said it stopped"
+        );
+    }
+
+    /// A door that waits for the state of the API stays waiting where the stop forgets the state
+    /// before the door takes it, and serves nothing. The state is given and forgotten with no
+    /// await between, as the stop can do it before the door runs. A revision that drops the door
+    /// then ends it, and its client gets no answer. Breaks: a door that takes the first value of
+    /// the channel of any kind, and it ends at once; a `forget_doors` that keeps the state, and the
+    /// door serves it.
+    #[tokio::test]
+    async fn a_waiting_door_serves_nothing_after_the_state_is_forgotten() {
+        let (listeners, mut stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let door = free_address();
+
+        let first = serving_doors(1, plain, &[door], &[], (&chain, &key));
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        let client = tokio::spawn(read_server(door));
+        let (_state_dir, state) = api_state();
+        listeners.serve_doors(state);
+        listeners.forget_doors();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !client.is_finished(),
+            "the door ended or served at the forget"
+        );
+
+        let second = serving_doors(2, plain, &[], &[], (&chain, &key));
+        listeners.bind_for(&second, loaded(&second)).unwrap();
+        listeners.commit(&second, &service);
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(10), client)
+            .await
+            .expect("the client ends once the door goes")
+            .unwrap();
+        assert!(answer.is_none(), "the door served after the forget");
         assert!(
             stopping.try_recv().is_err(),
             "a dropped door said it stopped"

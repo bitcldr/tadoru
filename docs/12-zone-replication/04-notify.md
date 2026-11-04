@@ -1391,10 +1391,40 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
         with the error of its step and a snapshot of the cache on disk. Breaks: the error
         returned past the stop, the snapshot not stopped, and the signals dropped before the
         stop each fail it.
-- [ ] `tadoru`: after the last look for a stop, two steps can still wait. A log line can block on
+- [x] `tadoru`: after the last look for a stop, two steps can still wait. A log line can block on
       a full standard output, and `serve_doors` (`tadoru/src/listeners.rs`) takes the write lock
       of its watch channel. So a stop can wait while NOTIFY sends or an update commits. Make those
       steps non-blocking, or let the stop cut them (review R-NTS-001, short check).
+      - What it built: each thread wrote standard output itself, so a reader that stopped reading
+        held the whole server, its stop and the thread of the signals. The log now goes through a
+        bounded queue of 16 384 lines and 8 MiB, and one thread, `log`, writes it (ADR-326,
+        `tadoru/src/logging/pipe.rs`). The thread writes a descriptor of its own with no buffer, so
+        the flush of `std::io::Stdout` at the exit has nothing to write (review R-SW-001). A thread
+        that logs reserves the bytes of its line before the copy, a growing buffer both of its
+        sizes, and hands the line over with `try_send`, so it never waits. A full queue drops the
+        new line whole and counts it, and so does a writer that ends in a panic, for each line that
+        it held (R-SW-003). The thread of the log writes one warning with the count once the
+        queue has room, on its own thread and outside the queue. A filter that hides the warning
+        leaves the count for the next one, and `dns_log_dropped_total{reason}` counts every loss.
+        Each way out of the start drains the queue for 2 seconds, and a second signal drains it
+        for 500 milliseconds before its exit. A drain says `Written` only where every line, the
+        warning and the flush went through (R-SW-002). A start whose thread cannot start fails before it
+        binds anything. The setup token on a terminal goes through the queue too, outside the log,
+        so the thread of the log is the one writer of standard output. The doors keep their state
+        behind an `Arc`: `serve_doors` swaps a pointer, and a door copies the state after the read
+        lock. The comment of the last look names each step after it, and why none waits. The stop
+        of NOTIFY is the return of `Notifier::stop`, and not the signal: an update that commits
+        between the two can still notify, as before, and `manual/install.md` says so. The tests
+        are those of `logging::pipe` (a held sink, the bounds of lines and of bytes, reservations
+        of 8 threads, the warning under a filter, the drain, failed and cut writes, a panic of the
+        writer, a seeded schedule), `tests/log_stuck.rs` (a full pipe, a second signal, a paused
+        pseudoterminal with the token, a writer that cannot start), the hold after the stop of
+        NOTIFY in `tests/zone_notify.rs`, with a full pipe too, and a door that waits after
+        `forget_doors`. Each break of the plan and of the review fails its test.
+- [ ] `tadoru`: standard error is outside the queue of the log. The panic hook and the last error
+      line of `main` write it at once, so a reader of standard error that stops reading can still
+      hold the process at that moment. Give them a bounded path too, or say in ADR-326 why not
+      (decision 129, M4).
 - [x] `tadoru`: a SIGTERM before `Stops::listen` ends the process at once, with no stop, while the
       journal replay, the moves of the serial witness, the prune and the load of the blocklists
       run. Listen right after the runtime is built, or narrow the sentence of
