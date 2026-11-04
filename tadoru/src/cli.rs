@@ -1592,8 +1592,8 @@ fn landed(answer: &crate::socket::Answer, what: &str) -> Result<u64, String> {
 fn zone_refused(answer: &crate::socket::Answer, word: &str, id: &zone::ZoneId) -> String {
     let said = answer.problem();
     let stub = format!(
-        "Or {id} names a stub zone, which `tadoru zone {word}` does not change: change a stub \
-         through the files of its directory under `zones/` in the configuration root"
+        "Or {id} names a stub zone, which `tadoru zone {word}` does not make: `tadoru zone \
+         delete` deletes one, and `tadoru zone enable` and `disable` turn one on and off"
     );
     let note = match (problem_type(answer).as_deref(), answer.status) {
         (Some("/problems/zone-exists"), _) => format!(
@@ -1946,8 +1946,9 @@ fn delete_zone(roots: &Roots, zone: &str) -> Result<(), String> {
 /// (ADR-087). The server decides under its lock whether the change changes anything, because the
 /// view that the read gives can lag a revision that already serves: a zone that the read shows
 /// off can be on. A change that landed after the read, such as this one sent before whose answer
-/// was lost, moves the revision, so the server refuses it, and this says so. A stub zone, which
-/// the read names with the kind `stub`, is refused before anything is sent.
+/// was lost, moves the revision, so the server refuses it, and this says so. A stub zone takes the
+/// same change: the server refuses one that holds the journal of a primary zone, and this gives
+/// its words.
 fn turn_zone(roots: &Roots, zone: &str, on: bool) -> Result<(), String> {
     let id = zone_id(zone)?;
     let word = if on { "enable" } else { "disable" };
@@ -1955,15 +1956,6 @@ fn turn_zone(roots: &Roots, zone: &str, on: bool) -> Result<(), String> {
     let read = asking(server.read(&format!("/api/zones/{id}")))?;
     if !read.ok() {
         return Err(zone_refused(&read, word, &id));
-    }
-    let kind = serde_json::from_str::<serde_json::Value>(&read.body)
-        .ok()
-        .and_then(|row| row.get("kind")?.as_str().map(str::to_owned));
-    if kind.as_deref() == Some("stub") {
-        return Err(format!(
-            "zone {id} is a stub zone, which `tadoru zone {word}` does not change: set `enabled` \
-             in its `zone.toml` under `zones/` in the configuration root"
-        ));
     }
     let Some(before) = read.tag.as_deref() else {
         return Err(format!(
@@ -8725,25 +8717,53 @@ mod tests {
         }
     }
 
-    /// A stub zone, which the read names with the kind `stub`, is refused before any change is
-    /// sent, with where a stub is changed.
+    /// A stub zone, which the read names with the kind `stub`, takes the change as a primary does:
+    /// the command sends `PATCH` with `enabled`, and says the revision. Where the server refuses
+    /// the stub, as one that holds the journal of a primary zone, the command gives its words.
+    /// Break: the stub refused before anything is sent, as before.
     #[test]
-    fn a_stub_zone_is_not_turned_off() {
+    fn a_stub_zone_is_turned_off_and_its_refusal_is_said() {
         let dir = tempfile::tempdir().unwrap();
-        let seen = fake_server(dir.path(), |_| {
-            http(
+        let seen = fake_server(dir.path(), |method| match method {
+            "GET" => http(
                 "200 OK",
                 "ETag: \"5\"\r\nContent-Type: application/json\r\n",
                 r#"{"id": "corp", "name": "corp.example.", "kind": "stub", "enabled": true, "state": "static"}"#,
-            )
+            ),
+            _ => http(
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                r#"{"revision": 6, "command": "api:1"}"#,
+            ),
         });
-        let said =
-            super::turn_zone(&fake_roots(dir.path()), "corp", false).expect_err("a stub zone");
+        let said = super::turn_zone(&fake_roots(dir.path()), "corp", false);
+        assert!(said.is_ok(), "{said:?}");
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "{requests:?}");
         assert!(
-            said.contains("stub zone") && said.contains("configuration root"),
+            requests[1].ends_with(r#"{"enabled":false}"#),
+            "{requests:?}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        fake_server(dir.path(), |method| match method {
+            "GET" => http(
+                "200 OK",
+                "ETag: \"5\"\r\nContent-Type: application/json\r\n",
+                r#"{"id": "corp", "name": "corp.example.", "kind": "stub", "enabled": true, "state": "static"}"#,
+            ),
+            _ => problem(
+                "422 Unprocessable Entity",
+                "invalid-configuration",
+                "zone corp: this stub holds the journal of a primary zone; delete the stub first, \
+                 then make the zone again",
+            ),
+        });
+        let said = super::turn_zone(&fake_roots(dir.path()), "corp", true).expect_err("refused");
+        assert!(
+            said.contains("this stub holds the journal of a primary zone"),
             "{said}"
         );
-        assert_eq!(seen.lock().unwrap().len(), 1, "only the read went");
     }
 
     /// The `Idempotency-Key` of a request the fake server kept, lowercased.

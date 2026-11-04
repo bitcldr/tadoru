@@ -476,8 +476,9 @@ fn listed(said: &str, id: &str) -> String {
 /// `tadoru zone list`, `create`, `delete`, `enable` and `disable` work against the running server
 /// over its socket. A second create and a second delete are refused and say that the first can
 /// have landed. A second disable changes nothing. A frozen zone is listed with the time of its
-/// freeze, and its delete is refused. The id of a stub zone is refused by each change, which says
-/// that the id can name a stub. With the server stopped, each says that it needs the server.
+/// freeze, and its delete is refused. A create over the id of a stub zone is refused, and says that
+/// the id can name a stub. A disable and an enable turn a stub off and on. With the server stopped,
+/// each says that it needs the server.
 #[test]
 fn the_zone_commands_work_while_the_server_runs() {
     let dir = std::env::temp_dir().join(format!("tadoru-zone-commands-{}", std::process::id()));
@@ -497,27 +498,34 @@ fn the_zone_commands_work_while_the_server_runs() {
     .expect("records.zone of the stub can be written");
     let (server, _listen) = started(&dir, &runtime);
 
-    // A stub zone: the list names it with its kind where the server lists stubs, a create or a
-    // disable refuses its id and says that the id can name a stub, and a delete deletes it, as the
-    // maintainer decided on 2026-10-21.
+    // A stub zone: the list names it with its kind where the server lists stubs, a create refuses
+    // its id and says that the id can name a stub, a disable and an enable turn it off and on
+    // (review A-SN-002), and a delete deletes it, as the maintainer decided on 2026-10-21.
     let (ok, said) = zone_cli(&dir, &runtime, &["list"]);
     assert!(ok, "the list: {said}");
     let corp = listed(&said, "corp-stub");
     assert!(corp.is_empty() || corp.contains(" stub "), "{said}");
-    for args in [
-        &[
-            "create",
-            "corp-stub",
-            "--name",
-            "corp.example",
-            "--name-server",
-            "ns.corp.example",
-        ][..],
-        &["disable", "corp-stub"],
+    let create = [
+        "create",
+        "corp-stub",
+        "--name",
+        "corp.example",
+        "--name-server",
+        "ns.corp.example",
+    ];
+    let (ok, said) = zone_cli(&dir, &runtime, &create);
+    assert!(!ok, "a create over a stub: {said}");
+    assert!(said.contains("stub zone"), "{said}");
+    for (args, state) in [
+        (["disable", "corp-stub"], "off"),
+        (["enable", "corp-stub"], "on"),
     ] {
-        let (ok, said) = zone_cli(&dir, &runtime, args);
-        assert!(!ok, "{args:?} of a stub: {said}");
-        assert!(said.contains("stub zone"), "{args:?}: {said}");
+        let (ok, said) = zone_cli(&dir, &runtime, &args);
+        assert!(ok, "{args:?} of a stub: {said}");
+        assert!(
+            said.contains(&format!("turned zone corp-stub {state}")),
+            "{args:?}: {said}"
+        );
     }
     let (ok, said) = zone_cli(&dir, &runtime, &["delete", "corp-stub"]);
     assert!(ok, "a delete of a stub: {said}");
