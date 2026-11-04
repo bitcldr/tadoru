@@ -181,7 +181,8 @@ export function FormDrawer({ open, title, description, onClosed, onClose, finalF
           )}
         >
           <div className="flex shrink-0 flex-col gap-1 border-b p-4 pr-12">
-            <DrawerTitle className="text-base font-semibold">{title}</DrawerTitle>
+            {/* A title can hold a long name, such as an account of 64 letters, so it wraps anywhere. */}
+            <DrawerTitle className="text-base font-semibold [overflow-wrap:anywhere]">{title}</DrawerTitle>
             {description ? <DrawerDescription>{description}</DrawerDescription> : null}
           </div>
           <div ref={form} className="flex min-h-0 flex-1 flex-col">

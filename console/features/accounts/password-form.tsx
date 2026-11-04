@@ -26,8 +26,9 @@ type PasswordProps = {
 // What the form opens with, so a close asks only after a change.
 const OPENED = { password: "", again: "" }
 
-// "Set password" in the form drawer (ADR-049): the password twice. The admin
-// sends no current password. Every session of the account ends.
+// "Set the password of bob" in the form drawer (ADR-049): the password twice.
+// The title names the account, so the admin sees whose password changes. The
+// admin sends no current password. Every session of the account ends.
 export function PasswordDialog({ account, onClose }: PasswordProps) {
   const { t } = useTranslation()
   // While the request runs, nothing closes the drawer.
@@ -37,8 +38,10 @@ export function PasswordDialog({ account, onClose }: PasswordProps) {
   const [last, setLast] = useState(account)
   if (account !== null && account !== last) setLast(account)
   const open = account !== null
+  // The title keeps the name of the last account while the drawer slides out.
+  const title = t("accounts.setPasswordOf", { name: last?.name ?? "" })
   return (
-    <FormDrawer open={open} title={t("accounts.setPassword")} description={t("accounts.sessionsEnd")} onClose={onClose}>
+    <FormDrawer open={open} title={title} description={t("accounts.sessionsEnd")} onClose={onClose}>
       {/* Closing the drawer drops the form, and the passwords with it. */}
       {last ? <PasswordForm account={last} open={open} busy={busy} setBusy={setBusy} onClose={onClose} /> : null}
     </FormDrawer>

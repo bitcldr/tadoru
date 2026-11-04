@@ -170,6 +170,7 @@ test("the page and its dialogs use the keys of the table", () => {
     "accounts.actions",
     "accounts.edit",
     "accounts.setPassword",
+    "accounts.setPasswordOf",
     "accounts.remove",
     "accounts.newPassword",
     "accounts.passwordAgain",
