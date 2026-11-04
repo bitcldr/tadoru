@@ -1,4 +1,4 @@
-// The problems of the health line of the overview (ADR-014). Each part of
+// The problems of the status icon of the overview (ADR-014, ADR-056). Each part of
 // GET /api/health that can fail gives a problem with a key of common.json,
 // its values and a link. The component calls `t`, so this file gives no
 // words. The rules are in docs/02-monitor/02-overview.md.
@@ -15,14 +15,14 @@ import { restartProblem } from "./info.ts"
 export type HealthLevel = "failing" | "degraded" | "normal"
 
 // `detail` holds words of the server, such as why a certificate failed. The
-// line shows them as they come, under the words of the console.
+// popup shows them as they come, under the words of the console.
 export type HealthProblem = Phrase & {
   level: Exclude<HealthLevel, "normal">
   detail?: string
   href?: HealthPage
 }
 
-// The pages that a problem of the health line links to.
+// The pages that a problem of the status icon links to.
 export type HealthPage = "/blocklists/" | "/settings/dns/" | "/settings/node/" | "/settings/history/"
 
 type Certificate = NonNullable<Health["certificates"]>[number]
@@ -83,7 +83,7 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
 // server that waits for a restart gives one more problem.
 export type HealthRead = { health: Health; readAt: number; info?: Info | null }
 
-// The problems of the health line at a render. `clock` is the time of the
+// The problems of the status icon at a render. `clock` is the time of the
 // browser at the render. The later of the clock and the read is the time of
 // the problems, because the clock does not tick while no timed off runs.
 // `current` is the Switch of the provider, or null before its first read.
@@ -96,7 +96,7 @@ export function lineProblems(read: HealthRead, clock: number, current: Switch | 
   return restart ? [...problems, restart] : problems
 }
 
-// True while the line shows a timed off, so the clock has to tick for the
+// True while the popup shows a timed off, so the clock has to tick for the
 // problem to go at its end. The Switch of the provider comes first, and
 // `blocking_disabled` of the read stands in while the provider has none.
 export function needsClock(read: HealthRead | null, current: Switch | null): boolean {
@@ -111,7 +111,7 @@ function knownSwitch(read: HealthRead, current: Switch | null): Switch | null {
   return current ?? (disabled ? switchOf(disabled, read.readAt) : null)
 }
 
-// The worst level of the problems. The health line takes its color.
+// The worst level of the problems. The status icon takes its color and shape.
 export function healthLevel(problems: readonly HealthProblem[]): HealthLevel {
   if (problems.some((problem) => problem.level === "failing")) return "failing"
   return problems.length > 0 ? "degraded" : "normal"
@@ -147,4 +147,14 @@ function certificateProblem(certificate: Certificate, now: number): HealthProble
     ...(certificate.problem ? { detail: certificate.problem } : {}),
     href: "/settings/node/",
   }
+}
+
+// The words that sum up the problems: the title of the popup of the status
+// icon, and a part of the name of the icon. A degraded state counts all the
+// problems, and a failing state counts the parts that fail.
+export function healthSummary(problems: readonly HealthProblem[]): Phrase {
+  const level = healthLevel(problems)
+  if (level === "normal") return { key: "overview.health.normal", values: {} }
+  const count = level === "failing" ? problems.filter((problem) => problem.level === "failing").length : problems.length
+  return { key: `overview.health.${level}`, values: { count } }
 }

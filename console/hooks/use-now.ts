@@ -5,7 +5,7 @@ import { SECOND_MS } from "@/lib/hours"
 // The time of the browser, in epoch milliseconds. While `active` is true, it
 // renders again each second. While it is false, no timer runs, and the time
 // stays at the last value, which can be hours old. The blocking switch and
-// the health line of the overview use it only while a timed off runs, and
+// the status icon of the overview use it only while a timed off runs, and
 // take the later of it and the time of the last answer of the server.
 export function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now())

@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useRef, useState } from "react"
 
-import { readInfo } from "@/lib/api/info"
+import { infoQuery } from "@/lib/api/info"
+import { keys } from "@/lib/api/keys"
 
 // The event that a save of node.toml sends, so the top bar reads the name
 // again at once.
@@ -13,23 +15,27 @@ export function nodeSaved(): void {
 }
 
 // The name of the node from GET /api/info, or null before the answer and
-// when the server gives none. The read runs again at each move to another
-// page, and after each save of node.toml, so a new name from the This node
-// page shows at once. A failed read keeps the last name.
+// when the server gives none. The info query reads again at each move to
+// another page, and after each save of node.toml, so a new name from the This
+// node page shows at once. The version under "Help" reads the same query, so
+// it is never older than the last move. A failed read keeps the last answer.
 export function useNodeName(pathname: string): string | null {
-  const [name, setName] = useState<string | null>(null)
+  const client = useQueryClient()
+  const info = useQuery(infoQuery())
   const [saves, setSaves] = useState(0)
   useEffect(() => {
     const count = () => setSaves((n) => n + 1)
     window.addEventListener(NODE_SAVED, count)
     return () => window.removeEventListener(NODE_SAVED, count)
   }, [])
+  // The first render reads already, so only a later move or save reads again.
+  const first = useRef(true)
   useEffect(() => {
-    const controller = new AbortController()
-    void readInfo(controller.signal).then((result) => {
-      if (result.ok) setName(result.data.node ?? null)
-    })
-    return () => controller.abort()
-  }, [pathname, saves])
-  return name
+    if (first.current) {
+      first.current = false
+      return
+    }
+    void client.invalidateQueries({ queryKey: keys.info, exact: true })
+  }, [client, pathname, saves])
+  return info.data?.node ?? null
 }

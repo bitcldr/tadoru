@@ -3,10 +3,10 @@
 The overview is the first page after you log in. It tells you whether the server is healthy, and
 how many queries it answered. To open it, click "Overview" in the sidebar.
 
-From top to bottom, the page shows the time range and the poll bar on one row, the health line
-and five cards. On a narrow screen, such as a phone, the poll bar is under the time range.
-Under the cards are the chart "Queries per hour, by answer" and the panel "Active devices per
-hour". Under them are three top lists. At the bottom are the ring "How answered" and two panels
+From top to bottom, the page shows the title with the status icon, then the time range and the
+poll bar on one row, then five cards. On a narrow screen, such as a phone, the poll bar is under
+the time range. Under the cards are the chart "Queries per hour, by answer" and the panel "Active
+devices per hour". Under them are three top lists. At the bottom are the ring "How answered" and two panels
 that arrive later.
 
 ## Choose the time range
@@ -21,21 +21,27 @@ The address of the page keeps the range, for example `/?range=7d`. A link or a b
 address opens the same range. If your session ended, a link or a bookmark first asks you to log in.
 After the login, the page opens with the same range.
 
-## The health line
+## The status icon
 
-When the server has no problem, the health line says "All systems normal". It then has a green
-check mark.
+The icon beside the title "Overview" tells you the health of the server:
 
-Under the problems, a small line says which version of Tadoru runs, and since when, for example
-"Tadoru 0.1.0 (build c1847881), running since 2026-10-24 08:11.". An older server does not give
-this, and the line is not there.
+- A green check mark means that the server has no problem.
+- An orange warning sign means that the server works, but a part needs your attention.
+- A red cross means that a part of the server fails.
 
-When the server has a problem, the line names each problem on its own row. The icon and the edge
-of the line then change:
+To read more, put the pointer on the icon. On a phone, tap the icon. With the keyboard, move to
+the icon with the Tab key and press Enter. A small panel opens. Its title says "All systems
+normal", "2 problems need your attention" or "1 part of the server fails". The last line says since
+when the server runs, for example "Running since 2026-10-24 08:11". An older server does not give
+this, and the line is not there. To close the panel, move the pointer away, tap outside it, or
+press Escape.
 
-- A red cross means that a part of the server fails, for example "DNSSEC validation fails".
-- An orange warning sign means that the server works, but a part needs your attention, for example
-  "Blocking is off until 21:40".
+The version of Tadoru is not on this page. It is under "Help" in the sidebar
+([Moving Around the Console](the-console.md)).
+
+When the server has a problem, the panel names each problem on its own row. A problem that a
+page of the console fixes is a link to that page. For example, "DNSSEC validation fails" is
+failing, and "Blocking is off until 21:40" needs your attention.
 
 | Problem                                                    | What it means                                                                        |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -57,8 +63,8 @@ of the line then change:
 | "1 saved setting waits for a restart of the server"        | A change on the This node page applies only after a restart of the server            |
 
 The problems of blocking follow the blocking switch in the top bar at once. For example, click
-"Turn off for 5 minutes" in the top bar. The line then says "Blocking is off until 21:40" at once,
-with no wait for the next read. Click "Turn on", and the problem goes away at once. When a timed
+"Turn off for 5 minutes" in the top bar. The icon and its panel then say "Blocking is off until
+21:40" at once, with no wait for the next read. Click "Turn on", and the problem goes away at once. When a timed
 off ends, the problem goes away at its end time. These problems have no link, because the switch
 is in the top bar of the same page.
 
@@ -214,10 +220,11 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
 
 ## Errors
 
-- While the page reads for the first time, the line, the cards, the chart, the top lists and the
-  ring show gray bars.
-- If the first read of the health line fails, the line names the problem and shows "Try again".
-  Click it to read again.
+- While the page reads for the first time, the status icon is a gray circle, and the cards, the
+  chart, the top lists and the ring show gray bars.
+- If the first read of the health fails, the status icon is a red question mark. Its panel says
+  "The health of the server is not known", names the problem, and shows "Try again". Click it to
+  read again.
 - If the first read of a card, the chart, a top list or the ring fails, it names the problem in
   red, for example "The console cannot reach the server.", and shows "Try again". Click it to
   read again. While a read runs, "Try again" is gray and waits for it. The next read of the poll

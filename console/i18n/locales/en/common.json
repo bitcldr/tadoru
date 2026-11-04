@@ -73,6 +73,8 @@
   },
   "shell": {
     "toggleSidebar": "Show or hide the sidebar",
+    "version": "Version {{version}}",
+    "versionBuild": "Version {{version}} (build {{build}})",
     "node": "Node {{node}}",
     "help": "Help",
     "newTab": "(opens in a new tab)",
@@ -1038,9 +1040,15 @@
       "7d": "7 days",
       "30d": "30 days"
     },
-    "running": "Tadoru {{version}}, running since {{since}}.",
-    "runningBuild": "Tadoru {{version}} (build {{build}}), running since {{since}}.",
+    "running": "Running since {{since}}",
     "health": {
+      "label": "Health of the server: {{summary}}",
+      "loading": "Reading the health of the server",
+      "unknown": "The health of the server is not known",
+      "degraded_one": "{{count, number}} problem needs your attention",
+      "degraded": "{{count, number}} problems need your attention",
+      "failing_one": "{{count, number}} part of the server fails",
+      "failing": "{{count, number}} parts of the server fail",
       "restart_one": "{{count, number}} saved setting waits for a restart of the server",
       "restart": "{{count, number}} saved settings wait for a restart of the server",
       "normal": "All systems normal",

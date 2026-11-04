@@ -100,6 +100,11 @@ on, put the pointer on the countdown, or move to it with the Tab key.
 "Help", low in the sidebar above the user menu, opens the Tadoru site,
 <https://tadorudns.com/>, in a new tab. The console stays open in its own tab, with your changes.
 
+Under "Help", a line in small gray type gives the version of the Tadoru server, for example
+"Version 0.1.0 (build c1847881)". The build is the first 8 characters of the commit that the
+server was built from. Give both when you report a problem. An older server does not give its
+version, and the line is empty.
+
 ## The user menu
 
 The user menu is at the bottom of the sidebar. Its button shows your user name and your role:
