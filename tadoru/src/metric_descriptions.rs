@@ -1,0 +1,287 @@
+//! Descriptions for the metrics that the process exports.
+//!
+//! The binary owns exporter metadata. Registering it adds no metric sample.
+
+use api::telemetry as api;
+use blocklist::telemetry as blocklist;
+use cache::telemetry as cache;
+use pipeline::telemetry as pipeline;
+use resolver::telemetry as resolver;
+use server::telemetry as server;
+use state::telemetry::names as querylog;
+
+macro_rules! descriptions {
+    ($describe:ident, $($name:path => $help:literal),+ $(,)?) => {
+        $(metrics::$describe!($name, $help);)+
+    };
+}
+
+pub(crate) fn register() {
+    descriptions!(describe_counter,
+        pipeline::QUERIES => "Parsed DNS queries, by transport and opcode.",
+        pipeline::RESPONSES => "DNS answers written, by transport and response code.",
+        pipeline::MALFORMED => "Unreadable DNS packets, by transport. Unreadable updates receive a header-only answer. Other unreadable packets receive no answer.",
+        pipeline::TRUNCATED => "DNS answers that exceed the UDP size limit and carry the TC bit.",
+        pipeline::REFUSED => "DNS queries that the server refuses to serve, by reason.",
+        pipeline::TRANSFERS => "Zone transfers, by kind and outcome.",
+        pipeline::TRANSFER_BYTES => "Bytes queued in messages of zone transfers.",
+        pipeline::NOTIFY_ROUNDS => "Completed rounds that notify a secondary, by outcome.",
+        pipeline::NOTIFY_MESSAGES => "NOTIFY datagrams sent, including retransmissions.",
+        pipeline::RATE_LIMITED => "Queries that a rate limit refuses, by limit and scope.",
+        pipeline::CAPACITY_REFUSED => "Queries answered SERVFAIL because the server reached its resolution limit.",
+        pipeline::FORWARD_FAILURES => "Client questions that the forwarders fail to answer, by reason.",
+        pipeline::RECURSION_FAILURES => "Client questions that recursive resolution fails to answer, by reason.",
+        pipeline::EXTENDED_ERRORS => "Extended DNS Errors sent, by numeric code.",
+        pipeline::ECS_RECEIVED => "Queries that carry a readable EDNS Client Subnet option.",
+        pipeline::ECS_IGNORED => "EDNS Client Subnet options that the server reads but does not use.",
+        pipeline::DESIGNATION_ANSWERS => "Answers at _dns.resolver.arpa that name this server's encrypted endpoints, by transport.",
+        pipeline::LISTENER_ERRORS => "Listener reads and accepts that fail, by transport.",
+        pipeline::UDP_DATAGRAMS => "Datagrams that a UDP worker reads from its socket, by listener address and worker.",
+        pipeline::UDP_DROPPED => "Datagrams that a UDP worker reads and drops, by listener address, worker, and reason.",
+        pipeline::UDP_KERNEL_DROPS => "Datagrams that the Linux kernel drops before a UDP worker reads them, by listener address and worker.",
+        pipeline::TCP_REFUSED => "TCP connections refused because the server reached its connection limit.",
+        pipeline::TCP_TIMEOUTS => "Connections that a timeout ends, by transport and timeout kind.",
+        pipeline::TLS_HANDSHAKE_FAILURES => "DNS over TLS handshakes that fail, by reason.",
+        pipeline::TLS_SESSIONS_EVICTED => "Stored TLS sessions evicted before expiry, by transport and reason. Restarts and certificate changes do not count.",
+        pipeline::HTTPS_RESPONSES => "Responses from DNS over HTTPS listeners, by HTTP status and version.",
+        pipeline::QUIC_REFUSED => "QUIC connection attempts refused, by reason.",
+        pipeline::QUIC_RETRIES => "QUIC connection attempts answered with Retry to prove the client's address.",
+        server::QUIC_TICKET_KEY_FAILURES => "Failures to create ticket keys shared by DNS over QUIC and DNS over HTTP/3.",
+        pipeline::QUIC_HANDSHAKE_FAILURES => "QUIC handshakes that fail, by reason.",
+        pipeline::QUIC_PROTOCOL_ERRORS => "DNS over QUIC protocol violations, by reason. A violation closes its connection or resets its stream.",
+        pipeline::PADDED => "Encrypted DNS answers sent with padding, by transport.",
+        pipeline::PROXY_HEADERS => "PROXY protocol headers read, by version: 1, 2, or local.",
+        pipeline::PROXY_HEADER_FAILURES => "PROXY protocol headers refused, by reason.",
+        pipeline::FORGED_PEERS => "Peers dropped because their source uses the IPv4-mapped IPv6 form, by transport.",
+        resolver::UPSTREAM_QUERIES => "Questions asked of an upstream, one per attempt, by protocol. Fallback exchanges within one attempt do not count separately.",
+        resolver::UPSTREAM_ANSWERS => "Answers accepted from an upstream, by protocol.",
+        resolver::UPSTREAM_FAILURES => "Upstream attempts that fail, by protocol and reason.",
+        resolver::UPSTREAM_REJECTIONS => "Replies that report an upstream failure and cause another upstream to be asked, by response code.",
+        resolver::UPSTREAM_RETRIES => "Retries after the first upstream attempt fails.",
+        resolver::UPSTREAM_MISMATCHES => "Upstream replies discarded because they do not match the sent query.",
+        resolver::TCP_FALLBACKS => "Answers truncated over UDP that the resolver asks for again over TCP.",
+        resolver::EDNS_FALLBACKS => "Questions asked again without EDNS after an upstream refuses it, by protocol.",
+        resolver::EDNS_MARKS => "Servers marked as refusing EDNS after they answer without it, by protocol.",
+        resolver::UPSTREAM_CHOSEN => "Questions sent to each configured upstream, by upstream address and protocol.",
+        resolver::UPSTREAM_RESTS => "Upstream rests started or extended after a silent probe, by route, upstream address, and protocol.",
+        resolver::UPSTREAM_SUSPECTS => "Upstreams that answer nothing three times in a row, by route, upstream address, and protocol.",
+        resolver::UPSTREAM_HANDSHAKES => "Completed TLS handshakes with encrypted upstreams, by protocol and whether the session resumed.",
+        resolver::ADDRESS_BOUND => "Queries withheld by the per-address limit for one question over one transport, by exchange step.",
+        resolver::COALESCED => "Queries that join the same question already in flight.",
+        resolver::COALESCED_SENT => "Shared answers read by clients, including the client that started the question. Internal lookups, prefetches, and cache hits do not count.",
+        resolver::ABANDONED => "Shared answers that no waiting client reads before all clients give up.",
+        resolver::INFLIGHT_REFUSED => "Questions refused because the table of questions in flight is full.",
+        resolver::PRIMINGS => "Attempts to refresh the root server list, one per round rather than per query.",
+        resolver::PRIMING_FAILURES => "Root refresh rounds in which no hint returns an acceptable answer.",
+        resolver::MINIMISED => "Queries sent with a shortened name.",
+        resolver::MINIMISATION_FALLBACKS => "Failed shortened queries retried once with the full name in relaxed mode.",
+        resolver::HEDGED => "Queries also sent to a second name server because the first server is slow.",
+        resolver::LAME_ANSWERS => "Replies from a name server that does not hold the zone it was asked about.",
+        resolver::UNWALKABLE_ANSWERS => "Authoritative replies whose alias chain cannot be followed, by fault.",
+        resolver::ALL_LAME => "Times every server of a zone reports that it does not hold that zone.",
+        resolver::THROTTLED => "Name server addresses put to rest after three silent exchanges in a row.",
+        resolver::CASE_MISMATCHES => "Replies whose question uses a different letter case from the sent question.",
+        resolver::UNRANDOMISED_RETRIES => "Queries retried in the caller's letter case after a server changes it.",
+        resolver::ECS_SENT => "Queries sent with an EDNS Client Subnet option.",
+        resolver::ECS_MISMATCHES => "Replies dropped because their EDNS Client Subnet option does not match the sent option.",
+        resolver::ECS_UNSUPPORTED => "Name server addresses marked as not supporting EDNS Client Subnet for a day.",
+        cache::HITS => "Lookups answered from the cache.",
+        cache::MISSES => "Lookups that find no usable cached entry, including expired entries.",
+        cache::NEGATIVE_HITS => "Lookups answered by a negative cache entry, by kind: nxdomain, nodata, or failed. These also count as cache hits.",
+        cache::FAILURES => "Resolution failures written to the cache.",
+        cache::EVICTIONS => "Cached names dropped to stay within the memory limit.",
+        cache::REFUSED => "Answers served but not stored in the cache, by reason.",
+        cache::STALE_SERVED => "Answers served past their lifetime, by reason. These do not count as cache hits.",
+        cache::REFRESHES => "Cache entry refreshes, by trigger and outcome. Ordinary cache misses do not count.",
+        cache::PREFETCH_SKIPPED => "Prefetches that do not start, by trigger and reason.",
+        cache::PREFETCH_LATE => "Cache misses that an eligible prefetch can prevent, counted while prefetch is on.",
+        cache::SYNTHESIZED => "Answers made from cached proofs of denial, by kind: nxdomain, nodata, or wildcard. These do not count as cache hits.",
+        cache::FLUSHES => "Cache flushes, by reach: name, below, or all.",
+        cache::FLUSHED => "Items removed by cache flushes, by store.",
+        cache::SNAPSHOT_WRITES => "Cache snapshot writes, by outcome: written or failed.",
+        cache::SNAPSHOT_REFUSED => "Cache snapshots refused at load, by reason.",
+        cache::RESTORED => "Results of restoring entries from a cache snapshot, by result.",
+        blocklist::BLOCKED => "Answers blocked, by client group and rule source. The group is hidden while store_clients is off.",
+        blocklist::PASSES => "Passes over a blocklist source, by source and outcome.",
+        pipeline::DNSSEC_VALIDATIONS => "Answers judged by DNSSEC validation, by state.",
+        pipeline::DNSSEC_BOGUS => "Answers that fail DNSSEC validation, by fault.",
+        pipeline::DNSSEC_CHAIN_QUESTIONS => "Questions sent to build the DNSSEC chain of trust, by record type and route.",
+        resolver::DNSSEC_PROOFS => "Denial proofs judged for signed zones, by record type and outcome.",
+        resolver::DNSSEC_CRYPTO_CALLS => "Calls to verify DNSSEC signatures, by algorithm and result. Signatures skipped before verification do not count.",
+        resolver::DNSSEC_CRYPTO_LIMITS => "DNSSEC work limits reached, by limit.",
+        resolver::DNSSEC_NSEC3_CALLS => "SHA-1 calls used for NSEC3 proofs, including each iteration. Hashes reused within the same budget do not count again.",
+        pipeline::CLOCK_GRACED => "Answers to grace names sent without validation because the clock is not trusted.",
+        pipeline::CLOCK_REFUSED => "SERVFAIL answers caused by the clock gate.",
+        pipeline::NTA_PROBES => "Probes of negative trust anchors, by outcome.",
+        pipeline::NTA_ANSWERS => "Answers covered by a negative trust anchor, including answers whose error code does not reach the client.",
+        pipeline::TRUST_ANCHOR_REFRESHES => "Root trust key refreshes, by outcome. These count refresh rounds rather than queries.",
+        pipeline::UPDATES => "Dynamic updates handled, by result: applied, unchanged, refused, or failed. Rate-limited updates do not count.",
+        pipeline::ANAME_REFRESHES => "Lookups that refresh an ANAME owner's addresses, by result.",
+        pipeline::RECORD_CHANGES_PRUNED => "Rows deleted by committed record-change or audit prune batches, by kind: window or audit.",
+        pipeline::RECORD_CHANGES_PRUNE_FAILURES => "Record-change prune batches that fail, by kind: window or audit.",
+        pipeline::LEDGER_ROWS_PRUNED => "Finished commands deleted by a committed ledger prune batch.",
+        pipeline::LEDGER_ROWS_STAMPED => "Finished ledger commands stamped by a committed batch to start their retention window.",
+        pipeline::LEDGER_ROWS_CAPPED => "Earlier-process ledger timestamps brought back to the current process's frame time by a committed batch.",
+        pipeline::LEDGER_PRUNE_FAILURES => "Ledger prune batches that fail before they commit.",
+        pipeline::ACME_ORDERS => "Completed ACME certificate orders, by result: issued, failed, or rate_limited.",
+        querylog::ROWS => "Rows written to the query log.",
+        querylog::DROPPED => "Query log rows lost before queuing or during writing, by reason: queue_full, write_failed, or log_off.",
+        api::TLS_HANDSHAKE_FAILURES => "Management TLS handshakes that fail, by door (api or console) and reason.",
+        api::ATTEMPTS_REFUSED => "HTTP 429 responses after failed authentication attempts, by door (api or console) and class: login or credential.",
+        api::BODIES_WAITING => "HTTP 503 busy responses because request bodies in flight fill their budget, by door: api or console.",
+        api::FORGED_PEERS => "Management connections dropped for an IPv4-mapped IPv6 peer address, by door: api or console.",
+    );
+    descriptions!(describe_gauge,
+        pipeline::TRANSFERS_IN_FLIGHT => "Zone transfers that stream now.",
+        pipeline::NOTIFY_WAITING => "Rounds that notify a secondary and wait or run now.",
+        pipeline::RESOLUTIONS_IN_FLIGHT => "Resolutions that run now across all clients.",
+        pipeline::TCP_CONNECTIONS => "TCP connections open now, by transport: tcp or tls.",
+        server::TLS_SESSIONS_STORED => "TLS sessions held by the serving certificate's store at its last change, by transport and part: new or resumed.",
+        pipeline::TLS_CERTIFICATE_EXPIRY => "Expiry of the DNS over TLS leaf certificate, as Unix time in seconds.",
+        pipeline::QUIC_CONNECTIONS => "Admitted QUIC connections served now, by protocol: doq or h3.",
+        resolver::UPSTREAM_CONNECTIONS_OPEN => "Connections to encrypted upstreams open now, by protocol.",
+        resolver::INFLIGHT => "Distinct questions in flight now.",
+        cache::ENTRIES => "Names held in the cache now.",
+        cache::BYTES => "Bytes accounted for by cache entries and shard tables, excluding allocator overhead.",
+        cache::SPAN_BYTES => "Bytes accounted for by cached proofs of denial, excluding allocator overhead and dns_cache_accounted_bytes.",
+        cache::SNAPSHOT_BYTES => "Size of the last written cache snapshot, in bytes.",
+        cache::SNAPSHOT_LAST_WRITE => "Last successful cache snapshot write, as Unix time in seconds.",
+        blocklist::RULES => "Rules in the compiled set that each source serves now, by source.",
+        blocklist::BYTES => "Bytes held by each source's compiled set, by source.",
+        blocklist::CHECK_AGE => "Time since the last successful source check, in seconds, by source. This is not the age of the source content.",
+        pipeline::BLOCKING_DISABLED => "Blocking state: 1 while blocking is off, and 0 while it is on.",
+        pipeline::CLOCK_STATE => "Clock verdict, by state: 1 for the current verdict and 0 for the others.",
+        pipeline::NTA_ACTIVE => "Negative trust anchors active now.",
+        pipeline::TRUST_ANCHOR_KEYS => "Root trust keys held by the tracker, by state.",
+        pipeline::ANAME_SETS => "ANAME owners, by address-set state: fresh, stale, or missing.",
+        pipeline::JOURNAL_TRANSACTIONS => "Journal transactions beyond each zone's base, by zone identifier. A removed zone remains at zero until the process ends.",
+        pipeline::LEDGER_PRUNE_START_HOLD => "Ledger prune start hold at the last batch: 1 during the hold, and 0 after it. Failed batches also update this value.",
+        pipeline::ACME_NEXT_ATTEMPT => "Next planned ACME order or renewal information request, as Unix time in seconds.",
+        querylog::BYTES => "Disk space used by the query log, in bytes.",
+        pipeline::RUNNING_REVISION => "Revision of the configuration that the server serves now.",
+        api::CONNECTIONS_OPEN => "Management connections open now, including handshakes, by door: api or console.",
+    );
+    descriptions!(describe_histogram,
+        pipeline::QUERY_DURATION => "Time from a DNS query arriving to its answer being written, in seconds, by transport.",
+        resolver::UPSTREAM_DURATION => "Time an upstream takes to answer, in seconds, by upstream address and protocol. The quantile label identifies each summary quantile.",
+    );
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use metrics::{counter, gauge, histogram, with_local_recorder};
+    use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
+
+    use super::register;
+
+    #[test]
+    fn exported_metrics_carry_descriptions_without_changing_their_values() {
+        let recorder = PrometheusBuilder::new()
+            .set_buckets_for_metric(
+                Matcher::Full("dns_query_duration_seconds".to_owned()),
+                &[0.001, 0.1],
+            )
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        with_local_recorder(&recorder, || {
+            counter!("dns_queries_total", "transport" => "udp", "opcode" => "QUERY").increment(3);
+            register();
+            gauge!("dns_cache_entries").set(7.0);
+            histogram!("dns_query_duration_seconds", "transport" => "udp").record(0.002);
+            histogram!("dns_upstream_duration_seconds", "upstream" => "127.0.0.1:53", "protocol" => "udp")
+                .record(0.003);
+        });
+        let text = handle.render();
+        for name in [
+            "dns_queries_total",
+            "dns_cache_entries",
+            "dns_query_duration_seconds",
+            "dns_upstream_duration_seconds",
+        ] {
+            assert!(text.contains(&format!("# HELP {name} ")), "{text}");
+        }
+        assert!(
+            text.contains(
+                "# HELP dns_queries_total Parsed DNS queries, by transport and opcode.\n"
+            )
+        );
+        assert!(text.contains("# TYPE dns_queries_total counter\n"));
+        assert!(text.contains("# TYPE dns_cache_entries gauge\n"));
+        assert!(text.contains("# TYPE dns_query_duration_seconds histogram\n"));
+        assert!(text.contains("# TYPE dns_upstream_duration_seconds summary\n"));
+        assert!(text.contains("dns_queries_total{transport=\"udp\",opcode=\"QUERY\"} 3\n"));
+        assert!(text.contains("dns_cache_entries 7\n"));
+        assert!(text.contains("dns_query_duration_seconds_count{transport=\"udp\"} 1\n"));
+        assert!(text.contains(
+            "dns_upstream_duration_seconds_count{upstream=\"127.0.0.1:53\",protocol=\"udp\"} 1\n"
+        ));
+    }
+
+    #[test]
+    fn descriptions_do_not_create_unused_metric_series() {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        with_local_recorder(&recorder, register);
+        assert!(handle.render().is_empty());
+    }
+
+    #[test]
+    fn every_declared_metric_exports_a_description() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+        let mut names = BTreeSet::new();
+        for entry in std::fs::read_dir(crates).unwrap() {
+            let path = entry.unwrap().path().join("src/telemetry.rs");
+            let Ok(source) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            for line in source.lines() {
+                let Some(rest) = line.trim().strip_prefix("pub const ") else {
+                    continue;
+                };
+                let Some((_, value)) = rest.split_once(": &str = \"") else {
+                    continue;
+                };
+                if let Some(name) = value.strip_suffix("\";")
+                    && name.starts_with("dns_")
+                {
+                    names.insert(name.to_owned());
+                }
+            }
+        }
+        assert!(names.contains("dns_queries_total"));
+        assert!(names.contains("dns_querylog_rows_total"));
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        with_local_recorder(&recorder, || {
+            register();
+            for name in &names {
+                if name.ends_with("_total") {
+                    counter!(name.clone()).increment(1);
+                } else if matches!(
+                    name.as_str(),
+                    "dns_query_duration_seconds" | "dns_upstream_duration_seconds"
+                ) {
+                    histogram!(name.clone()).record(0.001);
+                } else {
+                    gauge!(name.clone()).set(1.0);
+                }
+            }
+        });
+        let text = handle.render();
+        let described: BTreeSet<_> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("# HELP "))
+            .map(|line| {
+                let (name, help) = line.split_once(' ').unwrap();
+                assert!(!help.trim().is_empty(), "{line}");
+                name.to_owned()
+            })
+            .collect();
+        assert_eq!(described, names, "{text}");
+    }
+}

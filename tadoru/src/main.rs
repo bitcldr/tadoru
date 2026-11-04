@@ -18,6 +18,7 @@ mod dns01_wait;
 mod learned;
 mod listeners;
 mod logging;
+mod metric_descriptions;
 mod negative;
 mod notify;
 mod record_prune;
@@ -3239,6 +3240,7 @@ fn install_metrics(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>
             telemetry::DURATION_BUCKETS,
         )?
         .install()?;
+    metric_descriptions::register();
     Ok(())
 }
 
