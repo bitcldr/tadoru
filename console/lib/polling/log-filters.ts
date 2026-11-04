@@ -77,9 +77,8 @@ export function parseFilters({ range, device, sort, order, size }: LogSearch): L
   }
 }
 
-// Whether the rows come newest first, the default. Only that order merges new
-// rows on top and pages by time (ADR-019). Any other order pages with the
-// cursor `before` of the server.
+// Whether the rows come newest first, the default. Only that order takes new
+// rows into the newest page (ADR-053). Any other order only counts them.
 export function newestFirst({ sort, order }: Pick<LogFilters, "sort" | "order">): boolean {
   return sort === "time" && order === "desc"
 }

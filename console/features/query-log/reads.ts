@@ -1,8 +1,7 @@
 // The reads and the clear of the query log, on the cache of queries (07-server-state.md, "What
-// each rule of today becomes"). The first page is a query under ["queries", filters]. The poll,
-// "Load older queries" and "Show the newest" read around it and merge their rows into it, because
-// a read of the first page again would drop the older rows (ADR-019). Tests give their own fetch
-// as the last parameter.
+// each rule of today becomes"). Each page is a query under ["queries", { ...filters, before }]
+// (ADR-053). The poll reads the newest page again through its query, or counts the new rows and
+// merges the count into it. Tests give their own fetch as the last parameter.
 import type { MutationFunctionContext, QueryClient, QueryFunctionContext } from "@tanstack/query-core"
 
 import { type Result, unwrap } from "../../lib/api/client.ts"
@@ -11,119 +10,82 @@ import { BAD_CURSOR_PROBLEM_TYPE, type Problem } from "../../lib/api/problem.ts"
 import { type Cleared, clearColumn, type ClearColumn, readQueries } from "../../lib/api/queries.ts"
 import type { LogFilters } from "../../lib/polling/log-filters.ts"
 import { readsAgain } from "./clear.ts"
-import { applyCount, applyNewer, applyOlder, firstLog, type LogState, olderQuery, pollPlan } from "./log.ts"
-import { firstPage } from "./paging.ts"
+import { applyCount, firstLog, type LogPage, type Place, pollPlan } from "./log.ts"
+import { pageRead } from "./paging.ts"
 
-export function logQuery(filters: LogFilters, send?: typeof fetch) {
+// The key of a page. `before` is null for the newest page. The key of the filters alone is a
+// prefix of the key of each of their pages.
+export function pageKey(filters: LogFilters, before: string | null) {
+  return keys.queryPage({ ...filters, before })
+}
+
+// The query of one page. A page with a cursor gives the same rows at each read, so it is never
+// stale, and "Newer" shows it again with no read while the walk keeps it in the cache.
+export function pageQuery(filters: LogFilters, before: string | null, send?: typeof fetch) {
   // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
-    queryKey: keys.queryPage(filters),
-    queryFn: async ({ signal }: QueryFunctionContext): Promise<LogState> =>
-      firstLog(unwrap(await readQueries(firstPage(filters, Date.now()), signal, send)), filters),
+    queryKey: pageKey(filters, before),
+    queryFn: async ({ signal }: QueryFunctionContext): Promise<LogPage> =>
+      firstLog(unwrap(await readQueries(pageRead(filters, before, Date.now()), signal, send))),
+    staleTime: before === null ? 0 : Infinity,
   }
 }
 
-// Puts the answer of a read into the first page. `next` gives the same state when the answer no
-// longer fits the rows, such as after "Show the newest", and nothing changes then. A reset, such
-// as by a clear, drops the rows, so nothing changes either, and the read of the reset goes on.
-// Else a read of the first page in flight stops first, so it cannot land over the merge.
-async function merge(client: QueryClient, filters: LogFilters, next: (state: LogState) => LogState) {
-  const queryKey = keys.queryPage(filters)
-  const fits = (state: LogState | undefined) => state !== undefined && next(state) !== state
-  if (!fits(client.getQueryData<LogState>(queryKey))) return
-  await client.cancelQueries({ queryKey, exact: true })
-  client.setQueryData<LogState>(queryKey, (state) => (state !== undefined && fits(state) ? next(state) : undefined))
+// The newest page, or undefined before its first read.
+export function newestOf(client: QueryClient, filters: LogFilters): LogPage | undefined {
+  return client.getQueryData<LogPage>(pageKey(filters, null))
 }
 
-// A cursor that the server refuses, such as after a restore of the query log, cannot go on. The
-// first page is read again, with no toast and no failure of the poll. Any other problem stays.
-async function restartOnBadCursor(client: QueryClient, filters: LogFilters, problem: Problem) {
-  if (problem.type !== BAD_CURSOR_PROBLEM_TYPE) return problem
-  await client.resetQueries({ queryKey: keys.queryPage(filters), exact: true })
-  return null
+// "Show the newest", "Sort again" and "Back to newest": the newest page reads again. A read in
+// flight goes on, and this one joins it.
+export function readNewest(client: QueryClient, filters: LogFilters): Promise<void> {
+  return client.refetchQueries({ queryKey: pageKey(filters, null), exact: true }, { cancelRefetch: false })
 }
 
-// The current rows of the first page, or undefined before the first read.
-export function logOf(client: QueryClient, filters: LogFilters): LogState | undefined {
-  return client.getQueryData<LogState>(keys.queryPage(filters))
+// A refused cursor ends the walk. The pages with a cursor go with no read, and the newest page reads
+// again and gives a new `before`. So the refused cursor is never sent again. The panel sets the walk
+// to the newest page first.
+export function restartLog(client: QueryClient, filters: LogFilters): Promise<void> {
+  client.removeQueries({
+    queryKey: keys.queryPage(filters),
+    predicate: (query) => (query.queryKey[1] as { before?: unknown } | undefined)?.before != null,
+  })
+  return client.resetQueries({ queryKey: pageKey(filters, null), exact: true })
 }
 
-// One poll (pollPlan). With no row, it reads the first page through its query, and joins a read
-// of it in flight. That read keeps its problem in the query. Else it reads the newer rows and
-// merges them. Under a sort, it counts the rows written since, and the table does not change. A
-// refused cursor reads the first page again (restartOnBadCursor). It
-// gives the problem of a failed read of newer rows, or null. `atTop` is asked
-// when the answer lands. A stopped read gives null, because the page has closed or has new filters.
+// "Older" from the newest page: a read of the newest page in flight stops, and the page keeps the
+// copy whose `before` the walk takes. So "Newer" comes back to the rows just above the older page.
+export function leaveNewest(client: QueryClient, filters: LogFilters): Promise<void> {
+  return client.cancelQueries({ queryKey: pageKey(filters, null), exact: true })
+}
+
+// One poll (pollPlan). `first` reads the newest page through its query, and joins a read of it
+// in flight. That read keeps its problem in the query. `count` counts the rows written since the
+// newest page, and the rows do not move. It gives "refused" for a refused cursor, with no failure,
+// and the panel then restarts the walk (restartLog). It gives the problem of a failed count, or
+// null. A stopped read gives null, because the page has closed or has new filters.
 export async function pollLog(
   client: QueryClient,
   filters: LogFilters,
-  atTop: () => boolean,
+  place: Place,
   signal: AbortSignal,
   send?: typeof fetch,
-): Promise<Problem | null> {
-  const plan = pollPlan(logOf(client, filters) ?? null, filters, Date.now())
+): Promise<Problem | "refused" | null> {
+  const plan = pollPlan(newestOf(client, filters), filters, place, Date.now())
   if (plan.kind === "wait") return null
   if (plan.kind === "first") {
-    const queryKey = keys.queryPage(filters)
-    await client.refetchQueries({ queryKey, exact: true, type: "active" }, { cancelRefetch: false })
+    await client.refetchQueries(
+      { queryKey: pageKey(filters, null), exact: true, type: "active" },
+      { cancelRefetch: false },
+    )
     return null
   }
-  if (plan.kind === "count") {
-    const { step } = plan
-    const result = await readQueries(step.query, signal, send)
-    if (signal.aborted) return null
-    if (!result.ok) return restartOnBadCursor(client, filters, result.problem)
-    await merge(client, filters, (state) => applyCount(state, step, result.data))
-    return null
-  }
-  const result = await readQueries(plan.step.query, signal, send)
-  if (signal.aborted) return null
-  if (!result.ok) return result.problem
-  const top = atTop()
-  await merge(client, filters, (state) => applyNewer(state, plan.step, result.data, top))
-  return null
-}
-
-// "Load older queries", or "Load more queries" under a sort. With no older read left, the log is
-// complete. It gives the problem of a failed read, or null, also for a stopped read and for a
-// refused cursor, which reads the first page again.
-export async function readOlder(
-  client: QueryClient,
-  filters: LogFilters,
-  signal: AbortSignal,
-  send?: typeof fetch,
-): Promise<Problem | null> {
-  const state = logOf(client, filters)
-  if (state === undefined) return null
-  const step = olderQuery(state, filters, Date.now())
-  if (step === null) {
-    await merge(client, filters, (now) => ({ ...now, complete: true }))
-    return null
-  }
+  const { step } = plan
   const result = await readQueries(step.query, signal, send)
   if (signal.aborted) return null
-  if (!result.ok) return restartOnBadCursor(client, filters, result.problem)
-  await merge(client, filters, (now) => applyOlder(now, step, result.data))
-  return null
-}
-
-// "Show the newest", after more than a full page of new rows, or "Sort again" under a sort: the
-// first page is read again, and it replaces the rows. It replaces only the rows of its start, so
-// a late answer after a reset, such as by a clear, never brings the cleared rows back. With no
-// rows, it reads nothing. It gives the problem of a failed read, or null.
-export async function readNewest(
-  client: QueryClient,
-  filters: LogFilters,
-  signal: AbortSignal,
-  send?: typeof fetch,
-): Promise<Problem | null> {
-  const from = logOf(client, filters)
-  if (from === undefined) return null
-  const result = await readQueries(firstPage(filters, Date.now()), signal, send)
-  if (signal.aborted) return null
-  if (!result.ok) return result.problem
-  await merge(client, filters, (state) => (state.origin === from.origin ? firstLog(result.data, filters) : state))
+  if (!result.ok) return result.problem.type === BAD_CURSOR_PROBLEM_TYPE ? "refused" : result.problem
+  client.setQueryData<LogPage>(pageKey(filters, null), (page) => page && applyCount(page, step, result.data))
   return null
 }
 

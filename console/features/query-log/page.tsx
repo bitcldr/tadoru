@@ -1,6 +1,6 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 
@@ -14,11 +14,7 @@ import { NavLink } from "@/components/nav/link"
 import { Button } from "@/components/ui/button"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePolling } from "@/hooks/use-polling"
-import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { keys } from "@/lib/api/keys"
 import type { Problem } from "@/lib/api/problem"
-import type { Query } from "@/lib/api/queries"
-import { failed } from "@/lib/feedback/toast"
 import { pollFailure } from "@/lib/polling/panel"
 import { isAddress } from "@/features/query-log/address"
 import {
@@ -30,9 +26,9 @@ import {
   type PageSize,
   parseFilters,
 } from "@/lib/polling/log-filters"
-import { type LogState, newestRow, pageParts } from "@/features/query-log/log"
-import { showPending } from "@/features/query-log/paging"
-import { logOf, logQuery, pollLog, readNewest, readOlder } from "@/features/query-log/reads"
+import { type LogPage, pageParts } from "@/features/query-log/log"
+import { afterProblem, NEWEST, newerWalk, olderWalk, type Walk } from "@/features/query-log/paging"
+import { leaveNewest, newestOf, pageQuery, pollLog, readNewest, restartLog } from "@/features/query-log/reads"
 
 // The query log: the title with Clear, the time range, one row with the
 // device filter and the poll bar, the line of dropped rows and the rows. The
@@ -59,7 +55,7 @@ export function QueryLog() {
 // through a portal. So a new poll does not mount the device field again, and
 // the text in the field stays. A new sort mounts a new poll too, so the
 // cursor of the old sort goes, and the page reads the first page of the new one.
-// A new size mounts a new poll too. The select of the old panel goes with it,
+// A new size mounts a new panel too. The select of the old panel goes with it,
 // so the select of the new panel takes the focus when it mounts (`sizing`).
 function FilteredLog() {
   const filters = parseFilters(useSearch({ from: "/dashboard/queries" }))
@@ -93,12 +89,13 @@ function FilteredLog() {
   )
 }
 
-// The problem of a failed poll, with the newest row when it failed. It shows while that row is
-// still the newest, so a clear or "Show the newest" drops it.
-type PollProblem = { problem: Problem; newest: Query | undefined }
+// The problem of a failed count, with the newest page of its read. It shows while that page is
+// the same, so a new read of the newest page, or a clear, drops it.
+type PollProblem = { problem: Problem; newest: LogPage | undefined }
 
-// The rows are the query of features/query-log/reads.ts. The poll, "Load older queries" and
-// "Show the newest" merge their rows into it.
+// The pages are the queries of features/query-log/reads.ts, one for each page of the walk
+// (ADR-053). The newest page and the page that shows are enabled. The pages between them stay in
+// the cache, so "Newer" shows them again with no read.
 type LogPanelProps = {
   filters: LogFilters
   pollPlace: HTMLDivElement | null
@@ -114,130 +111,171 @@ function LogPanel({ filters, pollPlace, onSort, sizing }: LogPanelProps) {
   const { t } = useTranslation()
   const phone = useIsMobile()
   const client = useQueryClient()
-  const query = useQuery(logQuery(filters))
+  const [held, setHeld] = useState<Walk>(NEWEST)
   const [polled, setPolled] = useState<PollProblem | null>(null)
-  const [olderBusy, setOlderBusy] = useState(false)
-  const [newestBusy, setNewestBusy] = useState(false)
   const box = useRef<HTMLDivElement>(null)
+  const region = useRef<HTMLDivElement>(null)
+  const cursors = [null, ...held]
+  const pages = useQueries({
+    queries: cursors.map((before, at) => ({
+      ...pageQuery(filters, before),
+      enabled: at === 0 || at === cursors.length - 1,
+    })),
+  })
+  const newest = pages[0]
+  const last = pages[pages.length - 1]
+  // A refused cursor of the page that shows ends the walk (afterProblem): the newest page shows
+  // at once, and the log restarts.
+  const { walk, restart } = afterProblem(held, held.length > 0 ? (last?.error ?? null) : null)
+  const onNewest = walk.length === 0
+  const page = onNewest ? newest : last
 
-  // "Load older queries" and "Show the newest" each read once, outside the
-  // poll. An unmount stops them.
-  const alive = useUnmountSignal()
+  // The walk goes back to the newest page first, so the next render drops the refused page. Then
+  // the log restarts with no read of a cursor (restartLog). A refused count does the same.
+  const restartWalk = useCallback(() => {
+    setHeld(NEWEST)
+    void restartLog(client, filters)
+  }, [client, filters])
+  // The state changes in a timer, because an effect sets no state in its own body.
+  useEffect(() => {
+    if (!restart) return
+    const timer = setTimeout(restartWalk, 0)
+    return () => clearTimeout(timer)
+  }, [restart, restartWalk])
 
-  const toTop = () => box.current?.scrollTo({ top: 0 })
+  // A move to another page starts at the top of the table, and the focus goes to the rows one
+  // frame later, as the pager of the records of a zone does. So a screen reader hears the new page.
+  const shown = () => {
+    box.current?.scrollTo({ top: 0 })
+    setTimeout(() => region.current?.focus({ preventScroll: true }), 0)
+  }
+  const move = (next: Walk | null) => {
+    if (next === null) return
+    if (onNewest) void leaveNewest(client, filters)
+    setHeld(next)
+    shown()
+  }
 
-  // The poll reads the rows after the newest one. With no row yet, it reads
-  // the first page. After a full poll further down, it waits for "Show the
-  // newest" (pollPlan in features/query-log/log.ts). The reader is at the top
-  // while less than half a row is above the view. Further down, new rows
-  // wait, and the table does not move.
+  // The poll reads the newest page again while the reader sees its top, newest first. Anywhere
+  // else it counts the new rows, and the rows do not move (pollPlan in features/query-log/log.ts).
+  // The reader is at the top while less than half a row is above the view.
   const read = useCallback(
     async (signal: AbortSignal) => {
-      const atTop = () => (box.current?.scrollTop ?? 0) < ROW_HEIGHT / 2
-      const problem = await pollLog(client, filters, atTop, signal)
+      const atTop = (box.current?.scrollTop ?? 0) < ROW_HEIGHT / 2
+      const problem = await pollLog(client, filters, { newest: onNewest, atTop }, signal)
       if (signal.aborted) return
-      const state = logOf(client, filters)
-      setPolled(problem && { problem, newest: state && newestRow(state) })
+      if (problem === "refused") {
+        restartWalk()
+        return
+      }
+      setPolled(problem && { problem, newest: newestOf(client, filters) })
     },
-    [client, filters],
+    [client, filters, onNewest, restartWalk],
   )
   const polling = usePolling(read)
 
-  const loadOlder = async () => {
-    setOlderBusy(true)
-    let problem
-    try {
-      problem = await readOlder(client, filters, alive())
-    } finally {
-      setOlderBusy(false)
-    }
-    if (problem) failed(problem, t)
+  // "Show the newest", "Sort again" and "Back to newest": the walk goes back to the newest page,
+  // and that page reads again.
+  const showNewest = () => {
+    setHeld(NEWEST)
+    void readNewest(client, filters)
+    shown()
   }
 
-  const showWaiting = () => {
-    client.setQueryData<LogState>(keys.queryPage(filters), (state) => state && { ...state, ...showPending(state) })
-    toTop()
-  }
-
-  // More than a full page of new rows came in. The first page is read again,
-  // and it replaces the rows. A second click waits for the first read.
-  const showNewest = async () => {
-    setNewestBusy(true)
-    const signal = alive()
-    let problem
-    try {
-      problem = await readNewest(client, filters, signal)
-    } finally {
-      setNewestBusy(false)
-    }
-    if (problem) failed(problem, t)
-    else if (!signal.aborted) toTop()
-  }
-
-  const data = query.data ?? null
-  const pollProblem = data && polled && polled.newest === newestRow(data) ? polled.problem : null
-  const log = { data, problem: pollProblem ?? query.error }
+  const top = newest?.data
+  const pollProblem = top && polled && polled.newest === top ? polled.problem : null
+  const failure = pollFailure([{ data: top ?? null, problem: pollProblem ?? newest?.error ?? null }])
+  const byTime = newestFirst(filters)
+  const reading = newest?.isFetching ?? false
 
   let body: React.ReactNode
-  if (log.data === null) {
-    body = log.problem ? (
-      <Failure problem={log.problem} onRetry={polling.readNow} busy={polling.reading} />
+  const data = page?.data
+  if (data === undefined) {
+    body = page?.error ? (
+      <Failure problem={page.error} onRetry={() => void page.refetch()} busy={page.isFetching} />
     ) : (
       <Loading rows={8} className="h-10" />
     )
   } else {
-    const { dropped, pending, full, cursor, rows } = log.data
-    const parts = pageParts(log.data)
+    const parts = pageParts(data, onNewest)
     body = (
       <>
-        {dropped > 0 ? (
+        {data.dropped > 0 ? (
           <p role="status" className="text-ochre text-sm font-medium">
-            {t("queries.dropped", { count: dropped })}
+            {t("queries.dropped", { count: data.dropped })}
           </p>
         ) : null}
-        <div aria-live="polite" className="empty:hidden">
-          {cursor && cursor.fresh > 0 ? (
-            <Button variant="link" className="h-auto p-0" disabled={newestBusy} onClick={showNewest}>
-              {t("queries.newSorted", { count: cursor.fresh })}
-            </Button>
-          ) : full ? (
-            <Button variant="link" className="h-auto p-0" disabled={newestBusy} onClick={showNewest}>
-              {t("queries.newRowsFull", { size: filters.size })}
-            </Button>
-          ) : pending.length > 0 ? (
-            <Button variant="link" className="h-auto p-0" onClick={showWaiting}>
-              {t("queries.newRows", { count: pending.length })}
-            </Button>
-          ) : null}
-        </div>
+        <FreshLine page={top} filters={filters} busy={reading} onShow={showNewest} />
         {/* The heads show the sort on a wide screen. A phone has no heads,
             and an empty page has no table, so a line names the sort. */}
-        {!newestFirst(filters) && (phone || rows.length === 0) ? <SortLine filters={filters} /> : null}
-        {/* Under a sort, a page can hold no row and still have a next one. */}
-        {rows.length > 0 ? (
-          <QueryTable rows={rows} box={box} range={filters.range} sort={filters} onSort={onSort} />
-        ) : parts.empty ? (
-          <Empty title={t("queries.empty")} />
-        ) : null}
-        {parts.empty ? null : (
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <Pager size={filters.size} {...sizing} />
-            {parts.next ? (
-              <Button variant="outline" disabled={olderBusy} onClick={loadOlder}>
-                {t(cursor ? "queries.more" : "queries.older")}
-              </Button>
-            ) : null}
-          </div>
+        {!byTime && (phone || data.rows.length === 0) ? <SortLine filters={filters} /> : null}
+        {parts === "rows" ? (
+          <QueryTable rows={data.rows} box={box} range={filters.range} sort={filters} onSort={onSort} />
+        ) : (
+          <Empty title={t(PART_KEYS[parts])} />
         )}
       </>
     )
   }
+  const pager = !(onNewest && data !== undefined && pageParts(data, true) === "empty")
 
   return (
     <>
-      {pollPlace === null ? null : createPortal(<PollBar polling={polling} failure={pollFailure([log])} />, pollPlace)}
-      {body}
+      {pollPlace === null ? null : createPortal(<PollBar polling={polling} failure={failure} />, pollPlace)}
+      {/* The region of the rows takes the focus after a move to another page. */}
+      <div
+        ref={region}
+        role="region"
+        tabIndex={-1}
+        aria-label={t("nav.queries")}
+        className="focus-visible:outline-ring flex flex-col gap-6 rounded-lg outline-none focus-visible:outline-2"
+      >
+        {body}
+      </div>
+      {pager ? (
+        <Pager
+          size={filters.size}
+          {...sizing}
+          byTime={byTime}
+          onNewer={onNewest ? null : () => move(newerWalk(walk))}
+          onOlder={data?.before ? () => move(olderWalk(walk, data.before)) : null}
+          onNewest={onNewest ? null : showNewest}
+          busy={reading}
+        />
+      ) : null}
     </>
+  )
+}
+
+// The words of a page with no row.
+const PART_KEYS = { empty: "queries.empty", next: "queries.pages.empty", end: "queries.pages.end" } as const
+
+// The line of new rows: one button that shows the newest page. Newest first it says "Show the
+// newest", and under another sort "Sort again".
+function FreshLine({
+  page,
+  filters,
+  busy,
+  onShow,
+}: {
+  page: LogPage | undefined
+  filters: LogFilters
+  busy: boolean
+  onShow: () => void
+}) {
+  const { t } = useTranslation()
+  const fresh = page?.fresh
+  const kind = newestFirst(filters) ? "newest" : "sorted"
+  return (
+    <div aria-live="polite" className="empty:hidden">
+      {fresh && fresh.count > 0 ? (
+        <Button variant="link" className="h-auto p-0" disabled={busy} onClick={onShow}>
+          {fresh.more
+            ? t(`queries.fresh.${kind}More`, { size: filters.size })
+            : t(`queries.fresh.${kind}`, { count: fresh.count })}
+        </Button>
+      ) : null}
+    </div>
   )
 }
 

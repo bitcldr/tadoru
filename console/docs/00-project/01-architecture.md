@@ -183,8 +183,8 @@ A page that polls (ADR-009) reads its routes again 15 seconds after the end of t
 - Each route of a poll cycle fills its own panel. `panelOf` in `lib/polling/panel.ts` gives the
   panel of a query, which keeps the last data after a failed read. Only a panel without data shows its own error state, with a "Try
   again" button. `pollFailure` gives the problem that the poll bar names.
-- A read outside the poll, such as "Load older queries", has its own `AbortController`. It aborts
-  on unmount.
+- A request outside the poll, such as a rollback of the History page, has its own
+  `AbortController`. It aborts on unmount.
 - `BlockingProvider` in `contexts/blocking.tsx` polls `GET /api/blocking/state` on every page, with
   `usePolling` (ADR-020). Its poll has no pause and no poll bar. The rules of each read and each
   change are in `lib/blocking/state.ts`. `useNow` in `hooks/use-now.ts` renders the countdown of
@@ -269,9 +269,10 @@ will use, so a wrong guess changes one line.
 
 ## The query log
 
-`GET /api/queries` has no cursor. The console pages it by time, with one millisecond of overlap
-(ADR-019). The pure functions of `features/query-log/paging.ts` and `features/query-log/log.ts` hold the rule
-and the merge of new and older rows. The page only sends the reads. The table keeps only the
+The console shows the query log one page at a time, on the cursors `before` and `after` of
+`GET /api/queries` (ADR-053). The pure functions of `features/query-log/paging.ts` and
+`features/query-log/log.ts` hold the walk of the pages and the rule of the poll. The page only
+sends the reads. The table keeps only the
 visible rows in the DOM, with TanStack Virtual and the spacer sizes of `lib/virtual.ts`.
 
 ## Charts

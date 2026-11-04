@@ -617,7 +617,7 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
       instead of merging them. Other headers do not sort. (needs server 10.06 sort)
 - [x] Pick 50, 100 or 250 rows a page in "Rows per page", at the request of the maintainer: the
       size lives in `?size=`, and each read sends it as `limit`.
-- [ ] Show the rows one page at a time, at the request of the maintainer (ADR-053): "Newer",
+- [x] Show the rows one page at a time, at the request of the maintainer (ADR-053): "Newer",
       "Older" and "Back to newest" under the table on the cursor `before`, the walk of cursors
       kept in memory, and the count of new rows with `after` where the rows do not move.
 - [ ] Pick the device in the combobox of shadcn, at the request of the maintainer: it offers the

@@ -369,7 +369,7 @@ Each `lib/api/<domain>.ts` gives the options of its reads, such as `settingsQuer
 key and the query function. It imports the types of TanStack Query with `import type` only. So
 `lib/` keeps no import of React, and a test of `lib/` still runs in Node. Options that need the
 rules of one page live in `features/<page>/reads.ts`, such as `hourlyQuery(range)` of the overview,
-`cacheQuery(name)` of the cache, `logQuery(filters)` of the query log and `zoneQuery(id)` of the
+`cacheQuery(name)` of the cache, `pageQuery(filters, before)` of the query log and `zoneQuery(id)` of the
 zones. Options of a key that
 more than one page reads stay in `lib/api/<domain>.ts`, such as `sourcesQuery()` of the overview and
 the blocklists.
@@ -480,18 +480,16 @@ of pages.
   takes a read function or `{ keys }`. A page that has not moved keeps its read function. So the 15 seconds still count from the end of
   the last read, a hidden tab still stops the poll, and the pause still holds. The queries set no
   `refetchInterval`.
-- The query log (ADR-019). Its first page is a query under `["queries", filters]`. The poll
-  refetches that key only while it holds no row, because then no older row can be lost. That
-  refetch joins a read in flight. Otherwise the read step of the poll of the log is its own plan,
-  `pollLog` of `features/query-log/reads.ts`: `pollPlan` gives the newer read, the route function
-  reads it, and `setQueryData` applies `applyNewer`, built on `takeNewer` and `mergeNewRows`.
-  "Load older queries" does the same with `takeOlder`, and "Show the newest" with a new first
-  page. "Show the newest" replaces only the rows that it started from. Before each merge, the
-  function awaits `cancelQueries` of that key. So a read of the first page that is still in flight
-  cannot land over the merge. An answer that no longer fits the rows, such as after a reset by a
-  clear, merges nothing and stops no read. `tests/features/query-log/reads.test.ts` checks that the
-  older rows stay after a poll. This is the one place where a read goes around a query function.
-  An infinite query cannot hold the overlap of one millisecond and the `skip` at both ends.
+- The query log (ADR-053). Each page is a query under `["queries", { ...filters, before }]`, and
+  the newest page has `before: null`. The page watches the queries of its walk with `useQueries`,
+  and enables only the newest page and the page that shows. A page with a cursor has
+  `staleTime: Infinity`, so "Newer" shows a page of the walk again with no read. The read step of
+  the poll is its own plan, `pollLog` of `features/query-log/reads.ts`. At the top of the newest
+  page, newest first, it refetches the newest page, and joins a read in flight. Anywhere else, the
+  route function reads the rows after the `after` of the newest page, and `setQueryData` applies
+  `applyCount` to the newest page. A count that no longer fits, because the newest page read again,
+  changes nothing. This count is the one read of the log that goes around a query function.
+  `tests/features/query-log/reads.test.ts` checks both.
 - The blocking switch (ADR-020). Its query polls as above. The change is a mutation whose `onMutate`
   awaits `cancelQueries(["blocking", "state"])`. Its answer sets the key. A read of the poll that
   ran while a change set the key drops its answer, as ADR-020.2 says. "Before the change" there
@@ -510,8 +508,7 @@ of pages.
   the table of "Changes" says. Each read of "Refresh all" puts its list into the query, and the end
   of the run marks the list stale. Before a change puts a list into the query, it awaits
   `cancelQueries` of the key, so a read that started before cannot land over it. The cancel runs
-  only while the query holds a list that the answer fits, as the merge of the query log does
-  (Decision 4). `tests/features/blocklists/reads.test.ts` holds a read of the page over a read of
+  only while the query holds a list that the answer fits (Decision 4). `tests/features/blocklists/reads.test.ts` holds a read of the page over a read of
   the run, and checks that the older list does not land.
   The blocklists page watches the query, so it reads the list again after each pass and at the end
   of each run.
@@ -555,7 +552,9 @@ Zeus decided these open points of the design, and the maintainer approved the de
    the key `theme` only, with a test.
 4. The query log merges its rows outside a query function, with the cancel and the test above.
    The cancel before a merge runs only while the answer still fits the rows on the screen. So a
-   late read cannot stop the read of a reset.
+   late read cannot stop the read of a reset. ADR-053 changed this: the log now merges only a
+   count of new rows into its newest page, with no cancel, and a count that no longer fits changes
+   nothing.
 5. The generated files do not count against the 400 lines of a pull request. The version is exact,
    and a test compares a new run of the generator with the committed output.
 6. The branch of the PEM record fields waits, and is done again after the task of the path

@@ -22,8 +22,8 @@ const ORIGINS: Query["block_origin"][] = [
 ]
 
 // The parts of the page that are built: the filters, the columns, the result
-// words, the lines above the table, the line of new rows, the path panel, and
-// the buttons of a rule in it.
+// words, the lines above the table, the line of new rows, the pager, the path
+// panel, and the buttons of a rule in it.
 const BUILT = [
   "queries.range.",
   "queries.device",
@@ -37,10 +37,8 @@ const BUILT = [
   "queries.hidden",
   "queries.dropped",
   "queries.empty",
-  "queries.newRows",
-  "queries.older",
-  "queries.more",
-  "queries.newSorted",
+  "queries.fresh.",
+  "queries.pages.",
   "queries.sorted.",
   "queries.path.",
   "queries.rule.",
