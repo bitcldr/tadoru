@@ -1,0 +1,309 @@
+//! The measures of `10-web-console/07-hourly-stats.md`, "The measure of the live read at 512 MiB":
+//! the live read on a store of the size of the default, the fold of the busiest hour, the size of
+//! an hour of counts, and the measure of the lists by `dbstat`, also at the top of
+//! `retention_mib`. Ignored, because they measure: run each by hand in release mode, as
+//! `docs/99-reference/benchmarks.md` says. They write scratch databases of the size they are given.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::time::Instant;
+
+use super::live_tests::{HOUR, NOW, log};
+use super::share::{hold_lists, lists_bytes};
+use super::*;
+
+const MIB: u64 = 1024 * 1024;
+
+fn number(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+/// The bytes of the data pages of the file, without the free pages.
+fn used_bytes(connection: &Connection) -> u64 {
+    let pragma = |name: &str| -> u64 {
+        connection
+            .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0))
+            .map(|value| u64::try_from(value).unwrap_or(0))
+            .unwrap()
+    };
+    pragma("page_size") * (pragma("page_count") - pragma("freelist_count"))
+}
+
+/// The bytes of the pages of the trees of `tables`, by `dbstat`, and the part of them that holds
+/// data: a tree of a few pages is mostly its last page's free space.
+fn tree_bytes(connection: &Connection, tables: &[&str]) -> (u64, u64) {
+    let mut total = (0u64, 0u64);
+    for table in tables {
+        let trees: Vec<String> = connection
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type IN ('table', 'index') AND tbl_name = ?1",
+            )
+            .unwrap()
+            .query_map([table], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for tree in trees {
+            let (pages, used): (i64, i64) = connection
+                .query_row(
+                    "SELECT COALESCE(SUM(pgsize), 0), COALESCE(SUM(pgsize - unused), 0)
+                       FROM dbstat WHERE name = ?1 AND aggregate = 1",
+                    [tree],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            total.0 += u64::try_from(pages).unwrap();
+            total.1 += u64::try_from(used).unwrap();
+        }
+    }
+    total
+}
+
+/// `rows` rows from `first`, spread over `hours` clock hours, with `names` names, each under
+/// `hosts` host labels, and `clients` clients, a fifth of them blocked. So `names * hosts` names
+/// at most, and `min(rows, ...)` of them in an hour. The rows of an hour go in the order of their time, as a log writes them.
+fn insert_rows(
+    connection: &Connection,
+    first: i64,
+    hours: i64,
+    rows: i64,
+    names: i64,
+    hosts: i64,
+    clients: i64,
+) {
+    connection
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
+             INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us, source,
+                                  kind, transport)
+             SELECT ?1 + (i / (?2 / ?5)) * 3600000 + (i % (?2 / ?5)) * 3600000 / (?2 / ?5),
+                    '10.0.' || ((i % ?4) / 250) || '.' || ((i % ?4) % 250),
+                    'n' || (i * 7919 % ?3) || '.host' || (i % ?6) || '.example.',
+                    1 + i % 3, 0, 1, i % 5000,
+                    CASE WHEN i % 5 = 0 THEN 'blocked' ELSE 'forwarded' END, 'query', 'udp'
+             FROM n",
+            params![first, rows, names, clients, hours, hosts],
+        )
+        .unwrap();
+}
+
+/// A store of `TADORU_QUERIES_MIB` MiB of rows, 512 by default, in hours of `TADORU_HOUR_ROWS`
+/// rows each, folded. Then, in this order: the fold of the busiest hour, `TADORU_BUSY_ROWS` rows
+/// (1,000,000 by default) over 100,000 names; the live read of the two clock hours, each with
+/// `LIVE_ROWS` rows, over 2000 names or, with `TADORU_LIVE_HOSTS=97`, up to 194,000 (30,000 in an
+/// hour); and the size of an hour of counts and of the lists. The old hours hold 1000 clients.
+/// `cargo test --release -p state --lib -- --ignored the_live_read_at_the_size_of_the_log --nocapture`
+#[test]
+#[ignore = "a measure, run by hand in release mode"]
+fn the_live_read_at_the_size_of_the_log() {
+    let target = number("TADORU_QUERIES_MIB", 512) * MIB;
+    let per_hour = i64::try_from(number("TADORU_HOUR_ROWS", 20_000)).unwrap();
+    let busy_rows = i64::try_from(number("TADORU_BUSY_ROWS", 1_000_000)).unwrap();
+    let live_rows = i64::try_from(LIVE_ROWS).unwrap();
+    let live_hosts = i64::try_from(number("TADORU_LIVE_HOSTS", 1)).unwrap();
+    let log = log();
+    let connection = &log.writer;
+
+    // The rows of the old hours, a chunk of 10 hours at a time, until the file is the size.
+    let chunk_hours = 10;
+    let mut hours = 0i64;
+    while used_bytes(connection) < target {
+        hours += chunk_hours;
+        let first = HOUR - (3 + hours) * HOUR_MS;
+        insert_rows(
+            connection,
+            first,
+            chunk_hours,
+            chunk_hours * per_hour,
+            2000,
+            97,
+            1000,
+        );
+    }
+    let rows: i64 = connection
+        .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    println!(
+        "the rows: {rows} in {hours} hours, {} MiB of data pages",
+        used_bytes(connection) / MIB
+    );
+
+    let started = Instant::now();
+    let mut passes = 0;
+    loop {
+        passes += 1;
+        if !aggregate(connection, &log.privacy).unwrap().more {
+            break;
+        }
+    }
+    println!(
+        "the fold of {hours} hours of {per_hour} rows: {:?} in {passes} passes",
+        started.elapsed()
+    );
+    println!(
+        "the file after the fold: {} MiB",
+        used_bytes(connection) / MIB
+    );
+
+    // The busiest hour, two hours before the live ones.
+    insert_rows(
+        connection,
+        HOUR - 2 * HOUR_MS,
+        1,
+        busy_rows,
+        100_000,
+        1,
+        1000,
+    );
+    let started = Instant::now();
+    let folded = aggregate(connection, &log.privacy).unwrap();
+    println!(
+        "the fold of the busiest hour, {busy_rows} rows: {:?} ({} hours)",
+        started.elapsed(),
+        folded.hours
+    );
+
+    // The live read: the two clock hours, each at the bound.
+    for hour in [HOUR - HOUR_MS, HOUR] {
+        insert_rows(connection, hour, 1, live_rows, 2000, live_hosts, 50);
+    }
+    let started = Instant::now();
+    let top = log
+        .reader
+        .top_at(Top::Domains, HOUR - HOUR_MS, HOUR, 10, NOW)
+        .unwrap();
+    println!(
+        "the live read of top, two hours of {live_rows} rows: {:?} ({} ranked)",
+        started.elapsed(),
+        top.ranked.len()
+    );
+    assert_eq!(log.live.counts(), 1, "top counted both hours once");
+    if live_hosts == 1 {
+        let first = top
+            .ranked
+            .iter()
+            .find(|ranked| ranked.key == "n0.host0.example.");
+        assert_eq!(
+            first.map(|ranked| ranked.queries),
+            Some(2 * u64::try_from((live_rows + 1999) / 2000).unwrap()),
+            "control: both hours were counted"
+        );
+    }
+    // The count of `top` would answer this read too, so void it: this is a count of its own.
+    log.live.void();
+    let started = Instant::now();
+    let live = log.reader.hourly_at(HOUR - HOUR_MS, HOUR, NOW).unwrap();
+    println!(
+        "the live read of hourly, same hours: {:?} ({} buckets)",
+        started.elapsed(),
+        live.len()
+    );
+    assert_eq!(log.live.counts(), 2, "hourly counted again");
+
+    // The size of an hour.
+    let buckets: i64 = connection
+        .query_row("SELECT COUNT(*) FROM stats_hourly", [], |row| row.get(0))
+        .unwrap();
+    let counts = tree_bytes(
+        connection,
+        &["stats_hourly", "stats_kept", "stats_qtypes", "stats_rcodes"],
+    );
+    let lists = tree_bytes(
+        connection,
+        &["stats_domains", "stats_clients", "stats_blocked"],
+    );
+    let buckets = u64::try_from(buckets).unwrap();
+    println!(
+        "{buckets} buckets: counts {} bytes in pages, {} bytes of data ({} bytes an hour); \
+         lists {} bytes in pages ({} bytes an hour)",
+        counts.0,
+        counts.1,
+        counts.1 / buckets,
+        lists.0,
+        lists.0 / buckets
+    );
+    let started = Instant::now();
+    let measured = lists_bytes(connection).unwrap();
+    println!(
+        "the measure of those lists: {:?} ({measured} bytes)",
+        started.elapsed()
+    );
+}
+
+/// The three lists at `TADORU_LISTS_MIB` MiB, 512 by default, as the fold writes them: for each
+/// hour 1000 names, 1000 clients and 1000 blocked names and their remainder rows, about 300 KiB
+/// an hour. Then the time of `lists_bytes` (three runs), and of `hold_lists` with a share 10
+/// percent under the lists, which cuts one pass of rows (`PRUNE_ROWS`).
+/// `cargo test --release -p state --lib -- --ignored the_measure_of_the_lists --nocapture`
+#[test]
+#[ignore = "a measure, run by hand in release mode"]
+fn the_measure_of_the_lists() {
+    let target = number("TADORU_LISTS_MIB", 512) * MIB;
+    let log = log();
+    let connection = &log.writer;
+    let started = Instant::now();
+    let chunk = 200i64;
+    let mut hours = 0i64;
+    let base = used_bytes(connection);
+    while used_bytes(connection) - base < target {
+        for (table, key, counts) in [
+            (
+                "stats_domains",
+                "'name-' || printf('%04d', (i % 1001) * 7919 % 1000) || '-'
+                     || printf('%06x', (i / 1001 + ?3) * 40503 % 16777216)
+                     || '.subdomain-of-a-network.example.'",
+                "(i % 1000) + 1, (i % 3)",
+            ),
+            (
+                "stats_clients",
+                "'10.' || ((i / 1001 + ?3) % 250) || '.' || ((i % 1001) / 250) || '.' || ((i % 1001) % 250)",
+                "(i % 1000) + 1, (i % 3)",
+            ),
+            (
+                "stats_blocked",
+                "'ads-' || printf('%04d', (i % 1001) * 7919 % 1000) || '-'
+                     || printf('%06x', (i / 1001 + ?3) * 40503 % 16777216)
+                     || '.tracker-network.example.'",
+                "(i % 1000) + 1",
+            ),
+        ] {
+            let sql = format!(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 * 1001 - 1)
+                 INSERT INTO {table}
+                 SELECT ?1 + (i / 1001) * 3600000,
+                        CASE WHEN i % 1001 = 1000 THEN 'other' ELSE {key} END,
+                        {counts}
+                 FROM n"
+            );
+            connection
+                .execute(&sql, params![HOUR + hours * HOUR_MS, chunk, hours])
+                .unwrap();
+        }
+        hours += chunk;
+    }
+    println!(
+        "built {hours} hours, {} MiB, in {:?}",
+        (used_bytes(connection) - base) / MIB,
+        started.elapsed()
+    );
+    for run in 1..=3 {
+        let started = Instant::now();
+        let bytes = lists_bytes(connection).unwrap();
+        println!(
+            "run {run}: lists_bytes {:?} ({} MiB)",
+            started.elapsed(),
+            bytes / MIB
+        );
+    }
+    let bytes = lists_bytes(connection).unwrap();
+    let retention = Retention {
+        max_bytes: bytes / 10 * 9 * 4,
+        ..Retention::default()
+    };
+    let started = Instant::now();
+    let step = hold_lists(connection, retention, &log.path).unwrap();
+    println!("hold_lists: {:?} ({step:?})", started.elapsed());
+}

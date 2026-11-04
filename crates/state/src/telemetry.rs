@@ -45,6 +45,8 @@ mod live;
 mod live_tests;
 #[cfg(test)]
 mod live_top_tests;
+#[cfg(test)]
+mod measure_tests;
 
 /// A hook of the tests between the read of the buckets and the read of their lists in
 /// [`Reader::hourly`], so a test can commit a fold there and show that the read does not see it.
