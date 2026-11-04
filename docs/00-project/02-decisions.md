@@ -9084,7 +9084,9 @@ they stand. This decides how a line reaches standard output.
   1. A line goes into a bounded queue in memory, of 16 384 lines and 8 MiB, and one thread, `log`,
      writes the queue to standard output. The bytes of a line are reserved before they are copied,
      and a buffer that grows reserves its old and its new size for the moment of the move. So the
-     queue, the line being written and the copies being made stay inside 8 MiB together.
+     queue, the line being written and the copies being made stay inside 8 MiB together. The
+     thread writes a descriptor of its own, with no buffer, and never `std::io::Stdout`, whose
+     flush at the exit of the process could otherwise wait on a full standard output.
   2. Where the queue is full, the new line is dropped whole. The log never cuts a line it admits,
      and keeps the oldest lines rather than the newest. A thread that logs never waits.
   3. Every log line is best effort, at every level, the lines of the start, of the stop and of
