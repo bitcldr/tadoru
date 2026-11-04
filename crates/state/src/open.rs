@@ -35,12 +35,28 @@ pub(crate) enum Durability {
 }
 
 impl Durability {
-    fn setting(self) -> &'static str {
+    pub(crate) fn setting(self) -> &'static str {
         match self {
             Self::Flush => "FULL",
             Self::Relaxed => "NORMAL",
         }
     }
+}
+
+/// What a deletion does to the bytes that it frees.
+///
+/// SQLite leaves them in the free space of the file until the space is reused, so a backup, a copy
+/// of the file or its write-ahead log can still hold what a row held. Not stored in the file: each
+/// open sets it again (ADR-324).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Freed {
+    /// SQLite's default: the bytes stay until the space is reused. The stores other than the
+    /// query log, for now (ADR-324 point 7).
+    Left,
+    /// Zeroed where that costs no write of its own (`PRAGMA secure_delete = FAST`): what a delete
+    /// or an update frees inside a page that stays in use. A page that goes to the free list keeps
+    /// its bytes. The query log, whose redaction zeroes those too (`telemetry/scrub.rs`).
+    ZeroedInPlace,
 }
 
 /// The mode a state database is created with.
@@ -121,6 +137,7 @@ pub(crate) fn open_versioned(
     open_with(
         path,
         durability,
+        Freed::Left,
         migrations,
         &Steps {
             prepare: &|_, _| Ok(()),
@@ -156,10 +173,11 @@ pub(crate) struct Steps<'a> {
 pub(crate) fn open_committing_with(
     path: &Path,
     durability: Durability,
+    freed: Freed,
     migrations: &[Migration],
     steps: &Steps<'_>,
 ) -> Result<Connection, StoreError> {
-    open_with(path, durability, migrations, steps).map(|(connection, _)| connection)
+    open_with(path, durability, freed, migrations, steps).map(|(connection, _)| connection)
 }
 
 /// The open behind [`open_versioned`] and [`open_committing_with`]: the connection, and the schema
@@ -167,6 +185,7 @@ pub(crate) fn open_committing_with(
 fn open_with(
     path: &Path,
     durability: Durability,
+    freed: Freed,
     migrations: &[Migration],
     steps: &Steps<'_>,
 ) -> Result<(Connection, u32), StoreError> {
@@ -203,6 +222,22 @@ fn open_with(
     connection
         .pragma_update(None, "synchronous", durability.setting())
         .map_err(|error| StoreError::unopenable(path, &error))?;
+
+    // Before the migrations, so a step that rewrites rows zeroes what it frees too. A store that
+    // asks for it and does not get it is not opened: its redaction would answer that the values
+    // are gone while every other write left them (ADR-324). SQLite answers the new setting, 2 for
+    // `FAST`.
+    if freed == Freed::ZeroedInPlace {
+        let set: i64 = connection
+            .query_row("PRAGMA secure_delete = FAST", [], |row| row.get(0))
+            .map_err(|error| StoreError::unopenable(path, &error))?;
+        if set != 2 {
+            return Err(StoreError::Unopenable {
+                path: path.to_path_buf(),
+                problem: format!("would not zero what it deletes, and reports {set}"),
+            });
+        }
+    }
 
     // Referential integrity is off by default in SQLite, and a foreign key that
     // is not enforced is documentation.
@@ -504,6 +539,43 @@ mod tests {
             .unwrap()
     }
 
+    /// The query log asks for `secure_delete = FAST`, and gets it before its migrations; the other
+    /// stores open as SQLite leaves them (ADR-324 point 7). Break: no pragma, and the log reads 0;
+    /// the pragma on every store, and the other reads 2.
+    #[test]
+    fn only_a_store_that_asks_zeroes_what_it_deletes() {
+        for (freed, expected) in [(Freed::Left, 0), (Freed::ZeroedInPlace, 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let seen = std::cell::Cell::new(-1);
+            let steps: &[Migration] = &[Migration {
+                version: 1,
+                statements: "CREATE TABLE thing (a INTEGER)",
+            }];
+            let (connection, _) = open_with(
+                &dir.path().join("t.sqlite"),
+                Durability::Flush,
+                freed,
+                steps,
+                &Steps {
+                    prepare: &|connection, _| {
+                        seen.set(
+                            connection
+                                .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+                                .unwrap(),
+                        );
+                        Ok(())
+                    },
+                    commit: &|commit| commit(),
+                },
+            )
+            .unwrap();
+            let set: i64 = connection
+                .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!((set, seen.get()), (expected, expected), "{freed:?}");
+        }
+    }
+
     /// A step that its prepare refuses writes nothing: the open answers the error of the prepare as
     /// it is, and the database stays at the step before, without the table of the refused step.
     /// Break: call the prepare after the step has run and committed, and the version reads 2.
@@ -524,6 +596,7 @@ mod tests {
         let refused = open_with(
             &path,
             Durability::Flush,
+            Freed::Left,
             steps,
             &Steps {
                 prepare: &|_, version| match version {

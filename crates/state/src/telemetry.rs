@@ -28,7 +28,7 @@ use tadoru_core::{ClientName, Transport};
 use crate::error::StoreError;
 #[cfg(test)]
 use crate::open::open;
-use crate::open::{Durability, Migration, Steps, open_committing_with};
+use crate::open::{Durability, Freed, Migration, Steps, open_committing_with};
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
@@ -92,6 +92,9 @@ mod recount;
 #[cfg(test)]
 mod recount_tests;
 mod room;
+mod scrub;
+#[cfg(test)]
+mod scrub_tests;
 mod share;
 #[cfg(test)]
 mod start_tests;
@@ -137,6 +140,7 @@ pub(crate) mod gate {
         InStep,
         Commit,
         GiveBack,
+        Redacted,
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
@@ -1853,6 +1857,7 @@ impl TelemetryStore {
         let connection = open_committing_with(
             &path,
             Durability::Relaxed,
+            Freed::ZeroedInPlace,
             MIGRATIONS,
             &Steps {
                 prepare: &|connection, version| {
@@ -2285,7 +2290,7 @@ fn write_rows(
                 // recorded ahead of it and would then keep the value.
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     write_and_clear(&connection, &mut batch, dropped, privacy, live);
-                    do_work(&connection, work, privacy);
+                    do_work(&connection, work, privacy, path);
                     pruning.lists_changed();
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
@@ -2351,7 +2356,7 @@ fn write_rows(
             // Only what is there now. A sender that keeps sending is not waited
             // for, because a shutdown that waits for the query path is a shutdown
             // that never finishes.
-            drain(&connection, waiting, dropped, privacy, live);
+            drain(&connection, waiting, dropped, privacy, live, path);
             return;
         }
 
@@ -2393,12 +2398,18 @@ fn open_in_thread(
     };
     // The give-back runs before the log is ready, so the routes answer `query-log-starting` for
     // its time too (`10-web-console/06-query-log.md`, "After the copy").
-    let opened =
-        open_committing_with(path, Durability::Relaxed, MIGRATIONS, &steps).inspect(|connection| {
-            room::give_back(connection, path, &|| {
-                stage.cancelled.load(Ordering::Relaxed) || stopping.load(Ordering::Relaxed)
-            });
+    let opened = open_committing_with(
+        path,
+        Durability::Relaxed,
+        Freed::ZeroedInPlace,
+        MIGRATIONS,
+        &steps,
+    )
+    .inspect(|connection| {
+        room::give_back(connection, path, &|| {
+            stage.cancelled.load(Ordering::Relaxed) || stopping.load(Ordering::Relaxed)
         });
+    });
     match opened {
         Ok(connection) if stage.reach(Lifecycle::Ready) => {
             tracing::info!(
@@ -2498,7 +2509,9 @@ fn write_and_clear(
 }
 
 /// Do one piece of work that is not a row.
-fn do_work(connection: &Connection, work: Work, privacy: &Privacy) {
+///
+/// A redaction runs under [`scrub::Redacting`].
+fn do_work(connection: &Connection, work: Work, privacy: &Privacy, path: &Path) {
     let (column, purge, who, at, live, done) = match work {
         Work::Fold { done } => {
             let _ = done.send(aggregate(connection, privacy));
@@ -2514,7 +2527,11 @@ fn do_work(connection: &Connection, work: Work, privacy: &Privacy) {
         } => (column, purge, who, at, live, done),
         Work::Row(_) => return,
     };
-    let answer = redact_column(connection, column, purge, &who, at, privacy);
+    let answer = scrub::Redacting::begin(connection).and_then(|redacting| {
+        let answer = redact_column(connection, column, purge, &who, at, privacy);
+        drop(redacting);
+        answer
+    });
     // Before the answer, whether the redaction committed or not, so no read that starts after the
     // caller hears back reuses a count of the rows as they were (`07-hourly-stats.md`).
     live.void();
@@ -2527,6 +2544,7 @@ fn do_work(connection: &Connection, work: Work, privacy: &Privacy) {
         ),
         Err(error) => tracing::error!(%error, column = column.label(), "could not clear a column"),
     }
+    gate::reach(gate::Point::Redacted, path);
     // A caller that gave up is not an error: the work is done either way, and the
     // record of it is in the database.
     #[cfg(test)]
@@ -2715,6 +2733,7 @@ fn drain(
     dropped: &Arc<Dropped>,
     privacy: &Privacy,
     live: &Live,
+    path: &Path,
 ) {
     for _ in 0..DRAIN_PASSES {
         let mut batch = Vec::with_capacity(BATCH);
@@ -2735,7 +2754,7 @@ fn drain(
                 // busy".
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     write_and_clear(connection, &mut batch, dropped, privacy, live);
-                    do_work(connection, work, privacy);
+                    do_work(connection, work, privacy, path);
                     empty = false;
                 }
                 Err(_) => break,
@@ -4794,6 +4813,7 @@ mod tests {
                 &Arc::default(),
                 &Privacy::default(),
                 &Live::default(),
+                &dir.path().join(FILE),
             );
         });
 
