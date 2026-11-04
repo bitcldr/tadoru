@@ -161,6 +161,22 @@ test("the chart of devices has its color, its legend, its bands and its name", (
   assert.match(page, /<WaitingPanel title=\{t\("overview\.devices"\)\} panel="devicesPerHour">\s*<DevicesChart/)
 })
 
+test("each line of the summary of the devices has a text with a place for each of its values", () => {
+  withZone("UTC", () => {
+    const summary = devicesSummary(
+      deviceSeries([hour(at(0), { queries: 5, devices: 2 }), hour(at(1), { queries: 5 })], START, at(1)),
+      "24h",
+    )
+    assert.equal(summary.length, 2)
+    for (const { key, values } of summary) {
+      const text = english(key)
+      assert.equal(typeof text, "string", key)
+      for (const name of Object.keys(values))
+        assert.match(String(text), new RegExp(`\\{\\{${name}[,}]`), `${key}: ${name}`)
+    }
+  })
+})
+
 test("each word of the devices panel has a text", () => {
   for (const key of [
     "overview.devices",

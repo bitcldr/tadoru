@@ -1083,7 +1083,10 @@
       "worstAt": "Slowest hour, at {{time}}: {{duration}}"
     },
     "chart": {
-      "title": "Queries per hour, by answer"
+      "title": "Queries per hour, by answer",
+      "summary": "The most queries in one hour: {{queries, number}}, at {{time}}.",
+      "blockedSummary": "The most blocked queries in one hour: {{blocked, number}}, at {{time}}.",
+      "failedSummary": "The most failed queries in one hour: {{failed, number}}, at {{time}}."
     },
     "series": {
       "cached": "Cached",

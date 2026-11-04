@@ -130,6 +130,16 @@ export function oldZoneAddress(params: { id: string }, search: { id?: string }):
   return params.id === "zone" && search.id !== undefined && search.id !== "" ? search.id : null
 }
 
+// The redirect of the route of a zone: an old address opens /zones/<id>/ in place of its entry in
+// the history, so Back does not return to it. Any other address gives null and opens as it is.
+export function zoneRedirect(
+  params: { id: string },
+  search: { id?: string },
+): { to: "/zones/$id/"; params: { id: string }; replace: true } | null {
+  const id = oldZoneAddress(params, search)
+  return id === null ? null : { to: "/zones/$id/", params: { id }, replace: true }
+}
+
 // Finds the group and item of the page at the path, for the breadcrumb of
 // the top bar. A child page gives the item of its parent. It answers null
 // for a path that is not in navigation.

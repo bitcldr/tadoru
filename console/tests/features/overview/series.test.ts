@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
 import { rangeOf } from "../../../lib/polling/overview-range.ts"
-import { axisTicks, hasQueries, hourlySeries, SERIES } from "../../../features/overview/series.ts"
-import { withZone } from "../../helpers.ts"
+import { axisTicks, hasQueries, hourlySeries, queriesSummary, SERIES } from "../../../features/overview/series.ts"
+import { english, withZone } from "../../helpers.ts"
 
 const HOUR_MS = 3_600_000
 const START = Date.UTC(2026, 9, 18, 0, 0, 0)
@@ -149,4 +150,53 @@ test("axisTicks marks the first hour of each local day under TZ=Asia/Kolkata", (
     if (old === undefined) delete process.env.TZ
     else process.env.TZ = old
   }
+})
+
+test("queriesSummary gives the busiest hour, and the hours with the most blocked and failed queries", () => {
+  withZone("UTC", () => {
+    const hours = [
+      hour(START, { queries: 4, blocked: 3 }),
+      hour(START + HOUR_MS, { queries: 9, blocked: 1, failed: 2 }),
+      hour(START + 2 * HOUR_MS, { queries: 9, blocked: 3, failed: 1 }),
+    ]
+    assert.deepEqual(queriesSummary(hourlySeries(hours, START, START + 2 * HOUR_MS), "24h"), [
+      { key: "overview.chart.summary", values: { queries: 9, time: "01:00" } },
+      { key: "overview.chart.blockedSummary", values: { blocked: 3, time: "00:00" } },
+      { key: "overview.chart.failedSummary", values: { failed: 2, time: "01:00" } },
+    ])
+  })
+})
+
+test("queriesSummary names no hour of blocked or failed queries where the range has none", () => {
+  withZone("UTC", () => {
+    const points = hourlySeries([hour(START + HOUR_MS, { queries: 5, cached: 2 })], START, START + 2 * HOUR_MS)
+    assert.deepEqual(queriesSummary(points, "7d"), [
+      { key: "overview.chart.summary", values: { queries: 5, time: "2026-10-18 01:00" } },
+    ])
+    assert.deepEqual(queriesSummary(hourlySeries([], START, START + HOUR_MS), "24h"), [])
+  })
+})
+
+test("each line of the summary of the chart has a text with a place for each of its values", () => {
+  withZone("UTC", () => {
+    const points = hourlySeries([hour(START, { queries: 9, blocked: 3, failed: 2 })], START, START)
+    const summary = queriesSummary(points, "24h")
+    assert.equal(summary.length, 3)
+    for (const { key, values } of summary) {
+      const text = english(key)
+      assert.equal(typeof text, "string", key)
+      for (const name of Object.keys(values))
+        assert.match(String(text), new RegExp(`\\{\\{${name}[,}]`), `${key}: ${name}`)
+    }
+  })
+})
+
+// The chart has the title of its panel as its name, and a line for a screen reader sums it up, as
+// the chart of devices does.
+test("the chart of queries has the title of its panel as its name, and a line for a screen reader", () => {
+  const chart = readFileSync(new URL("../../../features/overview/queries-chart.tsx", import.meta.url), "utf8")
+  assert.match(chart, /const title = t\("overview\.chart\.title"\)/)
+  assert.match(chart, /<PanelSection title=\{title\} aside=\{<Legend \/>\}/)
+  assert.match(chart, /<BarChart\s+data=\{points\}\s+title=\{title\}/)
+  assert.match(chart, /<p className="sr-only">\s*\{queriesSummary\(points, range\)/)
 })

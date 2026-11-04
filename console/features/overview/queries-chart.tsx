@@ -4,7 +4,14 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
 import { formatCount, formatHourOfDate } from "@/lib/format"
 import type { OverviewRange } from "@/lib/polling/overview-range"
-import { hasQueries, SERIES, type SeriesPoint, timeAxis, Y_AXIS_WIDTH } from "@/features/overview/series"
+import {
+  hasQueries,
+  queriesSummary,
+  SERIES,
+  type SeriesPoint,
+  timeAxis,
+  Y_AXIS_WIDTH,
+} from "@/features/overview/series"
 import type { Panel } from "@/lib/polling/panel"
 
 type QueriesChartProps = {
@@ -18,18 +25,29 @@ type QueriesChartProps = {
 // with words, so a color is never alone. Recharts writes style attributes,
 // which the content security policy refuses in the HTML (ADR-017). So the
 // chart draws only in the browser, after its data arrives. The prerendered
-// page holds the gray bars of the loading state.
+// page holds the gray bars of the loading state. The chart has the title of
+// its panel as its name, and a line for a screen reader sums it up.
 export function QueriesChart({ panel, range, retry }: QueriesChartProps) {
   const { t } = useTranslation()
+  const title = t("overview.chart.title")
   return (
-    <PanelSection title={t("overview.chart.title")} aside={<Legend />} className="gap-3">
+    <PanelSection title={title} aside={<Legend />} className="gap-3">
       <PanelState
         panel={panel}
         retry={retry}
         loadingClass="h-64"
         empty={{ when: (points) => !hasQueries(points), text: t("overview.noQueries") }}
       >
-        {(points) => <Bars points={points} range={range} />}
+        {(points) => (
+          <>
+            <p className="sr-only">
+              {queriesSummary(points, range)
+                .map((phrase) => t(phrase.key, phrase.values))
+                .join(" ")}
+            </p>
+            <Bars points={points} range={range} title={title} />
+          </>
+        )}
       </PanelState>
     </PanelSection>
   )
@@ -49,7 +67,7 @@ function Legend() {
   )
 }
 
-function Bars({ points, range }: { points: SeriesPoint[]; range: OverviewRange }) {
+function Bars({ points, range, title }: { points: SeriesPoint[]; range: OverviewRange; title: string }) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   // A thin line of the page color between the parts of a bar. With hundreds
@@ -59,7 +77,7 @@ function Bars({ points, range }: { points: SeriesPoint[]; range: OverviewRange }
   return (
     <div className="h-64 w-full">
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={points} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} barCategoryGap={1}>
+        <BarChart data={points} title={title} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} barCategoryGap={1}>
           <CartesianGrid vertical={false} stroke="var(--border)" />
           <XAxis {...timeAxis(points, range, lang)} />
           <YAxis

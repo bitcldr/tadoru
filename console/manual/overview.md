@@ -117,6 +117,10 @@ parts. So the parts can add up to more than the number of queries.
 An hour with no query has no bar. If the whole range has no query, the chart says "No queries in
 this range".
 
+A screen reader reads the hour with the most queries, for example "The most queries in one hour:
+120, at 14:00.". It also reads the hours with the most blocked queries and the most failed
+queries, if the range has such queries.
+
 ## Active devices per hour
 
 The chart "Active devices per hour" has one dark gray bar for each hour of the time range. The
