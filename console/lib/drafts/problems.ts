@@ -30,3 +30,21 @@ export function entryOfProblem(
   const entry = Object.hasOwn(sent, list) ? sent[list]?.[Number(place)] : undefined
   return entry === undefined ? null : { list, key: entry.key, member: member ?? null }
 }
+
+// One labelled value of where a refusal points: the key of its label in
+// common.json, and the value as the server gave it.
+export type ProblemPlace = { label: string; value: string }
+
+// The file and the setting that a refusal names, in that order, each with its
+// label. A refusal of clients.toml, such as a group that still names a removed
+// source, then shows `clients.toml` and `group.kids.sources`, because the
+// detail of the server names no group. The server sends the full path of the
+// file, and the line gives its name alone, as the user knows it. A field that
+// the server leaves out or leaves empty gives no line.
+export function placeOfProblem(problem: Pick<Problem, "setting" | "file">): ProblemPlace[] {
+  const places: ProblemPlace[] = []
+  const file = problem.file?.split("/").pop()
+  if (file) places.push({ label: "settings.list.file", value: file })
+  if (problem.setting) places.push({ label: "settings.list.setting", value: problem.setting })
+  return places
+}

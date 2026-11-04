@@ -17,6 +17,7 @@ import type { Problem } from "@/lib/api/problem"
 import { problemText } from "@/lib/feedback/problem-message"
 import { type Check, checkLines, type CheckTone } from "@/lib/drafts/check"
 import type { ListChange } from "@/lib/drafts/list-changes"
+import { placeOfProblem } from "@/lib/drafts/problems"
 import { reviewFooter, takesDone } from "@/lib/form-close"
 
 // The parts that the pages share which edit lists of tables, such as the
@@ -91,13 +92,14 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
 // each change of each list, by entry, and the line about the comments of the
 // file (ADR-040.3). "Save changes" sends the list. A refusal at a place shows
 // the words of the server under the line of its entry, and any other one
-// above the list. As it opens, the review sends the dry run and shows its
-// answer above the list, and a refusal of the check marks the line of its
-// entry the same way. The answer never locks "Save changes" (ADR-036). The
-// review opens from the save bar, not from a form, so "Back" closes the
-// drawer and the draft stays on the page. The review holds no change of its
-// own, so each close is at once. While the save sends, nothing closes the
-// drawer, and "Back" is off. The review closes when the save works.
+// above the list, with the file and the setting that it names. As it opens,
+// the review sends the dry run and shows its answer above the list, and a
+// refusal of the check marks the line of its entry the same way. The answer
+// never locks "Save changes" (ADR-036). The review opens from the save bar,
+// not from a form, so "Back" closes the drawer and the draft stays on the
+// page. The review holds no change of its own, so each close is at once.
+// While the save sends, nothing closes the drawer, and "Back" is off. The
+// review closes when the save works.
 export function ListsReview(props: ReviewProps) {
   const { groups, about, pickFirst, ready, conflict, stale, saving, unknown, refusal, check } = props
   const { onOpen, onClose, onSave, finalFocus } = props
@@ -148,7 +150,7 @@ export function ListsReview(props: ReviewProps) {
                 })}
               </div>
             ) : null}
-            {above ? <ProblemLines problem={above} /> : null}
+            {above ? <RefusalLines problem={above} /> : null}
             {/* Why "Save changes" waits, above the list, so it is in view. */}
             {unknown ? <p className="text-ochre text-sm font-medium">{t("settings.unknown")}</p> : null}
             {stale ? <p className="text-ochre text-sm font-medium">{t("settings.check.stale")}</p> : null}
@@ -194,6 +196,29 @@ export function ListsReview(props: ReviewProps) {
         </div>
       </FormDrawer>
     </>
+  )
+}
+
+// A problem above the list: the words of the server, then the file and the
+// setting that it names, each with its label. So a refusal of clients.toml
+// shows the group that still names a removed source.
+function RefusalLines({ problem }: { problem: Problem }) {
+  const { t } = useTranslation()
+  const places = placeOfProblem(problem)
+  return (
+    <div className="flex flex-col gap-2">
+      <ProblemLines problem={problem} />
+      {places.length > 0 ? (
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-sm">
+          {places.map((place) => (
+            <div key={place.label} className="contents">
+              <dt className="text-muted-foreground">{t(place.label)}</dt>
+              <dd className="font-mono break-all">{place.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+    </div>
   )
 }
 

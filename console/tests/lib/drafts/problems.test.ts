@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import { fieldOfProblem } from "../../../lib/drafts/draft.ts"
 import type { Keyed } from "../../../lib/drafts/list-changes.ts"
-import { entryOfProblem } from "../../../lib/drafts/problems.ts"
+import { entryOfProblem, placeOfProblem } from "../../../lib/drafts/problems.ts"
 
 const FILE = "/srv/tadoru/config/blocking.toml"
 
@@ -78,4 +78,19 @@ test("fieldOfProblem with the scope source gives null for refresh_hours, and wit
   assert.equal(fieldOfProblem("blocking", { setting: "refresh_hours", file: FILE }, ["source"]), null)
   assert.equal(fieldOfProblem("blocking", { setting: "mode", file: FILE }, ["regex"]), null)
   assert.equal(fieldOfProblem("blocking", { setting: "mode", file: FILE }, ["mode", "block_v4"])?.key, "mode")
+})
+
+test("placeOfProblem gives the name of the file and then the setting of a refusal, each with its label", () => {
+  assert.deepEqual(placeOfProblem({ file: "/srv/tadoru/config/clients.toml", setting: "group.kids.sources" }), [
+    { label: "settings.list.file", value: "clients.toml" },
+    { label: "settings.list.setting", value: "group.kids.sources" },
+  ])
+})
+
+test("placeOfProblem gives a line only for each field that the server gives with a value", () => {
+  assert.deepEqual(placeOfProblem({ setting: "source" }), [{ label: "settings.list.setting", value: "source" }])
+  assert.deepEqual(placeOfProblem({ file: FILE }), [{ label: "settings.list.file", value: "blocking.toml" }])
+  assert.deepEqual(placeOfProblem({ file: "clients.toml" }), [{ label: "settings.list.file", value: "clients.toml" }])
+  assert.deepEqual(placeOfProblem({ file: "", setting: "" }), [])
+  assert.deepEqual(placeOfProblem({}), [])
 })
