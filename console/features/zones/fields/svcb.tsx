@@ -70,7 +70,7 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
         <FieldDescription>{t("zones.fields.paramsHelp")}</FieldDescription>
         {/* The status stays mounted, so a screen reader reads the note when
             it comes. */}
-        <p role="status" className="text-ochre text-sm font-medium empty:sr-only">
+        <p role="status" className="text-ochre text-sm empty:sr-only">
           {aliasParams(form.priority, params) ? t("zones.fields.aliasParams") : null}
         </p>
         {params.map((row, index) => {
@@ -183,7 +183,7 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
                     />
                     <FieldDescription id={`${rowId}-help`}>{t(valueHelp)}</FieldDescription>
                     {valueNote ? (
-                      <p id={`${rowId}-note`} className="text-ochre text-sm font-medium">
+                      <p id={`${rowId}-note`} className="text-ochre text-sm">
                         {t(valueNote.key, valueNote.values)}
                       </p>
                     ) : null}

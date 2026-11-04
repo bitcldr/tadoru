@@ -321,7 +321,7 @@ function RuleTabs(props: TabsProps) {
           <TabsContent key={tab.id} value={tab.id} className="flex flex-col gap-4">
             {theirs !== null ? (
               <div role="status" className="flex flex-wrap items-center gap-3 text-sm">
-                <p className="text-ochre font-medium">{t("rules.conflict", { revision: theirs.revision ?? "" })}</p>
+                <p className="text-ochre">{t("rules.conflict", { revision: theirs.revision ?? "" })}</p>
                 <Button variant="outline" size="sm" onClick={() => onPick(tab.id, "mine")}>
                   {t("rules.keepMine")}
                 </Button>

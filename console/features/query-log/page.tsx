@@ -201,7 +201,7 @@ function LogPanel({ filters, pollPlace, onSort, sizing }: LogPanelProps) {
     body = (
       <>
         {data.dropped > 0 ? (
-          <p role="status" className="text-ochre text-sm font-medium">
+          <p role="status" className="text-ochre text-sm">
             {t("queries.dropped", { count: data.dropped })}
           </p>
         ) : null}
@@ -288,7 +288,7 @@ function SortLine({ filters }: { filters: LogFilters }) {
       <NavLink
         {...logHref({ ...filters, sort: "time", order: "desc" })}
         resetScroll={false}
-        className="text-primary focus-visible:outline-ring rounded-sm font-medium underline-offset-4 hover:underline focus-visible:outline-2"
+        className="text-primary focus-visible:outline-ring rounded-sm underline-offset-4 hover:underline focus-visible:outline-2"
       >
         {t("queries.sorted.reset")}
       </NavLink>

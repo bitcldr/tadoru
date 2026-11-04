@@ -20,16 +20,16 @@ export function AnameTable({ lines }: { lines: readonly AnameLine[] }) {
         <table className="w-full text-sm">
           <thead className="text-muted-foreground text-left max-md:sr-only">
             <tr className="h-10 border-b">
-              <th scope="col" className="px-3 font-medium">
+              <th scope="col" className="px-3 font-normal">
                 {t("zones.aname.owner")}
               </th>
-              <th scope="col" className="px-3 font-medium">
+              <th scope="col" className="px-3 font-normal">
                 {t("zones.aname.state")}
               </th>
-              <th scope="col" className="px-3 font-medium whitespace-nowrap">
+              <th scope="col" className="px-3 font-normal whitespace-nowrap">
                 {t("zones.aname.checked")}
               </th>
-              <th scope="col" className="px-3 font-medium whitespace-nowrap">
+              <th scope="col" className="px-3 font-normal whitespace-nowrap">
                 {t("zones.aname.succeeded")}
               </th>
             </tr>
@@ -40,10 +40,8 @@ export function AnameTable({ lines }: { lines: readonly AnameLine[] }) {
                 key={index}
                 className="border-b last:border-b-0 max-md:grid max-md:grid-cols-2 max-md:gap-x-3 max-md:gap-y-1 max-md:px-3 max-md:py-2"
               >
-                <td className="px-3 py-2 font-mono font-medium wrap-anywhere max-md:min-w-0 max-md:p-0">
-                  {line.owner}
-                </td>
-                <td className="px-3 py-2 font-medium whitespace-nowrap max-md:p-0 max-md:text-right">
+                <td className="px-3 py-2 font-mono wrap-anywhere max-md:min-w-0 max-md:p-0">{line.owner}</td>
+                <td className="px-3 py-2 whitespace-nowrap max-md:p-0 max-md:text-right">
                   <span className={line.state.color === null ? "text-muted-foreground" : STATE_CLASS[line.state.color]}>
                     {textOf(line.state.word, t)}
                   </span>

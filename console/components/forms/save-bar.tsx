@@ -28,11 +28,9 @@ export function SaveBar({ count, waiting, onDiscard, line, review }: SaveBarProp
   return (
     <div className="bg-background sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 md:-mx-8 md:px-8">
       <div role="status" className="flex flex-col gap-0.5 text-sm tabular-nums">
-        <p className="font-medium">{t("settings.changes", { count })}</p>
-        {pickFirst ? <p className="text-ochre font-medium">{t(pickFirst.key, pickFirst.values)}</p> : null}
-        {line ? (
-          <p className={`font-medium ${line.tone === "ochre" ? "text-ochre" : "text-crimson"}`}>{line.text}</p>
-        ) : null}
+        <p>{t("settings.changes", { count })}</p>
+        {pickFirst ? <p className="text-ochre">{t(pickFirst.key, pickFirst.values)}</p> : null}
+        {line ? <p className={line.tone === "ochre" ? "text-ochre" : "text-crimson"}>{line.text}</p> : null}
       </div>
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" onClick={() => setAsking(true)}>

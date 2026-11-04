@@ -229,7 +229,7 @@ function FileItem({ file }: { file: PreviewFile }) {
   const { t } = useTranslation()
   return (
     <li className="flex flex-col gap-1.5">
-      <span className="font-medium">
+      <span>
         <Line line={file.line} />
       </span>
       {file.settings && file.settings.length > 0 ? (

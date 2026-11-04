@@ -206,20 +206,20 @@ function Rows({
             </colgroup>
             <thead className="bg-background text-muted-foreground sticky top-0 z-10 text-left">
               <tr className="h-10 border-b">
-                <th scope="col" className="px-3 font-medium">
+                <th scope="col" className="px-3 font-normal">
                   {t("zones.owner")}
                 </th>
-                <th scope="col" className="px-3 font-medium">
+                <th scope="col" className="px-3 font-normal">
                   {t("zones.type")}
                 </th>
-                <th scope="col" className="px-3 text-right font-medium">
+                <th scope="col" className="px-3 text-right font-normal">
                   <CodeTip info={t("zones.ttlInfo")}>{t("zones.ttl")}</CodeTip>
                 </th>
-                <th scope="col" className="px-3 font-medium">
+                <th scope="col" className="px-3 font-normal">
                   {t("zones.data")}
                 </th>
                 {editing ? (
-                  <th scope="col" className="px-3 font-medium">
+                  <th scope="col" className="px-3 font-normal">
                     <span className="sr-only">{t("zones.actions")}</span>
                   </th>
                 ) : null}
@@ -257,7 +257,7 @@ function Rows({
               </span>
             )
             const off = line.off ? (
-              <span className="text-muted-foreground shrink-0 font-sans font-medium">{t("zones.off")}</span>
+              <span className="text-muted-foreground shrink-0 font-sans">{t("zones.off")}</span>
             ) : null
             const actions = editing ? (
               <RecordActions
@@ -275,7 +275,7 @@ function Rows({
                 {phone ? (
                   <td className="flex flex-col gap-0.5 px-3 py-2">
                     <div className="flex items-center gap-3">
-                      <span className={`min-w-0 font-medium wrap-anywhere ${struck}`}>{line.owner}</span>
+                      <span className={`min-w-0 wrap-anywhere ${struck}`}>{line.owner}</span>
                       <span className="text-muted-foreground shrink-0">
                         <PhoneLabel text={t("zones.type")} />
                         <RecordType type={line.type} />
@@ -293,7 +293,7 @@ function Rows({
                   </td>
                 ) : (
                   <>
-                    <td className={`px-3 py-2 font-medium wrap-anywhere ${struck}`}>{line.owner}</td>
+                    <td className={`px-3 py-2 wrap-anywhere ${struck}`}>{line.owner}</td>
                     <td className="px-3 py-2">
                       <RecordType type={line.type} />
                     </td>

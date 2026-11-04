@@ -68,7 +68,7 @@ export function UserMenu({ session }: { session: Session }) {
         <AvatarFallback className="rounded-lg">{identity.user.slice(0, 1).toUpperCase()}</AvatarFallback>
       </Avatar>
       <span className="grid flex-1 text-left text-sm leading-tight">
-        <span className="truncate font-medium">{identity.user}</span>
+        <span className="truncate">{identity.user}</span>
         <span className="text-muted-foreground truncate text-xs">{t(`role.${identity.role}`)}</span>
       </span>
     </>
@@ -94,7 +94,7 @@ export function UserMenu({ session }: { session: Session }) {
           </DropdownMenuTrigger>
           <DropdownMenuContent side={isMobile ? "bottom" : "right"} align="end" sideOffset={4} className="w-56">
             <DropdownMenuGroup>
-              <DropdownMenuLabel className="text-foreground flex items-center gap-2 px-1 py-1.5 font-normal">
+              <DropdownMenuLabel className="text-foreground flex items-center gap-2 px-1 py-1.5">
                 {who}
               </DropdownMenuLabel>
               {expiresAt === undefined || openedAt === null ? null : (

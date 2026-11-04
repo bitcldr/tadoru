@@ -63,7 +63,7 @@ function ThawForm({
       </DialogHeader>
       <ProblemLines problem={problem} id={problemId} />
       {unknown ? (
-        <p role="alert" className="text-crimson text-sm font-medium">
+        <p role="alert" className="text-crimson text-sm">
           {t("zones.thawUnknown")}
         </p>
       ) : null}

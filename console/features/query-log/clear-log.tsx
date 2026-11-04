@@ -81,9 +81,7 @@ export function ClearLog() {
       >
         <Field orientation="horizontal">
           <Checkbox id={purgeId} checked={purge} onCheckedChange={(next) => setPurge(next === true)} />
-          <FieldLabel htmlFor={purgeId} className="font-normal">
-            {t(words.purge)}
-          </FieldLabel>
+          <FieldLabel htmlFor={purgeId}>{t(words.purge)}</FieldLabel>
         </Field>
       </Ask>
     </>

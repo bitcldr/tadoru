@@ -234,7 +234,7 @@ function ZoneBody({ id }: { id: string }) {
         />
       ) : null}
       {editable && save.moved ? (
-        <p role="status" className="text-ochre text-sm font-medium">
+        <p role="status" className="text-ochre text-sm">
           {t("zones.edit.moved")}
         </p>
       ) : null}
@@ -354,7 +354,7 @@ function Gone({ text }: { text: string }) {
   return (
     <Shell>
       <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-6">
-        <p className="font-medium break-all">{text}</p>
+        <p className="font-semibold break-all">{text}</p>
         <NavLink to="/zones/" className={buttonVariants({ variant: "outline" })}>
           {t("zones.backToZones")}
         </NavLink>

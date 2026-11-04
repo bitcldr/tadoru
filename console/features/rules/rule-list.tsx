@@ -158,7 +158,7 @@ export function RuleRows({
                 <div className="flex flex-col gap-0.5 md:flex-row md:items-baseline md:gap-6">
                   <span className="flex min-w-0 flex-col gap-0.5 md:w-1/2 md:shrink-0">
                     <span className="flex flex-wrap items-baseline gap-x-2">
-                      <span className={`font-mono font-medium wrap-anywhere ${struck}`}>{text(row.entry)}</span>
+                      <span className={`font-mono wrap-anywhere ${struck}`}>{text(row.entry)}</span>
                       {row.mark ? (
                         <span className="text-muted-foreground text-xs">{t(`rules.mark.${row.mark}`)}</span>
                       ) : null}
@@ -176,9 +176,7 @@ export function RuleRows({
                     </span>
                   )}
                 </div>
-                {refused ? (
-                  <p className="text-crimson text-xs font-medium break-words">{problemText(refused, t)}</p>
-                ) : null}
+                {refused ? <p className="text-crimson text-xs break-words">{problemText(refused, t)}</p> : null}
               </div>
               {actions ? <div className="flex shrink-0 items-center">{actions(row)}</div> : null}
             </li>

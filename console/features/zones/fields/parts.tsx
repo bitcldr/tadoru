@@ -228,7 +228,7 @@ export function RecordInput({
       />
       {help === null ? null : <FieldDescription id={`${id}-help`}>{help}</FieldDescription>}
       {/* The status stays mounted, so a screen reader reads each new note. */}
-      <p id={`${id}-hint`} role="status" className="text-ochre text-sm font-medium empty:sr-only">
+      <p id={`${id}-hint`} role="status" className="text-ochre text-sm empty:sr-only">
         {hint}
       </p>
       {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}

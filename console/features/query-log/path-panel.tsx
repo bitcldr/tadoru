@@ -203,7 +203,7 @@ function Stop({ label, stop, marker, last = false }: StopProps) {
       </div>
       <div className="flex min-w-0 flex-col gap-1 pb-6">
         <p className="text-muted-foreground text-sm">{label}</p>
-        <p className="font-medium wrap-anywhere">
+        <p className="wrap-anywhere">
           <Line line={stop} />
         </p>
         {stop.details.length === 0 ? null : (

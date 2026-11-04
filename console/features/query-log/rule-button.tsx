@@ -178,7 +178,7 @@ export function RuleButton({
           <>
             <ProblemLines problem={read.kind === "failed" ? read.problem : refusal} />
             {line === null ? null : (
-              <p role="status" className="text-ochre text-sm font-medium">
+              <p role="status" className="text-ochre text-sm">
                 {t(line.key, line.values)}
               </p>
             )}

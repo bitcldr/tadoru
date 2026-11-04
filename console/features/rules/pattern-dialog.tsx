@@ -208,7 +208,7 @@ function PatternForm({ entry, added, onDone }: Omit<PatternDialogProps, "open" |
           {help("groups")}
           {groups.kind === "loading" ? <Loading rows={1} className="h-5 w-40" /> : null}
           {groups.kind === "failed" ? (
-            <p role="alert" className="text-crimson text-sm font-medium">
+            <p role="alert" className="text-crimson text-sm">
               {t("rules.dialog.groupsUnread")} {problemText(groups.problem, t)}
             </p>
           ) : null}
@@ -220,7 +220,7 @@ function PatternForm({ entry, added, onDone }: Omit<PatternDialogProps, "open" |
                   checked={named.includes(name)}
                   onCheckedChange={(on) => toggle(name, on === true)}
                 />
-                <FieldLabel htmlFor={`${id}-group-${name}`} className="font-mono font-normal">
+                <FieldLabel htmlFor={`${id}-group-${name}`} className="font-mono">
                   {name}
                 </FieldLabel>
               </Field>

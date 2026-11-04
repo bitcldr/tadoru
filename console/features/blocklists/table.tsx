@@ -87,7 +87,7 @@ export function BlocklistTable({
             return (
               <div className="flex min-w-0 flex-col font-mono">
                 <span className="flex flex-wrap items-baseline gap-x-2">
-                  <span id={`${nameId}-${row.index}`} className={`font-medium break-all ${struck}`}>
+                  <span id={`${nameId}-${row.index}`} className={`break-all ${struck}`}>
                     {String(row.original.entry.id ?? "")}
                   </span>
                   {mark ? (
@@ -106,13 +106,13 @@ export function BlocklistTable({
             const { report } = row.original
             if (report === null) {
               return (
-                <span className="text-muted-foreground font-medium">
+                <span className="text-muted-foreground">
                   {t(stateKnown ? "blocklists.notReadYet" : "blocklists.stateUnknown")}
                 </span>
               )
             }
             const word = stateOf(report)
-            return <span className={`font-medium ${STATE_CLASS[word.color]}`}>{t(word.key, word.values)}</span>
+            return <span className={STATE_CLASS[word.color]}>{t(word.key, word.values)}</span>
           },
         }),
         helper.display({
@@ -177,7 +177,7 @@ export function BlocklistTable({
                 <th
                   key={header.id}
                   scope="col"
-                  className={`px-3 font-medium whitespace-nowrap ${COLUMN_CLASS[header.column.id as ColumnId].head}`}
+                  className={`px-3 font-normal whitespace-nowrap ${COLUMN_CLASS[header.column.id as ColumnId].head}`}
                 >
                   <table.FlexRender header={header} />
                 </th>
@@ -219,9 +219,7 @@ export function BlocklistTable({
                   <td colSpan={span} className="px-3 pt-1 pb-2.5 max-md:block">
                     <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-4">
                       <div className="flex flex-col gap-1">
-                        {refused ? (
-                          <p className="text-crimson text-sm font-medium break-words">{problemText(refused, t)}</p>
-                        ) : null}
+                        {refused ? <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p> : null}
                         {source ? <Under source={source} lines={lines} describedBy={`${nameId}-${row.index}`} /> : null}
                       </div>
                       {actions ? actions(row.original) : null}

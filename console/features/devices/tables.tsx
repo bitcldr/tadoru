@@ -46,7 +46,7 @@ export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id} className="h-10 border-b">
               {group.headers.map((header) => (
-                <th key={header.id} scope="col" className="w-1/2 px-3 font-medium whitespace-nowrap">
+                <th key={header.id} scope="col" className="w-1/2 px-3 font-normal whitespace-nowrap">
                   <table.FlexRender header={header} />
                 </th>
               ))}
@@ -95,7 +95,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
         groupHelper.accessor("name", {
           id: "name" satisfies GroupColumn,
           header: t("devices.group"),
-          cell: ({ row }) => <span className="font-mono font-medium break-all">{row.original.name}</span>,
+          cell: ({ row }) => <span className="font-mono break-all">{row.original.name}</span>,
         }),
         groupHelper.display({
           id: "devices" satisfies GroupColumn,
@@ -115,7 +115,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
             return (
               <>
                 <PhoneLabel text={t("devices.groups.blocking")} />
-                <span className={blocking.color === "ochre" ? "text-ochre font-medium" : undefined}>
+                <span className={blocking.color === "ochre" ? "text-ochre" : undefined}>
                   {t(blocking.key, blocking.values)}
                 </span>
               </>
@@ -186,7 +186,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
                 <th
                   key={header.id}
                   scope="col"
-                  className={`px-3 font-medium whitespace-nowrap ${COLUMN_CLASS[header.column.id as GroupColumn].head}`}
+                  className={`px-3 font-normal whitespace-nowrap ${COLUMN_CLASS[header.column.id as GroupColumn].head}`}
                 >
                   <table.FlexRender header={header} />
                 </th>

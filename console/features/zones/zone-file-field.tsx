@@ -67,7 +67,7 @@ export function ZoneFileField({ file, error, attempt, onChange, buttonRef }: Zon
       </div>
       <FieldDescription id={`${id}-help`}>{t("zones.file.help")}</FieldDescription>
       {error ? (
-        <p id={`${id}-error`} role="alert" className="text-crimson text-sm font-medium">
+        <p id={`${id}-error`} role="alert" className="text-crimson text-sm">
           {t(`zones.file.${error}`, values ?? {})}
         </p>
       ) : null}

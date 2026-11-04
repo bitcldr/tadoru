@@ -43,7 +43,7 @@ export function RecordActions({ line, owner, type, menu, edit, onAction, onUndo 
     <div className="text-foreground flex items-center justify-end gap-1 font-sans">
       {edit && edit.kind !== "add" ? (
         <>
-          <span className="text-muted-foreground text-sm font-medium whitespace-nowrap">{t(MARKS[edit.kind])}</span>
+          <span className="text-muted-foreground text-sm whitespace-nowrap">{t(MARKS[edit.kind])}</span>
           <Button
             variant="ghost"
             size="xs"

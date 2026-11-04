@@ -33,7 +33,7 @@ export function KindBar({ value, onChange }: KindBarProps) {
         {KINDS.map((kind) => (
           <Label
             key={kind}
-            className="has-[[data-checked]]:bg-primary has-[[data-checked]]:text-primary-foreground has-focus-visible:ring-ring/50 relative justify-center rounded-md py-1.5 font-medium has-focus-visible:ring-3 has-focus-visible:ring-inset"
+            className="has-[[data-checked]]:bg-primary has-[[data-checked]]:text-primary-foreground has-focus-visible:ring-ring/50 relative justify-center rounded-md py-1.5 has-focus-visible:ring-3 has-focus-visible:ring-inset"
           >
             <RadioGroupItem value={kind} className="absolute size-px opacity-0" />
             {t(`zones.kindWord.${kind}`)}

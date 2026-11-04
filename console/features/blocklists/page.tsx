@@ -207,9 +207,7 @@ export function Blocklists() {
       {edit.panel.problem && state.loaded ? <ProblemLines problem={edit.panel.problem} /> : null}
       {draft.theirs !== null ? (
         <div role="status" className="flex flex-wrap items-center gap-3 text-sm">
-          <p className="text-ochre font-medium">
-            {t("blocklists.conflict", { revision: draft.theirs.revision ?? "" })}
-          </p>
+          <p className="text-ochre">{t("blocklists.conflict", { revision: draft.theirs.revision ?? "" })}</p>
           <Button variant="outline" size="sm" onClick={() => edit.pick("source", "mine")}>
             {t("blocklists.keepMine")}
           </Button>
@@ -222,7 +220,7 @@ export function Blocklists() {
         <div className="flex flex-col gap-2">
           <RefusalLines problem={above.problem} />
           {aboutDevices(above) ? (
-            <NavLink to="/devices/" className="text-sm font-medium underline underline-offset-4">
+            <NavLink to="/devices/" className="text-sm underline underline-offset-4">
               {t("blocklists.toDevices")}
             </NavLink>
           ) : null}
@@ -310,7 +308,7 @@ function StateProblem({ problem }: { problem: Problem }) {
   const { t } = useTranslation()
   const message = problemMessage(problem, t)
   return (
-    <p role="alert" className="text-crimson text-sm font-medium">
+    <p role="alert" className="text-crimson text-sm">
       {isNotRunning(problem) ? `${t("blocklists.notRunning")} ` : ""}
       {message.detail ?? message.title}
     </p>

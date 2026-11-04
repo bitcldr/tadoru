@@ -19,11 +19,11 @@ type ColumnId = "revision" | "when" | "who" | "what" | "state"
 // header goes and each row stacks: the revision, the state and the time on
 // the first line, then who, then what changed.
 const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> = {
-  revision: { head: "text-right", cell: "text-right font-medium whitespace-nowrap tabular-nums max-md:order-1" },
+  revision: { head: "text-right", cell: "text-right whitespace-nowrap tabular-nums max-md:order-1" },
   when: { head: "", cell: "whitespace-nowrap tabular-nums max-md:order-3" },
-  who: { head: "", cell: "break-words max-md:order-4 max-md:basis-full max-md:font-medium md:max-w-48" },
+  who: { head: "", cell: "break-words max-md:order-4 max-md:basis-full md:max-w-48" },
   what: { head: "", cell: "w-full min-w-0 break-words max-md:order-5 max-md:basis-full" },
-  state: { head: "", cell: "font-medium whitespace-nowrap max-md:order-2" },
+  state: { head: "", cell: "whitespace-nowrap max-md:order-2" },
 }
 
 const features = tableFeatures({})
@@ -118,7 +118,7 @@ export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
                 <th
                   key={header.id}
                   scope="col"
-                  className={`px-3 font-medium whitespace-nowrap ${COLUMN_CLASS[header.column.id as ColumnId].head}`}
+                  className={`px-3 font-normal whitespace-nowrap ${COLUMN_CLASS[header.column.id as ColumnId].head}`}
                 >
                   <table.FlexRender header={header} />
                 </th>

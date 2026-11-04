@@ -35,7 +35,7 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> =
   device: { head: "w-44", cell: "" },
   name: { head: "", cell: "" },
   type: { head: "w-24", cell: "font-mono" },
-  result: { head: "w-40", cell: "font-medium" },
+  result: { head: "w-40", cell: "" },
   elapsed: { head: "w-32 text-right", cell: "text-right tabular-nums" },
 }
 
@@ -68,7 +68,7 @@ function SortButton({
     <button
       type="button"
       onClick={onClick}
-      className={`hover:text-foreground focus-visible:outline-ring -mx-1 inline-flex items-center gap-1 rounded-sm px-1 font-medium whitespace-nowrap focus-visible:outline-2 ${active ? "text-foreground" : ""}`}
+      className={`hover:text-foreground focus-visible:outline-ring -mx-1 inline-flex items-center gap-1 rounded-sm px-1 whitespace-nowrap focus-visible:outline-2 ${active ? "text-foreground" : ""}`}
     >
       {end ? arrow : null}
       {label}
@@ -148,7 +148,7 @@ function PhoneCell({ row, range }: { row: Query; range: LogRange }) {
         <span className="min-w-0 truncate">
           <NameCell row={row} />
         </span>
-        <span className="shrink-0 font-medium">
+        <span className="shrink-0">
           <ResultCell row={row} />
         </span>
       </div>
@@ -329,7 +329,7 @@ function RowTable({ rows, box, phone, range, sort, onSort, onOpen }: RowTablePro
                       key={header.id}
                       scope="col"
                       aria-sort={active ? (sort.order === "desc" ? "descending" : "ascending") : undefined}
-                      className={`px-3 font-medium ${headClass(id, range)}`}
+                      className={`px-3 font-normal ${headClass(id, range)}`}
                     >
                       {by === undefined ? (
                         <table.FlexRender header={header} />

@@ -25,7 +25,7 @@ export function StubPanel({ panel }: { panel: Panel }) {
           <ul className="flex flex-col gap-1.5">
             {panel.servers.map((server, index) => (
               <li key={index} className="font-mono wrap-anywhere">
-                <span className="font-medium">{server.name}</span>
+                <span>{server.name}</span>
                 {server.addresses.length === 0 ? null : (
                   <span className="text-muted-foreground tabular-nums">
                     {" "}
@@ -48,7 +48,7 @@ export function StubPanel({ panel }: { panel: Panel }) {
       ) : null}
       {state === null ? null : (
         <Item label={t("zones.stub.state")}>
-          <span className={`font-medium ${state.color === null ? "text-muted-foreground" : STATE_CLASS[state.color]}`}>
+          <span className={state.color === null ? "text-muted-foreground" : STATE_CLASS[state.color]}>
             {textOf(state.word, t)}
           </span>
         </Item>

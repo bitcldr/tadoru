@@ -17,9 +17,9 @@ type ColumnId = "name" | "kind" | "state" | "records" | "serial" | "actions"
 // the kind, the records and the serial. An empty element after the state
 // (the "after" of the row) breaks the line.
 const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> = {
-  name: { head: "", cell: "font-mono font-medium break-all max-md:order-1 max-md:min-w-0 max-md:flex-1" },
+  name: { head: "", cell: "font-mono break-all max-md:order-1 max-md:min-w-0 max-md:flex-1" },
   kind: { head: "", cell: "whitespace-nowrap max-md:order-3" },
-  state: { head: "", cell: "font-medium whitespace-nowrap max-md:order-1" },
+  state: { head: "", cell: "whitespace-nowrap max-md:order-1" },
   records: { head: "text-right", cell: "text-right font-mono whitespace-nowrap tabular-nums max-md:order-4" },
   serial: { head: "text-right", cell: "text-right font-mono whitespace-nowrap tabular-nums max-md:order-5" },
   actions: { head: "w-px", cell: "w-px text-right whitespace-nowrap max-md:order-1" },
@@ -130,7 +130,7 @@ export function ZoneTable({
                 <th
                   key={header.id}
                   scope="col"
-                  className={`px-3 font-medium whitespace-nowrap ${COLUMN_CLASS[header.column.id as ColumnId].head}`}
+                  className={`px-3 font-normal whitespace-nowrap ${COLUMN_CLASS[header.column.id as ColumnId].head}`}
                 >
                   <table.FlexRender header={header} />
                 </th>
