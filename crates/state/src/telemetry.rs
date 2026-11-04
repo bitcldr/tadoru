@@ -6768,6 +6768,12 @@ impl Reader {
     /// after it can hold no list for the same reasons, and an hour before it holds none, so its
     /// questions are in [`OTHER`] alone (`10-web-console/07-hourly-stats.md`, "How far back the
     /// names reach").
+    ///
+    /// `names_missing` says whether an hour after `names_since` had questions and its list names
+    /// no key: no list, because `store_names` or `store_clients` was off then or a purge dropped
+    /// it, or `other` alone, because its rows named nothing. It is false where `names_since` is
+    /// `None`. With the buckets of [`Reader::hourly`] beside them, a reader can tell a loss of
+    /// names from a quiet hour.
     pub fn top(
         &self,
         which: Top,
@@ -6793,11 +6799,19 @@ impl Reader {
             let mut replaced = Vec::new();
             let mut live = Vec::new();
             let mut live_since = None;
+            // Each counted hour, its questions, and whether its list from the rows names a key:
+            // `None` where its switch is off, so its folded list stays.
+            let mut counted = Vec::new();
             for (hour, count) in seen.counted(from, to) {
                 let list = match which {
                     Top::Domains => count.domains.as_ref(),
                     Top::Clients => count.clients.as_ref(),
                 };
+                counted.push((
+                    hour,
+                    count.bucket.queries,
+                    list.map(|list| list.iter().any(|ranked| ranked.key != OTHER)),
+                ));
                 if let Some(list) = list {
                     if list.iter().any(|ranked| ranked.key != OTHER) {
                         live_since = Some(live_since.map_or(hour, |since: i64| since.min(hour)));
@@ -6894,9 +6908,14 @@ impl Reader {
                 }
             }
             let names_since = self.names_since(which.table(), from, to, &replaced, live_since)?;
+            let names_missing = match names_since {
+                Some(since) => self.names_missing(which.table(), since, to, &counted)?,
+                None => false,
+            };
             Ok(RankedTop {
                 ranked,
                 names_since,
+                names_missing,
             })
         })
     }
@@ -7073,6 +7092,62 @@ impl Reader {
             (Some(folded), Some(live)) => Some(folded.min(live)),
             (folded, live) => folded.or(live),
         })
+    }
+
+    /// Whether an hour after `since`, up to `to`, had questions and its list in `table` names no key
+    /// other than [`OTHER`]: no list at all, because a switch was off or a purge dropped it, or
+    /// `other` alone, because its rows named nothing. A clock hour of `counted` answers with its
+    /// questions from the rows, and with its list from the rows where it has one, else its folded
+    /// list; every other hour with its bucket and its folded list. An hour with no question loses
+    /// nothing.
+    ///
+    /// One probe of the key of the table for each bucket after `since`.
+    fn names_missing(
+        &self,
+        (table, column): (&str, &str),
+        since: i64,
+        to: i64,
+        counted: &[(i64, i64, Option<bool>)],
+    ) -> Result<bool, StoreError> {
+        const FAILED: &str = "reading which hours name no key";
+        let folded_names = |hour: i64| -> Result<bool, StoreError> {
+            self.connection
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM {table} WHERE hour = ?1 AND {column} <> ?2)"
+                    ),
+                    params![hour, OTHER],
+                    |row| row.get(0),
+                )
+                .map_err(|error| StoreError::failed(FAILED, &error))
+        };
+        for &(hour, queries, named) in counted {
+            if hour <= since || queries == 0 {
+                continue;
+            }
+            let named = match named {
+                Some(named) => named,
+                None => folded_names(hour)?,
+            };
+            if !named {
+                return Ok(true);
+            }
+        }
+        let hours: Vec<i64> = counted.iter().map(|&(hour, ..)| hour).collect();
+        self.connection
+            .query_row(
+                &format!(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM stats_hourly AS h
+                          WHERE h.hour > ?1 AND h.hour <= ?2 AND h.queries > 0
+                            AND h.hour NOT IN (SELECT value FROM json_each(?4))
+                            AND NOT EXISTS (SELECT 1 FROM {table} AS l
+                                             WHERE l.hour = h.hour AND l.{column} <> ?3))"
+                ),
+                params![since, to, OTHER, as_json(&hours)?],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed(FAILED, &error))
     }
 
     /// Whether the folded list of blocked names of `hour` is whole for `blocked` questions: its
@@ -7599,6 +7674,9 @@ pub struct RankedTop {
     pub ranked: Vec<Ranked>,
     /// The oldest hour of the range whose list holds a key, as [`Reader::top`] says.
     pub names_since: Option<i64>,
+    /// Whether an hour of the range after [`Self::names_since`] had questions and its list names
+    /// no key, as [`Reader::top`] says. False where `names_since` is `None`.
+    pub names_missing: bool,
 }
 
 /// The most blocked names of a range, whether the list is the whole truth, and how far back it

@@ -5110,11 +5110,17 @@ pub struct TopList {
     /// or `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names
     /// a key. The hour that holds now counts where the answer counted it from the query log. A
     /// quiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows
-    /// an hour with questions before it, or a later hour with questions that no list names, which
-    /// `exact` of `GET /api/stats/top-blocked` covers.
+    /// an hour with questions before it, or where `names_missing` is true.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, example = 1789134000000_i64)]
     pub names_since: Option<i64>,
+    /// Whether an hour of the range after `names_since` had questions and its list names no key:
+    /// it holds no list, because `store_names` or `store_clients` was off then or a purge cleared
+    /// it, or `other` alone, because its questions named nothing. Its questions are in `other`
+    /// alone. The hour that holds now counts as for `names_since`. False where `names_since` is
+    /// absent: then no hour names a key.
+    #[schema(example = false)]
+    pub names_missing: bool,
 }
 
 /// The most a top list answers with.
@@ -5196,6 +5202,7 @@ async fn hourly(
 ///
 /// `names_since` says how far back the lists name anything. The oldest hours lose their lists
 /// first, to the share of `retention_mib` that the lists may take, and keep their counts.
+/// `names_missing` says whether a later hour with questions names nothing.
 ///
 /// Role: any role.
 #[utoipa::path(
@@ -5204,7 +5211,7 @@ async fn hourly(
     tag = "statistics",
     params(TopOf),
     responses(
-        (status = 200, body = TopList, description = "The busiest first, and how far back the list names them", example = json!({"ranks": [{"key": "example.com.", "queries": 412, "blocked": 0}, {"key": "other", "queries": 118, "blocked": 0}], "names_since": 1789134000000_i64})),
+        (status = 200, body = TopList, description = "The busiest first, and how far back the list names them", example = json!({"ranks": [{"key": "example.com.", "queries": 412, "blocked": 0}, {"key": "other", "queries": 118, "blocked": 0}], "names_since": 1789134000000_i64, "names_missing": false})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A kind or a range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -5261,6 +5268,7 @@ async fn top(
                 })
                 .collect(),
             names_since: found.names_since,
+            names_missing: found.names_missing,
         })
         .into_response(),
         Ok(Err(error)) => Problem::query_log(
@@ -14655,6 +14663,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let top: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(top["names_since"], 0, "{body}");
+        assert_eq!(top["names_missing"], false, "{body}");
         let ranked = top["ranks"].as_array().expect("a list");
         assert_eq!(ranked.len(), 2, "{body}");
         assert_eq!(
@@ -14683,7 +14692,7 @@ mod tests {
         for (path, empty) in [
             (
                 "/api/stats/top?kind=clients&from=1&to=2",
-                serde_json::json!({"ranks": []}),
+                serde_json::json!({"ranks": [], "names_missing": false}),
             ),
             (
                 "/api/stats/top-blocked?from=1&to=2",
@@ -14736,6 +14745,22 @@ mod tests {
             assert_eq!(property["type"], "integer", "{schema}");
             assert!(!property.to_string().contains("null"), "{property}");
         }
+    }
+
+    /// `names_missing` of a top list is always in the answer, a boolean. Break: make it optional.
+    #[test]
+    fn the_top_list_says_always_whether_names_are_missing() {
+        use utoipa::PartialSchema as _;
+        let schema = serde_json::to_value(TopList::schema()).unwrap();
+        let required = schema["required"].as_array().unwrap();
+        assert!(
+            required.contains(&serde_json::json!("names_missing")),
+            "{schema}"
+        );
+        assert_eq!(
+            schema["properties"]["names_missing"]["type"], "boolean",
+            "{schema}"
+        );
     }
 
     /// The hour that holds now is in the answer from the rows, before any fold, and `counting`
