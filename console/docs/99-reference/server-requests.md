@@ -22,7 +22,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | The servers that recursion asked, in each row of the query log             | none    | The path of one answer                |
 | Routes that forward a per-node request to another node (14.09)             | none    | Phase 05                              |
 | Which list or rule blocks a name for a device (10.05)                      | E6      | Search lists                          |
-| Top blocked names                                                          | D7      | The overview                          |
+| `names_missing` on `TopBlocked`, as on `TopList`                           | none    | The note of the top blocked names     |
 | Active devices per hour                                                    | D8      | The overview                          |
 | Queries per hour by record type                                            | D9      | The overview                          |
 | Queries per hour by transport: UDP, TCP, DoT, DoH, DoQ                     | none    | The overview                          |
@@ -84,9 +84,11 @@ already showed rows. The server main at 4bfd1487 counts the current hour of
 `GET /api/stats/top` then still answered from the hourly totals alone. The server now counts the
 current hour there too, from the rows of the query log, so its row here is gone.
 
-The console finds a later server through probes of the OpenAPI document (ADR-013, ADR-015). Each
-probe guesses a name, because these requests have no design yet. The server can adopt a name as it
-is. If it chooses another name, the maintainer decides, and the probe changes in one line.
+The console finds a later server through probes of the OpenAPI document (ADR-013, ADR-015). The
+probes of D4 guess a name, because those requests have no design yet. The server can adopt a name
+as it is. If it chooses another name, the maintainer decides, and the probe changes in one line.
+The server on `main` (54811de8) has the route and the fields of the other probes, with the names
+that the probes look for.
 
 | Request                | Probe of the console                    | Where                          |
 | ---------------------- | --------------------------------------- | ------------------------------ |
@@ -99,9 +101,10 @@ is. If it chooses another name, the maintainer decides, and the probe changes in
 | By transport           | Field `transports` of the schema `Hour` | `features/overview/waiting.ts` |
 | By source              | Field `forwarded` of the schema `Hour`  | `features/overview/waiting.ts` |
 
-The filter by group of D4 has no probe yet. The shapes of these answers are not known, so the
-console cannot draw them yet. A panel or a filter with a ready probe still shows its waiting line
-or its waiting chip. A change of the console follows each server change.
+The filter by group of D4 has no probe yet. The top blocked names of D7 draw where their probe
+is ready. The other panels of the overview keep their waiting line, also with a ready probe,
+until the console draws them. A filter of D4 keeps its waiting chip, because its shape is not
+known. A change of the console follows each server change.
 
 ## What phase 03 learned
 

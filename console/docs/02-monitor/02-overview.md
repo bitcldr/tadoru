@@ -5,9 +5,9 @@
 The overview is the first screen. A status icon beside the title says whether the server is
 healthy, and its popup names each problem. Five cards
 give the counts of the time range. A chart shows the queries per hour by how each was answered.
-Two top lists show the busiest names and devices, and a donut shows how the queries were
-answered. Panels that wait for the server keep their place and say so (ADR-013). The page polls
-with `01-polling.md`.
+Three top lists show the busiest names, the most blocked names and the busiest devices, and a
+donut shows how the queries were answered. Panels that wait for the server keep their place and
+say so (ADR-013). The page polls with `01-polling.md`.
 
 ## Why
 
@@ -22,13 +22,14 @@ the range, and each read takes the ends of the range from the clock when it star
 (`features/overview/reads.ts`). So when one poll crosses the start of a UTC hour, a top list can
 cover a range one hour later than the hours. The next poll reads them all again and heals it.
 
-| Route                       | Role     | What the page does with the answer                                     |
-| --------------------------- | -------- | ---------------------------------------------------------------------- |
-| `GET /api/health`           | Open     | Gives the problems of the status icon                                  |
-| `GET /api/stats/hourly`     | Any role | Gives the cards and the chart. `from` and `to` are epoch milliseconds  |
-| `GET /api/stats/top`        | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)      |
-| `GET /api/blocking/sources` | Any role | Gives the card "Rules on lists", the sum of `serving.rules`            |
-| `GET /api/info`             | Any role | Gives the start of the server and the settings that wait for a restart |
+| Route                        | Role     | What the page does with the answer                                     |
+| ---------------------------- | -------- | ---------------------------------------------------------------------- |
+| `GET /api/health`            | Open     | Gives the problems of the status icon                                  |
+| `GET /api/stats/hourly`      | Any role | Gives the cards and the chart. `from` and `to` are epoch milliseconds  |
+| `GET /api/stats/top`         | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)      |
+| `GET /api/stats/top-blocked` | Any role | Gives the top blocked names, where the OpenAPI document has the route  |
+| `GET /api/blocking/sources`  | Any role | Gives the card "Rules on lists", the sum of `serving.rules`            |
+| `GET /api/info`              | Any role | Gives the start of the server and the settings that wait for a restart |
 
 - `GET /api/health` answers `live`, `revision`, `listen` and `upstreams`, and the optional parts
   `last_failure`, `blocking`, `blocking_disabled`, `dnssec`, `clock`, `certificates`,
@@ -45,12 +46,16 @@ cover a range one hour later than the hours. The next poll reads them all again 
   `names_missing` is `true` where a later hour with questions names no key. The page gives notes
   from both where names were lost ("How far back a list reaches"). A body without `ranks`, as
   from a server of contract 2, gives a problem of the type `console/bad-body`.
+- `GET /api/stats/top-blocked` answers `{ names, exact, names_since }`. `names` is
+  `[{ key, blocked }]`, most blocked first, with one last `other` row. The page sends `limit=10`.
+  `names_since` follows the blocked names. `exact` is `false` where an hour of the range holds a
+  part of its list of blocked names, or none. A body without `names` gives a problem of the type
+  `console/bad-body`.
 - A server that keeps no lists answers 503 to `GET /api/blocking/sources`.
 
 The server on `main` now answers each of these, but the console does not draw them yet. Each one
 keeps its row in `docs/99-reference/server-requests.md` until a release of the console uses it:
 
-- Top blocked names (D7).
 - Active devices per hour (D8).
 - Queries per hour by record type (D9).
 - Queries per hour by transport, and by source: authoritative, resolved and forwarded.
@@ -68,11 +73,14 @@ encodes the rest.
   `lib/api/stats.ts`. `readTop` takes `list` as `names` or `devices`, and sends it as `domains`
   or `clients`. It gives the whole answer, `TopRanks`, so the cache keeps `names_since` too.
   `topQuery` adds the ends of the range that it asked for, as `TopRead`.
+- `readTopBlocked({ from, to, limit }, ...)` in `lib/api/stats.ts` gives the whole answer,
+  `TopBlocked`. `topBlockedQuery` adds the ends of the range, as `TopBlockedRead`.
 - `readBlocklists(signal?, send?)` in `lib/api/blocklists.ts`.
 - `readInfo(signal?, send?)` in `lib/api/info.ts`.
 - The queries: `healthQuery`, `infoQuery` and `sourcesQuery` in `lib/api/`, because other pages
-  read those keys too. `hourlyQuery(range)` and `topQuery(list, range)` in
-  `features/overview/reads.ts`, because they hold the rule of the range.
+  read those keys too. `hourlyQuery(range)`, `topQuery(list, range)` and
+  `topBlockedQuery(range)` in `features/overview/reads.ts`, because they hold the rule of the
+  range.
 
 ### The format helpers
 
@@ -242,12 +250,19 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   days, so 30 days opens all its rows. `deviceHref(address, range)` in `lib/top-rows.ts`
   builds the link, such as `/queries/?range=7d&device=<address>`, and encodes the colons of an
   IPv6 address.
-- Each table has three columns: the name or the device, the queries, and the blocked share. A
-  long name is cut with an ellipsis, and its full text is in the `title` of its cell.
-- One poll cycle reads the two top lists with `limit=10`, beside the other routes. Each list has
+- The tables of names and devices have three columns: the name or the device, the queries, and
+  the blocked share. A long name is cut with an ellipsis, and its full text is in the `title` of
+  its cell.
+- One poll cycle reads the three top lists with `limit=10`, beside the other routes. Each list has
   its own loading and error state. A list with no rows says "No queries in this range", or its
   note where it has one.
 - A list that lost names has a gray note under its rows, as "How far back a list reaches" says.
+- The top blocked names sit between the two other lists. `blockedRows(names)` in
+  `lib/top-rows.ts` leaves out the `other` row. The table has two columns: the name, and its
+  blocked queries, 8rem wide so that "Blocked queries" fits on one line. A list with no row says "No blocked queries in this range", or its note where it
+  has one. The page reads the list only where the probe of its panel is ready (`panelReady` in
+  `features/overview/waiting.ts`). A server without the route answers 404, which would fail the
+  panel in place of its waiting line. A poll does not read a query that waits.
 - `donutParts(parts)` in `features/overview/donuts.ts` gives every part, biggest first. A part of 0 is
   left out. Each part has its number and its percent for the legend. The percent has one decimal.
   The tenths that rounding leaves go to the parts with the biggest remainders, so the percents of
@@ -302,16 +317,20 @@ log uses it for its filters. The probes of the panels are data, in `features/ove
 | Transports              | `hasField("Hour", "transports")`            | none    |
 | Parts of How answered   | `hasField("Hour", "forwarded")`             | none    |
 
-The probes guess the names that the server will use. A wrong guess keeps a panel waiting, and a
+The probes name the route and the fields of the server. A wrong name keeps a panel waiting, and a
 change of one line fixes it. A waiting panel keeps its title and place, and says "Arrives with a
 later Tadoru release".
+
+The probes meet the names of the OpenAPI document of the server on `main` (54811de8), so none
+changed.
 
 `WaitingPanel` in `features/overview/waiting-panel.tsx` draws one. `probeView(api, probe)` in
 `lib/api/capabilities.ts` gives what it shows: gray bars while the OpenAPI document loads, or the
 waiting line. The filters of the query log use the same function. A document that the console
-cannot read keeps the panel waiting. No waiting panel draws content yet, so each one keeps its
-waiting line, also with a ready probe. "Active devices per hour" cannot draw, because the shape of
-its field is not known. The first panel that draws content adds it to `WaitingPanel`.
+cannot read keeps the panel waiting. A panel that the console draws gives its content as the
+children of `WaitingPanel`, which shows them in place of the waiting line where the probe is
+ready. A panel without children keeps its waiting line, also with a ready probe. The top blocked
+names draw. The other panels wait for their tasks.
 
 ### Deferred
 
@@ -360,8 +379,31 @@ hours first:
   hours, as before.
 - Each note is a line of its own under the rows. A list with no row has no `names_since`, so it
   has one note at most, `reachNone`, and shows it in place of "No queries in this range".
-- The top blocked names wait for their panel. Their `names_since` follows the blocked names, and
-  the hours count all queries, so their note needs its own rule.
+
+The top blocked names have a rule of their own, `blockedNotes(hours, read, range)`, and
+`blockedListNotes` as the page shows them. Their `names_since` follows the blocked names, so the
+hours count their blocked queries, not all of them. A range that blocks nothing in its first
+hours then loses no name. Their later hours have no `names_missing`. `exact` says more: it is
+`false` where an hour holds a part of its list, such as an hour of more than 1000 blocked names.
+
+| Case                                                        | Note                          |
+| ----------------------------------------------------------- | ----------------------------- |
+| An hour with blocked queries starts before `names_since`    | `overview.top.blockedSince`   |
+| An hour with blocked queries, and no `names_since`          | `overview.top.blockedNone`    |
+| `exact` is `false`, and neither of these                    | `overview.top.blockedInexact` |
+| None of these, such as a range that blocks nothing at first | No note                       |
+
+- The notes of `names_since` have keys of their own, because their words also name an older
+  Tadoru release. Right after the upgrade to a server with the route, the older hours have no
+  list of blocked names, because the older release counted none.
+- The note of `exact` names no cause, because the server does not say which one it is. The
+  manual names the causes.
+- An hour with blocked queries before `names_since` holds no list, so `exact` is `false` for it
+  too. Its note says it all, so the list shows one note at most. The server does not say which
+  hours hold a part of a list, so the console cannot tell whether a later hour lost names too.
+  `names_missing` on `TopBlocked` would say it, and it has a row in
+  `docs/99-reference/server-requests.md`.
+- Without the hours, only the note of `exact` shows, because the server gives it.
 
 ### Words on the screen
 
@@ -419,6 +461,11 @@ hours first:
 | `overview.top.device`                          | Device                                                                                                                                               |
 | `overview.top.queries`                         | Queries                                                                                                                                              |
 | `overview.top.blockedShare`                    | Blocked                                                                                                                                              |
+| `overview.top.blockedCount`                    | Blocked queries                                                                                                                                      |
+| `overview.top.noBlocked`                       | No blocked queries in this range                                                                                                                     |
+| `overview.top.blockedSince`                    | The list counts from {{time}} on. An older Tadoru release, the size of the query log, the privacy settings or a clear took the lists before it.      |
+| `overview.top.blockedNone`                     | This range has no list. An older Tadoru release, the size of the query log, the privacy settings or a clear took its lists.                          |
+| `overview.top.blockedInexact`                  | Some hours of this range hold only part of their blocked names, or none.                                                                             |
 | `overview.top.reachSince`                      | The list counts from {{time}} on. Older hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log. |
 | `overview.top.reachNone`                       | This range has no list. Its hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.             |
 | `overview.top.reachMissing`                    | Some hours after {{time}} lost their lists to the privacy settings or to a clear in the query log.                                                   |
@@ -471,9 +518,12 @@ hours first:
 - [ ] Take the screenshots, in both themes, at 360 px and wide, of every state, and of the popup
       opened by hover, tap and keyboard. Check the keyboard and touch paths by hand. This needs a
       browser.
-- [ ] Give the top blocked names a note of how far back they reach, once their panel is drawn.
+- [x] Draw the top blocked names from `GET /api/stats/top-blocked`, where the probe of the panel
+      is ready, and let `WaitingPanel` show the content of a panel that draws. Compare the
+      probes with the OpenAPI document of the server on `main` (54811de8): all five meet it.
+- [x] Give the top blocked names a note of how far back they reach, once their panel is drawn.
       Their `names_since` follows the blocked names, so the rule counts the blocked questions of
-      the hours, not all of them, and can use `exact`.
+      the hours, not all of them, and can use `exact`. Its notes name an older Tadoru release too.
 
 ## Testing
 
@@ -483,7 +533,10 @@ hours first:
   function calls
   its method and path, and gives the data or the problem of the answer.
 - `tests/lib/api/capabilities.test.ts` and `tests/features/overview/waiting.test.ts`: each probe
-  answers "waiting" for the fixture, and "ready" for a copy of the fixture with its probe added.
+  answers "ready" for the fixture, and "waiting" for a copy of the fixture without its route or
+  field. `panelReady` is false while the document loads, for a document that failed and for a
+  server without the route. From the source: only the top blocked names give `WaitingPanel` their
+  content, and their read waits for `panelReady`.
 - `tests/features/overview/info.test.ts`: the start from the uptime, with and without a build, and
   the restart problem with settings, with none and with no info.
 - `tests/features/overview/health-status.test.ts`: the summary of each level, and from the source:
@@ -499,7 +552,10 @@ hours first:
   older first, and `names_missing` without `names_since`, or a body without `names_missing`, gives
   no note of the later hours. `listNotes` gives no note before the read of the list, and the note
   of `names_missing` without the hours. A test of the source holds that both lists pass
-  `listNotes`.
+  `listNotes`. For the top blocked names: the hours count their blocked queries, an hour with
+  blocked queries before `names_since` gives `blockedSince` alone, no `names_since` gives
+  `blockedNone`, and `exact` false gives `blockedInexact`, also without the hours. The words of
+  the first two name an older Tadoru release, and the third names no cause.
 - `tests/features/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
   point still meet the buckets of the server. It sets the old zone back at the end.

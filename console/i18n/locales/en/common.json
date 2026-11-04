@@ -1105,6 +1105,11 @@
       "device": "Device",
       "queries": "Queries",
       "blockedShare": "Blocked",
+      "blockedCount": "Blocked queries",
+      "noBlocked": "No blocked queries in this range",
+      "blockedSince": "The list counts from {{time}} on. An older Tadoru release, the size of the query log, the privacy settings or a clear took the lists before it.",
+      "blockedNone": "This range has no list. An older Tadoru release, the size of the query log, the privacy settings or a clear took its lists.",
+      "blockedInexact": "Some hours of this range hold only part of their blocked names, or none.",
       "reachSince": "The list counts from {{time}} on. Older hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.",
       "reachNone": "This range has no list. Its hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.",
       "reachMissing": "Some hours after {{time}} lost their lists to the privacy settings or to a clear in the query log."

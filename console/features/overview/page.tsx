@@ -8,9 +8,10 @@ import { Cards } from "@/features/overview/cards"
 import { Donut } from "@/features/overview/donut"
 import { HealthStatus } from "@/features/overview/health-status"
 import { QueriesChart } from "@/features/overview/queries-chart"
-import { TopTable } from "@/features/overview/top-table"
+import { BlockedTable, TopTable } from "@/features/overview/top-table"
 import { WaitingPanel } from "@/features/overview/waiting-panel"
 import { PollBar } from "@/components/polling/poll-bar"
+import { useApi } from "@/contexts/api"
 import { RangeControl } from "@/components/polling/range-control"
 import { usePolling } from "@/hooks/use-polling"
 import { sourcesQuery } from "@/lib/api/blocklists"
@@ -20,11 +21,12 @@ import { keys } from "@/lib/api/keys"
 import { rulesCard } from "@/features/overview/card-data"
 import { answeredDonut } from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
-import { listNotes } from "@/features/overview/names-reach"
-import { hourlyQuery, topQuery, type TopRead } from "@/features/overview/reads"
+import { blockedListNotes, listNotes } from "@/features/overview/names-reach"
+import { hourlyQuery, topBlockedQuery, type TopBlockedRead, topQuery, type TopRead } from "@/features/overview/reads"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
 import { hourlySeries } from "@/features/overview/series"
-import { topRows } from "@/lib/top-rows"
+import { panelReady } from "@/features/overview/waiting"
+import { blockedRows, topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
 // The overview: the title with the status icon, the range control, the poll
@@ -61,11 +63,13 @@ function RangedOverview() {
 // note of its reach. The function is the same at each render, so `select`
 // runs again only for a new answer.
 const viewOf = (read: TopRead) => ({ rows: topRows(read.ranks), read })
+const blockedViewOf = (read: TopBlockedRead) => ({ rows: blockedRows(read.names), read })
 
 // Each route is a query, and each poll reads them all again in parallel.
 // Each query fills its own panel, so a failed route fails only its panel.
 // The rows of the top lists come from `select`, so they change only with a
-// new answer.
+// new answer. The top blocked names wait for the route of their panel, and a
+// poll does not read a query that waits.
 function OverviewPanels({ range, control }: { range: OverviewRange; control: React.ReactNode }) {
   const healthRead = useQuery(healthQuery())
   const info = useQuery(infoQuery())
@@ -73,6 +77,12 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const sources = useQuery(sourcesQuery())
   const names = useQuery({ ...topQuery("names", range), select: viewOf })
   const devices = useQuery({ ...topQuery("devices", range), select: viewOf })
+  const api = useApi()
+  const blocked = useQuery({
+    ...topBlockedQuery(range),
+    enabled: panelReady(api, "topBlocked"),
+    select: blockedViewOf,
+  })
   const polling = usePolling({
     keys: [
       keys.health,
@@ -81,6 +91,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
       keys.blockingSources,
       keys.top("names", range),
       keys.top("devices", range),
+      keys.topBlocked(range),
     ],
   })
 
@@ -101,6 +112,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const rules = rulesCard(sources)
   const topNames = panelOf({ data: names.data?.rows, error: names.error })
   const topDevices = panelOf({ data: devices.data?.rows, error: devices.error })
+  const topBlocked = panelOf({ data: blocked.data?.rows, error: blocked.error })
   const retry: Retry = { onRetry: polling.readNow, busy: polling.reading }
   const { t } = useTranslation()
 
@@ -115,7 +127,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           the right. On a narrow screen, the poll bar goes under the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         {control}
-        <PollBar polling={polling} failure={pollFailure([health, hours, rules, topNames, topDevices])} />
+        <PollBar polling={polling} failure={pollFailure([health, hours, rules, topNames, topDevices, topBlocked])} />
       </div>
       <Cards hours={hours} rules={rules} range={range} retry={retry} />
       <QueriesChart panel={series} range={range} retry={retry} />
@@ -129,7 +141,13 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           range={range}
           retry={retry}
         />
-        <WaitingPanel title={t("overview.top.blocked")} panel="topBlocked" />
+        <WaitingPanel title={t("overview.top.blocked")} panel="topBlocked">
+          <BlockedTable
+            panel={topBlocked}
+            notes={blockedListNotes(blocked.data?.read, hoursData?.hours, range)}
+            retry={retry}
+          />
+        </WaitingPanel>
         <TopTable
           title={t("overview.top.devices")}
           list="devices"

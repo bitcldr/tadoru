@@ -6,7 +6,16 @@ import type { QueryFunctionContext } from "@tanstack/query-core"
 
 import { unwrap } from "../../lib/api/client.ts"
 import { keys } from "../../lib/api/keys.ts"
-import { type Hour, type Range, readHourly, readTop, type TopList, type TopRanks } from "../../lib/api/stats.ts"
+import {
+  type Hour,
+  type Range,
+  readHourly,
+  readTop,
+  readTopBlocked,
+  type TopBlocked,
+  type TopList,
+  type TopRanks,
+} from "../../lib/api/stats.ts"
 import { type OverviewRange, rangeOf } from "../../lib/polling/overview-range.ts"
 
 // The rows that a top list shows. The server sends no more than this.
@@ -19,6 +28,9 @@ export type HoursRead = Range & { hours: Hour[] }
 // A top list, with the ends of the range that the read asked for. The note of how far back the
 // list reaches counts only the hours of that range (`names-reach.ts`).
 export type TopRead = Range & TopRanks
+
+// The top blocked names, with the ends of the range that the read asked for, as a top list.
+export type TopBlockedRead = Range & TopBlocked
 
 export function hourlyQuery(range: OverviewRange, send?: typeof fetch) {
   // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
@@ -40,6 +52,20 @@ export function topQuery(list: TopList, range: OverviewRange, send?: typeof fetc
     queryFn: async ({ signal }: QueryFunctionContext): Promise<TopRead> => {
       const span = rangeOf(range, Date.now())
       return { ...span, ...unwrap(await readTop({ list, ...span, limit: TOP_LIMIT }, signal, send)) }
+    },
+  }
+}
+
+// The top blocked names. The page reads them only where the server has the route
+// (`panelReady` of `waiting.ts`).
+export function topBlockedQuery(range: OverviewRange, send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.topBlocked(range),
+    queryFn: async ({ signal }: QueryFunctionContext): Promise<TopBlockedRead> => {
+      const span = rangeOf(range, Date.now())
+      return { ...span, ...unwrap(await readTopBlocked({ ...span, limit: TOP_LIMIT }, signal, send)) }
     },
   }
 }

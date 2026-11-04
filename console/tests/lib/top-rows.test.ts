@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { Rank } from "../../lib/api/stats.ts"
 import { stringifySearch } from "../../lib/nav-target.ts"
-import { deviceHref, topRows } from "../../lib/top-rows.ts"
+import { blockedRows, deviceHref, topRows } from "../../lib/top-rows.ts"
 
 // The address that a link target gives, as the router writes it.
 const address = ({ to, search }: { to: string; search: Record<string, unknown> }) => `${to}${stringifySearch(search)}`
@@ -54,4 +54,17 @@ test("deviceHref opens all the rows of the device for 30 days", () => {
 
 test("deviceHref encodes the colons of an IPv6 address", () => {
   assert.equal(address(deviceHref("fd00::1", "24h")), "/queries/?range=24h&device=fd00%3A%3A1")
+})
+
+test("blockedRows leaves out the other row, and keeps the order and the counts of the server", () => {
+  const names = [
+    { key: "ads.example.", blocked: 412 },
+    { key: "other", blocked: 18 },
+    { key: "track.example.", blocked: 40 },
+  ]
+  assert.deepEqual(blockedRows(names), [
+    { key: "ads.example.", blocked: 412 },
+    { key: "track.example.", blocked: 40 },
+  ])
+  assert.deepEqual(blockedRows([{ key: "other", blocked: 3 }]), [])
 })

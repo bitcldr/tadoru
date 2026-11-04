@@ -1,8 +1,8 @@
-// The statistics routes: the hourly buckets and the top lists. A query log
+// The statistics routes: the hourly buckets, the top lists and the top blocked names. A query log
 // that does not run answers 503. Tests give their own fetch as the last
 // parameter.
 import { call, type Result } from "./client.ts"
-import { hourly, top } from "./gen/sdk.gen.ts"
+import { hourly, top, topBlocked } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 
@@ -12,6 +12,10 @@ export type Rank = Gen.Rank
 // the range whose list names a key, and `names_missing`, whether a later hour with questions names
 // no key. The overview gives its notes from both where names were lost.
 export type TopRanks = Gen.TopList
+// The names with the most blocked questions: the names, `names_since` of the blocked names, and
+// `exact`, whether every hour of the range holds its whole list of blocked names.
+export type TopBlocked = Gen.TopBlocked
+export type BlockedRank = Gen.BlockedRank
 
 // A time range in milliseconds since the Unix epoch. Both ends are inside.
 export type Range = { from: number; to: number }
@@ -43,6 +47,23 @@ export async function readTop(
   const { ranks } = (answer.data ?? {}) as { ranks?: unknown }
   if (!Array.isArray(ranks)) {
     return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, "the answer holds no ranks") }
+  }
+  return answer
+}
+
+// GET /api/stats/top-blocked. Its `names` come most blocked first. The last row, with the key
+// `other`, sums the blocked questions past the limit. A body without `names` gives a problem of
+// the console, not a crash of a caller that reads them.
+export async function readTopBlocked(
+  { from, to, limit }: Range & { limit?: number },
+  signal?: AbortSignal,
+  send?: typeof fetch,
+): Promise<Result<TopBlocked>> {
+  const answer = await call(topBlocked({ query: { from, to, limit }, signal, fetch: send }))
+  if (!answer.ok) return answer
+  const { names } = (answer.data ?? {}) as { names?: unknown }
+  if (!Array.isArray(names)) {
+    return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, "the answer holds no names") }
   }
   return answer
 }

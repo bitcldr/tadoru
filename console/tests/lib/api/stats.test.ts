@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { readHourly, readTop } from "../../../lib/api/stats.ts"
+import { readHourly, readTop, readTopBlocked } from "../../../lib/api/stats.ts"
 import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
 const FROM = 1789134000000
@@ -109,4 +109,50 @@ test("readTop gives the problem of a 503", async () => {
   assert.ok(!result.ok)
   assert.equal(result.problem.status, 503)
   assert.equal(result.problem.title, "No query log")
+})
+
+test("readTopBlocked sends GET /api/stats/top-blocked with from, to and limit, and gives the whole answer", async () => {
+  const answer = {
+    exact: false,
+    names_since: FROM,
+    names: [
+      { key: "ads.example.", blocked: 412 },
+      { key: "other", blocked: 18 },
+    ],
+  }
+  const { calls, send } = stubFetch(() => json(answer))
+  const result = await readTopBlocked({ from: FROM, to: TO, limit: 10 }, undefined, send)
+  assert.equal(calls[0]?.url, `/api/stats/top-blocked?from=${FROM}&to=${TO}&limit=10`)
+  assert.equal(calls[0]?.init.method, "GET")
+  assert.deepEqual(result, { ok: true, data: answer, etag: undefined })
+})
+
+// The server leaves names_since out where no hour of the range names a blocked name.
+test("readTopBlocked gives an answer without names_since as the server sends it", async () => {
+  const answer = { exact: true, names: [] }
+  const { send } = stubFetch(() => json(answer))
+  const result = await readTopBlocked({ from: FROM, to: TO, limit: 10 }, undefined, send)
+  assert.deepEqual(result, { ok: true, data: answer, etag: undefined })
+})
+
+test("readTopBlocked gives a problem of the console for a body without names", async () => {
+  const { send } = stubFetch(() => json([{ key: "ads.example.", blocked: 412 }]))
+  const result = await readTopBlocked({ from: FROM, to: TO, limit: 10 }, undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, BAD_BODY_PROBLEM_TYPE)
+  assert.equal(result.problem.detail, "the answer holds no names")
+})
+
+test("readTopBlocked passes its signal to fetch", async () => {
+  const { nextCall, send } = heldFetch()
+  const controller = new AbortController()
+  void readTopBlocked({ from: FROM, to: TO, limit: 10 }, controller.signal, send)
+  assert.ok(followsSignal(await nextCall(), controller))
+})
+
+test("readTopBlocked gives the problem of a 503", async () => {
+  const { send } = stubFetch(unavailable)
+  const result = await readTopBlocked({ from: FROM, to: TO, limit: 10 }, undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 503)
 })

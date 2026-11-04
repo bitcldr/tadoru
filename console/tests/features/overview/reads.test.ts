@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { hourlyQuery, topQuery } from "../../../features/overview/reads.ts"
+import { hourlyQuery, topBlockedQuery, topQuery } from "../../../features/overview/reads.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { rangeOf } from "../../../lib/polling/overview-range.ts"
 import { json, stubFetch } from "../../helpers.ts"
@@ -46,6 +46,20 @@ test("a top list reads ten rows of its range, under a key of the list and the ra
   assert.deepEqual(read, { from: rangeOf("30d", to).from, to, ...answer })
   assert.equal(sent.get("kind"), "clients")
   assert.equal(sent.get("limit"), "10")
+})
+
+test("the top blocked names read ten rows of the range, under a key of the range, with its ends", async () => {
+  const answer = { exact: true, names_since: 0, names: [{ key: "ads.example.", blocked: 4 }] }
+  const { calls, send } = stubFetch(() => json(answer))
+  const query = topBlockedQuery("7d", send)
+  assert.deepEqual(query.queryKey, ["stats", "top-blocked", "7d"])
+  const read = await makeQueryClient().query(query)
+  const sent = new URL(calls[0]?.url ?? "", "http://console.invalid")
+  const to = Number(sent.searchParams.get("to"))
+  assert.equal(sent.pathname, "/api/stats/top-blocked")
+  assert.equal(Number(sent.searchParams.get("from")), rangeOf("7d", to).from)
+  assert.equal(sent.searchParams.get("limit"), "10")
+  assert.deepEqual(read, { from: rangeOf("7d", to).from, to, ...answer })
 })
 
 test("a failed read of the hours throws its problem", async () => {

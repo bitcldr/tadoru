@@ -101,8 +101,8 @@ notices first.
 
 ### The tables
 
-Top names and top devices come from `/api/stats/top`. Top blocked names needs a server change
-(D7).
+Top names and top devices come from `/api/stats/top`. Top blocked names come from
+`/api/stats/top-blocked` (D7).
 
 ### The donuts
 

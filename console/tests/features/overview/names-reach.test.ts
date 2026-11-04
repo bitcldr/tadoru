@@ -3,7 +3,14 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
-import { type ListReach, listNotes, namesNotes } from "../../../features/overview/names-reach.ts"
+import {
+  type BlockedReach,
+  blockedListNotes,
+  blockedNotes,
+  type ListReach,
+  listNotes,
+  namesNotes,
+} from "../../../features/overview/names-reach.ts"
 import { english, withZone } from "../../helpers.ts"
 
 const HOUR_MS = 3_600_000
@@ -141,7 +148,7 @@ test("a list whose hours are not read gives the note of names_missing alone", ()
   })
 })
 
-test("both top lists show the notes of listNotes", () => {
+test("each top list shows the notes of its rule", () => {
   const page = readFileSync(new URL("../../../features/overview/page.tsx", import.meta.url), "utf8")
   assert.match(page, /list="names"[^>]*notes=\{listNotes\(names\.data\?\.read, hoursData\?\.hours, range\)\}/)
   assert.match(page, /list="devices"[^>]*notes=\{listNotes\(devices\.data\?\.read, hoursData\?\.hours, range\)\}/)
@@ -149,11 +156,92 @@ test("both top lists show the notes of listNotes", () => {
   // Each note is a line of its own under the rows. A list with no row has one note at most, and
   // shows it in place of "No queries in this range".
   assert.match(table, /noteTexts\.map\(\(text\) => \(\s*<p key=\{text\}/)
-  assert.match(table, /text: noteTexts\[0\] \?\? t\("overview\.noQueries"\)/)
+  assert.match(table, /text: noteTexts\[0\] \?\? empty/)
+  assert.match(table, /empty=\{t\("overview\.noQueries"\)\}/)
+  // The top blocked names show the notes of blockedListNotes, and their own empty line.
+  assert.match(page, /<BlockedTable[^>]*notes=\{blockedListNotes\(blocked\.data\?\.read, hoursData\?\.hours, range\)\}/)
+  assert.match(table, /empty=\{t\("overview\.top\.noBlocked"\)\}/)
 })
 
 test("each key of the note has a text", () => {
-  for (const key of ["overview.top.reachSince", "overview.top.reachNone", "overview.top.reachMissing"]) {
+  for (const key of [
+    "overview.top.reachSince",
+    "overview.top.reachNone",
+    "overview.top.reachMissing",
+    "overview.top.blockedSince",
+    "overview.top.blockedNone",
+    "overview.top.blockedInexact",
+    "overview.top.noBlocked",
+  ]) {
     assert.equal(typeof english(key), "string", key)
   }
+  // The notes of the blocked names name an older release, which counted no list of them.
+  assert.match(String(english("overview.top.blockedSince")), /An older Tadoru release/)
+  assert.match(String(english("overview.top.blockedNone")), /An older Tadoru release/)
+  // The note of exact names no cause, because the server does not say which one it is.
+  assert.equal(
+    english("overview.top.blockedInexact"),
+    "Some hours of this range hold only part of their blocked names, or none.",
+  )
+})
+
+// The hours of a day with blocked questions in each hour from `first` to the end, and questions in
+// every hour.
+const blockedFrom = (first: number) =>
+  Array.from({ length: 24 }, (_, index) => ({ ...hour(index, 40), blocked: index >= first ? 5 : 0 }))
+
+const blockedReach = (names_since: number | undefined, exact: boolean): BlockedReach =>
+  names_since === undefined ? { from: FROM, to: TO, exact } : { from: FROM, to: TO, names_since, exact }
+
+test("the blocked names count the blocked questions of the hours, not all the questions", () => {
+  // Every hour has questions, but blocking started at hour 8. So a later names_since lost nothing.
+  assert.deepEqual(blockedNotes(blockedFrom(8), blockedReach(at(8), true), "24h"), [])
+})
+
+// Right after the upgrade, the older hours hold no list of blocked names, because an older release
+// counted them. So the notes of the blocked names name that cause too, in keys of their own.
+test("an hour with blocked questions before names_since gives the hour where the blocked list starts", () => {
+  withZone("UTC", () => {
+    assert.deepEqual(blockedNotes(blockedFrom(0), blockedReach(at(9), false), "24h"), [
+      { key: "overview.top.blockedSince", values: { time: "09:00" } },
+    ])
+  })
+})
+
+test("blocked questions and no names_since give blockedNone", () => {
+  assert.deepEqual(blockedNotes(blockedFrom(3), blockedReach(undefined, false), "24h"), [
+    { key: "overview.top.blockedNone", values: {} },
+  ])
+})
+
+test("a range with no blocked question and no names_since gives no note", () => {
+  assert.deepEqual(blockedNotes(busyFrom(0), blockedReach(undefined, true), "24h"), [])
+})
+
+test("a list that is not exact, with no loss before names_since, says that it can miss names", () => {
+  const inexact = [{ key: "overview.top.blockedInexact", values: {} }]
+  assert.deepEqual(blockedNotes(blockedFrom(0), blockedReach(at(0), false), "24h"), inexact)
+  // The server gives exact, so the note shows before the hours are read, and after a failed read.
+  assert.deepEqual(blockedNotes(undefined, blockedReach(at(0), false), "24h"), inexact)
+  assert.deepEqual(blockedNotes(undefined, blockedReach(undefined, false), "24h"), inexact)
+})
+
+// The lost hour before names_since makes exact false itself, so its note says it all.
+test("a loss before names_since gives its own note and not the note of exact", () => {
+  withZone("UTC", () => {
+    const notes = blockedNotes(blockedFrom(0), blockedReach(at(4), false), "7d")
+    assert.deepEqual(notes, [{ key: "overview.top.blockedSince", values: { time: "2026-10-18 04:00" } }])
+  })
+})
+
+test("an hour with blocked questions outside the read of the blocked list does not count", () => {
+  const before = { ...hour(0, 40), hour: FROM - HOUR_MS, blocked: 9 }
+  assert.deepEqual(blockedNotes([before, ...blockedFrom(2)], blockedReach(at(2), true), "24h"), [])
+})
+
+test("blockedListNotes gives no note before the read of the blocked list", () => {
+  assert.deepEqual(blockedListNotes(undefined, blockedFrom(0), "24h"), [])
+  assert.deepEqual(blockedListNotes(blockedReach(at(0), false), undefined, "24h"), [
+    { key: "overview.top.blockedInexact", values: {} },
+  ])
 })

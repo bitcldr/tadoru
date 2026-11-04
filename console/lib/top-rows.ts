@@ -1,6 +1,6 @@
-// The rows of the top lists of names and devices. The rules are in
+// The rows of the top lists of names, devices and blocked names. The rules are in
 // docs/02-monitor/02-overview.md.
-import type { Rank } from "./api/stats.ts"
+import type { BlockedRank, Rank } from "./api/stats.ts"
 import { type LogRange, logHref } from "./polling/log-filters.ts"
 import type { OverviewRange } from "./polling/overview-range.ts"
 
@@ -13,6 +13,14 @@ export type TopRow = { key: string; queries: number; blocked: number }
 // leaves out the `other` row.
 export function topRows(ranks: readonly Rank[]): TopRow[] {
   return ranks.filter((rank) => rank.key !== OTHER).map(({ key, queries, blocked }) => ({ key, queries, blocked }))
+}
+
+export type BlockedRow = { key: string; blocked: number }
+
+// The blocked names come most blocked first, no more than the limit of the read. This leaves out
+// the `other` row.
+export function blockedRows(names: readonly BlockedRank[]): BlockedRow[] {
+  return names.filter((rank) => rank.key !== OTHER).map(({ key, blocked }) => ({ key, blocked }))
 }
 
 // The range of the query log that holds the range of the overview. The query

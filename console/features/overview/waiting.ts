@@ -1,8 +1,10 @@
 // The panels of the overview that wait for a later server (ADR-013,
-// ADR-015). Each probe guesses the name that the server will use. A wrong
-// guess keeps a panel waiting, and a change of one line here fixes it.
-// probeView in ../api/capabilities.ts gives what a panel shows.
-import type { Probe } from "../../lib/api/capabilities.ts"
+// ADR-015). Each probe names the route or the field of the server that fills
+// its panel. A wrong name keeps a panel waiting, and a change of one line here
+// fixes it.
+// probeView in ../../lib/api/capabilities.ts gives what a panel shows.
+import { type Probe, probeView } from "../../lib/api/capabilities.ts"
+import type { ApiState } from "../../lib/api/openapi.ts"
 
 export type PanelName = "topBlocked" | "devicesPerHour" | "recordTypes" | "transports" | "answerParts"
 
@@ -16,4 +18,10 @@ export const PANEL_PROBES: Readonly<Record<PanelName, Probe>> = {
   transports: { kind: "field", schema: "Hour", field: "transports" },
   // The split of "How answered" into authoritative, resolved and forwarded.
   answerParts: { kind: "field", schema: "Hour", field: "forwarded" },
+}
+
+// Whether the server can fill the panel. A page reads the route of a panel only then, because a
+// server without the route answers 404, which would fail the panel in place of its waiting line.
+export function panelReady(api: ApiState, panel: PanelName): boolean {
+  return probeView(api, PANEL_PROBES[panel]) === "ready"
 }
