@@ -440,15 +440,32 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
 - [ ] The live read in `top` and `top-blocked`, `Live`, `LIVE_ROWS`, `LIVE_EVERY` and `epoch`, with
       the test of a purge and the live `exact`. (#350) `Live` is stored only where the epoch still
       matches, and the test of the merge runs the statement of `top`.
-- [ ] `retention_mib` and `stats_retention_days` in `config`: defaults 512 and 1826, their ranges, the
-      check across settings, carried into `Retention` and reloaded at once (ADR-320).
-      `manual/configuration.md` and `manual/troubleshooting.md`.
-- [ ] The prune of the counts and the lists by `stats_retention_days`, in place of `BUCKET_DAYS`, in
-      one transaction per pass.
+- [x] One pass of the prune, from one reading of `Retention`, and none before the first reload, so
+      the bounds that the store opens with delete nothing that the configuration keeps. A store
+      with no row left to remove leaves the loop of the prune, with one warning (plan pass RET-P-001
+      and RET-P-002). The four lines from here land as one stack in this order: the lists are held
+      to their share before the counts are kept longer, and both before a setting can make the
+      room small, so no commit lets the lists take the room of the rows.
+      - What it built, beyond the line. `Limits` knows whether a generation gave its bounds, and
+        `prune::pass` reads them once and hands them to every step. A hook of the tests changes
+        them in the middle of a pass, and that pass keeps the ones it read. `prune` answers
+        `Under`, `Over`, `Spent` or `Failed`, and only `Over` makes the next pass follow at once.
+        A delete that fails is not "no row left", and the pass waits its minute (review
+        A-RET-002). After a prune of the buckets that removed something, the pass folds the
+        write-ahead log in, so a large prune of old buckets does not make recent rows give way to
+        its log (R-RET-004). That checkpoint does not wait for a reader, and neither does the one after
+        each thousand rows that give way by size, so a reader that pins the log does not hold the
+        writer for its busy wait again and again (R-RET2-003, R-RET3-001).
 - [ ] The share of the lists: a quarter of `retention_mib`, measured after a fold, the lists of the
       oldest hours out of the three tables together, and the rows by size after them, with a crash
       test of the step and the warning when no row is left. `13-stats.md`, `11-query-log.md` and
       `manual/query-log.md` say what is kept and for how long.
+- [ ] The prune of the counts and the lists by `Retention::stats_max_age`, 1826 days by default, in
+      place of `BUCKET_DAYS`, in one transaction per pass. `stats_retention_days` sets it in the
+      next line.
+- [ ] `retention_mib` and `stats_retention_days` in `config`: defaults 512 and 1826, their ranges, the
+      check across settings, carried into `Retention` and reloaded at once (ADR-320).
+      `manual/configuration.md` and `manual/troubleshooting.md`.
 - [ ] `top` and `top-blocked` answer an object with the list and `names_since`, the oldest hour that
       still holds names, so the console can say how far back the names reach (ADR-320).
 - [ ] The measure of the live read at 512 MiB, recorded in `docs/99-reference/benchmarks.md`, with the

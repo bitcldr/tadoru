@@ -214,6 +214,15 @@ needed, and the size limit is the one that protects the machine.
 Pruning is a periodic job, not a trigger on insert. Deleting rows inside the
 ingestion transaction would put the pruning cost on the query path.
 
+A pass reads the limits once and keeps them for all its steps, so a change in the
+middle of it reaches the next pass. No pass runs before the first generation gives
+its limits. The store opens before the configuration is read, with limits that
+stand in for it, and a prune with those could delete rows that a longer configured
+`retention_days` keeps. A pass that finds no row left to remove while the file is
+still over its size waits its minute, rather than running again at once, and the
+log says so once (`10-web-console/07-hourly-stats.md`, plan pass RET-P-001 and
+RET-P-002).
+
 ### The indexes are the ones the questions need
 
 By time, by client and time, and by name and time. Those are the three shapes of
