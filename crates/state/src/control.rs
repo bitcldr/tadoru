@@ -391,6 +391,13 @@ const MIGRATIONS: &[Migration] = &[
         version: 21,
         statements: freeze_statements::MIGRATION_21,
     },
+    // The intent of version 3 of an audited command of the serial witness: the arcs of old
+    // serials of each quarantine row and the stated arc (ADR-322, task 14b4). An older build
+    // refuses the file after it, as after any migration.
+    Migration {
+        version: 22,
+        statements: witness_commands::MIGRATION_22,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index

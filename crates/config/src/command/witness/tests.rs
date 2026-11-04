@@ -662,6 +662,7 @@ fn a_crash_after_step_1_of_an_accept_then_a_lost_witness_settles_unknown() {
                     new: Some(content),
                     stated: None,
                     quarantine: None,
+                    stated_old: None,
                 }],
                 version: IntentVersion::Two,
             };

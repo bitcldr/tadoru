@@ -236,8 +236,16 @@ pub(super) fn write(
     let before = old.map(|old| QuarantineContent {
         until: old.until,
         max_expire: old.max_expire,
+        old: None,
     });
-    Ok((before, QuarantineContent { until, max_expire }))
+    Ok((
+        before,
+        QuarantineContent {
+            until,
+            max_expire,
+            old: None,
+        },
+    ))
 }
 
 /// Take the quarantine rows `archived` of the copy of an archive into `transaction`, at `now`, by

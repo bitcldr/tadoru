@@ -47,6 +47,7 @@ fn as_version_1(intent: &WitnessIntent) -> WitnessIntent {
             .map(|row| IntendedRow {
                 stated: None,
                 quarantine: None,
+                stated_old: None,
                 ..row.clone()
             })
             .collect(),
@@ -145,6 +146,7 @@ fn the_fingerprint_of_version_2_covers_the_stated_expire_and_the_quarantine_row(
     let side = QuarantineContent {
         until: NOW,
         max_expire: Some(1),
+        ..written.new
     };
     let cases = [
         with(&|row| row.stated = Some(EXPIRE + 1)),

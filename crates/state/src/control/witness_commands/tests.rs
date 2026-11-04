@@ -3,24 +3,30 @@ use rusqlite::params;
 use super::super::{ControlStore, Durability, FILE, MIGRATIONS, open};
 use crate::error::StoreError;
 use crate::witness::{
-    IntendedQuarantine, IntendedRow, IntentVersion, QuarantineContent, WitnessCommandKind,
-    WitnessContent, WitnessIntent, WitnessState,
+    IntendedQuarantine, IntendedRow, IntentVersion, OldSerials, QuarantineContent,
+    WitnessCommandKind, WitnessContent, WitnessIntent, WitnessState,
 };
 
-/// The intent of a raise of `home.arpa` to F and W at 40, in the form `version`.
+/// The intent of a raise of `home.arpa` to F and W at 40, in the form `version`. Version 3 states
+/// the arc from 10 to 39.
 fn intent(version: IntentVersion) -> WitnessIntent {
-    let (stated, quarantine) = match version {
-        IntentVersion::One => (None, None),
-        IntentVersion::Two => (
-            Some(604_800),
-            Some(IntendedQuarantine {
-                old: None,
-                new: QuarantineContent {
-                    until: 1_800_000_000,
-                    max_expire: Some(604_800),
-                },
-            }),
-        ),
+    let quarantine = |old| {
+        Some(IntendedQuarantine {
+            old: None,
+            new: QuarantineContent {
+                until: 1_800_000_000,
+                max_expire: Some(604_800),
+                old,
+            },
+        })
+    };
+    let (stated, quarantine, stated_old) = match version {
+        IntentVersion::One => (None, None, None),
+        IntentVersion::Two => (Some(604_800), quarantine(None), None),
+        IntentVersion::Three => {
+            let arc = OldSerials::new(10, 39);
+            (Some(604_800), quarantine(Some(arc)), Some(arc))
+        }
     };
     WitnessIntent {
         kind: WitnessCommandKind::Raise,
@@ -36,6 +42,7 @@ fn intent(version: IntentVersion) -> WitnessIntent {
             }),
             stated,
             quarantine,
+            stated_old,
         }],
         version,
     }
@@ -130,7 +137,9 @@ fn migration_20_keeps_every_audit_row_and_the_index() {
 }
 
 /// A row of version 1 with a value in a column of version 2 does not read, nor does a quarantine
-/// row before with none after. The control: the same rows with those columns empty read.
+/// row before with none after. Neither does a row of version 2 with an arc, nor one of version 3
+/// whose quarantine row lacks its arc, whose arc has one end, or with an arc of a quarantine row
+/// before that it has not. The control: the same rows with those columns as written read.
 #[test]
 fn a_row_out_of_its_form_does_not_read() {
     let file = crate::WitnessFile {
@@ -145,16 +154,29 @@ fn a_row_out_of_its_form_does_not_read() {
             IntentVersion::Two,
             "q_new_until = NULL, q_new_expire = NULL",
         ),
+        (IntentVersion::Two, "q_new_first = 1, q_new_last = 1"),
+        (
+            IntentVersion::Two,
+            "stated_old_first = 1, stated_old_last = 1",
+        ),
+        (
+            IntentVersion::Three,
+            "q_new_first = NULL, q_new_last = NULL",
+        ),
+        (IntentVersion::Three, "q_new_last = NULL"),
+        (IntentVersion::Three, "stated_old_first = NULL"),
+        (IntentVersion::Three, "q_old_first = 1, q_old_last = 1"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let store = ControlStore::open(dir.path()).unwrap();
         let mut written = intent(version);
-        if version == IntentVersion::Two {
+        if version == IntentVersion::Two && column.starts_with("q_new_until") {
             // A quarantine row before, so that the case leaves a side before with none after.
             written.rows[0].quarantine = Some(IntendedQuarantine {
                 old: Some(QuarantineContent {
                     until: 5,
                     max_expire: None,
+                    old: None,
                 }),
                 ..written.rows[0].quarantine.unwrap()
             });
@@ -180,8 +202,48 @@ fn a_row_out_of_its_form_does_not_read() {
     }
 }
 
+/// A row of version 3 whose quarantine side holds no arc does not read, though its fingerprint is
+/// that of the intent as it was written: the check of the form refuses it, not the fingerprint
+/// (R-14B2-001). The control: the same intent with its arc reads. Break: let a side of version 3
+/// read with no arc, and the first case reads.
+#[test]
+fn a_row_of_version_3_with_no_arc_does_not_read() {
+    let file = crate::WitnessFile {
+        made_at: 1,
+        lineage: [7; 16],
+        history_lost: None,
+    };
+    for arc in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let mut written = intent(IntentVersion::Three);
+        if !arc {
+            let quarantine = written.rows[0].quarantine.unwrap();
+            written.rows[0].quarantine = Some(IntendedQuarantine {
+                new: QuarantineContent {
+                    old: None,
+                    ..quarantine.new
+                },
+                ..quarantine
+            });
+        }
+        store
+            .record_witness_command([1; 16], &written, "uid:1000", &file, 10)
+            .unwrap();
+        let read = store.witness_command([1; 16]);
+        match arc {
+            true => assert_eq!(read.unwrap().unwrap().intent, written),
+            false => assert!(
+                matches!(read, Err(StoreError::Unreadable { .. })),
+                "{read:?}"
+            ),
+        }
+    }
+}
+
 /// After migration 20, a build that knows migration 19 alone refuses the ledger as a newer schema,
-/// as after any migration (W13P-002). The control: this build opens it.
+/// as after any migration (W13P-002), and so does one that knows migration 21 alone. The control:
+/// this build opens it.
 #[test]
 fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
     let dir = tempfile::tempdir().unwrap();
@@ -191,12 +253,92 @@ fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 21,
+                found: 22,
                 known: 19,
                 ..
             })
         ),
         "{refused:?}"
     );
+    let refused = open(&dir.path().join(FILE), Durability::Flush, &MIGRATIONS[..21]);
+    assert!(
+        matches!(
+            refused,
+            Err(StoreError::SchemaFromTheFuture {
+                found: 22,
+                known: 21,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
     ControlStore::open(dir.path()).unwrap();
+}
+
+/// A ledger of migration 21 that holds an audit row of version 2 keeps it whole through migration
+/// 22: the row and the rows of its intent read back with their fingerprint, the index of the rows
+/// at `received` stands again, and the key of `witness_command_rows` still deletes with its
+/// command. The control: a fresh ledger takes a row of version 3, whose arcs read back. Break:
+/// leave the index out of the migration, or the arcs out of the write of the rows.
+#[test]
+fn migration_22_keeps_every_audit_row_and_takes_version_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let two = intent(IntentVersion::Two);
+    let file = crate::WitnessFile {
+        made_at: 1,
+        lineage: [7; 16],
+        history_lost: None,
+    };
+    {
+        let connection = open(&path, Durability::Flush, &MIGRATIONS[..21]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO witness_commands (command, kind, actor, lineage, history_lost,
+                     intent_version, fingerprint, summary, state, received_at, settled_at)
+                 VALUES (?1, 'raise', 'uid:1000', ?2, NULL, 2, ?3, 'raise', 'received', 10,
+                     NULL)",
+                params![
+                    [1u8; 16].as_slice(),
+                    [7u8; 16].as_slice(),
+                    two.fingerprint().as_slice()
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO witness_command_rows (command, position, apex, new_first,
+                     new_serial, new_digest, new_version, new_state, stated_expire, q_new_until,
+                     q_new_expire)
+                 VALUES (?1, 0, ?2, 40, 40, NULL, 1, 'served', 604800, 1800000000, 604800)",
+                params![[1u8; 16].as_slice(), two.rows[0].apex],
+            )
+            .unwrap();
+    }
+    let store = ControlStore::open(dir.path()).unwrap();
+    assert_eq!(store.witness_command([1; 16]).unwrap().unwrap().intent, two);
+    {
+        let connection = store.lock_for_tests();
+        assert_eq!(indexes(&connection), ["witness_commands_received"]);
+        connection.execute("PRAGMA foreign_keys = ON", []).unwrap();
+        connection
+            .execute("DELETE FROM witness_commands", [])
+            .unwrap();
+        let left: i64 = connection
+            .query_row("SELECT COUNT(*) FROM witness_command_rows", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+    let three = intent(IntentVersion::Three);
+    store
+        .record_witness_command([2; 16], &three, "uid:1000", &file, 10)
+        .unwrap();
+    let read = store.witness_command([2; 16]).unwrap().unwrap();
+    assert_eq!(read.intent, three);
+    assert_eq!(
+        read.intent.rows[0].stated_old,
+        Some(OldSerials::new(10, 39))
+    );
 }

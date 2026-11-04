@@ -696,6 +696,7 @@ impl SerialWitness {
                 new: new_content,
                 stated: write.stated_expire(),
                 quarantine: written,
+                stated_old: None,
             });
         }
         let intent = kind.map(|kind| WitnessIntent {
