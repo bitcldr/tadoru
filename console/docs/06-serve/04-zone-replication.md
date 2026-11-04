@@ -278,16 +278,20 @@ of the list.
   the networks of one rule is that of `TransferAllow.from`. A limit that the schema does not give
   is left to the server.
 - The footer holds Cancel and "Review". Cancel follows ADR-049.4: with a change, the first click
-  arms "Discard changes".
+  arms "Discard changes". "Review" is off while `transfersEdited` is false, as the save bar of the
+  records shows only with a change.
 - `transfersEdited(read, inputs)` tells the drawer whether the form holds a change. It compares the
   choice and the entries of the choice that shows with the read. A change that the user takes back
   counts as no change (ADR-049.4). Text under a choice that does not show counts as no change too,
   because the body does not send it.
 
-The review takes the place of the form in the drawer (ADR-049.5). It lists each changed setting,
-with the old and the new choice and their entries: "Who can transfer: The rules of the DNS settings,
-now Only these rules: from 192.0.2.53, from 198.51.100.0/28". "Back" returns to the form with what
-the user typed, and "Save changes" sends. The server has no dry run of `zone.toml`, so the review
+The review takes the place of the form in the drawer (ADR-049.5). `transfersReview` lists each
+changed setting under its label, with "Old value" and "New value" (`settings.reviewOld` and
+`settings.reviewNew`). Each value is the word of its choice, then its rules or its servers, such as
+"Only these rules", then "From 192.0.2.53" and "From 198.51.100.0/28". The footer holds Cancel,
+"Back" and "Save changes". Cancel stays in the review, so a close that arms it shows on it, and the
+arm ends when the focus moves to "Back" (ADR-049.4). "Back" returns to the form with what the user
+typed, and puts the focus on "Review". The server has no dry run of `zone.toml`, so the review
 shows no line about a check (ADR-036.6).
 
 - `transfersBody(read, inputs)` holds only the keys that changed. It compares with
@@ -336,6 +340,14 @@ with the new read, so for such a setting it shows the value of the other change 
 The drawer shows no pick of two values, as the settings form does (ADR-043). The focus moves to the
 line or to the words of the server, as in the Add form of `01-zones.md`. "Any other `failed`"
 covers a 500, a 408, a 429, a 503 and a failure with no answer, the status 0.
+
+- The line `zones.transfers.moved` names the newer of two revisions: that of the 409, and that of
+  the tag of the read that follows it.
+- A refusal at a place that the form does not show, such as a rule that is not there, shows above
+  the fields, so the words of the server are never lost.
+- The drawer stays while a read freezes the zone, so a save then gets the 409 `zone-frozen` of the
+  server. When a read takes "Edit" away, the focus that it held goes to the line "Thaw the zone
+  first.".
 
 ### The History page
 
@@ -468,7 +480,7 @@ said that the server does not send the notice yet.
       and the save of the drawer in `features/zones/use-transfers-save.ts`. No screen changes.
       Route: `PATCH /api/zones/{id}`, on `main`. (about 200 lines, the first part of the task of
       the drawer)
-- [ ] Add "Edit" to the panel: the form drawer, the review and the save of "Servers to notify", in
+- [x] Add "Edit" to the panel: the form drawer, the review and the save of "Servers to notify", in
       `features/zones/transfers-form.tsx`. Update `manual/zones.md`. Route:
       `PATCH /api/zones/{id}` with `notify`, on `main`. (about 450 lines, the second part)
 - [ ] Add "Who can transfer this zone" to the drawer, with the rules in place: "Networks", "Remove
@@ -484,7 +496,7 @@ said that the server does not send the notice yet.
       secondary. Read `manual/settings.md` and `manual/zones.md` whole against the screens, and
       write what the check found under Testing.
 
-Three lines that this design found, and that it does not change:
+Four lines that this design found, and that it does not change:
 
 - [ ] `docs/07-parity/00-phase.md`, the table "Functions of later server phases": the rows of the
       TSIG keys, the secondary zones and the conversion of a zone still give the numbers of server
@@ -497,6 +509,9 @@ Three lines that this design found, and that it does not change:
 - [ ] Give the title of `PanelSection` and of the ANAME table the weight 600 that
       `03-design-system.md` gives every heading (the maintainer, 2026-11-03). Both use 500 now.
       Add the screenshots of the pages that use them.
+- [ ] `FormDrawerCancel` drops the arm when it unmounts, so a change of view never shows an armed
+      Cancel. Safari and Firefox on macOS do not focus a clicked button, so the blur of Cancel does
+      not end the arm when the review goes back to the form.
 
 The first three tasks need no new route. The tasks that need a route wait for it, in the order of
 this list. The task of the two serials can land before task 5 where its route comes first: it

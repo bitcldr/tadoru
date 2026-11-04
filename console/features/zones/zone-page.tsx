@@ -202,7 +202,7 @@ function ZoneBody({ id }: { id: string }) {
       {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
       <StaleProblem problem={error} />
       {stub && stubRow ? <StubPanel panel={stubPanel(stubRow, i18n.language)} /> : null}
-      {zone.data.kind === "primary" ? <TransfersPanel zone={zone.data} /> : null}
+      {zone.data.kind === "primary" ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
       {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
       {turnOnToEdit(zone.data, role) ? (
         <div className="flex flex-wrap items-center gap-3">

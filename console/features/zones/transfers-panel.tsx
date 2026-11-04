@@ -1,5 +1,6 @@
 import { type UseQueryResult, useQuery } from "@tanstack/react-query"
-import { Trans, useTranslation } from "react-i18next"
+import { useEffect, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { Loading, PanelSection } from "@/components/feedback/states"
@@ -7,36 +8,76 @@ import { NavLink } from "@/components/nav/link"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useApi } from "@/contexts/api"
+import { useSession } from "@/contexts/session"
 import { type ServerSettings, type Settings, settingsQuery } from "@/lib/api/settings"
 import type { ZoneRow } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
+import { Entries, TransfersDrawer } from "@/features/zones/transfers-form"
+import { useTransfersSave } from "@/features/zones/use-transfers-save"
 import {
   CHOICE_WORDS,
   dnsView,
   readsDnsSettings,
   ROW_LABELS,
+  type TransfersLimits,
   type TransfersLine,
+  transfersEdit,
+  transfersLimits,
   transfersLines,
   transfersNote,
+  type TransfersRow,
   transfersRows,
 } from "@/features/zones/transfers"
+import { withoutFinalDot } from "@/features/zones/view"
 
 // The panel "Transfers and NOTIFY" of a primary zone: who can transfer the
 // zone, and the servers that it notifies. It shows only the rows that the
 // schema gives, and no panel while the OpenAPI document cannot be read
-// (ADR-007, ADR-013). The design is in docs/06-serve/04-zone-replication.md.
-export function TransfersPanel({ zone }: { zone: ZoneRow }) {
+// (ADR-007, ADR-013). An `operator` or an `admin` gets "Edit", which opens
+// the drawer of transfers-form.tsx. A writer of a frozen zone gets the line
+// "Thaw the zone first." in its place, and a viewer gets neither (ADR-007).
+// `tag` is the tag of the read of the zone, for the save. The design is in
+// docs/06-serve/04-zone-replication.md.
+export function TransfersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   const api = useApi()
   if (api.kind === "error") return null
   if (api.kind === "loading") return <Loading rows={2} className="h-10" />
-  const lines = transfersLines(transfersRows(api.spec), zone.replication)
+  const rows = transfersRows(api.spec)
+  const lines = transfersLines(rows, zone.replication)
   if (lines.length === 0) return null
-  return <Panel zone={zone} lines={lines} />
+  return <Panel zone={zone} tag={tag} rows={rows} lines={lines} limits={transfersLimits(api.spec)} />
 }
 
-function Panel({ zone, lines }: { zone: ZoneRow; lines: readonly TransfersLine[] }) {
+type PanelProps = {
+  zone: ZoneRow
+  tag: string | undefined
+  rows: readonly TransfersRow[]
+  lines: readonly TransfersLine[]
+  limits: TransfersLimits
+}
+
+function Panel({ zone, tag, rows, lines, limits }: PanelProps) {
   const { t } = useTranslation()
   const note = transfersNote(zone)
+  const role = useSession()?.identity.role ?? null
+  const edit = transfersEdit(zone, role)
+  const [open, setOpen] = useState(false)
+  const name = withoutFinalDot(zone.name)
+  const save = useTransfersSave({ id: zone.id, name, tag })
+  // A read that freezes the zone, such as the read after a 409 zone-frozen,
+  // takes "Edit" away. The focus that it held then goes to the line that
+  // takes its place, whether the read comes before or after the drawer
+  // has slid out.
+  const thaw = useRef<HTMLParagraphElement>(null)
+  const editShown = useRef(edit === "edit")
+  const focusThaw = () => {
+    const active = document.activeElement
+    if (active === null || active === document.body) thaw.current?.focus()
+  }
+  useEffect(() => {
+    if (editShown.current && edit === "thawFirst") focusThaw()
+    editShown.current = edit === "edit"
+  }, [edit])
   // The read of GET /api/server runs only where a row takes the value of
   // [zones]. The DNS page and the panel share its query, so the read is one
   // cache entry.
@@ -44,6 +85,17 @@ function Panel({ zone, lines }: { zone: ZoneRow; lines: readonly TransfersLine[]
   return (
     <PanelSection
       title={<CodeTip info={t("zones.transfers.titleInfo")}>{t("zones.transfers.title")}</CodeTip>}
+      aside={
+        edit === "edit" ? (
+          <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+            {t("zones.edit.edit")}
+          </Button>
+        ) : edit === "thawFirst" ? (
+          <p ref={thaw} tabIndex={-1} className="text-muted-foreground outline-none">
+            {t("zones.thawFirst")}
+          </p>
+        ) : null
+      }
       className="gap-4 text-sm"
     >
       <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-[10rem_1fr]">
@@ -52,6 +104,26 @@ function Panel({ zone, lines }: { zone: ZoneRow; lines: readonly TransfersLine[]
         ))}
       </dl>
       {note ? <p className="text-muted-foreground">{textOf(note, t)}</p> : null}
+      {/* The drawer stays while a read freezes the zone, so a save then gets
+          the answer of the server. */}
+      {edit !== "none" && zone.replication ? (
+        <TransfersDrawer
+          open={open}
+          onClose={() => setOpen(false)}
+          onClosed={() => {
+            if (edit === "thawFirst") focusThaw()
+          }}
+          name={name}
+          // The drawer changes the servers to notify. Who can transfer the
+          // zone comes to the drawer in the next task of the design.
+          rows={rows.filter((row) => row === "notify")}
+          replication={zone.replication}
+          tag={tag}
+          limits={limits}
+          saving={save.saving}
+          onSave={save.save}
+        />
+      ) : null}
     </PanelSection>
   )
 }
@@ -106,31 +178,5 @@ function DnsEntries({ row, dns }: { row: TransfersLine["row"]; dns: DnsRead }) {
       <span className="sr-only">{t("feedback.loading")}</span>
       <Skeleton className="h-5" />
     </div>
-  )
-}
-
-// The rules or the servers, one on each line, with the networks and the
-// addresses in the mono face. No entry is "Nobody".
-function Entries({ row, entries }: { row: TransfersLine["row"]; entries: readonly string[] }) {
-  const { t } = useTranslation()
-  if (entries.length === 0) return <span className="text-muted-foreground">{t("zones.transfers.nobody")}</span>
-  return (
-    <ul className="flex flex-col gap-1">
-      {entries.map((entry, index) =>
-        row === "transfer" ? (
-          <li key={index} className="break-words">
-            <Trans
-              i18nKey="settings.table.ruleFrom"
-              values={{ networks: entry }}
-              components={{ networks: <span className="font-mono break-all tabular-nums" /> }}
-            />
-          </li>
-        ) : (
-          <li key={index} className="font-mono wrap-anywhere tabular-nums">
-            {entry}
-          </li>
-        ),
-      )}
-    </ul>
   )
 }

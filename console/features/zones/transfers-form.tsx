@@ -1,0 +1,385 @@
+import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react"
+import { Trans, useTranslation } from "react-i18next"
+
+import { ProblemLines } from "@/components/feedback/states"
+import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { Button } from "@/components/ui/button"
+import { Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
+import { Label } from "@/components/ui/label"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { Textarea } from "@/components/ui/textarea"
+import type { Problem } from "@/lib/api/problem"
+import type { ReplicationRow } from "@/lib/api/zones"
+import { revisionOf } from "@/lib/drafts/draft"
+import { problemText } from "@/lib/feedback/problem-message"
+import { textOf } from "@/lib/phrase"
+import {
+  CHOICE_WORDS,
+  type Choice,
+  ROW_LABELS,
+  type TransfersBody,
+  transfersEdited,
+  transfersErrors,
+  type TransfersInputs,
+  transfersInputs,
+  type TransfersLimits,
+  type TransfersLine,
+  type TransfersPlace,
+  transfersRebase,
+  transfersReview,
+  transfersSaveBody,
+  type TransfersRow,
+  type TransfersStep,
+} from "@/features/zones/transfers"
+
+const PROBLEM_ID = "transfers-problem"
+const MOVED_ID = "transfers-moved"
+const UNKNOWN_ID = "transfers-unknown"
+const REVIEW_ID = "transfers-review"
+const REVIEW_BUTTON_ID = "transfers-review-button"
+const SERVERS_ID = "transfers-servers"
+
+type TransfersDrawerProps = {
+  open: boolean
+  onClose: () => void
+  // The drawer has slid out.
+  onClosed: () => void
+  // The name of the zone without its final dot.
+  name: string
+  // The rows of the panel that the drawer edits.
+  rows: readonly TransfersRow[]
+  // The latest read of the zone. After a 409 the inputs stay over it.
+  replication: ReplicationRow
+  tag: string | undefined
+  limits: TransfersLimits
+  saving: boolean
+  onSave: (body: TransfersBody) => Promise<TransfersStep | null>
+}
+
+// "Transfers and NOTIFY of home.arpa": the form drawer of the settings of
+// zone.toml that the panel shows, then its review in the same drawer
+// (ADR-049, ADR-051). The form lives inside the drawer, so each open starts
+// from the read. The design is in docs/06-serve/04-zone-replication.md,
+// under "Change the transfers of a zone".
+export function TransfersDrawer({ open, onClose, onClosed, name, ...rest }: TransfersDrawerProps) {
+  const { t } = useTranslation()
+  return (
+    <FormDrawer open={open} title={t("zones.transfers.titleOf", { name })} onClose={onClose} onClosed={onClosed}>
+      <TransfersForm onClose={onClose} {...rest} />
+    </FormDrawer>
+  )
+}
+
+// What the drawer shows after a save: the line of a 409, the words of the
+// server at their place, or the line of an unknown outcome, with the body
+// that went, so "Save changes" sends it again.
+type Shown =
+  | { kind: "none" }
+  | { kind: "moved"; revision: number | null }
+  | { kind: "refused"; problem: Problem; place: TransfersPlace }
+  | { kind: "unknown"; body: TransfersBody }
+
+type FormProps = Omit<TransfersDrawerProps, "open" | "onClosed" | "name">
+
+function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave }: FormProps) {
+  const { t } = useTranslation()
+  const [inputs, setInputs] = useState(() => transfersInputs(replication))
+  // The read that the inputs stand on. A new read, such as the read after a
+  // 409, moves each setting that the user did not change onto it
+  // (transfersRebase).
+  const [opened, setOpened] = useState(replication)
+  if (opened !== replication) {
+    setOpened(replication)
+    setInputs(transfersRebase(opened, replication, inputs))
+  }
+  const [view, setView] = useState<"form" | "review">("form")
+  // After the first "Review", the checks follow each change of the inputs.
+  const [checked, setChecked] = useState(false)
+  const [shown, setShown] = useState<Shown>({ kind: "none" })
+  // The element that takes the focus after a step, and a count that moves
+  // it again when the same element comes twice.
+  const [focus, setFocus] = useState<{ id: string; count: number } | null>(null)
+  const focusOn = (id: string) => setFocus((current) => ({ id, count: (current?.count ?? 0) + 1 }))
+  useEffect(() => {
+    if (focus !== null) document.getElementById(focus.id)?.focus()
+  }, [focus])
+
+  const errors = checked ? transfersErrors(inputs, limits) : {}
+  const edited = transfersEdited(replication, inputs)
+  const changes = transfersReview(rows, replication, inputs)
+  const sent = shown.kind === "unknown" ? shown.body : null
+  // The words of the server under a field go with the next edit, because the
+  // place may no longer hold. So does the line of an unknown outcome, which
+  // holds for the body that was sent.
+  function edit(next: TransfersInputs) {
+    setInputs(next)
+    const placed = shown.kind === "refused" && shown.place.kind !== "above"
+    if (placed || shown.kind === "unknown") setShown({ kind: "none" })
+  }
+
+  function onReview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setChecked(true)
+    if (transfersErrors(inputs, limits).servers) return focusOn(SERVERS_ID)
+    setView("review")
+    focusOn(REVIEW_ID)
+  }
+
+  async function save() {
+    const body = transfersSaveBody(rows, replication, inputs, sent)
+    const step = await onSave(body)
+    if (step === null) return
+    switch (step.kind) {
+      case "close":
+        return onClose()
+      case "moved":
+        setShown({ kind: "moved", revision: step.revision })
+        setView("form")
+        return focusOn(MOVED_ID)
+      case "form": {
+        const place = shownPlace(step.place, inputs)
+        setShown({ kind: "refused", problem: step.problem, place })
+        setView("form")
+        return focusOn(place.kind === "servers" ? SERVERS_ID : PROBLEM_ID)
+      }
+      case "unknown":
+        setShown({ kind: "unknown", body })
+        return focusOn(UNKNOWN_ID)
+      case "aborted":
+        return
+    }
+  }
+
+  // The newest revision that the line can name: that of the 409, or that of
+  // the read that came after it.
+  const movedRevision = shown.kind === "moved" ? Math.max(shown.revision ?? 0, revisionOf(tag) ?? 0) : 0
+  const movedLine =
+    movedRevision > 0 ? (
+      <p id={MOVED_ID} tabIndex={-1} role="status" className="text-ochre text-sm font-medium outline-none">
+        {t("zones.transfers.moved", { revision: movedRevision })}
+      </p>
+    ) : null
+  const refusal = shown.kind === "refused" ? shown : null
+  const serversRefusal = refusal?.place.kind === "servers" ? problemText(refusal.problem, t) : null
+
+  if (view === "review") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <FormDrawerBody className="gap-3">
+          {movedLine}
+          {shown.kind === "unknown" ? (
+            <p id={UNKNOWN_ID} tabIndex={-1} role="alert" className="text-crimson text-sm font-medium outline-none">
+              {t("zones.edit.unknown")}
+            </p>
+          ) : null}
+          {changes.length > 0 ? (
+            <ul id={REVIEW_ID} tabIndex={-1} className="divide-y rounded-lg border text-sm outline-none">
+              {changes.map((change) => (
+                <li key={change.new.row} className="flex flex-col gap-2 px-3 py-2">
+                  <h3 className="font-semibold">{t(ROW_LABELS[change.new.row])}</h3>
+                  <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[7rem_1fr]">
+                    <dt className="text-muted-foreground">{t("settings.reviewOld")}</dt>
+                    <dd className="min-w-0">
+                      <Value line={change.old} />
+                    </dd>
+                    <dt className="text-muted-foreground">{t("settings.reviewNew")}</dt>
+                    <dd className="min-w-0">
+                      <Value line={change.new} />
+                    </dd>
+                  </dl>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </FormDrawerBody>
+        {/* Cancel stays in the review, so a close that it arms shows on it,
+            and the arm ends when the focus moves to Back (ADR-049.4). */}
+        <FormDrawerFooter edited={edited} sending={saving}>
+          <FormDrawerCancel />
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saving}
+            onClick={() => {
+              setView("form")
+              focusOn(REVIEW_BUTTON_ID)
+            }}
+          >
+            {t("feedback.back")}
+          </Button>
+          <Button
+            type="button"
+            // After an unknown outcome, the same body goes again, also
+            // where the new read already holds it.
+            disabled={saving || (changes.length === 0 && sent === null)}
+            aria-busy={saving}
+            onClick={() => void save()}
+          >
+            {saving ? t("settings.saving") : t("settings.save")}
+          </Button>
+        </FormDrawerFooter>
+      </div>
+    )
+  }
+
+  const { notify } = inputs
+  return (
+    <form onSubmit={onReview} noValidate className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody className="gap-6">
+        {refusal?.place.kind === "above" ? <ProblemLines problem={refusal.problem} id={PROBLEM_ID} /> : null}
+        {movedLine}
+        {rows.includes("notify") ? (
+          <ChoiceSet
+            legend="zones.transfers.notify"
+            row="notify"
+            value={notify.choice}
+            onChange={(choice) => edit({ ...inputs, notify: { ...notify, choice } })}
+          >
+            {notify.choice === "these" ? (
+              <ListField
+                id={SERVERS_ID}
+                label="zones.transfers.servers"
+                help="zones.transfers.serversHelp"
+                value={notify.servers}
+                onChange={(servers) => edit({ ...inputs, notify: { ...notify, servers } })}
+                error={errors.servers ? textOf(errors.servers, t) : serversRefusal}
+              />
+            ) : null}
+          </ChoiceSet>
+        ) : null}
+      </FormDrawerBody>
+      <FormDrawerFooter edited={edited} sending={saving}>
+        <FormDrawerCancel />
+        <Button id={REVIEW_BUTTON_ID} type="submit" disabled={!edited}>
+          {t("zones.transfers.review")}
+        </Button>
+      </FormDrawerFooter>
+    </form>
+  )
+}
+
+// Where the words of a refusal show. A place that the form does not show
+// gives the place above the fields.
+function shownPlace(place: TransfersPlace, inputs: TransfersInputs): TransfersPlace {
+  if (place.kind === "servers" && inputs.notify.choice === "these") return place
+  return { kind: "above" }
+}
+
+// One setting: its legend, its three choices, and the fields of "Only these
+// rules" or "Only these servers" under them. Tab reaches the group, and the
+// arrow keys move between the choices.
+function ChoiceSet({
+  legend,
+  row,
+  value,
+  onChange,
+  children,
+}: {
+  legend: string
+  row: TransfersLine["row"]
+  value: Choice
+  onChange: (choice: Choice) => void
+  children: ReactNode
+}) {
+  const { t } = useTranslation()
+  const id = useId()
+  return (
+    <FieldSet className="gap-3">
+      <FieldLegend id={id} variant="label">
+        {t(legend)}
+      </FieldLegend>
+      <RadioGroup
+        aria-labelledby={id}
+        value={value}
+        onValueChange={(next) => onChange(next === "nobody" || next === "these" ? next : "dns")}
+        className="gap-2"
+      >
+        {(["dns", "nobody", "these"] as const).map((choice) => (
+          <Label key={choice} className="font-normal">
+            <RadioGroupItem value={choice} />
+            {t(CHOICE_WORDS[row][choice])}
+          </Label>
+        ))}
+      </RadioGroup>
+      {children}
+    </FieldSet>
+  )
+}
+
+// A text area with one entry on each line: its label, its help, and the
+// check of the console or the words of the server under it.
+function ListField({
+  id,
+  label,
+  help,
+  value,
+  onChange,
+  error,
+}: {
+  id: string
+  label: string
+  help: string
+  value: string
+  onChange: (value: string) => void
+  error: string | null
+}) {
+  const { t } = useTranslation()
+  const describedBy = error ? `${id}-help ${id}-error` : `${id}-help`
+  return (
+    <Field data-invalid={error ? true : undefined}>
+      <FieldLabel htmlFor={id}>{t(label)}</FieldLabel>
+      <Textarea
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        rows={2}
+        spellCheck={false}
+        autoComplete="off"
+        className="font-mono"
+        aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy}
+      />
+      <FieldDescription id={`${id}-help`}>{t(help)}</FieldDescription>
+      {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
+    </Field>
+  )
+}
+
+// The value of one side of a change in the review: the word of the choice,
+// then its rules or its servers.
+function Value({ line }: { line: TransfersLine }) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <span>{t(CHOICE_WORDS[line.row][line.choice])}</span>
+      {line.choice === "these" ? <Entries row={line.row} entries={line.entries} /> : null}
+    </div>
+  )
+}
+
+// The rules or the servers, one on each line, with the networks and the
+// addresses in the mono face. No entry is "Nobody". The panel and the
+// review show them the same way.
+export function Entries({ row, entries }: { row: TransfersLine["row"]; entries: readonly string[] }) {
+  const { t } = useTranslation()
+  if (entries.length === 0) return <span className="text-muted-foreground">{t("zones.transfers.nobody")}</span>
+  return (
+    <ul className="flex flex-col gap-1">
+      {entries.map((entry, index) =>
+        row === "transfer" ? (
+          <li key={index} className="break-words">
+            <Trans
+              i18nKey="settings.table.ruleFrom"
+              values={{ networks: entry }}
+              components={{ networks: <span className="font-mono break-all tabular-nums" /> }}
+            />
+          </li>
+        ) : (
+          <li key={index} className="font-mono wrap-anywhere tabular-nums">
+            {entry}
+          </li>
+        ),
+      )}
+    </ul>
+  )
+}
