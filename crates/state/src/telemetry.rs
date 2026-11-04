@@ -37,6 +37,8 @@ pub mod gate;
 mod count_tests;
 mod filter;
 #[cfg(test)]
+mod fold_tests;
+#[cfg(test)]
 mod hourly_tests;
 #[cfg(test)]
 mod lists_tests;
@@ -7777,114 +7779,100 @@ fn fold_hours(
     privacy: &Privacy,
 ) -> Result<(), StoreError> {
     let reading = privacy.reading();
-    let mut pages = pages::ListPages::begin(connection)?;
-    for &hour in hours {
-        let bucket = bucket_of(connection, hour, reading)?;
+    let folds = hours
+        .iter()
+        .map(|&hour| read_hour(connection, hour, reading))
+        .collect::<Result<Vec<_>, _>>()?;
+    write_folds(connection, &folds, newest)
+}
 
-        // An hour with no question, only dynamic updates, has no bucket: a bucket of no queries
-        // would draw an hour of 0 µs on the latency chart. One that is there goes, and so do the top
-        // lists of the hour, so a bucket always stands for the questions of its hour. The hour is
-        // still in the list, so the watermark below moves past its updates.
-        if bucket.queries == 0 {
-            let clear = |table: &str| {
-                connection
-                    .execute(
-                        &format!("DELETE FROM {table} WHERE hour = ?1"),
-                        params![hour],
-                    )
-                    .map(drop)
-                    .map_err(|error| StoreError::failed("clearing an empty hour", &error))
-            };
-            for table in ["stats_hourly", "stats_kept", "stats_qtypes", "stats_rcodes"] {
-                clear(table)?;
-            }
-            for table in share::LISTS {
-                pages.measure(connection, || clear(table))?;
-            }
-            continue;
-        }
+/// What the fold read of one hour: all that its write needs, from the rows of the hour alone.
+///
+/// A pass holds one for each of its hours, at most [`HOURS_PER_PASS`], until it writes them. An
+/// hour holds at most 3,053 rows: 1001 names, 1001 clients and 1001 blocked names with their
+/// `other` rows, 33 record types and 17 response codes with theirs. So a pass holds at most
+/// 24 x 3,053 rows, about 20 to 30 MB where every name is of the longest length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HourFold {
+    /// An hour with no question, only dynamic updates. It has no bucket: a bucket of no queries
+    /// would draw an hour of 0 µs on the latency chart. One that is there goes, and so do the
+    /// lists of the hour, so a bucket always stands for the questions of its hour.
+    Empty {
+        hour: i64,
+    },
+    Counted(Box<Counted>),
+}
 
-        // `devices` with `store_clients` off keeps what the bucket holds, as a list of clients
-        // does: the rows of the hour may name clients that the switch has turned off since.
-        let parts = bucket.breakdown;
-        connection
-            .execute(
-                "INSERT INTO stats_hourly
-                     (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
-                      authoritative, forwarded, recursed, local, stale, synthesized, failures,
-                      udp, tcp, tls, https, quic)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                         ?17, ?18, ?19, ?20, ?21)
-                 ON CONFLICT (hour) DO UPDATE SET
-                     queries = excluded.queries,
-                     blocked = excluded.blocked,
-                     cached = excluded.cached,
-                     failed = excluded.failed,
-                     p50_us = excluded.p50_us,
-                     p95_us = excluded.p95_us,
-                     p99_us = excluded.p99_us,
-                     devices = CASE WHEN ?22 THEN excluded.devices ELSE devices END,
-                     authoritative = excluded.authoritative,
-                     forwarded = excluded.forwarded,
-                     recursed = excluded.recursed,
-                     local = excluded.local,
-                     stale = excluded.stale,
-                     synthesized = excluded.synthesized,
-                     failures = excluded.failures,
-                     udp = excluded.udp,
-                     tcp = excluded.tcp,
-                     tls = excluded.tls,
-                     https = excluded.https,
-                     quic = excluded.quic",
-                params![
-                    hour,
-                    bucket.queries,
-                    bucket.blocked,
-                    bucket.cached,
-                    bucket.failed,
-                    bucket.p50_us,
-                    bucket.p95_us,
-                    bucket.p99_us,
-                    bucket.devices,
-                    parts.authoritative,
-                    parts.forwarded,
-                    parts.recursed,
-                    parts.local,
-                    parts.stale,
-                    parts.synthesized,
-                    parts.failures,
-                    parts.transports.udp,
-                    parts.transports.tcp,
-                    parts.transports.tls,
-                    parts.transports.https,
-                    parts.transports.quic,
-                    reading.clients,
-                ],
-            )
-            .map_err(|error| StoreError::failed("writing an hourly bucket", &error))?;
+/// The counts and the lists of an hour with questions.
+///
+/// The switches that the hour was read with are the lists that it holds: `None` where a switch was
+/// off, and the write then leaves those lists as they are, and the `devices` of the bucket with the
+/// clients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Counted {
+    hour: i64,
+    bucket: Bucket,
+    /// The busiest names and the most blocked names, which follow `store_names`.
+    names: Option<Names>,
+    /// The busiest clients, which follow `store_clients`.
+    clients: Option<Vec<Ranked>>,
+    /// The types and the codes follow no switch, so every fold rebuilds them.
+    types: Vec<Tallied>,
+    codes: Vec<Tallied>,
+}
 
-        // The top lists, and only for what is stored. A list built from older rows
-        // after the setting was turned off would put back what the setting removed
-        // (`12-privacy-levels.md`), so a switch that is off leaves the list as it is.
-        //
-        // Each counts the pages that it takes and gives back. Its read of the rows takes no page of
-        // the file, so only the writes of the list move the count.
-        if reading.names {
-            pages.measure(connection, || {
-                write_top(connection, hour, Top::Domains, reading)
-            })?;
-            pages.measure(connection, || write_blocked(connection, hour, reading))?;
-        }
-        if reading.clients {
-            pages.measure(connection, || {
-                write_top(connection, hour, Top::Clients, reading)
-            })?;
-        }
-        // The types and the codes follow no switch, so every fold rebuilds them.
-        write_tally(connection, hour, Tally::Types)?;
-        write_tally(connection, hour, Tally::Codes)?;
+/// The two lists of an hour that name what was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Names {
+    domains: Vec<Ranked>,
+    blocked: Vec<BlockedRanked>,
+}
+
+/// Read one hour for the fold. It writes nothing. It runs inside one read transaction with the
+/// [`pending`] of its pass, and with the reads of the other hours of the pass, so the hours and the
+/// watermark that the write moves to are of one state of the rows.
+///
+/// The top lists, and only for what is stored. A list built from older rows after the setting was
+/// turned off would put back what the setting removed (`12-privacy-levels.md`), so a switch that
+/// is off reads no list, and the write leaves the list as it is.
+fn read_hour(connection: &Connection, hour: i64, reading: Reading) -> Result<HourFold, StoreError> {
+    let bucket = bucket_of(connection, hour, reading)?;
+    if bucket.queries == 0 {
+        return Ok(HourFold::Empty { hour });
     }
+    let names = match reading.names {
+        true => Some(Names {
+            domains: top_of(connection, hour, Top::Domains, reading)?,
+            blocked: blocked_of(connection, hour, reading)?,
+        }),
+        false => None,
+    };
+    let clients = match reading.clients {
+        true => Some(top_of(connection, hour, Top::Clients, reading)?),
+        false => None,
+    };
+    Ok(HourFold::Counted(Box::new(Counted {
+        hour,
+        bucket,
+        names,
+        clients,
+        types: tally_of(connection, hour, Tally::Types)?,
+        codes: tally_of(connection, hour, Tally::Codes)?,
+    })))
+}
 
+/// Write what the fold read of its hours, and move the watermark to `newest`, inside the
+/// transaction of the caller. Each write of a list counts the pages that it takes and gives back
+/// (ADR-323).
+fn write_folds(connection: &Connection, folds: &[HourFold], newest: i64) -> Result<(), StoreError> {
+    let mut pages = pages::ListPages::begin(connection)?;
+    for fold in folds {
+        match fold {
+            // The hour is still in the pass, so the watermark below moves past its updates.
+            HourFold::Empty { hour } => clear_hour(connection, *hour, &mut pages)?,
+            HourFold::Counted(counted) => write_hour(connection, counted, &mut pages)?,
+        }
+    }
     pages.record(connection)?;
     connection
         .execute(
@@ -7896,15 +7884,122 @@ fn fold_hours(
     Ok(())
 }
 
-/// Rebuild one hour's top list from `top_of`.
+/// Drop the bucket of an hour with no question, and its lists.
+fn clear_hour(
+    connection: &Connection,
+    hour: i64,
+    pages: &mut pages::ListPages,
+) -> Result<(), StoreError> {
+    let clear = |table: &str| {
+        connection
+            .execute(
+                &format!("DELETE FROM {table} WHERE hour = ?1"),
+                params![hour],
+            )
+            .map(drop)
+            .map_err(|error| StoreError::failed("clearing an empty hour", &error))
+    };
+    for table in ["stats_hourly", "stats_kept", "stats_qtypes", "stats_rcodes"] {
+        clear(table)?;
+    }
+    for table in share::LISTS {
+        pages.measure(connection, || clear(table))?;
+    }
+    Ok(())
+}
+
+/// Write the bucket of an hour, its lists and its tallies.
+fn write_hour(
+    connection: &Connection,
+    counted: &Counted,
+    pages: &mut pages::ListPages,
+) -> Result<(), StoreError> {
+    let Counted { hour, bucket, .. } = counted;
+    // `devices` with `store_clients` off keeps what the bucket holds, as a list of clients
+    // does: the rows of the hour may name clients that the switch has turned off since.
+    let parts = bucket.breakdown;
+    connection
+        .execute(
+            "INSERT INTO stats_hourly
+                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
+                  authoritative, forwarded, recursed, local, stale, synthesized, failures,
+                  udp, tcp, tls, https, quic)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                     ?17, ?18, ?19, ?20, ?21)
+             ON CONFLICT (hour) DO UPDATE SET
+                 queries = excluded.queries,
+                 blocked = excluded.blocked,
+                 cached = excluded.cached,
+                 failed = excluded.failed,
+                 p50_us = excluded.p50_us,
+                 p95_us = excluded.p95_us,
+                 p99_us = excluded.p99_us,
+                 devices = CASE WHEN ?22 THEN excluded.devices ELSE devices END,
+                 authoritative = excluded.authoritative,
+                 forwarded = excluded.forwarded,
+                 recursed = excluded.recursed,
+                 local = excluded.local,
+                 stale = excluded.stale,
+                 synthesized = excluded.synthesized,
+                 failures = excluded.failures,
+                 udp = excluded.udp,
+                 tcp = excluded.tcp,
+                 tls = excluded.tls,
+                 https = excluded.https,
+                 quic = excluded.quic",
+            params![
+                hour,
+                bucket.queries,
+                bucket.blocked,
+                bucket.cached,
+                bucket.failed,
+                bucket.p50_us,
+                bucket.p95_us,
+                bucket.p99_us,
+                bucket.devices,
+                parts.authoritative,
+                parts.forwarded,
+                parts.recursed,
+                parts.local,
+                parts.stale,
+                parts.synthesized,
+                parts.failures,
+                parts.transports.udp,
+                parts.transports.tcp,
+                parts.transports.tls,
+                parts.transports.https,
+                parts.transports.quic,
+                counted.clients.is_some(),
+            ],
+        )
+        .map_err(|error| StoreError::failed("writing an hourly bucket", &error))?;
+
+    // Each list counts the pages that it takes and gives back.
+    if let Some(names) = &counted.names {
+        pages.measure(connection, || {
+            write_top(connection, *hour, Top::Domains, &names.domains)
+        })?;
+        pages.measure(connection, || {
+            write_blocked(connection, *hour, &names.blocked)
+        })?;
+    }
+    if let Some(list) = &counted.clients {
+        pages.measure(connection, || {
+            write_top(connection, *hour, Top::Clients, list)
+        })?;
+    }
+    write_tally(connection, *hour, Tally::Types, &counted.types)?;
+    write_tally(connection, *hour, Tally::Codes, &counted.codes)
+}
+
+/// Rebuild one hour's top list from the rows that `top_of` read.
 fn write_top(
     connection: &Connection,
     hour: i64,
     which: Top,
-    reading: Reading,
+    list: &[Ranked],
 ) -> Result<(), StoreError> {
     let (table, column) = which.table();
-    let list = top_of(connection, hour, which, reading)?;
 
     // Rebuilt, not added to, so folding an hour twice writes the same rows. A key
     // that has left the top list has to go, or it stays for ever at its old count.
@@ -7919,7 +8014,7 @@ fn write_top(
             "INSERT INTO {table} (hour, {column}, queries, blocked) VALUES (?1, ?2, ?3, ?4)"
         ))
         .map_err(|error| StoreError::failed("writing a top list", &error))?;
-    for ranked in &list {
+    for ranked in list {
         statement
             .execute(params![hour, ranked.key, ranked.queries, ranked.blocked])
             .map_err(|error| StoreError::failed("writing a top list", &error))?;
@@ -7927,14 +8022,18 @@ fn write_top(
     Ok(())
 }
 
-/// Rebuild one hour's list of types or of codes from `tally_of`. Rebuilt, not added to, as a top
-/// list is, so folding an hour twice writes the same rows.
-fn write_tally(connection: &Connection, hour: i64, which: Tally) -> Result<(), StoreError> {
+/// Rebuild one hour's list of types or of codes from the rows that `tally_of` read. Rebuilt, not
+/// added to, as a top list is, so folding an hour twice writes the same rows.
+fn write_tally(
+    connection: &Connection,
+    hour: i64,
+    which: Tally,
+    list: &[Tallied],
+) -> Result<(), StoreError> {
     let (table, column) = match which {
         Tally::Types => ("stats_qtypes", "qtype"),
         Tally::Codes => ("stats_rcodes", "rcode"),
     };
-    let list = tally_of(connection, hour, which)?;
     connection
         .execute(
             &format!("DELETE FROM {table} WHERE hour = ?1"),
@@ -7946,7 +8045,7 @@ fn write_tally(connection: &Connection, hour: i64, which: Tally) -> Result<(), S
             "INSERT INTO {table} (hour, {column}, queries) VALUES (?1, ?2, ?3)"
         ))
         .map_err(|error| StoreError::failed("writing the types or codes of an hour", &error))?;
-    for tallied in &list {
+    for tallied in list {
         statement
             .execute(params![hour, tallied.key, tallied.queries])
             .map_err(|error| StoreError::failed("writing the types or codes of an hour", &error))?;
@@ -7954,16 +8053,19 @@ fn write_tally(connection: &Connection, hour: i64, which: Tally) -> Result<(), S
     Ok(())
 }
 
-/// Rebuild one hour's list of blocked names from `blocked_of`, the same way.
-fn write_blocked(connection: &Connection, hour: i64, reading: Reading) -> Result<(), StoreError> {
-    let list = blocked_of(connection, hour, reading)?;
+/// Rebuild one hour's list of blocked names from the rows that `blocked_of` read, the same way.
+fn write_blocked(
+    connection: &Connection,
+    hour: i64,
+    list: &[BlockedRanked],
+) -> Result<(), StoreError> {
     connection
         .execute("DELETE FROM stats_blocked WHERE hour = ?1", params![hour])
         .map_err(|error| StoreError::failed("clearing the blocked names of an hour", &error))?;
     let mut statement = connection
         .prepare("INSERT INTO stats_blocked (hour, name, blocked) VALUES (?1, ?2, ?3)")
         .map_err(|error| StoreError::failed("writing the blocked names of an hour", &error))?;
-    for ranked in &list {
+    for ranked in list {
         statement
             .execute(params![hour, ranked.key, ranked.blocked])
             .map_err(|error| StoreError::failed("writing the blocked names of an hour", &error))?;
