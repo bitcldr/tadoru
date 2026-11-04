@@ -539,6 +539,26 @@ neither revision holds refuses nothing. Review found such a rollback passing
 every check. The tests of a generation
 that changes a frozen zone, which a restore still makes, keep that path with the same switch.
 
+A change of the settings of a stub zone, the `Set` and `Unset` of its `zone.toml` that
+`PATCH /api/zones/{id}` makes, passes the check of a hand edit where the stub runs and no journal
+left a trace under its id (decisions 14 and 130). A stub holds no records of this server and takes
+no update, so such a change repeats or undoes none, and its new files meet every check of a revision
+all the same. No replay reads a journal under the id of a stub, so nothing says what such a journal
+holds. So a stub with any trace of a journal takes no change of its settings, a change equal to the
+files that run included (review R-SN-001): a freeze state that is not free, a journal file in the
+state root, whatever it holds, a row of the ledger of a journal that names the zone, or a statement of
+its freeze state, read from its own table, so a statement whose command row is gone counts too
+(R-SN-002). A look that fails counts as a trace. The refusal says `this stub holds the journal of a
+primary zone; delete the stub first, then make the zone again`, with what it found, and that a stub
+made again under the id holds the same journal: it takes its settings when it is made and no change
+of them after, until a deletion of the journal lands (decision 137, the task of
+`10-dynamic-updates-later.md`). A command that deletes a stub whole passes, as
+`DELETE /api/zones/{id}` and `tadoru zone delete` make it, and keeps the journal. The zone made again
+over it is published frozen where the journal ends in a freeze. A deletion by hand meets the watcher,
+which holds the files of a zone over a frozen journal before the replay (`Waiting`), as before.
+Every other change of a stub's files keeps the refusal of a running revision that does not read as a
+zone with records, and a rollback and a restore keep their own checks.
+
 A restore carries no journal, so a zone frozen on the machine stays frozen over it: the projection
 of the adopted revision would leave its files in the configuration root while the revision serves
 the files of the archive, and a zone that the archive lacks would come back frozen, with no files in

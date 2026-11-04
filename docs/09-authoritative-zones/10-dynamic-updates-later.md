@@ -342,6 +342,11 @@ the design of each stays in `05-dynamic-updates.md`.
       easier to decide once backups carry journals. The work under the lock of the applier needs
       a bound. The ADR must supersede the parts of ADR-079 and ADR-151 that it changes. And a
       stopped cut or remake needs a rule for a gone journal.)
+      - It must also end the trace that a journal leaves in the ledger: the rows of
+        `journals` that name the zone and the statements of its freeze state. A stub zone made
+        over the journal of a primary takes no change of its settings while any trace stands
+        (decisions 14 and 137, `12-zone-replication/02-axfr.md`), and only this deletion lets
+        such a stub take one. Its tests: a stub over a deleted journal takes `PATCH`.
 - [x] Aging, A1a1 of ADR-156: the frames of aging, as this build replays them, pinned by tests whose
       frames come from today's writer where it writes them, and made by hand where it never does.
       A1a was one line here, and it is split into A1a1 to A1a5, each one commit, with A1a3 in two
