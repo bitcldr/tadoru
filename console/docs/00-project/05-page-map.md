@@ -131,14 +131,14 @@ and the alias chain.
 +----------------------------------------------------------------------------+
 | [Last hour v] [Device: any v] [Name...] [Type v] [Result v]    (Paused) ⟳  |
 +----------------------------------------------------------------------------+
-| 3 new queries. Show them                                                   |
+| 3 new queries. Show the newest                                             |
 +----------------------------------------------------------------------------+
 | Time      Device          Name                     Type  Result     Time   |
 | 21:40:12  laptop          github.com               A     Cached     0.1 ms |
 | 21:40:11  tv (10.0.0.7)   ads.example.net          AAAA  Blocked    0.2 ms |
 | 21:40:09  phone           home.arpa                A     Local      0.1 ms |
 | ...                                                                        |
-|                         [Load older queries]                               |
+| Rows per page [100 v]               [Back to newest] [< Newer] [Older >]   |
 +----------------------------------------------------------------------------+
 ```
 
@@ -149,8 +149,8 @@ and the alias chain.
 - The result is a word and a color: Answered, Cached, Local, Blocked, Failed. A failed row names
   its response code, such as SERVFAIL.
 - The table is virtual, so ten thousand rows scroll as fast as ten.
-- "Load older queries" reads the next page. The server pages by time today, and it can skip rows
-  inside one millisecond (D5).
+- The table shows one page of 50, 100 or 250 rows. "Newer" and "Older" under it move one page, on
+  the cursor `before` of the server, and "Back to newest" goes to the newest page (ADR-053).
 - A row that a privacy setting cleared says "Hidden by privacy settings" in place of the name or
   the device.
 - When the server dropped rows in the time range, a line above the table says how many.

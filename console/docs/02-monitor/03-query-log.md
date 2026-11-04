@@ -3,7 +3,7 @@
 ## What
 
 The query log is a table of the queries that the server answered, newest first. The user filters
-it by time and by device, loads older pages, and sees new rows arrive. A click on a row opens the
+it by time and by device, moves through the rows one page at a time, and sees new rows arrive. A click on a row opens the
 path of one answer: the device, its group and policy, the decision, and the answer. The page polls
 with `01-polling.md`.
 
@@ -22,11 +22,17 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
 | `GET /api/blocking`        | Any role        | Gives the names and the tag for "Allow this name"            |
 | `PATCH /api/blocking`      | Operator, admin | Adds the one name to the allowed or the blocked names        |
 
-- `GET /api/queries?from&to&client&limit`: `from` is 0 by default, and `to` is the clock of the
-  server. Both ends are inside the range. `client` is one IP address. `limit` is 1,000 at most.
-  The server makes a larger value 1,000 with no sign. A bad parameter answers 400. A query log
-  that does not run answers 503.
-- It answers `{ rows, dropped_in_range }`. The rows come in the order `at DESC, rowid DESC`.
+- `GET /api/queries?from&to&client&limit&before&after`: `from` is the oldest row by default, and
+  with no `to` there is no upper end. Both ends are inside the range. `client` is one IP address.
+  `limit` is 1,000 at most, and 1,000 by default. A bad parameter answers 400. A query log that
+  does not run answers 503.
+- `before` reads the next page of a walk, newest first the older rows. It holds the place that the
+  walk reached and the newest row that it can give. So the same `before` gives the same rows, and
+  each row comes once across the pages of one walk. `after` reads the rows written since an
+  answer, a row that the server wrote late too. A cursor carries no filter.
+- It answers `{ rows, dropped_in_range, before, after, caught_up, limit, sort, order, unreadable }`.
+  An answer without `before` is the last page. One answer reads 65,536 rows of the log at most, so
+  it can hold fewer rows than `limit`, or none, and still carry `before`.
 - A row has `at` in milliseconds, and the device in `client`, `client_name` and `via`. The
   question and its answer are in `name`, `qtype`, `rcode`, `answers`, `elapsed_us`, `source`,
   `upstream` and `policy`. A blocked row adds `block_group`, `block_origin`, `block_list`,
@@ -45,8 +51,6 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
 These do not exist yet. Each one has a row in `docs/99-reference/server-requests.md`:
 
 - Filters by name, type and response code (D4).
-- A cursor for the pages (D5). The server pages by moving `to`, and rows inside one millisecond
-  can be lost.
 - The servers that recursion asked, in each row. So the path of one answer ends at "resolved".
 
 ## Design
@@ -60,19 +64,21 @@ These do not exist yet. Each one has a row in `docs/99-reference/server-requests
 ### The layout
 
 From top to bottom: the title with "Clear", the time range, one row with the device filter and
-the poll bar, the line of dropped rows, and the rows. On that row, the device field, "Apply" and the waiting chips are at
-the left, and the poll bar is at the right, as the range and the poll bar of the overview are.
-The row wraps, so on a narrow screen the poll bar goes under the chips. The page does not scroll
-to the side at 360 px.
+the poll bar, the line of dropped rows, the line of new rows, the rows, and the pager. On the row
+of the filter, the device field, "Apply" and the waiting chips are at the left, and the poll bar
+is at the right, as the range and the poll bar of the overview are. The row wraps, so on a narrow
+screen the poll bar goes under the chips. The page does not scroll to the side at 360 px.
 
 ```
 +---------------------------------------------------------------------------------------+
 | Query log                                                                     [Clear] |
 | [Last hour] [Last 24 hours] [Last 7 days] [Everything]                                |
 | Device                                                                                |
-| [Any device   ] [Apply] (Name) (Type) (Result)    Read at 21:40:12 [Pause] [Read now] |
-|                                                                                       |
+| [Any device  v] [Apply] (Name) (Type) (Result)    Read at 21:40:12 [Pause] [Read now] |
+| 3 new queries. Show the newest                                                        |
 | Time      Device          Name                     Type  Result          Time taken   |
+| ...                                                                                   |
+| Rows per page [100 v]                        [Back to newest] [< Newer] [Older >]     |
 +---------------------------------------------------------------------------------------+
 ```
 
@@ -89,7 +95,9 @@ to the side at 360 px.
 - `?range=` is `1h` (the default), `24h`, `7d` or `all`. Another value gives `1h`.
 - `?device=` is one IP address. `isAddress(text)` in `features/query-log/address.ts` checks IPv4 and
   IPv6 before a read. An IPv6 address can end with an IPv4 address, but only at its end, never
-  before its `::`. The device field offers the top devices of the range.
+  before its `::`. The device field offers the top devices of the range ("The device field").
+- `?size=` is the count of rows on a page: `50`, `100` (the default) or `250`. Another value gives
+  `100` ("Pages").
 - `logSpan(range, now)` gives the span of the read of the top devices. The server counts whole
   hours, from the first bucket that starts at or after `from`. So `from` goes down to the start of
   its UTC hour, and the devices of the whole range count.
@@ -98,6 +106,7 @@ to the side at 360 px.
   bar. It is not a control, and its tooltip says "Arrives with a later Tadoru release"
   (ADR-015). The console does not filter the loaded rows in the browser.
 - `parseFilters(params)`, `logSpan` and `logHref(filters)` live in `lib/polling/log-filters.ts`.
+  A change of the range, the device or the sort keeps the size, and `logHref` leaves `100` out.
 - The probes of the waiting filters are data, in `lib/polling/log-filters.ts`. They use
   `hasParameter` of `02-overview.md`.
 
@@ -107,65 +116,155 @@ to the side at 360 px.
 | Type filter   | `hasParameter("GET", "/api/queries", "qtype")` | D4      |
 | Result filter | `hasParameter("GET", "/api/queries", "rcode")` | D4      |
 
-### Paging
+### The device field
 
-The rules live in `features/query-log/paging.ts`, and ADR-019 records them.
+The device field is the combobox of shadcn on Base UI (`components/ui/combobox.tsx`), which the
+shadcn CLI adds. The maintainer asked for it on 2026-11-03, in place of a text field with a
+`<datalist>`, whose list looks different in each browser.
 
-- The first page sends `{ from, device, limit: 1000 }`, with no `to`. The server then uses its
-  own clock. So a browser clock that is behind the server does not hide the newest rows.
-- `olderPage(rows)` gives the next read. It sets `to` to the `at` of the oldest row, with that
-  millisecond inside. It also gives `skip`, the count of known rows at that millisecond. The
-  server sends the rows of one millisecond in a fixed order. So the first `skip` rows of that
-  millisecond are the rows that the console holds. This closes the gap of D5 in the console.
-- A full page with no new row moves `to` one millisecond back on the next read.
-- `newerRead(rows)` gives the poll for new rows. `from` is the `at` of the newest row, with no
-  `to`. `skip` counts the known rows at that millisecond. Those rows come last in the answer.
-- `takeOlder(answer, read)` and `takeNewer(answer, read)` drop the known rows from an answer.
-- `firstPage(filters, now)` gives the first read of the filters that `parseFilters(params)` reads
-  from `?range=`, `?device=`, `?sort=` and `?order=`.
-- A slow answer that the server writes after a newer row can be missed until the next first page.
-  A cursor (D5) ends this.
+- The field has the label "Device", the placeholder "Any device", the mono face and the width
+  `w-64`. "Apply" stays at its right.
+- The list offers the 10 busiest devices of the range, as addresses, from
+  `GET /api/stats/top?list=devices` over `logSpan`. Over the items, the label of the group says
+  "Busiest devices in this range". The list is only an offer: a failed read leaves it empty.
+- The text of the field is free. The user can type any address, and the list shows only the
+  devices whose address holds the text. Where no device matches, the list says "No busy device
+  matches." The field keeps the text that the user typed. A close of the list never changes it.
+- The combobox holds no value. Base UI puts the text of the value back into the field when the
+  list closes, so the field takes only the text of a typed key and of a pick (`takesText` in
+  `features/query-log/address.ts`). `deviceOf` trims the text, and gives null for an empty field.
+- A pick of a device applies it at once, with no "Apply". Enter in the field, with no item
+  highlighted, and "Apply" apply the text of the field. An empty field applies "Any device".
+- The check stays as before: the page checks `?device=` with `isAddress`. A text that is not one
+  address marks the field invalid, and the error "Type one IPv4 or IPv6 address." goes under the
+  whole row, named by `aria-describedby` of the field. The page reads nothing until the user
+  fixes it.
+- The button with the arrow at the right of the field opens and closes the list. Its name is "Show
+  the busiest devices". It is out of the tab order, as Base UI makes it, because the down arrow in
+  the field opens the list too. The field puts it in its own addon, with `showTrigger={false}` on
+  `ComboboxInput`, because the arrow of the shadcn file has no name and the console never edits
+  `components/ui/`.
+- Keyboard: Tab reaches the field, then "Apply". The down arrow opens the list and moves through
+  the devices. Enter picks the device that is highlighted. Escape closes the list and keeps the
+  text. With the list closed, Enter applies the text.
+- The field mounts again for each new `?device=`, so it shows the device of the address after a
+  move, such as "Show queries of this device" in the path panel.
+
+### Pages
+
+The table shows one page of rows at a time. The maintainer asked for pages on 2026-11-03, because a
+read of 1,000 rows made the page slow to open. ADR-053 records the rules, and supersedes the paging
+rule of ADR-019.
+
+- The size of a page is in `?size=`. `PAGE_SIZES` in `lib/polling/log-filters.ts` lists 50, 100
+  and 250. Each read sends `limit` of the size.
+- `pageRead(filters, before, now)` in `features/query-log/paging.ts` gives a read. The newest page
+  sends no cursor and no `to`, so the server reads up to its own clock, and a browser clock that is
+  behind the server does not hide the newest rows. A read of an older page sends the `before` of
+  the page above it, with the same filters, sort and size. Each read sends the `from` of the range
+  at the time of the read.
+- The walk is the list of the cursors of the older pages, from the page under the newest one to the
+  page that shows (`Walk` in `features/query-log/paging.ts`). The newest page has no cursor, so on
+  the newest page the walk is empty (`NEWEST`). "Older" adds the `before` of the page that shows
+  (`olderWalk`). "Newer" takes the last cursor off (`newerWalk`). "Back to newest" empties it. The
+  walk is in the state of the panel, not in the address. A reload opens the newest page, and so do a
+  new range, device, sort or size, because each one mounts a new panel.
+- Each page is a query under `["queries", { ...filters, before }]` (`pageQuery` in
+  `features/query-log/reads.ts`), with `before: null` for the newest page. The panel watches the
+  query of each page of the walk with `useQueries`. Only the newest page and the page that shows are
+  enabled. So the cache keeps the pages between them, and "Newer" shows such a page again with no
+  read. A page with a cursor has `staleTime: Infinity`, because its `before` gives the same rows at
+  each read. A page that the walk drops goes from the cache, as each query of the console does when
+  no component watches it.
+- "Older" from the newest page stops a read of the newest page that is in flight (`leaveNewest`,
+  with `cancelQueries`). So the newest page keeps the copy whose `before` the walk took, and
+  "Newer" comes back to the rows just above the older page.
+- `firstLog(answer)` in `features/query-log/log.ts` gives the state of a page: its rows, its
+  `before`, the count of dropped rows, and the count of new rows. `pageParts(page, newest)` gives
+  what the page shows: `rows`, or for a page with no row `empty`, `next` or `end`.
+
+The pager sits under the table, in a `<nav>` with the label "Pages of queries". It follows the
+pager of the records of a zone (`docs/06-serve/01-zones.md`).
+
+- At the left, "Rows per page" with 50, 100 and 250, in the native select of the records of a zone.
+  A new size puts `?size=` in the address, with `resetScroll: false`, and opens the newest page.
+  The new size mounts a new panel, so the select of the new panel takes the focus when it mounts,
+  and the keyboard stays on "Rows per page".
+- At the right, "Back to newest", then "Newer" and "Older" with their arrows. The buttons stay in
+  place on every page.
+- "Back to newest" and "Newer" are off on the newest page, and "Back to newest" also while the
+  newest page reads. "Older" is off on the last page, and while the page that shows has no answer.
+  A button that is off keeps the focus (`focusableWhenDisabled` of Base UI) for one frame, until
+  the focus goes to the rows.
+- Under a sort other than newest first, the buttons say "Previous", "Next" and "Back to the first
+  page", because "newer" and "older" do not fit an order by the time taken. They do the same.
+- There are no page numbers. The server gives no count of the rows, and a cursor cannot jump to a
+  page further on.
+- A move to another page scrolls the box of the table to its top. The page itself does not scroll,
+  so the pager stays under the pointer.
+- After "Newer", "Older" and "Back to newest", the focus goes to the region of the rows, one frame
+  later, as the pager of the records of a zone does. A screen reader then hears the rows of the new
+  page, or the loading state while it reads. The region has the label "Query log" and
+  `tabIndex={-1}`, so Tab does not stop on it.
+- The pager hides only while the newest page has no row and no `before`.
+
+The states of a page:
+
+- Loading: while a page reads for the first time, the gray rows take the place of the table, and
+  the pager stays under them.
+- Error: a failed read of a page shows its problem and "Try again" in the place of the table.
+  "Newer" and "Back to newest" still work.
+- Empty: the newest page with no row and no `before` says "No queries in this time range.". A page
+  with no row that still carries `before` says "No queries on this page. Try the next page.". One
+  answer reads 65,536 rows of the log at most, so a device that sent few queries can give such a
+  page. An older page with no row and no `before` says "No more queries in this time range.". The
+  range starts later at each read, so an old page can fall out of it.
+- Refused cursor: a 400 of type `/problems/bad-cursor`, such as after a restore of the query log,
+  ends the walk. `afterProblem(walk, problem)` in `features/query-log/paging.ts` gives the walk
+  that shows, the newest page, and whether the log restarts. A count of new rows that gets it
+  gives `refused` from `pollLog`. Either way, the panel sets the walk to the newest page, and then
+  `restartLog` removes the pages with a cursor, with no read, and reads the newest page again, so
+  it gives a new `before`. The refused cursor is sent once. Neither gives a toast or a failure in
+  the poll bar.
+- The line of dropped rows comes from the answer of the page that shows.
 
 ### New rows
 
-`mergeNewRows(state, fresh, atTop)` puts the new rows above the others while the reader is at the
-top. Further down, the new rows wait in `pending`, and a line says "3 new queries. Show them". The
-table does not move under the reader. If a poll answers a full page, the line says "More than
-1,000 new queries. Show the newest". That link reads the first page again. While it shows, the
-poll reads nothing: rows can be missing between the poll and the table, and another poll would
-read the same full page at each interval. At the top, a full page becomes the new first page.
-`showPending(state)` puts the waiting rows on top. "Show the newest" is disabled while its read
-runs, so a second click sends no second read.
+Only the newest page takes new rows, and only while the rows come newest first and the reader
+sees the top of the table. The reader is at the top while less than half a row is above the view.
 
-`features/query-log/log.ts` holds the rows of the page and the three reads that change them:
-
-- `firstLog(answer)` gives the rows of a first page. A page that is not full has every row of the
-  range, so "Load older queries" goes away.
-- `newerQuery(state, filters, now)` gives the poll after the newest row, pending rows included.
-  With no row, the poll reads the first page again. `applyNewer` merges its answer. At the top,
-  it also drops the rows that the range no longer holds. So an open page of the last hour does
-  not keep rows of hours ago, and does not grow without end. Further down, those rows stay under
-  the reader. The range "all" drops no row.
-- `pollPlan(state, filters, now)` gives what the next poll reads: the first page, the newer rows,
-  or nothing while the table is full. A failure keeps the rows, and the poll bar names it.
-- `olderQuery(state, filters, now)` gives the read of "Load older queries". If the range now starts
-  after the oldest row, it is null. `applyOlder` puts its answer below the rows.
-- Each read keeps the row that it started from. If the rows changed before the answer came, such
-  as by "Show the newest", the answer no longer fits, and it is dropped.
-- The reader is at the top while less than half a row is above the view.
-- The count of dropped rows comes from the first page. A poll does not change it.
-
-`features/query-log/reads.ts` runs these reads on the cache of queries (`07-server-state.md`). The
-first page is the query `logQuery(filters)`, under `["queries", filters]`. `pollLog`, `readOlder`
-and `readNewest` read around it and merge their answer into it, so the older rows stay after a
-poll. With no row, `pollLog` reads the first page through its query. A clear resets the query, so
-the page shows its loading rows and reads the first page again.
+- At the top of the newest page, the poll reads that page again, through its query. New rows come
+  on top, and the rows past the size go to the next page, where "Older" finds them. So the page
+  loses no new row, and the newest page never holds more rows than its size.
+- Anywhere else the rows do not move: further down the newest page, on an older page, and on each
+  page of another sort. The poll then reads with the `after` of the newest page, and only counts
+  the rows (`applyCount`). The count lives in the state of the newest page, so it starts again at
+  0 each time that page reads.
+- A line above the table counts them: "3 new queries. Show the newest", or "3 new queries. Sort
+  again" under another sort. The line is one button.
+- A count read sends `limit` of the size. If its answer is full, more rows can wait. The line then
+  says "More than 100 new queries. Show the newest", and the poll reads nothing until the newest
+  page reads again. So a busy server does not get a read of a full page at each interval.
+- "Show the newest", "Sort again" and "Back to newest" do one thing: the walk goes back to the
+  newest page, that page reads again, and the box of the table scrolls to its top. Each one is off
+  while that read runs.
+- The server gives a row that it wrote late to `after`, whatever its `at`. So the count holds it,
+  and the next read of the newest page shows it in its place.
+- `pollPlan(newest, filters, place, now)` in `features/query-log/log.ts` gives what the next poll
+  does: `first` reads the newest page, `count` reads after it, and `wait` reads nothing after a full
+  count. `place` says whether the newest page shows and whether the reader is at the top. `pollLog`
+  of `features/query-log/reads.ts` runs the plan. A read of the newest page goes through
+  `refetchQueries` with `cancelRefetch: false`, so it joins a read in flight. A count merges into
+  the newest page with `setQueryData`, and a count that started before a new read of that page no
+  longer fits, so it changes nothing.
+- A failed poll keeps the rows, and the poll bar names the problem. A clear resets every query of
+  the log, so the newest page and the page that shows read again.
 
 ### Sort
 
 The server sorts the rows (10.06 of the server). `GET /api/queries` takes `sort`, `time` or
-`duration`, and `order`, `desc` or `asc`. Its answer names both, and carries the cursors `before`
-and `after`. A `before` of another sort is a 400 of type `/problems/bad-cursor`.
+`duration`, and `order`, `desc` or `asc`. Its answer names both. A `before` of another sort is a
+400 of type `/problems/bad-cursor`.
 
 - `?sort=` and `?order=` hold the sort in the address, as `?sort=duration&order=desc` does.
   `parseFilters` gives `time` and `desc` without them, and `logHref` leaves the defaults out. A
@@ -177,20 +276,11 @@ and `after`. A `before` of another sort is a 400 of type `/problems/bad-cursor`.
   change the sort. On a phone, and on a wide screen with no row, a line above the rows names a
   sort other than newest first, such as "Sorted by time taken, slowest first.", with the link
   "Show newest first".
-- Newest first sends no `sort` and no `order`, and pages and polls as above (ADR-019). Any other
-  sort sends both, and `LogState.cursor` holds its cursors. A new sort mounts a new panel under a
-  new key, so the cursor of the old sort goes, and the first page of the new sort loads.
-- "Load more queries" sends the `before` of the last answer with the same sort. An answer without
-  `before` is the last page. An answer can hold no row and still carry `before`, so the button
-  stays while `before` does.
-- A 400 of type `/problems/bad-cursor` from "Load more queries" or from the poll resets the query
-  of the first page, so the page reads it again, with no toast and no failure in the poll bar.
-- "Sort again" and "Show the newest" replace the rows of the first page that they started from.
-  `LogState.origin` names that read, so a poll or a next page that lands in between does not
-  throw the new first page away. A reset gives a new `origin`, so a late answer never replaces it.
-- The poll sends `after` and counts the rows that it gives. The rows do not join the table,
-  because their place in the sort can be anywhere. "3 new queries since this sort. Sort again"
-  reads the first page again.
+- Newest first sends no `sort` and no `order`. Any other sort sends both, on each page and each
+  count. A new sort mounts a new panel under a new key, so the walk of the old sort goes, and the
+  newest page of the new sort loads.
+- The pages of a sort walk with `before`, as "Pages" says. The poll only counts new rows, because
+  their place in the sort can be anywhere.
 
 ### The table
 
@@ -203,7 +293,7 @@ and `after`. A `before` of another sort is a 400 of type `/problems/bad-cursor`.
   `lib/virtual.ts` gives the two heights. The scroll box has a fixed largest height of 70% of the
   screen, in a class.
 - The scroll box sets `overflow-anchor: none`. So the browser itself never moves the view for
-  new rows above it. The page decides that, with `mergeNewRows`.
+  new rows above it. The page decides that, with `pollPlan`.
 - A row is 40 px high. On a phone, a row is 56 px high and shows two lines: the name and the
   result on top, and the device, the type and the time below. The phone table has no column
   names, so each value of the second line has its label: "Device laptop", "Type AAAA",
@@ -213,7 +303,6 @@ and `after`. A `before` of another sort is a 400 of type `/problems/bad-cursor`.
 - `timeOf(at, range)` in `lib/query-rows.ts` gives the time column. The last hour gives
   "21:40:12". A longer range holds rows of more than one day, so it gives "10-18 21:40:12", and
   its column is wider. The full date and time are on hover.
-- "Load older queries" reads the page of `olderPage`.
 - An absent `name` or `client` shows "Hidden by privacy settings".
 - If `dropped_in_range` is above 0, an `ochre` line says "The server dropped 120 queries in this
   time range."
@@ -398,19 +487,31 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.hidden`                    | Hidden by privacy settings                               |
 | `queries.dropped`                   | The server dropped {{count}} queries in this time range. |
 | `queries.dropped_one`               | The server dropped {{count}} query in this time range.   |
-| `queries.newRows`                   | {{count}} new queries. Show them                         |
-| `queries.newRows_one`               | {{count}} new query. Show it                             |
-| `queries.newRowsFull`               | More than 1,000 new queries. Show the newest             |
-| `queries.older`                     | Load older queries                                       |
-| `queries.more`                      | Load more queries                                        |
-| `queries.newSorted`                 | {{count}} new queries since this sort. Sort again        |
-| `queries.newSorted_one`             | {{count}} new query since this sort. Sort again          |
+| `queries.fresh.newest`              | {{count}} new queries. Show the newest                   |
+| `queries.fresh.newest_one`          | {{count}} new query. Show the newest                     |
+| `queries.fresh.newestMore`          | More than {{size}} new queries. Show the newest          |
+| `queries.fresh.sorted`              | {{count}} new queries. Sort again                        |
+| `queries.fresh.sorted_one`          | {{count}} new query. Sort again                          |
+| `queries.fresh.sortedMore`          | More than {{size}} new queries. Sort again               |
+| `queries.pages.label`               | Pages of queries                                         |
+| `queries.pages.size`                | Rows per page                                            |
+| `queries.pages.newer`               | Newer                                                    |
+| `queries.pages.older`               | Older                                                    |
+| `queries.pages.newest`              | Back to newest                                           |
+| `queries.pages.previous`            | Previous                                                 |
+| `queries.pages.next`                | Next                                                     |
+| `queries.pages.first`               | Back to the first page                                   |
+| `queries.pages.empty`               | No queries on this page. Try the next page.              |
+| `queries.pages.end`                 | No more queries in this time range.                      |
 | `queries.sorted.time.desc`          | Sorted by time, newest first.                            |
 | `queries.sorted.time.asc`           | Sorted by time, oldest first.                            |
 | `queries.sorted.duration.desc`      | Sorted by time taken, slowest first.                     |
 | `queries.sorted.duration.asc`       | Sorted by time taken, fastest first.                     |
 | `queries.sorted.reset`              | Show newest first                                        |
 | `queries.empty`                     | No queries in this time range.                           |
+| `queries.offered.label`             | Busiest devices in this range                            |
+| `queries.offered.none`              | No busy device matches.                                  |
+| `queries.offered.open`              | Show the busiest devices                                 |
 | `queries.result.answered`           | Answered                                                 |
 | `queries.result.cached`             | Cached                                                   |
 | `queries.result.local`              | Local                                                    |
@@ -514,6 +615,13 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
       a change of sort drops the held cursor and loads the first page, `before` loads the next page
       in that order, and under a sort other than newest first the poll shows a count of new rows
       instead of merging them. Other headers do not sort. (needs server 10.06 sort)
+- [ ] Pick 50, 100 or 250 rows a page in "Rows per page", at the request of the maintainer: the
+      size lives in `?size=`, and each read sends it as `limit`.
+- [ ] Show the rows one page at a time, at the request of the maintainer (ADR-053): "Newer",
+      "Older" and "Back to newest" under the table on the cursor `before`, the walk of cursors
+      kept in memory, and the count of new rows with `after` where the rows do not move.
+- [ ] Pick the device in the combobox of shadcn, at the request of the maintainer: it offers the
+      busiest devices of the range, takes a typed address, and keeps the check and its error.
 
 ## Testing
 
@@ -525,26 +633,30 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
   for a copy of the fixture with its parameter added. The filters of the query string, `logSpan`
   and `logHref`.
 - `tests/features/query-log/address.test.ts`: `isAddress` with IPv4, IPv6 and text that is not one
-  address.
+  address. `deviceOf` with spaces and an empty field. `takesText` with each reason of Base UI that
+  the field takes, and with the reasons of a close, of Escape and of a move in the list.
 - `tests/lib/query-rows.test.ts`: each row of the result table, the names of known and unknown
   numbers, and a row that a privacy setting cleared.
-- `tests/features/query-log/paging.test.ts`: the first page and the poll send no `to`. `olderPage` keeps
-  the oldest millisecond inside and skips the known rows. `mergeNewRows` at the top, further
-  down, and with a full page.
-- `tests/features/query-log/log.test.ts`: the first page, the poll at the top, further down and with a
-  full page, the older read inside the range, and an answer that no longer fits. The rows that the
-  range no longer holds, and `pollPlan`.
+- `tests/features/query-log/paging.test.ts`: `pageRead` of the newest page sends no `to` and no
+  cursor, and an older page sends its `before` with the size, the range, the device and the sort.
+  `olderWalk`, `newerWalk` and `afterProblem`, with a refused cursor and with another problem.
+- `tests/features/query-log/log.test.ts`: `firstLog` and `pageParts` on the newest page, a page
+  that carries `before` with no row, and the last page. `pollPlan` at the top of the newest page,
+  further down, on an older page, under a sort, and after a full count. `applyCount` with a count
+  that no longer fits.
 - Sort: `tests/lib/polling/log-filters.test.ts` reads and writes `?sort=` and `?order=`, and
   `nextSort`. `tests/features/query-log/paging.test.ts` and `tests/lib/api/queries.test.ts` check
-  the words of the request. `log.test.ts` checks the cursor pages and the count of the poll.
-  `reads.test.ts` checks that a change of sort reads a first page with no `before`, and the poll
-  under a sort.
-- `tests/features/query-log/reads.test.ts`: the older rows stay after a poll. A poll with no row
-  joins the read of the first page, a failed poll keeps the rows, and a full table stops the poll.
-  A poll that answers after a reset changes nothing and stops no read. "Load older queries" with
-  no older read marks the log complete. "Show the newest" replaces the rows, and its late answer
-  after a clear keeps the rows of the reset. A clear reads the
-  first page again, and a refusal or a clear of an old session reads nothing.
+  the words of the request.
+- `tests/lib/polling/log-filters.test.ts`: `?size=` with each size, a value that is not one, and
+  `logHref` with and without the default.
+- `tests/features/query-log/reads.test.ts`: a page with a cursor shows again with no read. The poll
+  at the top reads the newest page and joins a read in flight. The poll further down counts, and a
+  full count stops the next read. A count after a new read of the newest page changes nothing. A
+  refused cursor of a count gives `refused` and reads nothing more. `restartLog`, with the page of
+  the refused cursor still enabled, reads the newest page again and never sends that cursor
+  again, and the next "Older" sends the new `before`. `leaveNewest`
+  keeps the newest page that the walk started from. A clear reads the newest page again, and a
+  refusal or a clear of an old session reads nothing.
 - `tests/lib/virtual.test.ts`: the heights of the spacer rows, with and without the header.
 - `tests/features/query-log/path.test.ts`: a blocked, a cached, a forwarded, a recursed and a local row,
   a row with `upstream`, the group from the devices, and a relayed query. The description of a
@@ -555,9 +667,17 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 - `tests/features/query-log/rule-add.test.ts`: which row offers which button, the names of the
   dialog, the body and the tag of the save, the key after a save with no answer, and the step
   after each outcome. `tests/lib/blocking/names.test.ts`: the entry of the name dialog.
-- By hand: load 10,000 rows from a stub, and check that the scroll stays smooth. Check the page at
-  360 px and wide, in both themes. With the keyboard, Tab reaches the rows, Enter opens the
-  panel, and Escape closes it. Check the loading, empty, error and paused states.
+- By hand: check the page at 360 px and wide, in both themes. With the keyboard, Tab reaches the
+  rows, Enter opens the panel, and Escape closes it. Check the loading, empty, error and paused
+  states.
+- By hand, the pages: 50, 100 and 250 rows, "Older" to the last page, "Newer" back with no read in
+  the network tab, "Back to newest", and the keyboard on the pager, with the focus on the rows after
+  each move. On the newest page at the top, new rows come on top. Further down and on an older page,
+  the rows stay, and the line counts. A page with no row and `before`, the last page with no row, a
+  failed read of a page, and a refused cursor after a restore of the query log.
+- By hand, the device field: the list of the busiest devices, a typed address that the list does
+  not hold, a pick with the pointer and with the keyboard, Escape with typed text, and an address
+  that does not parse.
 - Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh
   Tadoru of its own (DNS on port 5399, metrics off, one block rule, the accounts `admin`,
   `keeper` as `operator` and `watcher` as `viewer`, queries sent with `dig`). `pnpm serve:csp`

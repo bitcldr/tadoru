@@ -247,7 +247,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   the relief for that. The colors `chart-1` to `chart-5` stay for the donuts that wait for the
   server.
 
-## ADR-019: The paging rule of the query log, with one millisecond of overlap
+## ADR-019: The paging rule of the query log, with one millisecond of overlap (superseded by ADR-053)
 
 - **Context:** `GET /api/queries` has no cursor (request D5). It takes `from` and `to` in
   milliseconds, with both ends inside the range. It sends the rows in the order
@@ -1202,7 +1202,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The branch of the PEM record fields waits, and is done again after the path addresses.
   - `docs/01-foundation/06-single-page-app.md` holds the design and the tasks.
 
-## ADR-046: TanStack Query holds the answers, and Hey API generates the client (extends ADR-003, ADR-009, ADR-020, ADR-023 and ADR-029, point 9 changed by ADR-048)
+## ADR-046: TanStack Query holds the answers, and Hey API generates the client (extends ADR-003, ADR-009, ADR-020, ADR-023 and ADR-029, point 9 changed by ADR-048, point 11 by ADR-053)
 
 - **Context:** Each page holds its reads in its own state, with its own abort and its own rule for
   the data after a failed read. A change on one page does not tell another page that its answer is
@@ -1480,3 +1480,44 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     and a later change to one view can break it in silence.
 - **Consequences:** A form with two views needs a key on each view. The comments of
   `components/forms/form-drawer.tsx` and `docs/01-foundation/04-feedback.md` say so.
+
+## ADR-053: The query log shows one page at a time, on the cursors of the server (supersedes ADR-019, changes point 11 of ADR-046)
+
+- **Context:** The query log read up to 1,000 rows on open, and "Load older queries" added 1,000
+  more below them (ADR-019). The maintainer found that the page took too long to load, and asked
+  for pages on 2026-11-03. The server now gives the cursors `before` and `after` in every order
+  (request D5, and 10.06 of the server). The same `before` gives the same rows, and each row comes
+  once across the pages of one walk. `after` gives the rows written since an answer, and a row
+  that the server wrote late too. ADR-019 waited for this cursor to end its two limits.
+- **Decision:**
+  1. The table shows one page of rows: 50, 100 or 250, and 100 by default. `?size=` holds the
+     size, as the query string holds the other filters.
+  2. "Newer" and "Older" under the table move one page, and "Back to newest" goes to the newest
+     page. There are no page numbers. "Older" sends the `before` of the page that shows.
+  3. The console keeps the cursors of the pages from the newest to the one that shows, in memory,
+     and keeps those pages in the cache while the walk holds them. So "Newer" shows a page again
+     with no read.
+  4. Only the newest page takes new rows, in the order newest first, while the reader sees its
+     top. The poll then reads that page again. The rows past the size go to the next page, so the
+     page loses no new row.
+  5. Further down the newest page, on an older page, and in any other order, the rows do not
+     move. The poll counts the new rows with `after`, and a line offers to show the newest. A count
+     that fills a page stops the count until the newest page reads again.
+  6. A refused cursor ends the walk, and the newest page shows, with no message.
+  7. The paging by time with one millisecond of overlap goes, with `olderPage`, `takeOlder`,
+     `newerRead`, `takeNewer` and `mergeNewRows`.
+- **Options rejected:**
+  - A smaller first page under "Load older queries". The list still grows with each click, and
+    the maintainer asked for pages.
+  - Numbered pages. The server gives no count of the rows, and a cursor cannot jump to a page
+    further on.
+  - The cursor in the address. A cursor can stop working, such as after a restore of the query
+    log, and a link to an older page shows other rows a day later.
+  - The new rows of `after` merged into the newest page, as before. The page grows past its size,
+    and its `before` then no longer starts under its last row.
+- **Consequences:**
+  - At the top of the newest page, each poll reads up to a full page, not only the new rows.
+  - "Newer" back to the newest page shows it as it was, until the next poll reads it again.
+  - Point 11 of ADR-046: the poll of the query log reads its newest page through its query. The
+    count of new rows is the one read of the log that goes around a query function.
+  - Point 2 of ADR-015 stays: the console never filters the rows in the browser.
