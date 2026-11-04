@@ -857,6 +857,9 @@ alone. Any other secondary gets the whole zone, in the form of an AXFR:
   also starts again with no change kept when its serial moves past a serial that it served, when
   it is stopped or turned off and comes back, when it moves to another apex, and when a change does
   not fit those limits.
+- A zone too small to keep a change. A change fits only where the zone holds at least two SOA
+  records and twice the octets that the change deletes, so a zone of an SOA, one NS record and
+  one A record sends the whole zone for every IXFR.
 - After `tadoru zone witness reset`, `accept` or `raise`, which start a new history of the apex.
   Its serials can reuse those of the old history, which a secondary can still hold with other
   records. So every IXFR of the apex gets the whole zone, a secondary at the serial of the zone
