@@ -66,9 +66,12 @@ function stateOf(state: string): StateWord {
   return STATES[state] ?? { key: "revisions.stateWord.other", values: { state }, color: "ochre" }
 }
 
-// The origins with nobody behind them that have a word. The serial witness,
-// `witness`, writes a moved serial into the files of a zone.
-const NAMED_ORIGINS: ReadonlySet<string> = new Set(["filesystem", "cluster", "witness"])
+// The origins with nobody behind them that have a word. A dynamic update,
+// `dynamic-update`, changes the records of a zone over DNS. The server writes
+// the record of an ACME check into a zone for its own certificate, `acme`.
+// The serial witness, `witness`, writes a moved serial into the files of a
+// zone.
+const NAMED_ORIGINS: ReadonlySet<string> = new Set(["filesystem", "cluster", "dynamic-update", "acme", "witness"])
 
 // The actor of a change through the API, such as "dana" or "uid:998", as it
 // comes. An origin with nobody behind it has a word. An origin that a newer

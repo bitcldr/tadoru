@@ -19,8 +19,9 @@ const NODE = "docs/04-server/03-this-node.md"
 const BLOCKING = "docs/03-filter/05-blocking-settings.md"
 const TRANSFERS = "docs/06-serve/04-zone-replication.md"
 
-// The rows of the table of zone replication that the settings forms use.
-// The other rows are the words of the page of a zone and of History.
+// The rows of the table of zone replication that the settings forms use: the
+// transfers of the DNS page and the header lines of three origins. The other
+// rows are the words of the page of a zone and of History.
 function transferRows(): [string, string][] {
   return wordsTable(TRANSFERS).filter(([key]) => /^settings(Sections|Fields|TableMembers)?\./.test(key))
 }

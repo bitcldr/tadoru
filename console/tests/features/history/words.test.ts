@@ -31,13 +31,14 @@ test("each key of the table has the text of the table", () => {
   }
 })
 
-// The table of zone replication gives the word of the origin witness. Its
-// other rows are the words of the settings and of the page of a zone.
+// The table of zone replication gives the words of the origins witness,
+// dynamic-update and acme. Its other rows are the words of the settings and of
+// the page of a zone.
 test("each key of the History page in the table of zone replication has the text of the table", () => {
   const rows = wordsTable(ZONE_REPLICATION).filter(([key]) => key.startsWith("revisions."))
   assert.deepEqual(
     rows.map(([key]) => key),
-    ["revisions.origin.witness"],
+    ["revisions.origin.witness", "revisions.origin.dynamic-update", "revisions.origin.acme"],
   )
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -118,6 +119,8 @@ test("each key that the helpers give has a text", () => {
     revision({ revision: 43, running: true }),
     revision({ revision: 42 }),
     revision({ revision: 41, origin: "witness", actor: undefined }),
+    revision({ revision: 40, origin: "dynamic-update", actor: "example.com" }),
+    revision({ revision: 39, origin: "acme", actor: "example.com" }),
   ])
   const question = rollBackQuestion(38)
   const phrases: Phrase[] = [
@@ -129,22 +132,26 @@ test("each key that the helpers give has a text", () => {
     stalePhrase(),
     notInListPhrase(42),
   ]
-  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 15)
+  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 17)
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }
 })
 
 // The header line of a settings form, in the words of the frame table of
-// docs/04-server/01-forms.md, which tests/features/settings/words.test.ts holds.
+// docs/04-server/01-forms.md and of the table of zone replication, which
+// tests/features/settings/words.test.ts holds.
 test("each header line of a form has a text", () => {
   const revisions = [
+    revision({ revision: 47, origin: "witness", actor: "example.com" }),
+    revision({ revision: 46, origin: "acme", actor: "example.com" }),
+    revision({ revision: 45, origin: "dynamic-update", actor: "example.com" }),
     revision({ revision: 44, origin: laterWord("replica") }),
     revision({ revision: 43, origin: "cluster" }),
     revision({ revision: 42, origin: "filesystem" }),
     revision({ revision: 41 }),
   ]
-  for (const number of [45, 44, 43, 42, 41]) {
+  for (const number of [48, 47, 46, 45, 44, 43, 42, 41]) {
     const phrase = headerPhrase(number, revisions)
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }

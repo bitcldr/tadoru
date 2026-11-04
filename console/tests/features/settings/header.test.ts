@@ -37,6 +37,21 @@ test("headerPhrase names who made the running revision for each origin", () => {
     key: "settings.header.byCluster",
     values: { revision: 43, summary },
   })
+  assert.deepEqual(
+    headerPhrase(43, [revision({ revision: 43, origin: "dynamic-update", actor: "example.com", summary })]),
+    {
+      key: "settings.header.byUpdate",
+      values: { revision: 43, summary },
+    },
+  )
+  assert.deepEqual(headerPhrase(43, [revision({ revision: 43, origin: "acme", actor: "example.com", summary })]), {
+    key: "settings.header.byAcme",
+    values: { revision: 43, summary },
+  })
+  assert.deepEqual(headerPhrase(43, [revision({ revision: 43, origin: "witness", actor: "example.com", summary })]), {
+    key: "settings.header.byWitness",
+    values: { revision: 43, summary },
+  })
   assert.deepEqual(headerPhrase(43, [revision({ revision: 43, origin: laterWord("replica"), summary })]), {
     key: "settings.header.byOther",
     values: { revision: 43, origin: "replica", summary },
