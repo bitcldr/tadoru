@@ -214,10 +214,6 @@ impl SerialWitness {
                 limit: MAX_WITNESS_ROWS,
             });
         }
-        // The union of the quarantine rows, held to their own limit, where a passed row counts
-        // nowhere (ADR-195, ADR-177).
-        quarantine::union(&transaction, &archive.quarantine, now)?;
-
         // A copy with a lost history carries its mark, before the rows, so the rules of a lost
         // history hold for each of them (ADR-197).
         let marked_lost = copy_file.history_lost.is_some() && file.history_lost.is_none();
@@ -251,6 +247,10 @@ impl SerialWitness {
             });
             apply(&transaction, &WitnessWrite::Import(row), fence_incoming)?;
         }
+        // The union of the quarantine rows, held to their own limit, where a row that the prune
+        // deletes counts nowhere (ADR-195, ADR-177). It comes after the rows, because the prune
+        // reads the witness rows of the merged store (ADR-322 point 5).
+        quarantine::union(&transaction, &archive.quarantine, now)?;
         if run == Run::Preview {
             return Ok(merge);
         }

@@ -597,7 +597,8 @@ fn a_full_quarantine_refuses_a_new_quarantine_row() {
                     error.to_string(),
                     "the quarantine of the serial witness holds 100000 apexes, its limit, so \
                      home.arpa. cannot get the deadline of a new history, and the command writes \
-                     nothing. A quarantine row goes once its deadline passes"
+                     nothing. A quarantine row of an apex that no zone served since its command \
+                     goes once its deadline passes"
                 );
             }
             other => panic!("not full: {other:?}"),
@@ -719,4 +720,93 @@ fn a_reset_with_no_zone_frees_a_place_for_a_merge() {
     let read = store.read_all().unwrap();
     assert_eq!(read.rows.len(), MAX_WITNESS_ROWS);
     assert_eq!(read.quarantine.len(), 1);
+}
+
+/// The prune keeps a row whose witness row stands after its deadline, also once the served serial
+/// moved on: a secondary that refreshed while the served serial was behind its own still holds its
+/// copy (ADR-322 point 5, IX14B-P-002). It deletes a row past its deadline whose apex has no witness
+/// row. The controls: before the deadline both stay, and a later prune keeps the first row still.
+#[test]
+fn the_prune_keeps_a_row_while_a_witness_row_stands() {
+    let (_dir, store) = store();
+    for name in ["kept.test", "gone.test"] {
+        for serial in [0, 3] {
+            store
+                .record(&[WitnessWrite::Serve(expiring(
+                    served(name, 0, serial),
+                    Some(100),
+                ))])
+                .unwrap();
+        }
+    }
+    command_at(&store, &[reset("kept.test")], NOW).unwrap();
+    command_at(&store, &[forget("gone.test")], NOW).unwrap();
+    store
+        .record(&[WitnessWrite::Serve(expiring(
+            served("kept.test", 3, 5),
+            Some(100),
+        ))])
+        .unwrap();
+    let left = |store: &SerialWitness| -> Vec<Vec<u8>> {
+        quarantine(store).into_iter().map(|row| row.apex).collect()
+    };
+    assert_eq!(
+        store.prune_quarantine(NOW + 99).unwrap(),
+        0,
+        "before the deadline"
+    );
+    assert_eq!(left(&store).len(), 2);
+    assert_eq!(store.prune_quarantine(NOW + 100).unwrap(), 1);
+    assert_eq!(left(&store), [apex("kept.test")]);
+    assert_eq!(store.prune_quarantine(NOW + 1_000_000).unwrap(), 0);
+    assert_eq!(left(&store), [apex("kept.test")]);
+}
+
+/// A row that the prune keeps counts against the limit of the quarantine: a quarantine full of
+/// rows past their deadline whose apexes hold witness rows refuses a new row (ADR-322 point 5).
+/// The control: the same rows with no witness rows go, and the command lands.
+#[test]
+fn a_kept_row_counts_against_the_limit() {
+    for kept in [true, false] {
+        let (_dir, store) = store();
+        for serial in [5, 6] {
+            store
+                .record(&[WitnessWrite::Serve(served("home.arpa", 5, serial))])
+                .unwrap();
+        }
+        fill_quarantine(&store, MAX_QUARANTINE_ROWS, NOW - 1);
+        // The last row waits for its deadline, so the witness, which holds home.arpa, has room
+        // for the apexes of all the others.
+        store
+            .lock()
+            .execute(
+                "UPDATE quarantine SET until = ?1 WHERE apex = ?2",
+                params![NOW + 1_000, apex("z100000")],
+            )
+            .unwrap();
+        if kept {
+            store
+                .lock()
+                .execute(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                     INSERT INTO witness (apex, name, first, serial, digest, digest_version,
+                       state, zone_id, served_at)
+                     SELECT CAST(x'07' || CAST(printf('z%06d', i) AS BLOB) || x'00' AS BLOB),
+                       printf('z%06d.', i), 1, 1, zeroblob(32), 1, 'served', NULL, 0 FROM n",
+                    params![i64::try_from(MAX_WITNESS_ROWS - 1).unwrap()],
+                )
+                .unwrap();
+        }
+        let result = command_at(&store, &[reset("home.arpa")], NOW);
+        match kept {
+            true => assert!(
+                matches!(result, Err(StoreError::QuarantineFull { .. })),
+                "{result:?}"
+            ),
+            false => {
+                result.unwrap();
+                assert_eq!(quarantine(&store).len(), 2);
+            }
+        }
+    }
 }
