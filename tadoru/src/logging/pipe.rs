@@ -6,13 +6,18 @@
 //! stops reading, such as a log driver in its blocking mode or a paused terminal, then holds the
 //! thread of the log alone, and the server, its stop and the thread of the signals go on.
 //!
+//! The bytes of a line are reserved before they are copied, so the lines in the queue, the line
+//! that the thread writes and the copies being made stay inside [`BYTES`] together. The buffer in
+//! which `tracing-subscriber` formats an event, one for each thread, is outside that bound, and so
+//! are the slots of the queue, about 1 MiB.
+//!
 //! The thread writes a descriptor of its own, with no buffer in front of it, and never
 //! `std::io::Stdout`. The buffer of `Stdout` then stays empty, so its flush at the exit of the
 //! process has nothing to write and cannot wait on a full standard output.
 
 use std::io::{self, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -20,6 +25,10 @@ use tracing_subscriber::fmt::MakeWriter;
 
 /// The lines that the queue holds.
 const LINES: usize = 16_384;
+
+/// The bytes that the lines of the queue, the line being written and the copies being made take
+/// together.
+const BYTES: usize = 8 * 1024 * 1024;
 
 /// How long a stop gives the queue to reach standard output.
 pub(crate) const DRAIN: Duration = Duration::from_secs(2);
@@ -31,13 +40,17 @@ pub(crate) const DRAIN_AGAIN: Duration = Duration::from_millis(500);
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Bounds {
     pub(super) lines: usize,
+    pub(super) bytes: usize,
 }
 
 /// Why a line never reached standard output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Loss {
-    /// The queue had no room.
+    /// The queue had no room: its lines or its bytes were used up.
     QueueFull,
+    /// The line alone needs more than the bytes of the queue, the moment that its buffer grows
+    /// included.
+    TooLarge,
     /// Standard output refused the write, or took part of it.
     WriteFailed,
     /// The thread of the log ended, after a panic: the lines that it held, those in the queue
@@ -74,14 +87,29 @@ enum Piece {
 
 /// What the producers and the thread of the log share.
 pub(super) struct Shared {
+    bounds: Bounds,
+    /// The bytes reserved now, never past `bounds.bytes`.
+    reserved: AtomicUsize,
     /// The lines lost since the start, for each [`Loss`]. Never reset.
-    total: [AtomicU64; 3],
+    total: [AtomicU64; 4],
+    /// The most bytes ever reserved at once.
+    #[cfg(test)]
+    pub(super) high: AtomicUsize,
+    /// The losses of [`Loss::QueueFull`] where the bytes and not the lines were used up.
+    #[cfg(test)]
+    pub(super) full_bytes: AtomicU64,
 }
 
 impl Shared {
-    fn new() -> Self {
+    fn new(bounds: Bounds) -> Self {
         Self {
+            bounds,
+            reserved: AtomicUsize::new(0),
             total: Default::default(),
+            #[cfg(test)]
+            high: AtomicUsize::new(0),
+            #[cfg(test)]
+            full_bytes: AtomicU64::new(0),
         }
     }
 
@@ -89,11 +117,54 @@ impl Shared {
     fn lose(&self, loss: Loss) {
         self.total[loss.index()].fetch_add(1, Ordering::Relaxed);
     }
+
+    /// Reserve `more` bytes for a line that holds `held` already. The sum of the reservations never
+    /// passes the bound, not even for a moment, so a refused line reserved nothing.
+    fn reserve(&self, more: usize, held: usize) -> Result<(), Loss> {
+        let bound = self.bounds.bytes;
+        if held.saturating_add(more) > bound {
+            return Err(Loss::TooLarge);
+        }
+        let mut now = self.reserved.load(Ordering::Relaxed);
+        loop {
+            if now + more > bound {
+                #[cfg(test)]
+                self.full_bytes.fetch_add(1, Ordering::Relaxed);
+                return Err(Loss::QueueFull);
+            }
+            match self.reserved.compare_exchange_weak(
+                now,
+                now + more,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    #[cfg(test)]
+                    self.high.fetch_max(now + more, Ordering::Relaxed);
+                    return Ok(());
+                }
+                Err(seen) => now = seen,
+            }
+        }
+    }
+
+    fn release(&self, bytes: usize) {
+        self.reserved.fetch_sub(bytes, Ordering::AcqRel);
+    }
+
+    /// The bytes reserved now.
+    #[cfg(test)]
+    pub(super) fn reserved(&self) -> usize {
+        self.reserved.load(Ordering::Acquire)
+    }
 }
 
-/// The bytes of one line.
+/// The bytes of one line and their reservation, which goes back when this drops: after a failed
+/// send, after the write, and on an unwind of the thread of the log.
 struct Held {
     bytes: Vec<u8>,
+    /// The bytes reserved for the buffer, which is its whole capacity.
+    reserved: usize,
     /// Whether the line was written or counted as lost. A line that drops unsettled was in the
     /// queue or in a write when the thread of the log ended in a panic.
     settled: bool,
@@ -104,13 +175,32 @@ impl Held {
     fn new(shared: &Arc<Shared>) -> Self {
         Self {
             bytes: Vec::new(),
+            reserved: 0,
             settled: false,
             shared: Arc::clone(shared),
         }
     }
 
-    /// Add `more` to the line.
+    /// Add `more` to the line. The bytes are reserved before the copy. A buffer that grows can
+    /// move, and the old buffer and the new one exist together for the copy, so both are reserved
+    /// for that moment.
     fn extend(&mut self, more: &[u8]) -> Result<(), Loss> {
+        let need = self.bytes.len().saturating_add(more.len());
+        if need > self.bytes.capacity() {
+            self.shared.reserve(need, self.reserved)?;
+            let old = self.reserved;
+            self.reserved += need;
+            self.bytes.reserve_exact(need - self.bytes.len());
+            // `Vec` gives the capacity that it is asked for. Should it give more, the rest is
+            // reserved too, or the line is refused.
+            let capacity = self.bytes.capacity();
+            if capacity > need {
+                self.shared.reserve(capacity - need, self.reserved)?;
+                self.reserved += capacity - need;
+            }
+            self.shared.release(old);
+            self.reserved -= old;
+        }
         self.bytes.extend_from_slice(more);
         Ok(())
     }
@@ -126,6 +216,7 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
+        self.shared.release(self.reserved);
         if !self.settled {
             self.shared.lose(Loss::WriterGone);
         }
@@ -149,7 +240,13 @@ impl Pipe {
         if std::env::var_os("TADORU_TEST_FAIL_LOG_WRITER").is_some() {
             return Err(io::Error::other("a test asked the writer not to start"));
         }
-        Self::with_bounds(Bounds { lines: LINES }, Output::of_stdout()?)
+        Self::with_bounds(
+            Bounds {
+                lines: LINES,
+                bytes: BYTES,
+            },
+            Output::of_stdout()?,
+        )
     }
 
     pub(super) fn with_bounds<W: Write + Send + 'static>(
@@ -157,7 +254,7 @@ impl Pipe {
         sink: W,
     ) -> io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel(bounds.lines);
-        let shared = Arc::new(Shared::new());
+        let shared = Arc::new(Shared::new(bounds));
         std::thread::Builder::new()
             .name("log".to_string())
             .spawn(move || write_pieces(&receiver, sink))?;
