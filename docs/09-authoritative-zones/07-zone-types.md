@@ -1369,7 +1369,8 @@ stays. A refresh of aging moves the `;refreshed=` mark alone, and the time stays
 time of its own, which each change of the serial moves.
 
 **Whose time it is.** Whole seconds since 1970, in the range of `Refreshed`. A change with a time
-outside it, such as a clock before 1970, writes no time.
+outside it, such as a clock before 1970, writes no time: the rows that it would set are deleted, so
+its records show no time rather than the time before the change.
 
 | Change          | Time                                                                       |
 | --------------- | -------------------------------------------------------------------------- |
@@ -2746,7 +2747,7 @@ jumps gives the times of that clock.
       no new store beside an old `-wal` or `-journal`, keeps the old files, and gives no time; a
       `-wal` that holds rows and is left with no store, as a restore cut between its deletes leaves
       it, moved aside before the new store opens; and a `-journal` with no store moved aside.
-- [ ] The time a record last changed, task 2: `zone` and `config`: the digest of the identity,
+- [x] The time a record last changed, task 2: `zone` and `config`: the digest of the identity,
       `blake3` over the tag `tadoru/record-times/1` and each part after its length; the rows that a
       frame changes, judged by the state of each identity before and after the frame, a removal and
       an add of one identity giving the state of the add; and the diff of two zones. Tests: a new lifetime and turning off or on
@@ -2755,6 +2756,25 @@ jumps gives the times of that clock.
       encodings that differ in where one part ends give two digests, a time of 0 or past the range
       of `Refreshed` gives no time, and a property test that the rows of a frame equal the diff of
       the zones before and after it.
+      - What it built, beyond the line. `zone::RecordIdentity` (`record_times.rs`), the digest of
+        the encoding above, with the lengths and the type in network order and the tag with no
+        length; an ANAME line takes the type 65535 and its target in lower case (the maintainer's
+        choice, from the plan pass RT-P). `Zone::record_times_change(&self, after: &Zone, frame:
+        &Transaction)`, with `self` the zone before, judges
+        each identity that the lists of the frame name by its lifetime and off flag in the zone
+        before and in the zone that the frame gave, so the replay decides: an add of a record held
+        off changes nothing, and one identity can take more than one entry (RT-P-001, RT-P-002). A
+        freeze is empty; a thaw and a base are one diff with their generation
+        (`RecordTimesError::NotAChange`). `Zone::record_times_difference(&self, after)`, as
+        `Zone::difference` compares two versions, and `Zone::record_times_whole` for a zone that is
+        new, count served records, records turned off and ANAME lines; an ANAME line takes the
+        lifetime of its owner's set. `RecordIdentity::octets` gives the digest, and
+        `RecordTimesChange::new` keeps its lists sorted and apart. The rows of a frame read each owner of the
+        frame and the list of records turned off once (RT-P-005). `config::command::record_times::
+        TimedRows::at` gives the rows their time, and deletes the rows that a time out of range
+        would set. The fuzz target `replay_fold` checks at each frame that its rows are the diff,
+        with a seed of a turn off and then a deletion while off. A run of frames is checked against
+        the diffs of its steps at their times, not the diff of its ends (RT-P-004).
 - [ ] The time a record last changed, task 3: `config`: the applier loads the store at the start,
       and under its lock, after the commit of each change and before `publish_view`, writes the rows
       and the point: a frame at its own time, a generation at `received_at` of its command, a
