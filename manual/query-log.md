@@ -317,10 +317,17 @@ An hour that an earlier release counted has none of these fields.
 
 The server folds the query log into the hourly counts every five minutes. The hour that holds now,
 and the hour before it in the minutes after it ended, come from the query log itself where the
-counts do not hold all of it yet. So the answer has the questions of a minute ago. An hour with
-more than 200 000 rows answers what was folded of it instead, which can be some minutes behind. Such
-an hour, and the hour that holds now, carry `"counting": true`, whether the answer counted it from
-the query log or took what was folded of it.
+counts do not hold all of it yet. One count of those rows answers every read for 10 seconds, so
+the answer is at most 10 seconds behind the log, and two reads at once count the rows once. A
+redaction or a purge drops that count at once.
+
+Two cases answer what was folded of such an hour instead, which can be some minutes behind: an hour
+with more than 200 000 rows, and a read that waits more than a second for a count that another read
+runs. In the 10 seconds after a prune of the log by size, a count can also still hold rows that the
+prune removed.
+
+Such an hour, and the hour that holds now, carry `"counting": true`, whether the answer counted it
+from the query log or took what was folded of it.
 Every other hour carries `false`, and can still change too, where a later fold or a row written late
 into it moves its counts. An older hour shows what was counted of it, or is absent, until the
 folding reaches it, which the passes after a start do first.

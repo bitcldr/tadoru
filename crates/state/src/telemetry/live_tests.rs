@@ -14,6 +14,9 @@ pub(super) const HOUR: i64 = 400 * 24 * HOUR_MS;
 /// A moment half way through [`HOUR`].
 pub(super) const NOW: i64 = HOUR + HOUR_MS / 2;
 
+/// [`LIVE_EVERY`] in milliseconds.
+pub(super) const EVERY: i64 = 10_000;
+
 /// A query log with no writer thread: a connection that writes and folds as the writer does, and a
 /// reader on its own connection that shares the switches and the live state of the store.
 pub(super) struct Log {
@@ -81,6 +84,20 @@ impl Log {
         self.writer
             .query_row("SELECT COUNT(*) FROM stats_hourly", [], |row| row.get(0))
             .unwrap()
+    }
+
+    /// Another reader of the same file, with the same switches and the same live state, for a
+    /// read on another thread.
+    pub(super) fn second_reader(&self) -> Reader {
+        Reader {
+            connection: Connection::open_with_flags(
+                &self.path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap(),
+            privacy: Arc::clone(&self.privacy),
+            live: Arc::clone(&self.live),
+        }
     }
 }
 
@@ -244,25 +261,26 @@ fn a_live_hour_of_updates_alone_is_absent() {
 
 /// A row written late into an hour that a fold has reached makes the hour live again: the read
 /// counts it from the rows, and marks it `counting`. So `false` means that the answer read the
-/// bucket, not that the hour cannot change. Break: count only the hour of now, and the late row is
-/// not in the answer.
+/// bucket, not that the hour cannot change. The second read comes [`LIVE_EVERY`] after the first,
+/// so it does not reuse the count of the first. Break: count only the hour of now, and the late row
+/// is not in the answer.
 #[test]
 fn a_late_row_makes_a_folded_hour_live_again() {
     let log = log();
     let before = HOUR - HOUR_MS;
     log.write(&[asked(before + 1, 1, 1, 0, Source::Forwarded)]);
     log.fold();
-    let seen = |log: &Log| -> Vec<(u64, bool)> {
+    let seen = |log: &Log, now: i64| -> Vec<(u64, bool)> {
         log.reader
-            .hourly_at(before, before, NOW)
+            .hourly_at(before, before, now)
             .unwrap()
             .iter()
             .map(|hour| (hour.queries, hour.counting))
             .collect()
     };
-    assert_eq!(seen(&log), [(1, false)]);
+    assert_eq!(seen(&log, NOW), [(1, false)]);
     log.write(&[asked(before + 2, 2, 1, 0, Source::Forwarded)]);
-    assert_eq!(seen(&log), [(2, true)]);
+    assert_eq!(seen(&log, NOW + EVERY), [(2, true)]);
 }
 
 /// The hour, the questions and `counting` of each hour of a read.

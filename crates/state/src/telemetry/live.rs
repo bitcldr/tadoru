@@ -6,13 +6,21 @@
 //! and whether it is too large to count, and its work has a bound however large the hours and
 //! however far behind the watermark. An hour past [`LIVE_ROWS`] answers its bucket.
 //!
+//! The store keeps the last count in [`Live`], and every read reuses it for [`LIVE_EVERY`]. One
+//! read counts at a time, and a read that finds a count running waits for it, [`LIVE_WAIT`] at
+//! most. A redaction voids the count: it moves the epoch, and the slot empties. A count is stored
+//! only where the epoch is still the one that its read took before its snapshot, so a count of
+//! rows that a redaction cleared never reaches a read that starts after the redaction answered.
+//!
 //! The writer writes down in [`Live`] the runs of ids that it wrote in each recent hour, before
 //! each commit, and puts them back as they were where the batch fails. A read checks each run past
 //! the watermark against its own snapshot, one seek per run. That is what tells an hour past the
 //! bound that the folding has reached from one that waits, where more rows wait than one walk of
 //! the bound reads.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use rusqlite::{OptionalExtension, params};
 
@@ -24,6 +32,12 @@ use crate::error::StoreError;
 /// too, because they cost the walk as much.
 pub const LIVE_ROWS: usize = 200_000;
 
+/// How long one count of the live hours answers every read, with no new count.
+pub const LIVE_EVERY: Duration = Duration::from_secs(10);
+
+/// How long a read waits for a count that another read runs, before it answers the buckets.
+pub const LIVE_WAIT: Duration = Duration::from_secs(1);
+
 /// How many hours [`Written`] keeps. The clock hours, and room for rows with a time far from now.
 const WRITTEN_HOURS: usize = 8;
 
@@ -31,13 +45,57 @@ const WRITTEN_HOURS: usize = 8;
 /// and it joins the run before it where no row of another hour came between.
 const RUNS_PER_HOUR: usize = 64;
 
-/// What the store shares for the live read: its bound, and the rows that the writer wrote. One
-/// per store, in memory: a restart starts with none.
+/// What the store shares for the live read: its bounds, the rows that the writer wrote, the last
+/// count, and the epoch of the redactions. One per store, in memory: a restart starts with none.
 #[derive(Debug)]
 pub(crate) struct Live {
     /// [`LIVE_ROWS`], lower in a test.
     rows: usize,
+    /// [`LIVE_WAIT`], shorter in a test.
+    wait: Duration,
     written: Mutex<Written>,
+    /// Moved by every redaction, after it ends and before its caller is answered.
+    epoch: AtomicU64,
+    /// Held for a few instructions at a time, never while a count runs.
+    slot: Mutex<Slot>,
+    /// Wakes the reads that wait for a count.
+    settled: Condvar,
+    /// How many counts ran, for the tests that count them.
+    #[cfg(test)]
+    counts: std::sync::atomic::AtomicUsize,
+    /// How many reads wait for a count now, for the tests that hold one.
+    #[cfg(test)]
+    waiters: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Debug, Default)]
+struct Slot {
+    /// Whether a read is counting now. It stays set until that read ends, also where a redaction
+    /// voided the count meanwhile, so two counts never run at once.
+    counting: bool,
+    last: Option<Arc<Counted>>,
+}
+
+/// What a count is valid for. A read with another key counts again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Key {
+    epoch: u64,
+    reading: Reading,
+    /// The start of the hour that holds now.
+    clock: i64,
+}
+
+/// The clock hours of one read, each with what the read knows of it.
+#[derive(Debug)]
+pub(crate) struct Counted {
+    key: Key,
+    /// When it was counted, in milliseconds.
+    at: i64,
+    /// The watermark of its snapshot. The buckets of the clock hours change with it alone, so a
+    /// count read beside the buckets of another watermark could give an hour fewer rows than its
+    /// bucket holds.
+    watermark: i64,
+    pub(crate) hours: Vec<LiveHour>,
 }
 
 /// The rows that this process wrote in each of the latest hours, as runs of ids.
@@ -99,7 +157,7 @@ pub(crate) enum HourState {
     /// It holds rows past the watermark, counted from the rows.
     Counted(Box<HourCount>),
     /// It holds rows past the watermark, or may, and the read did not count them: the hour has more
-    /// than [`LIVE_ROWS`]. Its bucket answers, and is short.
+    /// than [`LIVE_ROWS`], or the read waited past [`LIVE_WAIT`]. Its bucket answers, and is short.
     Uncounted,
 }
 
@@ -109,6 +167,23 @@ pub(crate) struct HourCount {
     pub(crate) bucket: Bucket,
     pub(crate) types: Vec<Tallied>,
     pub(crate) codes: Vec<Tallied>,
+}
+
+/// What a read does with the slot.
+enum Turn<'a> {
+    /// A count of its key, newer than [`LIVE_EVERY`].
+    Reuse(Arc<Counted>),
+    /// Count, and store the count.
+    Count(Counting<'a>),
+    /// Answer the buckets: another read counted past the deadline.
+    Buckets,
+}
+
+/// The right to count, held by one read at a time. Dropping it frees the turn, whether the count
+/// was stored, refused, failed or panicked.
+struct Counting<'a> {
+    live: &'a Live,
+    key: Key,
 }
 
 /// What one read sees of the clock hours.
@@ -127,7 +202,70 @@ impl Live {
     fn with_rows(rows: usize) -> Self {
         Self {
             rows,
+            wait: LIVE_WAIT,
             written: Mutex::new(Written::default()),
+            epoch: AtomicU64::new(0),
+            slot: Mutex::new(Slot::default()),
+            settled: Condvar::new(),
+            #[cfg(test)]
+            counts: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            waiters: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn locked(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Void the count: no read that starts after this returns reuses a count of an older epoch,
+    /// and none is kept in memory.
+    pub(crate) fn void(&self) {
+        // The epoch first, then the slot under its lock: a count that checked the epoch before the
+        // move and stored is emptied here, and one that checks after it does not store.
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.locked().last = None;
+    }
+
+    /// Reuse, count, or answer the buckets. Waits for a running count until `deadline`, one
+    /// deadline across every wakeup, and looks at the slot again at each.
+    fn turn(&self, key: Key, now: i64, deadline: Instant) -> Turn<'_> {
+        let mut slot = self.locked();
+        loop {
+            if let Some(last) = &slot.last
+                && last.key == key
+                && fresh(last.at, now)
+            {
+                return Turn::Reuse(Arc::clone(last));
+            }
+            if !slot.counting {
+                slot.counting = true;
+                return Turn::Count(Counting { live: self, key });
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Turn::Buckets;
+            }
+            #[cfg(test)]
+            self.waiters.fetch_add(1, Ordering::SeqCst);
+            slot = match self.settled.wait_timeout(slot, left) {
+                Ok((slot, _)) => slot,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+            #[cfg(test)]
+            self.waiters.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Drop `stale` from the slot, where the slot still holds it.
+    fn forget(&self, stale: &Arc<Counted>) {
+        let mut slot = self.locked();
+        if slot
+            .last
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, stale))
+        {
+            slot.last = None;
         }
     }
 
@@ -216,11 +354,41 @@ impl Live {
     }
 }
 
+/// Whether a count made at `at` still answers at `now`. A read takes its moment before it waits,
+/// so a count that another read made meanwhile can be up to [`LIVE_WAIT`] later than it. A clock
+/// that went back further is not fresh.
+fn fresh(at: i64, now: i64) -> bool {
+    let age = now.saturating_sub(at);
+    let every = i64::try_from(LIVE_EVERY.as_millis()).unwrap_or(i64::MAX);
+    let wait = i64::try_from(LIVE_WAIT.as_millis()).unwrap_or(i64::MAX);
+    (age > -wait) && age < every
+}
+
+impl Counting<'_> {
+    /// Store `counted` where the epoch is still the one of its key, and empty the slot where it is
+    /// not. The count answers its own read either way: that read began before the redaction did.
+    fn finish(self, counted: Counted) -> Arc<Counted> {
+        let counted = Arc::new(counted);
+        let mut slot = self.live.locked();
+        slot.last = (self.live.epoch.load(Ordering::SeqCst) == self.key.epoch)
+            .then(|| Arc::clone(&counted));
+        counted
+    }
+}
+
+impl Drop for Counting<'_> {
+    fn drop(&mut self) {
+        self.live.locked().counting = false;
+        self.live.settled.notify_all();
+    }
+}
+
 impl Reader {
     /// Run `read` in one snapshot, with what it sees of the two clock hours, where the range holds
     /// either.
     ///
-    /// The switches are read once, so every hour of the answer follows the same ones.
+    /// The switches are read once, so every hour of the answer follows the same ones. The count of
+    /// the clock hours comes from the slot where it is fresh and of the same key and watermark.
     pub(crate) fn with_live<T>(
         &self,
         from: i64,
@@ -237,26 +405,75 @@ impl Reader {
                 clock.saturating_sub(back.saturating_mul(HOUR_MS))
             })
             .collect();
-        // A guard rather than a bare `BEGIN`, as in `between`: it rolls back however the read
-        // ends, so no snapshot stays open to pin the log.
-        let snapshot = self
-            .connection
-            .unchecked_transaction()
-            .map_err(|error| StoreError::failed(FAILED, &error))?;
-        // Both clock hours, where the range holds either.
-        let seen = match hours.iter().any(|hour| (from..=to).contains(hour)) {
-            false => Vec::new(),
-            true => {
-                let watermark = self.watermark()?;
-                self.clock_hours(&hours, watermark, reading)?
-            }
-        };
-        let answer = read(&Seen {
-            hours: &seen,
+        if !hours.iter().any(|hour| (from..=to).contains(hour)) {
+            let snapshot = self
+                .connection
+                .unchecked_transaction()
+                .map_err(|error| StoreError::failed(FAILED, &error))?;
+            let answer = read(&Seen {
+                hours: &[],
+                reading,
+            })?;
+            drop(snapshot);
+            return Ok(answer);
+        }
+
+        // The epoch before the snapshot. SQLite takes the snapshot at the first read, so a count of
+        // a snapshot from before a redaction carries the epoch from before it, and is never stored
+        // past it.
+        let key = Key {
+            epoch: self.live.epoch.load(Ordering::SeqCst),
             reading,
-        })?;
-        drop(snapshot);
-        Ok(answer)
+            clock,
+        };
+        let deadline = Instant::now() + self.live.wait;
+        // A count of another watermark is forgotten and the turn taken again, twice at most.
+        let mut turns = 0;
+        loop {
+            turns += 1;
+            let turn = match turns {
+                1..=3 => self.live.turn(key, now, deadline),
+                _ => Turn::Buckets,
+            };
+            // A guard rather than a bare `BEGIN`, as in `between`: it rolls back however the read
+            // ends, so no snapshot stays open to pin the log.
+            let snapshot = self
+                .connection
+                .unchecked_transaction()
+                .map_err(|error| StoreError::failed(FAILED, &error))?;
+            let watermark = self.watermark()?;
+            let counted = match turn {
+                Turn::Reuse(counted) if counted.watermark == watermark => counted,
+                Turn::Reuse(stale) => {
+                    drop(snapshot);
+                    self.live.forget(&stale);
+                    continue;
+                }
+                Turn::Count(counting) => {
+                    #[cfg(test)]
+                    self.live.counts.fetch_add(1, Ordering::SeqCst);
+                    let hours = self.clock_hours(&hours, watermark, Some(reading))?;
+                    counting.finish(Counted {
+                        key,
+                        at: now,
+                        watermark,
+                        hours,
+                    })
+                }
+                Turn::Buckets => Arc::new(Counted {
+                    key,
+                    at: now,
+                    watermark,
+                    hours: self.clock_hours(&hours, watermark, None)?,
+                }),
+            };
+            let answer = read(&Seen {
+                hours: &counted.hours,
+                reading,
+            })?;
+            drop(snapshot);
+            return Ok(answer);
+        }
     }
 
     /// The watermark of the folding, inside the snapshot of the caller.
@@ -272,7 +489,8 @@ impl Reader {
             .map_err(|error| StoreError::failed("reading the stats watermark", &error))
     }
 
-    /// What each clock hour is, and its counts from the rows where it waits.
+    /// What each clock hour is, and its counts from the rows where it waits and `count` gives the
+    /// switches to count with.
     ///
     /// Bounded work, however large the hours and however far behind the watermark: one seek for
     /// the newest row, then per hour a walk of the time index of at most [`LIVE_ROWS`] + 1
@@ -285,13 +503,15 @@ impl Reader {
         &self,
         hours: &[i64],
         watermark: i64,
-        reading: Reading,
+        count: Option<Reading>,
     ) -> Result<Vec<LiveHour>, StoreError> {
         const FAILED: &str = "looking for the hours that the folding has not reached";
         let newest: Option<i64> = self
             .connection
             .query_row("SELECT MAX(id) FROM queries", [], |row| row.get(0))
             .map_err(|error| StoreError::failed(FAILED, &error))?;
+        #[cfg(test)]
+        while_counting::run();
         let bound = i64::try_from(self.live.rows).unwrap_or(i64::MAX);
         let folded = newest.is_none_or(|newest| newest <= watermark);
         let mut seen = Vec::with_capacity(hours.len());
@@ -319,12 +539,12 @@ impl Reader {
                             }
                         },
                     };
-                    match (waits, rows <= bound) {
-                        (false, _) => HourState::Folded,
-                        (true, true) => {
+                    match (waits, rows <= bound, count) {
+                        (false, _, _) => HourState::Folded,
+                        (true, true, Some(reading)) => {
                             HourState::Counted(Box::new(self.count_hour(hour, reading)?))
                         }
-                        (true, false) => HourState::Uncounted,
+                        (true, _, _) => HourState::Uncounted,
                     }
                 }
             };
@@ -394,10 +614,70 @@ impl Reader {
     }
 }
 
-/// What the tests set of a [`Live`].
+/// What the tests set and read of a [`Live`].
 #[cfg(test)]
 impl Live {
     pub(crate) fn bounded(rows: usize) -> Self {
         Self::with_rows(rows)
+    }
+
+    /// The same, with `wait` in place of [`LIVE_WAIT`].
+    pub(crate) fn waiting(self, wait: Duration) -> Self {
+        Self { wait, ..self }
+    }
+
+    pub(crate) fn counts(&self) -> usize {
+        self.counts.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// How many reads wait for a count now.
+    pub(crate) fn waiters(&self) -> usize {
+        self.waiters.load(Ordering::SeqCst)
+    }
+
+    /// The count that the slot holds, as a reference that does not keep it.
+    pub(crate) fn held(&self) -> Option<std::sync::Weak<Counted>> {
+        self.locked().last.as_ref().map(Arc::downgrade)
+    }
+
+    /// Whether a read counts now.
+    pub(crate) fn busy(&self) -> bool {
+        self.locked().counting
+    }
+
+    /// Wake every read that waits, as a count that ends does.
+    pub(crate) fn wake(&self) {
+        self.settled.notify_all();
+    }
+}
+
+/// A hook of the tests inside a count, after its snapshot began, so a test can commit a redaction
+/// there.
+#[cfg(test)]
+pub(crate) mod while_counting {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Box<dyn Fn()>>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(hook: impl Fn() + 'static) {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(crate) fn clear() {
+        HOOK.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    pub(super) fn run() {
+        HOOK.with(|slot| {
+            if let Some(hook) = slot.borrow().as_ref() {
+                hook();
+            }
+        });
     }
 }

@@ -4941,9 +4941,9 @@ pub struct Hour {
     pub rcodes: Option<BTreeMap<String, u64>>,
     /// Whether the hour is still being counted. It is `true` for the hour that holds now, and for
     /// the hour before it where rows of it wait for a fold. Such an hour comes from the query log,
-    /// or from what was folded of it where the hour holds more than 200 000 rows. An hour that
-    /// reads `false` can still change: a later fold, or a row written late into it, can move its
-    /// counts.
+    /// up to 10 seconds behind it, or from what was folded of it where the hour holds more than
+    /// 200 000 rows or the read waited a second for another count. An hour that reads `false` can
+    /// still change: a later fold, or a row written late into it, can move its counts.
     pub counting: bool,
 }
 
@@ -5106,8 +5106,9 @@ pub const MAX_RANKED: usize = 1000;
 /// From the buckets, which are kept for five years (1826 days) after the hour they count, so they
 /// outlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
 /// the minutes after it ended, are counted from the query log where the buckets do not hold all of
-/// it yet, and `counting` marks them. An older hour answers what was folded of it, or is absent,
-/// until the folding reaches it.
+/// it yet, and `counting` marks them. One count of them answers the reads of 10 seconds, so they
+/// can be that far behind the log. An older hour answers what was folded of it, or is absent, until
+/// the folding reaches it.
 ///
 /// One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
 /// range in parts, and start each part at the start of the hour after the hour of the `to` of
