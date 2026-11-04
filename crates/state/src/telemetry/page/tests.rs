@@ -12,7 +12,8 @@ use super::{
 };
 use crate::error::StoreError;
 use crate::telemetry::{
-    NameFilter, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, Values, write_batch,
+    Live, NameFilter, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, Values,
+    write_batch,
 };
 
 /// A query log at the schema of today, with a connection that writes and prunes as the writer
@@ -47,6 +48,7 @@ fn log() -> Log {
     let reader = Reader {
         connection: Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap(),
         privacy: std::sync::Arc::default(),
+        live: std::sync::Arc::default(),
     };
     Log {
         writer: Connection::open(&path).unwrap(),
@@ -68,7 +70,7 @@ impl Log {
                 ..QueryRow::new(at, if at % 3 == 0 { 28 } else { 1 }, 0, Source::Forwarded)
             })
             .collect();
-        write_batch(&self.writer, &rows, &self.privacy).unwrap();
+        write_batch(&self.writer, &rows, &self.privacy, &Live::default()).unwrap();
         let last = self.writer.last_insert_rowid();
         let first = last - i64::try_from(rows.len()).unwrap() + 1;
         (first..=last).collect()
@@ -683,7 +685,7 @@ impl Log {
                 ..QueryRow::new(at, if at % 3 == 0 { 28 } else { 1 }, 0, Source::Forwarded)
             })
             .collect();
-        write_batch(&self.writer, &rows, &self.privacy).unwrap();
+        write_batch(&self.writer, &rows, &self.privacy, &Live::default()).unwrap();
         let last = self.writer.last_insert_rowid();
         let first = last - i64::try_from(rows.len()).unwrap() + 1;
         (first..=last).collect()

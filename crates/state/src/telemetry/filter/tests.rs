@@ -5,7 +5,8 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::{Filter, MAX_VALUES, NameFilter, Values};
 use crate::telemetry::{
-    Cursor, Kind, Policy, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, write_batch,
+    Cursor, Kind, Live, Policy, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore,
+    write_batch,
 };
 
 /// A query log that holds `rows`, written as the writer thread writes them, with ids from 1.
@@ -16,13 +17,20 @@ fn written(rows: &[QueryRow]) -> (tempfile::TempDir, Reader) {
     drop(telemetry);
     let privacy = Privacy::default();
     privacy.set(true, true);
-    write_batch(&Connection::open(&path).unwrap(), rows, &privacy).unwrap();
+    write_batch(
+        &Connection::open(&path).unwrap(),
+        rows,
+        &privacy,
+        &Live::default(),
+    )
+    .unwrap();
     let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     (
         dir,
         Reader {
             connection,
             privacy: std::sync::Arc::default(),
+            live: std::sync::Arc::default(),
         },
     )
 }

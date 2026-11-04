@@ -317,8 +317,10 @@ An hour that an earlier release counted has none of these fields.
 
 The server folds the query log into the hourly counts every five minutes. The hour that holds now,
 and the hour before it in the minutes after it ended, come from the query log itself where the
-counts do not hold all of it yet. So the answer has the questions of a minute ago. Such an hour,
-and the hour that holds now, carry `"counting": true`: the answer counted them from the query log.
+counts do not hold all of it yet. So the answer has the questions of a minute ago. An hour with
+more than 200 000 rows answers what was folded of it instead, which can be some minutes behind. Such
+an hour, and the hour that holds now, carry `"counting": true`, whether the answer counted it from
+the query log or took what was folded of it.
 Every other hour carries `false`, and can still change too, where a later fold or a row written late
 into it moves its counts. An older hour shows what was counted of it, or is absent, until the
 folding reaches it, which the passes after a start do first.
