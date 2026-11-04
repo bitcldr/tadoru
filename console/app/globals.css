@@ -25,6 +25,17 @@
   --series-failed: var(--crimson);
   /* The one series of the chart of devices, a gray of its own (ADR-057). */
   --series-devices: #525252;
+  /*
+   * The parts of a donut of categories, the record types and the transports (ADR-058). The order
+   * is the order on the ring, so two parts side by side stay apart for a reader who cannot see
+   * red or green. No hue is near pine, ochre or crimson. Other is a gray.
+   */
+  --category-1: #2a6fd0;
+  --category-2: #7cc4f0;
+  --category-3: #9a3fb8;
+  --category-4: #22b8c2;
+  --category-5: #5b45cc;
+  --category-other: #8c8c8c;
 
   --radius: 0.625rem;
   --background: oklch(1 0 0);
@@ -69,6 +80,12 @@
   --series-answered: #5e5e5e;
   --series-blocked: #fbc6cc;
   --series-devices: #d4d4d4;
+  --category-1: #3987e5;
+  --category-2: #1f5a9e;
+  --category-3: #c06ad8;
+  --category-4: #178a9e;
+  --category-5: #8f84ec;
+  --category-other: #737373;
 
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
@@ -117,6 +134,12 @@
   --color-series-blocked: var(--series-blocked);
   --color-series-failed: var(--series-failed);
   --color-series-devices: var(--series-devices);
+  --color-category-1: var(--category-1);
+  --color-category-2: var(--category-2);
+  --color-category-3: var(--category-3);
+  --color-category-4: var(--category-4);
+  --color-category-5: var(--category-5);
+  --color-category-other: var(--category-other);
 
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);

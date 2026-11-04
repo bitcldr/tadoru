@@ -28,6 +28,7 @@ const BUILT = [
   "overview.meaning.",
   "overview.top.",
   "overview.donut.",
+  "overview.typeParts.",
   "overview.devices",
   "overview.qtypes",
   "overview.transports",

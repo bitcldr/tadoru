@@ -21,7 +21,7 @@ import { infoQuery } from "@/lib/api/info"
 import { keys } from "@/lib/api/keys"
 import { rulesCard } from "@/features/overview/card-data"
 import { deviceSeries } from "@/features/overview/device-series"
-import { answeredDonut } from "@/features/overview/donuts"
+import { ANSWER_LOOKS, answeredDonut, TYPE_LOOKS, typesDonut } from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
 import { blockedListNotes, listNotes } from "@/features/overview/names-reach"
 import { hourlyQuery, topBlockedQuery, type TopBlockedRead, topQuery, type TopRead } from "@/features/overview/reads"
@@ -113,6 +113,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
     [hoursData],
   )
   const donut = useMemo(() => hoursData && answeredDonut(hoursData.hours), [hoursData])
+  const types = useMemo(() => hoursData && typesDonut(hoursData.hours), [hoursData])
   const series = panelOf({ data: points, error: hourly.error })
   const answered = panelOf({ data: donut, error: hourly.error })
   const activeDevices = panelOf({ data: devicePoints, error: hourly.error })
@@ -170,13 +171,22 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
         <Donut
           title={t("overview.donut.answered")}
           panel={answered}
+          looks={ANSWER_LOOKS}
           // The donut does not split "Answered" into its sources yet. The line
           // that says so goes with the task that draws those parts, not with
           // the field of the server.
           note={t("overview.donut.waitingParts")}
           retry={retry}
         />
-        <WaitingPanel title={t("overview.qtypes")} panel="recordTypes" />
+        <WaitingPanel title={t("overview.qtypes")} panel="recordTypes">
+          <Donut
+            title={t("overview.qtypes")}
+            panel={panelOf({ data: types, error: hourly.error })}
+            looks={TYPE_LOOKS}
+            missingKey="overview.typeParts.missing"
+            retry={retry}
+          />
+        </WaitingPanel>
         <WaitingPanel title={t("overview.transports")} panel="transports" />
       </div>
     </>
