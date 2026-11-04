@@ -119,8 +119,10 @@ fn each_case_of_list_gives_its_words() {
              zone stops until `tadoru zone witness reset lab.test.`",
             "old.test.: first 0, serial 2147483648, at or past 2^31 from its first serial: its \
              zone stops until `tadoru zone witness reset old.test.`",
-            "gone.test.: its whole-zone time ends at 2026-10-14 12:00:00 UTC (max-expire 604800): \
-             until then, no IXFR answer of this node sends differences of the apex",
+            "gone.test.: its whole-zone time ends at 2026-10-14 12:00:00 UTC (max-expire 604800) \
+             and once `tadoru zone witness raise` with `--old-serials` names the serials that its \
+             secondaries can hold and it serves past them, since the serials of its old history \
+             are not known: until then, no IXFR answer of this node sends differences of the apex",
         ]
     );
     let empty = WitnessListing::Read {
@@ -131,6 +133,82 @@ fn each_case_of_list_gives_its_words() {
         rows: WitnessRows::default(),
     };
     assert_eq!(empty.lines()[1..], ["it holds no row"]);
+}
+
+/// The line of a quarantine row names the serials that pass its arc of old serials, and names
+/// `raise` with `--old-serials` for an arc that no serial passes: of 2^31 - 1 steps, of 2^31 steps,
+/// and every serial (IX14B-P-003, ADR-322 point 7). The controls: an arc of 2^31 - 2 steps names
+/// its one passing serial, and an arc of one serial and one of 10 steps name the serials ahead of
+/// them. Break: work out the serials ahead of an arc with no check that one is, and the long arcs
+/// name serials that do not pass them.
+#[test]
+fn the_line_of_a_quarantine_row_names_what_passes_its_arc() {
+    let half = 1_u32 << 31;
+    let line = |old: state::OldSerials| {
+        let listing = WitnessListing::Read {
+            file: WitnessFile {
+                made_at: NOW,
+                lineage: [0xab; 16],
+                history_lost: None,
+            },
+            rows: WitnessRows {
+                quarantine: vec![QuarantineRow {
+                    apex: wire("home.arpa"),
+                    until: NOW,
+                    max_expire: Some(60),
+                    command: [1; 16],
+                    old,
+                }],
+                ..WitnessRows::default()
+            },
+        };
+        let lines = listing.lines();
+        let text = lines.last().unwrap();
+        let head = "home.arpa.: its whole-zone time ends at 2026-10-07 12:00:00 UTC (max-expire \
+                    60) and once ";
+        let tail = ": until then, no IXFR answer of this node sends differences of the apex";
+        assert!(text.starts_with(head) && text.ends_with(tail), "{text}");
+        text[head.len()..text.len() - tail.len()].to_string()
+    };
+    let raise = "`tadoru zone witness raise` with `--old-serials` names the serials that its \
+                 secondaries can hold and it serves past them, since";
+    for span in [half - 1, half] {
+        let words = line(state::OldSerials::new(5, 5_u32.wrapping_add(span)));
+        assert_eq!(
+            words,
+            format!(
+                "{raise} its old serials from 5 to {} span 2^31 - 1 steps or more, and no serial \
+                 is ahead of them",
+                5_u32.wrapping_add(span)
+            )
+        );
+    }
+    assert_eq!(
+        line(state::OldSerials::EVERY),
+        format!("{raise} the serials of its old history are not known")
+    );
+    assert_eq!(
+        line(state::OldSerials::new(5, 5 + half - 2)),
+        format!(
+            "it serves serial {}, the one serial ahead of every serial from 5 to {}",
+            5 + half - 1,
+            5 + half - 2
+        )
+    );
+    assert_eq!(
+        line(state::OldSerials::one(200)),
+        format!(
+            "it serves a serial from 201 to {}, ahead of 200",
+            200 + half - 1
+        )
+    );
+    assert_eq!(
+        line(state::OldSerials::new(100, 110)),
+        format!(
+            "it serves a serial from 111 to {}, ahead of every serial from 100 to 110",
+            100 + half - 1
+        )
+    );
 }
 
 /// A `raise` prints its row after and before, the end of the whole-zone time of its apex, and its
@@ -154,7 +232,10 @@ fn a_raise_prints_its_row_and_list_gives_it_after() {
             String::from("example.test.: first 1, serial 9, served, was first 1, serial 1, served"),
             String::from(
                 "example.test.: its whole-zone time ends at 2026-10-14 12:00:10 UTC (max-expire \
-                 604800): until then, no IXFR answer of this node sends differences of the apex"
+                 604800) and once `tadoru zone witness raise` with `--old-serials` names the \
+                 serials that its secondaries can hold and it serves past them, since the serials \
+                 of its old history are not known: until then, no IXFR answer of this node sends \
+                 differences of the apex"
             ),
             format!("raise landed as command {command}"),
         ]

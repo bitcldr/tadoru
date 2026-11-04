@@ -13,8 +13,11 @@
 //!
 //! An apex inside its whole-zone time, after `reset`, `accept` or `raise`, publishes
 //! `Fresh(WholeZoneTime)` at every publish, whatever else the publish is (`03-ixfr.md`, "The
-//! whole-zone time", task 11a). The manager keeps the `until` of each quarantine row that the start
-//! read ([`ConfigManager::hold_whole_zone_times`]). Every writer of the table runs with the server
+//! whole-zone time", tasks 11a and 14b5). It is inside it until its `until` passed and both the zone
+//! before the publish and the zone after it serve a serial ahead of the arc of old serials of its
+//! quarantine row (ADR-322 point 4), so no difference starts or ends at a serial of the arc. The
+//! manager keeps the `until` and the arc of each quarantine row that the start read
+//! ([`ConfigManager::hold_whole_zone_times`]). Every writer of the table runs with the server
 //! stopped, so nothing reads it again before the next start.
 
 use dns_proto::Name;
@@ -171,12 +174,12 @@ impl EmptiedLists {
 }
 
 impl ConfigManager {
-    /// Keep `rows`, the quarantine rows that the start read, as the deadline of each apex: the
-    /// whole map is replaced, once `open_witness` has opened the witness.
+    /// Keep `rows`, the quarantine rows that the start read, as the deadline and the arc of old
+    /// serials of each apex: the whole map is replaced, once `open_witness` has opened the witness.
     pub(in crate::command) fn hold_whole_zone_times(&self, rows: &[state::QuarantineRow]) {
         let deadlines = rows
             .iter()
-            .map(|row| (row.apex.clone(), row.until))
+            .map(|row| (row.apex.clone(), (row.until, row.old)))
             .collect();
         *self
             .whole_zone_times
@@ -218,19 +221,32 @@ impl ConfigManager {
         };
         let owners = how.owners();
         // The clock first, which takes the lock of the checkpoints, then the leaf lock of the
-        // deadlines. An apex before its `until` publishes `Fresh(WholeZoneTime)` before every
-        // other `Publish`, `Move` included: only that reason sends the whole zone to a client at
-        // the serial of the zone, which a new history can reuse (IX5P-001 of the plan pass).
+        // deadlines. An apex inside its whole-zone time publishes `Fresh(WholeZoneTime)` before
+        // every other `Publish`, `Move` included: only that reason sends the whole zone to a client
+        // at the serial of the zone, which a new history can reuse (IX5P-001 of the plan pass). It
+        // is inside it before its `until`, and while the zone after the publish, or the operator's
+        // zone of its id and apex before it, serves a serial that is not ahead of the arc of old
+        // serials (ADR-322 point 4). The check is pairwise, so it reads no history.
         let now = self.wall_now();
         let deadlines = self
             .whole_zone_times
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let waits = |zone: &Zone| {
-            !deadlines.is_empty()
-                && deadlines
-                    .get(&zone.apex().wire().to_ascii_lowercase())
-                    .is_some_and(|until| now < *until)
+            if deadlines.is_empty() {
+                return false;
+            }
+            let apex = zone.apex().wire().to_ascii_lowercase();
+            deadlines.get(&apex).is_some_and(|(until, old)| {
+                now < *until
+                    || !old.is_behind(zone.soa().serial)
+                    || before.zones.iter().any(|served| {
+                        served.origin() == Origin::Operator
+                            && served.id() == zone.id()
+                            && served.apex().wire().eq_ignore_ascii_case(&apex)
+                            && !old.is_behind(served.soa().serial)
+                    })
+            })
         };
         // A zone that serves already, the same `Arc`, with its list inside the whole-zone time,
         // keeps that list through its own `Publish`: rule 3 keeps it with no walk, and no line

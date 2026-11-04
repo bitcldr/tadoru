@@ -345,7 +345,12 @@ replaces it. It merges the copy of the archive into it, row by row:
   `witness-fenced` until `tadoru zone witness accept` or `raise`.
 - A row whose zone stops with a fence or with the mark of a spent history keeps that.
 - Each apex keeps the later of the two whole-zone times, the time until which this node answers an
-  incremental transfer with the whole zone.
+  incremental transfer with the whole zone. It also keeps the old serials of both sides, the
+  serials that its zone must serve past first: the shortest range that holds both. An archive from
+  a build before this one does not know its old serials, so its apex then waits for
+  `tadoru zone witness raise`.
+- A whole-zone time whose deadline passed comes in from the archive while either side holds a row
+  of its apex.
 
 The revision of the restore then judges each restored zone against the merged rows, as a start
 does. A zone backed up at serial 100 that served 105 since comes back at a serial past 105, with
