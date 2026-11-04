@@ -5,6 +5,10 @@
 //! the queue is full, the new line is dropped whole and counted. A reader of standard output that
 //! stops reading, such as a log driver in its blocking mode or a paused terminal, then holds the
 //! thread of the log alone, and the server, its stop and the thread of the signals go on.
+//!
+//! The thread writes a descriptor of its own, with no buffer in front of it, and never
+//! `std::io::Stdout`. The buffer of `Stdout` then stays empty, so its flush at the exit of the
+//! process has nothing to write and cannot wait on a full standard output.
 
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -52,6 +56,9 @@ impl Loss {
 pub(crate) enum Drained {
     /// The thread wrote every line queued before the drain, and flushed standard output.
     Written,
+    /// The thread reached the drain, but since the last drain a line did not reach standard
+    /// output, or the flush failed. Each lost line is counted.
+    Failed,
     /// The bound passed first.
     TimedOut,
     /// The thread of the log ended.
@@ -61,8 +68,8 @@ pub(crate) enum Drained {
 /// One piece of the queue.
 enum Piece {
     Bytes(Held),
-    /// Flush the sink, then answer.
-    Flush(mpsc::Sender<()>),
+    /// Flush the sink, then answer whether all of it was written.
+    Flush(mpsc::Sender<bool>),
 }
 
 /// What the producers and the thread of the log share.
@@ -87,6 +94,9 @@ impl Shared {
 /// The bytes of one line.
 struct Held {
     bytes: Vec<u8>,
+    /// Whether the line was written or counted as lost. A line that drops unsettled was in the
+    /// queue or in a write when the thread of the log ended in a panic.
+    settled: bool,
     shared: Arc<Shared>,
 }
 
@@ -94,6 +104,7 @@ impl Held {
     fn new(shared: &Arc<Shared>) -> Self {
         Self {
             bytes: Vec::new(),
+            settled: false,
             shared: Arc::clone(shared),
         }
     }
@@ -105,9 +116,18 @@ impl Held {
     }
 
     /// The line was written, or is lost for `loss`, and is counted once.
-    fn settle(self, loss: Option<Loss>) {
+    fn settle(mut self, loss: Option<Loss>) {
         if let Some(loss) = loss {
             self.shared.lose(loss);
+        }
+        self.settled = true;
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.shared.lose(Loss::WriterGone);
         }
     }
 }
@@ -129,7 +149,7 @@ impl Pipe {
         if std::env::var_os("TADORU_TEST_FAIL_LOG_WRITER").is_some() {
             return Err(io::Error::other("a test asked the writer not to start"));
         }
-        Self::with_bounds(Bounds { lines: LINES }, io::stdout())
+        Self::with_bounds(Bounds { lines: LINES }, Output::of_stdout()?)
     }
 
     pub(super) fn with_bounds<W: Write + Send + 'static>(
@@ -179,7 +199,8 @@ impl Pipe {
             }
         }
         match acked.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(()) => Drained::Written,
+            Ok(true) => Drained::Written,
+            Ok(false) => Drained::Failed,
             Err(mpsc::RecvTimeoutError::Timeout) => Drained::TimedOut,
             Err(mpsc::RecvTimeoutError::Disconnected) => Drained::WriterGone,
         }
@@ -263,17 +284,72 @@ impl Drop for Line<'_> {
     }
 }
 
-/// The sink of the thread of the log, and whether its last write stopped part way.
+/// Standard output as the thread of the log writes it.
+enum Output {
+    /// A descriptor of its own, written with no buffer.
+    File(std::fs::File),
+    /// Standard output was closed at the start, so each line goes nowhere, as `Stdout` takes it.
+    Closed,
+    /// Where a descriptor of its own is not to be had.
+    #[cfg(not(unix))]
+    Stdout(io::Stdout),
+}
+
+impl Output {
+    fn of_stdout() -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd as _;
+            match io::stdout().as_fd().try_clone_to_owned() {
+                Ok(descriptor) => Ok(Self::File(descriptor.into())),
+                Err(error)
+                    if error.raw_os_error() == Some(rustix::io::Errno::BADF.raw_os_error()) =>
+                {
+                    Ok(Self::Closed)
+                }
+                Err(error) => Err(error),
+            }
+        }
+        #[cfg(not(unix))]
+        Ok(Self::Stdout(io::stdout()))
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::File(file) => file.write(bytes),
+            Self::Closed => Ok(bytes.len()),
+            #[cfg(not(unix))]
+            Self::Stdout(stdout) => stdout.write(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::File(file) => file.flush(),
+            Self::Closed => Ok(()),
+            #[cfg(not(unix))]
+            Self::Stdout(stdout) => stdout.flush(),
+        }
+    }
+}
+
+/// The sink of the thread of the log, whether its last write stopped part way, and whether a write
+/// failed since the last drain.
 struct Out<W> {
     sink: W,
     cut: bool,
+    failed: bool,
 }
 
 impl<W: Write> Out<W> {
     /// Write `bytes` whole. After a write that stopped part way, a newline goes first, so the cut
     /// line is one broken line and the next one is whole.
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.cut_ended().and_then(|()| self.whole(bytes))
+        let written = self.cut_ended().and_then(|()| self.whole(bytes));
+        self.failed |= written.is_err();
+        written
     }
 
     fn cut_ended(&mut self) -> io::Result<()> {
@@ -309,7 +385,11 @@ impl<W: Write> Out<W> {
 
 /// The thread of the log: write each piece in the order of the queue, until every handle is gone.
 fn write_pieces<W: Write>(receiver: &Receiver<Piece>, sink: W) {
-    let mut out = Out { sink, cut: false };
+    let mut out = Out {
+        sink,
+        cut: false,
+        failed: false,
+    };
     while let Ok(piece) = receiver.recv() {
         match piece {
             Piece::Bytes(held) => {
@@ -317,8 +397,10 @@ fn write_pieces<W: Write>(receiver: &Receiver<Piece>, sink: W) {
                 held.settle(failed.then_some(Loss::WriteFailed));
             }
             Piece::Flush(ack) => {
-                let _ = out.sink.flush();
-                let _ = ack.send(());
+                let flushed = out.sink.flush().is_ok();
+                // Both are read, so a failure is said at one drain, the one after it.
+                let failed = std::mem::take(&mut out.failed);
+                let _ = ack.send(flushed && !failed);
             }
         }
     }

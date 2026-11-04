@@ -26,6 +26,12 @@ enum Mode {
     CutRest,
     /// It panics.
     Panics,
+    /// It takes at most 3 bytes of each write.
+    Short,
+    /// It keeps the bytes, and its flush fails.
+    FlushFails,
+    /// It refuses each write, and its flush fails.
+    Down,
 }
 
 /// Whether a [`Sink`] takes writes: open, or for the next `permits` writes.
@@ -87,6 +93,10 @@ impl Sink {
         }
     }
 
+    fn turn(&self, mode: Mode) {
+        *self.0.mode.lock().unwrap() = mode;
+    }
+
     fn text(&self) -> String {
         String::from_utf8(self.0.written.lock().unwrap().clone()).unwrap()
     }
@@ -116,11 +126,20 @@ impl Write for Sink {
         drop(gate);
         let mut mode = self.0.mode.lock().unwrap();
         match *mode {
-            Mode::Fine => {
+            Mode::Fine | Mode::FlushFails => {
                 self.0.written.lock().unwrap().extend_from_slice(bytes);
                 Ok(bytes.len())
             }
-            Mode::Broken => Err(io::ErrorKind::BrokenPipe.into()),
+            Mode::Short => {
+                let taken = bytes.len().min(3);
+                self.0
+                    .written
+                    .lock()
+                    .unwrap()
+                    .extend_from_slice(&bytes[..taken]);
+                Ok(taken)
+            }
+            Mode::Broken | Mode::Down => Err(io::ErrorKind::BrokenPipe.into()),
             Mode::Cut => {
                 *mode = Mode::CutRest;
                 let half = bytes.len() / 2;
@@ -140,7 +159,10 @@ impl Write for Sink {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        match *self.0.mode.lock().unwrap() {
+            Mode::FlushFails | Mode::Down => Err(io::Error::other("the disk is full")),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -301,6 +323,101 @@ fn a_drain_at_a_held_sink_ends_at_its_bound() {
     sink.set(true);
 }
 
+/// A sink that takes a few bytes of each write gets every line whole: the thread writes the rest
+/// itself, and keeps no buffer of it for later. Break: a short write taken as the whole one, and
+/// the lines are cut.
+#[test]
+fn a_short_write_is_finished_by_the_thread() {
+    let sink = Sink::new(true, Mode::Short);
+    let pipe = queue(4, &sink);
+    put(&pipe, "first line\n");
+    put(&pipe, "second\n");
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(sink.text(), "first line\nsecond\n");
+    assert_eq!(lost(&pipe, Loss::WriteFailed), 0);
+}
+
+/// The child of [`a_held_lock_of_stdout_holds_no_line`], in a process of its own. It holds the lock
+/// of `std::io::Stdout`, as a print that waits or the flush at the exit holds it, and the queue of
+/// `Pipe::start` must still write a line and drain.
+#[cfg(unix)]
+#[test]
+#[ignore = "the child of a_held_lock_of_stdout_holds_no_line"]
+fn the_child_that_holds_the_lock_of_stdout() {
+    let held = io::stdout().lock();
+    let pipe = Pipe::start().unwrap();
+    put(&pipe, "written past the lock\n");
+    let drained = pipe.drain(Duration::from_secs(2));
+    drop(held);
+    assert_eq!(drained, Drained::Written);
+}
+
+/// The queue of the server writes standard output through a descriptor of its own, and never through
+/// `std::io::Stdout` (review R-SW-001). A child process holds the lock of `Stdout`, and its line still
+/// reaches the pipe, with the drain `Written` within 2 seconds. Through `Stdout`, the thread of the log
+/// waits for that lock, as a flush of the buffer of `Stdout` at the exit waits on a full pipe. Break:
+/// `Output::of_stdout` that gives `Stdout`, and the drain of the child times out.
+#[cfg(unix)]
+#[test]
+fn a_held_lock_of_stdout_holds_no_line() {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "logging::pipe::tests::the_child_that_holds_the_lock_of_stdout",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env_remove("TADORU_TEST_FAIL_LOG_WRITER")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let reader = |stream: Option<Box<dyn io::Read + Send>>| {
+        let (sent, read) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut all = String::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_string(&mut all);
+            }
+            let _ = sent.send(all);
+        });
+        read
+    };
+    let printed = reader(
+        child
+            .stdout
+            .take()
+            .map(|out| Box::new(out) as Box<dyn io::Read + Send>),
+    );
+    let errors = reader(
+        child
+            .stderr
+            .take()
+            .map(|err| Box::new(err) as Box<dyn io::Read + Send>),
+    );
+    let until = Instant::now() + DEADLINE * 2;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let printed = printed.recv_timeout(DEADLINE).unwrap_or_default();
+    let errors = errors.recv_timeout(DEADLINE).unwrap_or_default();
+    assert!(
+        status.is_some_and(|status| status.success()),
+        "{status:?}\n{printed}\n{errors}"
+    );
+    assert!(printed.contains("written past the lock\n"), "{printed}");
+}
+
 /// A line keeps the form that was on when it was formatted, though the form changes while it
 /// waits in the queue. Break: the text form for every event, and the second line is not JSON.
 #[test]
@@ -328,7 +445,7 @@ fn a_queued_line_keeps_its_form() {
 }
 
 /// A sink that refuses every write, as a pipe with no reader does, costs the lines and nothing
-/// else: each is counted, and a drain answers. Break: a failed write that is not counted.
+/// else: each is counted, and a drain answers that the lines did not reach it. Breaks: a failed write that is not counted; a drain that answers `Written`.
 #[test]
 fn a_refused_write_is_counted() {
     let sink = Sink::new(true, Mode::Broken);
@@ -336,39 +453,78 @@ fn a_refused_write_is_counted() {
     put_all(&pipe, &sink, vec!["a\n".into(), "b\n".into(), "c\n".into()]);
     let draining = pipe.clone();
     let drained = bounded(&sink, "the drain", move || draining.drain(DEADLINE));
-    assert_eq!(drained, Drained::Written);
+    assert_eq!(drained, Drained::Failed);
     assert_eq!(lost(&pipe, Loss::WriteFailed), 3);
     assert_eq!(sink.text(), "");
 }
 
+/// A flush that fails fails the drain, though every line was written. Control: the same lines into
+/// a sink whose flush works give `Written`. Break: the result of the flush thrown away.
+#[test]
+fn a_failed_flush_fails_the_drain() {
+    for (mode, drained) in [
+        (Mode::FlushFails, Drained::Failed),
+        (Mode::Fine, Drained::Written),
+    ] {
+        let sink = Sink::new(true, mode);
+        let pipe = queue(16, &sink);
+        put(&pipe, "a\n");
+        assert_eq!(pipe.drain(DEADLINE), drained);
+        assert_eq!(sink.text(), "a\n");
+    }
+}
+
+/// A drain says each failure once. A write and a flush that both fail give `Failed`, and the next
+/// drain, after a write that goes through, says `Written`. Break: a failed flush that leaves the
+/// failure of the write for the next drain.
+#[test]
+fn a_failure_is_said_at_one_drain() {
+    let sink = Sink::new(true, Mode::Down);
+    let pipe = queue(16, &sink);
+    put(&pipe, "lost\n");
+    assert_eq!(pipe.drain(DEADLINE), Drained::Failed);
+    sink.turn(Mode::Fine);
+    put(&pipe, "kept\n");
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(sink.text(), "kept\n");
+}
+
 /// A write that stops part way leaves one broken line, and the next line starts on a line of its
-/// own. Break: no newline after a cut, and the next line runs on from the broken one.
+/// own, and the drain says that a line failed. Break: no newline after a cut, and the next line
+/// runs on from the broken one.
 #[test]
 fn a_cut_write_leaves_the_next_line_whole() {
     let sink = Sink::new(true, Mode::Cut);
     let pipe = queue(16, &sink);
     put(&pipe, "first\n");
     put(&pipe, "second\n");
-    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Failed);
     assert_eq!(sink.text(), "fir\nsecond\n");
     assert_eq!(lost(&pipe, Loss::WriteFailed), 1);
 }
 
-/// A thread of the log that panics holds nobody: a drain ends within its bound, and a later line
-/// is counted as lost to a gone writer. Break: a send to a gone writer that counts nothing, and the
-/// producer misses its deadline.
+/// A thread of the log that panics holds nobody, and loses no line without a count: the line in its
+/// hands and the 2 lines in the queue count as lost to a gone writer, a drain ends within its
+/// bound, and a later line counts too. Break: a line that drops unwritten without a
+/// count, and the 3 lines are never counted.
 #[test]
 fn a_panic_of_the_writer_holds_nobody() {
-    let sink = Sink::new(true, Mode::Panics);
+    let sink = Sink::new(false, Mode::Panics);
     let pipe = queue(16, &sink);
     put(&pipe, "boom\n");
+    sink.entered();
+    put(&pipe, "b\n");
+    put(&pipe, "c\n");
+    sink.set(true);
     let probing = pipe.clone();
-    bounded(&sink, "the producer", move || {
-        while lost(&probing, Loss::WriterGone) == 0 {
-            put(&probing, "after\n");
+    bounded(&sink, "the count of the lost lines", move || {
+        while lost(&probing, Loss::WriterGone) < 3 {
             std::thread::sleep(Duration::from_millis(1));
         }
     });
+    assert_eq!(lost(&pipe, Loss::WriterGone), 3);
+    put(&pipe, "after\n");
+    assert_eq!(lost(&pipe, Loss::WriterGone), 4);
     let draining = pipe.clone();
     let drained = bounded(&sink, "the drain", move || draining.drain(DEADLINE));
     assert_eq!(drained, Drained::WriterGone);
