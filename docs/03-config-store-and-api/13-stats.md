@@ -125,8 +125,9 @@ the size limit of the log at most, and past it the lists of the
 oldest hours go, from the three tables in one transaction. The rows give way by size only after a
 measure has found the lists within their share, or after the measure or the cut failed, because
 the size protects the machine. The bucket of an hour whose lists went, and its types and codes, stay, so an old range keeps its
-counts and loses its names. The rows keep at least half of the size, because they are what an
-operator reads to find out why a name failed (ADR-320, `10-web-console/07-hourly-stats.md`).
+counts and loses its names. `names_since` of both top lists says how far back the names reach
+(`10-web-console/07-hourly-stats.md`, "How far back the names reach"). The rows keep at least half
+of the size, because they are what an operator reads to find out why a name failed (ADR-320, `10-web-console/07-hourly-stats.md`).
 
 One answer of `GET /api/stats/hourly` holds 744 hours at most, so a year is read in parts, each starting at the start of the hour after the hour of the last `to`
 (`10-web-console/07-hourly-stats.md`, "`GET /api/stats/hourly`, whole").

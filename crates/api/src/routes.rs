@@ -5098,6 +5098,25 @@ pub struct Rank {
     pub blocked: u64,
 }
 
+/// The busiest names or clients across a range, and how far back the list names them.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TopList {
+    /// The busiest first, then one `other` row for what the answer left out.
+    pub ranks: Vec<Rank>,
+    /// The start of the oldest hour of the range whose list names a key, in milliseconds since
+    /// the Unix epoch: a name, or an address for `kind=clients`. An hour before it holds no list,
+    /// so its questions are in `other` alone. An hour after it can hold none either. A list goes
+    /// for its share of `retention_mib`, oldest hour first, and an hour counted with `store_names`
+    /// or `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names
+    /// a key. The hour that holds now counts where the answer counted it from the query log. A
+    /// quiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows
+    /// an hour with questions before it, or a later hour with questions that no list names, which
+    /// `exact` of `GET /api/stats/top-blocked` covers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = 1789134000000_i64)]
+    pub names_since: Option<i64>,
+}
+
 /// The most a top list answers with.
 pub const MAX_RANKED: usize = 1000;
 
@@ -5175,6 +5194,9 @@ async fn hourly(
 /// `store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its
 /// new questions.
 ///
+/// `names_since` says how far back the lists name anything. The oldest hours lose their lists
+/// first, to the share of `retention_mib` that the lists may take, and keep their counts.
+///
 /// Role: any role.
 #[utoipa::path(
     get,
@@ -5182,7 +5204,7 @@ async fn hourly(
     tag = "statistics",
     params(TopOf),
     responses(
-        (status = 200, body = Vec<Rank>, description = "The busiest first", example = json!([{"key": "example.com.", "queries": 412, "blocked": 0}, {"key": "other", "queries": 118, "blocked": 0}])),
+        (status = 200, body = TopList, description = "The busiest first, and how far back the list names them", example = json!({"ranks": [{"key": "example.com.", "queries": 412, "blocked": 0}, {"key": "other", "queries": 118, "blocked": 0}], "names_since": 1789134000000_i64})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A kind or a range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -5228,16 +5250,18 @@ async fn top(
     let read =
         tokio::task::spawn_blocking(move || store.reader()?.top(which, from, to, limit)).await;
     match read {
-        Ok(Ok(ranked)) => Json(
-            ranked
+        Ok(Ok(found)) => Json(TopList {
+            ranks: found
+                .ranked
                 .into_iter()
                 .map(|ranked| Rank {
                     key: ranked.key,
                     queries: ranked.queries,
                     blocked: ranked.blocked,
                 })
-                .collect::<Vec<_>>(),
-        )
+                .collect(),
+            names_since: found.names_since,
+        })
         .into_response(),
         Ok(Err(error)) => Problem::query_log(
             "The top list could not be read",
@@ -5290,6 +5314,12 @@ pub struct TopBlocked {
     /// too for a current hour that the answer took from what was folded of it while rows of it
     /// wait: an hour of more than 30 000 rows, or a read that waited a second for another count.
     pub exact: bool,
+    /// The start of the oldest hour of the range whose list names a blocked name, in milliseconds
+    /// since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names
+    /// one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = 1789134000000_i64)]
+    pub names_since: Option<i64>,
 }
 
 /// The names with the most blocked questions across a range.
@@ -5298,7 +5328,7 @@ pub struct TopBlocked {
 /// busiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds
 /// now, and the hour before it in the minutes after it ended, come from the query log where the
 /// lists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is
-/// the whole truth.
+/// the whole truth, and `names_since` how far back it names anything.
 ///
 /// Role: any role.
 #[utoipa::path(
@@ -5307,7 +5337,7 @@ pub struct TopBlocked {
     tag = "statistics",
     params(TopBlockedOf),
     responses(
-        (status = 200, body = TopBlocked, description = "The most blocked first, and whether the list is exact", example = json!({"names": [{"key": "ads.example.", "blocked": 412}, {"key": "other", "blocked": 18}], "exact": true})),
+        (status = 200, body = TopBlocked, description = "The most blocked first, and whether the list is exact", example = json!({"names": [{"key": "ads.example.", "blocked": 412}, {"key": "other", "blocked": 18}], "exact": true, "names_since": 1789134000000_i64})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a limit this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -5355,6 +5385,7 @@ async fn top_blocked(
                 })
                 .collect(),
             exact: found.exact,
+            names_since: found.names_since,
         })
         .into_response(),
         Ok(Err(error)) => Problem::query_log(
@@ -7408,7 +7439,9 @@ impl utoipa::Modify for HealthIsEither {
 /// - 2: the entity tag of a read names the revision and its record, `If-Match` takes a list of
 ///   such tags and a bare revision matches nothing, only the reads of the configuration carry a
 ///   tag, and a row of `/api/revisions` carries the tag of its revision (ADR-099).
-pub const CONTRACT_VERSION: &str = "2";
+/// - 3: `GET /api/stats/top` answers an object, with the list in `ranks`, where it answered the
+///   list alone, and both top lists carry `names_since` (ADR-320).
+pub const CONTRACT_VERSION: &str = "3";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -7602,8 +7635,9 @@ mod tests {
         let (_, body) = call(&router, get("/api/openapi.json")).await;
         let document: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(document["info"]["version"], CONTRACT_VERSION);
-        // ADR-099 changed the entity tag and `If-Match`, which breaks a client (ADR-020).
-        assert_eq!(CONTRACT_VERSION, "2");
+        // ADR-099 changed the entity tag and `If-Match`, and ADR-320 the answer of
+        // `GET /api/stats/top`, which each break a client (ADR-020).
+        assert_eq!(CONTRACT_VERSION, "3");
     }
 
     /// The DNSSEC part of the health answer names each route once, and it says nothing where every
@@ -14616,10 +14650,12 @@ mod tests {
         // One of the two fixture rows is a blocked one, so the bucket counts it.
         assert_eq!(hours[0]["blocked"], 1);
 
+        // The names reach back to the hour of the fixture, the first hour of 1970, which is 0.
         let (status, body) = call(&router, get("/api/stats/top?kind=domains")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let ranked: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let ranked = ranked.as_array().expect("a list");
+        let top: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(top["names_since"], 0, "{body}");
+        let ranked = top["ranks"].as_array().expect("a list");
         assert_eq!(ranked.len(), 2, "{body}");
         assert_eq!(
             ranked
@@ -14635,9 +14671,30 @@ mod tests {
         let blocked: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             blocked,
-            serde_json::json!({"names": [{"key": "one.example.", "blocked": 1}], "exact": true}),
+            serde_json::json!({
+                "names": [{"key": "one.example.", "blocked": 1}],
+                "exact": true,
+                "names_since": 0
+            }),
             "{body}"
         );
+        // A range that holds no hour names nothing, and `names_since` is left out, not `null`.
+        // Break: drop `skip_serializing_if` from either answer.
+        for (path, empty) in [
+            (
+                "/api/stats/top?kind=clients&from=1&to=2",
+                serde_json::json!({"ranks": []}),
+            ),
+            (
+                "/api/stats/top-blocked?from=1&to=2",
+                serde_json::json!({"names": [], "exact": true}),
+            ),
+        ] {
+            let (status, body) = call(&router, get(path)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(answer, empty, "{path}: {body}");
+        }
         let (status, body) = call(&router, get("/api/stats/top-blocked?limit=abc")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.contains("\"status\":400"), "{body}");
@@ -14658,6 +14715,27 @@ mod tests {
         let (status, body) = call(&router, get("/api/stats/hourly?from=2000&to=1000")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         drop(writer);
+    }
+
+    /// Both top lists are an object whose list is required and whose `names_since` is not, and
+    /// is never `null`. Break: drop `nullable = false` from either field.
+    #[test]
+    fn the_top_lists_are_objects_whose_names_since_can_be_absent() {
+        use utoipa::PartialSchema as _;
+        for (schema, list) in [
+            (serde_json::to_value(TopList::schema()).unwrap(), "ranks"),
+            (serde_json::to_value(TopBlocked::schema()).unwrap(), "names"),
+        ] {
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.contains(&serde_json::json!(list)), "{schema}");
+            assert!(
+                !required.contains(&serde_json::json!("names_since")),
+                "{schema}"
+            );
+            let property = &schema["properties"]["names_since"];
+            assert_eq!(property["type"], "integer", "{schema}");
+            assert!(!property.to_string().contains("null"), "{property}");
+        }
     }
 
     /// The hour that holds now is in the answer from the rows, before any fold, and `counting`

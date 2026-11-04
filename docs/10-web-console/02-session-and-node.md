@@ -226,7 +226,7 @@ not open. The version and the build tell an attacker which known defects apply. 
 makes it smaller. Not on the socket, for the reason of `GET /api/session` above.
 
 ```json
-{"version": "0.1.0", "build": "c1847881", "contract": "2",
+{"version": "0.1.0", "build": "c1847881", "contract": "3",
  "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1",
  "waits_for_restart": ["udp_workers"]}
 ```
@@ -433,7 +433,7 @@ changes a type.
   session read, the login and a read of settings gets no `Access-Control-Allow-Origin` header and
   no `Access-Control-Allow-Credentials` header.
 - **The info answer names this build.** `version` of the `Process` that `main` builds
-  equals the hand-written version of the workspace, `contract` equals `"2"`, and `started_at` and `uptime_seconds` come from
+  equals the hand-written version of the workspace, `contract` equals `CONTRACT_VERSION`, and `started_at` and `uptime_seconds` come from
   a `Started` that the test builds with a fixed time. With no `Info` in the state, the route
   answers 503. With no credential, 401.
 - **The build check refuses a bad commit.** A unit test of the check that `build.rs` uses takes

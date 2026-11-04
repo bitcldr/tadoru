@@ -109,7 +109,7 @@ pub struct Info {
     path = "/api/info",
     tag = "health",
     responses(
-        (status = 200, body = Info, description = "What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits", example = json!({"version": "0.1.0", "build": "c1847881", "contract": "2", "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1", "waits_for_restart": ["udp_workers"]})),
+        (status = 200, body = Info, description = "What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits", example = json!({"version": "0.1.0", "build": "c1847881", "contract": "3", "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1", "waits_for_restart": ["udp_workers"]})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),
@@ -198,7 +198,7 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{door:?} {body}");
             assert_eq!(body["version"], "0.1.0", "{body}");
             assert_eq!(body["build"], "c1847881", "{body}");
-            assert_eq!(body["contract"], "2", "{body}");
+            assert_eq!(body["contract"], crate::routes::CONTRACT_VERSION, "{body}");
             assert_eq!(body["started_at"], 1_789_137_416_i64, "{body}");
             let uptime = body["uptime_seconds"].as_u64().unwrap();
             assert!((3600..3660).contains(&uptime), "{body}");

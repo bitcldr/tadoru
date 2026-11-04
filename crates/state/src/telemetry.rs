@@ -75,6 +75,8 @@ pub(crate) mod between_reads {
 }
 #[cfg(test)]
 mod migration_tests;
+#[cfg(test)]
+mod names_since_tests;
 mod page;
 mod prune;
 #[cfg(test)]
@@ -5552,7 +5554,7 @@ mod tests {
             (Top::Domains, "update.example."),
             (Top::Clients, "192.0.2.9"),
         ] {
-            let ranked = reader.top(which, 0, i64::MAX, 10).unwrap();
+            let ranked = reader.top(which, 0, i64::MAX, 10).unwrap().ranked;
             assert!(ranked.iter().all(|row| row.key != key), "{ranked:?}");
             let total: u64 = ranked.iter().map(|row| row.queries).sum();
             assert_eq!(total, 5, "{ranked:?}");
@@ -5601,6 +5603,7 @@ mod tests {
                 reader
                     .top(which, lonely, lonely + HOUR_MS, 10)
                     .unwrap()
+                    .ranked
                     .is_empty()
             );
         }
@@ -5912,7 +5915,7 @@ mod tests {
         .unwrap();
 
         let reader = telemetry.store.reader().unwrap();
-        let top = reader.top(Top::Domains, 0, i64::MAX, 10).unwrap();
+        let top = reader.top(Top::Domains, 0, i64::MAX, 10).unwrap().ranked;
         let rows: Vec<(&str, u64, u64)> = top
             .iter()
             .map(|ranked| (ranked.key.as_str(), ranked.queries, ranked.blocked))
@@ -5920,7 +5923,7 @@ mod tests {
         assert_eq!(rows, [("www.example.com.", 7, 1), (OTHER, 3, 1)]);
 
         // A limit of one leaves the rest to `other`, which still sums to the bucket.
-        let top = reader.top(Top::Domains, 0, i64::MAX, 1).unwrap();
+        let top = reader.top(Top::Domains, 0, i64::MAX, 1).unwrap().ranked;
         let rows: Vec<(&str, u64, u64)> = top
             .iter()
             .map(|ranked| (ranked.key.as_str(), ranked.queries, ranked.blocked))
@@ -5954,7 +5957,8 @@ mod tests {
         let reader = telemetry.store.reader().unwrap();
         let top = reader
             .top(Top::Domains, 0, i64::MAX, TOP_PER_HOUR * 2)
-            .unwrap();
+            .unwrap()
+            .ranked;
         assert_eq!(top.len(), TOP_PER_HOUR + 1, "the list is not bounded");
         let summed: u64 = top.iter().map(|ranked| ranked.queries).sum();
         assert_eq!(
@@ -5998,6 +6002,7 @@ mod tests {
             !reader
                 .top(Top::Domains, 0, i64::MAX, 10)
                 .unwrap()
+                .ranked
                 .is_empty()
         );
     }
@@ -6019,7 +6024,7 @@ mod tests {
         telemetry.store.fold_now(&telemetry.log).unwrap();
 
         let reader = telemetry.store.reader().unwrap();
-        let domains = reader.top(Top::Domains, 0, i64::MAX, 10).unwrap();
+        let domains = reader.top(Top::Domains, 0, i64::MAX, 10).unwrap().ranked;
         // Nothing named. The one row is the remainder, which is what keeps the total
         // right for a caller drawing percentages.
         assert_eq!(domains.len(), 1, "{domains:?}");
@@ -6028,7 +6033,7 @@ mod tests {
 
         // The counts and the client list are unaffected.
         assert_eq!(reader.hourly(0, i64::MAX).unwrap()[0].queries, 1);
-        let clients = reader.top(Top::Clients, 0, i64::MAX, 10).unwrap();
+        let clients = reader.top(Top::Clients, 0, i64::MAX, 10).unwrap().ranked;
         assert!(
             clients.iter().any(|ranked| ranked.key != OTHER),
             "{clients:?}"
@@ -6175,7 +6180,7 @@ mod tests {
             "a reader with no wait answers `database is locked` under a writer"
         );
         let total = reader.hourly(0, i64::MAX).unwrap()[0].queries;
-        let top = reader.top(Top::Domains, 0, i64::MAX, 2).unwrap();
+        let top = reader.top(Top::Domains, 0, i64::MAX, 2).unwrap().ranked;
         assert_eq!(top.len(), 3, "{top:?}");
         assert_eq!(top.iter().map(|ranked| ranked.queries).sum::<u64>(), total);
         assert_eq!(top[2].key, OTHER);
@@ -6201,6 +6206,7 @@ mod tests {
                 .unwrap()
                 .top(Top::Domains, 0, i64::MAX, 10)
                 .unwrap()
+                .ranked
                 .iter()
                 .any(|ranked| ranked.key == "one.example.")
         );
@@ -6211,7 +6217,7 @@ mod tests {
             .unwrap();
 
         let reader = telemetry.store.reader().unwrap();
-        let domains = reader.top(Top::Domains, 0, i64::MAX, 10).unwrap();
+        let domains = reader.top(Top::Domains, 0, i64::MAX, 10).unwrap().ranked;
         assert!(
             domains.iter().all(|ranked| ranked.key == OTHER),
             "the name is still in the list: {domains:?}"
@@ -6221,6 +6227,7 @@ mod tests {
             reader
                 .top(Top::Clients, 0, i64::MAX, 10)
                 .unwrap()
+                .ranked
                 .iter()
                 .any(|ranked| ranked.key == "192.0.2.1")
         );
@@ -6256,7 +6263,8 @@ mod tests {
             .reader()
             .unwrap()
             .top(Top::Domains, 0, i64::MAX, 10)
-            .unwrap();
+            .unwrap()
+            .ranked;
         assert!(
             domains.iter().all(|ranked| ranked.key != "one.example."),
             "a key that left the rows stayed in the list: {domains:?}"
@@ -6369,6 +6377,14 @@ impl Top {
             "domains" => Some(Self::Domains),
             "clients" => Some(Self::Clients),
             _ => None,
+        }
+    }
+
+    /// The table that holds the list of each hour, and the column of its key.
+    const fn table(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Domains => ("stats_domains", "name"),
+            Self::Clients => ("stats_clients", "client"),
         }
     }
 }
@@ -6640,13 +6656,22 @@ impl Reader {
     /// that [`Reader::hourly`] shares. With the switch of the list off, a live hour keeps its
     /// folded list, as the next fold does. The limit holds after the merge, so a key that a live
     /// hour lifts is ranked. One snapshot holds the lists, the buckets and the rows.
+    ///
+    /// `names_since` is the start of the oldest hour of the range whose list holds a key other
+    /// than [`OTHER`], of the lists that the answer merged: a clock hour counted from the rows
+    /// gives its list from the rows where that list replaces the folded one. It is `None` where no
+    /// hour of the range holds one: an empty range, a store that kept no list, or a range whose
+    /// lists the share cut, a purge dropped, or a fold with the switch off never wrote. An hour
+    /// after it can hold no list for the same reasons, and an hour before it holds none, so its
+    /// questions are in [`OTHER`] alone (`10-web-console/07-hourly-stats.md`, "How far back the
+    /// names reach").
     pub fn top(
         &self,
         which: Top,
         from: i64,
         to: i64,
         limit: usize,
-    ) -> Result<Vec<Ranked>, StoreError> {
+    ) -> Result<RankedTop, StoreError> {
         self.top_at(which, from, to, limit, now_millis())
     }
 
@@ -6658,18 +6683,22 @@ impl Reader {
         to: i64,
         limit: usize,
         now: i64,
-    ) -> Result<Vec<Ranked>, StoreError> {
+    ) -> Result<RankedTop, StoreError> {
         const FAILED: &str = "reading a top list";
         self.with_live(from, to, now, |seen| {
             // The hours whose folded list the live list replaces, and the rows of the live lists.
             let mut replaced = Vec::new();
             let mut live = Vec::new();
+            let mut live_since = None;
             for (hour, count) in seen.counted(from, to) {
                 let list = match which {
                     Top::Domains => count.domains.as_ref(),
                     Top::Clients => count.clients.as_ref(),
                 };
                 if let Some(list) = list {
+                    if list.iter().any(|ranked| ranked.key != OTHER) {
+                        live_since = Some(live_since.map_or(hour, |since: i64| since.min(hour)));
+                    }
                     live.extend(
                         list.iter()
                             .map(|ranked| (ranked.key.as_str(), ranked.queries, ranked.blocked)),
@@ -6761,7 +6790,11 @@ impl Reader {
                     }),
                 }
             }
-            Ok(ranked)
+            let names_since = self.names_since(which.table(), from, to, &replaced, live_since)?;
+            Ok(RankedTop {
+                ranked,
+                names_since,
+            })
         })
     }
 
@@ -6784,6 +6817,9 @@ impl Reader {
     /// the read did not count, past [`LIVE_ROWS`] or after a wait of [`LIVE_WAIT`], does not: its
     /// bucket is short of its newest rows. A range with no hour is exact, with no names.
     ///
+    /// `names_since` is the oldest hour of the range whose list of blocked names holds a name, as
+    /// [`Reader::top`] says.
+    ///
     /// One snapshot, so a fold that commits during the read cannot give a list beside the
     /// buckets of another fold.
     pub fn top_blocked(&self, from: i64, to: i64, limit: usize) -> Result<BlockedTop, StoreError> {
@@ -6804,6 +6840,7 @@ impl Reader {
             let mut replaced = Vec::new();
             let mut live = Vec::new();
             let mut counted = Vec::new();
+            let mut live_since = None;
             let mut whole = !seen.uncounted(from, to);
             for (hour, count) in seen.counted(from, to) {
                 counted.push(hour);
@@ -6811,6 +6848,10 @@ impl Reader {
                     Some(list) => {
                         replaced.push(hour);
                         whole &= list.iter().all(|ranked| ranked.key != OTHER);
+                        if list.iter().any(|ranked| ranked.key != OTHER) {
+                            live_since =
+                                Some(live_since.map_or(hour, |since: i64| since.min(hour)));
+                        }
                         live.extend(
                             list.iter()
                                 .filter(|ranked| ranked.key != OTHER)
@@ -6890,10 +6931,44 @@ impl Reader {
                     |row| row.get(0),
                 )
                 .map_err(|error| StoreError::failed(FAILED, &error))?;
+            let names_since =
+                self.names_since(("stats_blocked", "name"), from, to, &replaced, live_since)?;
             Ok(BlockedTop {
                 names,
                 exact: whole && !partial,
+                names_since,
             })
+        })
+    }
+
+    /// The start of the oldest hour of a range whose list in `table` holds a key other than
+    /// [`OTHER`]: `live` where the oldest is a clock hour whose list from the rows holds one, or
+    /// the oldest folded list that holds one, of an hour not in `replaced`, whose list from the
+    /// rows takes its place. `table` is the table of the list and the column of its key.
+    ///
+    /// A walk of the key of the table from `from` that stops at the first named row. An hour holds
+    /// one `other` row at most, so the walk reads two entries at most of each hour that it passes,
+    /// besides the rows of the replaced clock hours.
+    fn names_since(
+        &self,
+        (table, column): (&str, &str),
+        from: i64,
+        to: i64,
+        replaced: &[i64],
+        live: Option<i64>,
+    ) -> Result<Option<i64>, StoreError> {
+        let folded: Option<i64> = self
+            .connection
+            .query_row(
+                &walk_of_names(table, column),
+                params![from, to, OTHER, as_json(&replaced)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading how far back the names reach", &error))?;
+        Ok(match (folded, live) {
+            (Some(folded), Some(live)) => Some(folded.min(live)),
+            (folded, live) => folded.or(live),
         })
     }
 
@@ -6940,6 +7015,17 @@ impl Reader {
                 )
             }))
     }
+}
+
+/// The statement of [`Reader::names_since`] for the list in `table`, keyed by `column`: the hours
+/// of a range in the order of the key, past the hours of `?4`, to the first row not keyed `?3`.
+fn walk_of_names(table: &str, column: &str) -> String {
+    format!(
+        "SELECT hour FROM {table}
+          WHERE hour >= ?1 AND hour <= ?2 AND {column} <> ?3
+            AND hour NOT IN (SELECT value FROM json_each(?4))
+          ORDER BY hour LIMIT 1"
+    )
 }
 
 /// A value as JSON text, for `json_each` in a statement of SQLite.
@@ -7403,13 +7489,25 @@ pub struct Tallied {
     pub queries: u64,
 }
 
-/// The most blocked names of a range, and whether the list is the whole truth.
+/// The busiest names or clients of a range, and how far back the list names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RankedTop {
+    /// The busiest first, then one [`OTHER`] row for the rest, where something is left out.
+    pub ranked: Vec<Ranked>,
+    /// The oldest hour of the range whose list holds a key, as [`Reader::top`] says.
+    pub names_since: Option<i64>,
+}
+
+/// The most blocked names of a range, whether the list is the whole truth, and how far back it
+/// names them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedTop {
     /// The most blocked first, then one [`OTHER`] row for the rest, where something is left out.
     pub names: Vec<BlockedRanked>,
     /// Whether every folded hour of the range held its whole list.
     pub exact: bool,
+    /// The oldest hour of the range whose list holds a name, as [`Reader::top`] says.
+    pub names_since: Option<i64>,
 }
 
 /// One blocked name of an hour, and how many of its questions were blocked. The key is [`OTHER`]
@@ -7696,10 +7794,7 @@ fn write_top(
     which: Top,
     reading: Reading,
 ) -> Result<(), StoreError> {
-    let (table, column) = match which {
-        Top::Domains => ("stats_domains", "name"),
-        Top::Clients => ("stats_clients", "client"),
-    };
+    let (table, column) = which.table();
     let list = top_of(connection, hour, which, reading)?;
 
     // Rebuilt, not added to, so folding an hour twice writes the same rows. A key

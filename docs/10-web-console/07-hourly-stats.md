@@ -228,9 +228,9 @@ the state holds the rule against the first three.
 | `to`      | To this moment, in milliseconds. Now by default   |
 | `limit`   | How many at most, 100 by default and 1000 at most |
 
-- **200, `application/json`:** `TopBlocked { names: Vec<BlockedRank>, exact: bool }`. `BlockedRank`
-  holds `key` and `blocked`, the most blocked first. One `other` row holds what the answer left
-  out, as `top` builds its own remainder. No `ETag`.
+- **200, `application/json`:** `TopBlocked { names: Vec<BlockedRank>, exact: bool, names_since }`.
+  `BlockedRank` holds `key` and `blocked`, the most blocked first. `names_since` is below. One
+  `other` row holds what the answer left out, as `top` builds its own remainder. No `ETag`.
 - **400, `application/problem+json`:** a range or a limit that this cannot read.
 - **401, 429, `application/problem+json`:** as on every route.
 - **500, `application/problem+json`:** reading the buckets failed.
@@ -287,8 +287,45 @@ written with `store_clients` off. So the sum of `transports` can be less than `q
 A row of an older build has no AA bit either, so `authoritative` can be short in the hour of the
 upgrade. The schema text says so.
 
-`GET /api/stats/top` keeps its shape, and gains the live hours below and the 503
-`query-log-starting`.
+`GET /api/stats/top` gains the live hours below and the 503 `query-log-starting`. Its answer was a
+list of `Rank`, and is now `TopList { ranks: Vec<Rank>, names_since }`, below. So a reader of the
+old list has to change with it.
+
+### How far back the names reach
+
+The share of the lists takes the lists of the oldest hours and keeps their counts (ADR-320). So
+both top lists say how far back they name anything. `names_since` is the start of the oldest hour
+of the range whose list holds a key other than `other`, in milliseconds. The list is the one of the
+answer: the busiest names for `top?kind=domains`, the busiest clients for `kind=clients`, and the
+most blocked names for `top-blocked`. It is left out, never `null`, where no hour of the range
+holds one. In each state:
+
+| State | `names_since` |
+| ----- | ------------- |
+| No list at all: an empty store, or hours that both switches off counted | Absent |
+| For `top-blocked` alone: hours that an older build counted, before `stats_blocked` | Absent |
+| An hour whose list holds `other` alone, because its rows name nothing | Not that hour |
+| The share cut the lists of the oldest hours | The oldest hour that it kept |
+| Hours counted with `store_names` off | Not those hours for the names. Clients follow `store_clients` |
+| A purge of `name` | Absent for the names until a later hour holds names. The clients stay |
+| A clock hour counted from the rows | Its list from the rows, where it replaces the folded one |
+| A clock hour with `store_names` off, or one that the read did not count | Its folded list |
+| A range that holds no start of an hour, or ends before every list | Absent |
+
+The range is the one of the lists: the hours that start in `from..=to`. An hour after
+`names_since` can still hold no list, where a switch was off or the hour had no question, so it is
+the reach of the names and not a promise that each later hour holds them. `exact` of `top-blocked`
+says that. A later `names_since` alone does not mean lost names: a quiet night has no list and
+loses nothing. Names were lost only where the range holds a bucket with questions that starts
+before `names_since`, or a later bucket with questions whose list is missing, which `exact` covers
+for `top-blocked`. Each list has its own `names_since`, and not the oldest hour of the three tables
+together, as the share counts them: an hour counted with `store_names` off holds clients and no
+names.
+
+One walk of the key of the table, `(hour, key)`, from `from`, finds it. It stops at the first row
+whose key is not `other`, and passes the counted clock hours. An hour holds one `other` row at
+most, so the walk reads two entries of each hour that it passes, besides the rows of the clock
+hours. It runs in the snapshot of the list.
 
 ### The current hour
 
@@ -585,8 +622,14 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         the next pass. `manual/configuration.md` says that the setting counts the data and the
         write-ahead log and not the free pages, what a `VACUUM` of an old file needs, and what to
         do before a downgrade (plan pass RET-P-003 and RET-P-007).
-- [ ] `top` and `top-blocked` answer an object with the list and `names_since`, the oldest hour that
+- [x] `top` and `top-blocked` answer an object with the list and `names_since`, the oldest hour that
       still holds names, so the console can say how far back the names reach (ADR-320).
+      - What it built, beyond the line. The answer of `top` was a list, and is now `TopList`, with
+        the list in `ranks`. That breaks a reader of the list, such as the console. `names_since`
+        is of the range and of the list of the answer, and the table of "How far back the names
+        reach" says what it is in each state. `Reader::top` answers `RankedTop`, and `BlockedTop`
+        gains the field. A test reads the plan of the walk for each of the three tables.
+        `CONTRACT_VERSION` goes from 2 to 3, as ADR-020 asks for a change that breaks a client.
 - [ ] The measure of the live read at 512 MiB, recorded in `docs/99-reference/benchmarks.md`, with the
       cost of the fold of the busiest hour, the measure of the lists by `dbstat`, and the size of an
       hour of counts. `03-config-store-and-api/13-stats.md` names the new tables and the live hours.

@@ -213,7 +213,7 @@ curl -s --unix-socket $S -H "$A" \
 ```json
 {
   "build": "c1847881",
-  "contract": "2",
+  "contract": "3",
   "node": "dns1",
   "started_at": 1789137416,
   "uptime_seconds": 3600,
@@ -2811,6 +2811,9 @@ seconds behind it, as `GET /api/stats/hourly` counts them. With `store_names` or
 `store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its
 new questions.
 
+`names_since` says how far back the lists name anything. The oldest hours lose their lists
+first, to the share of `retention_mib` that the lists may take, and keep their counts.
+
 Role: any role.
 
 | In | Name | Type | Required | Description |
@@ -2822,7 +2825,7 @@ Role: any role.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | array of [`Rank`](#schema-rank) as `application/json` | The busiest first |
+| 200 | [`TopList`](#schema-toplist) as `application/json` | The busiest first, and how far back the list names them |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A kind or a range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -2835,18 +2838,21 @@ curl -s --unix-socket $S -H "$A" \
 ```
 
 ```json
-[
-  {
-    "blocked": 0,
-    "key": "example.com.",
-    "queries": 412
-  },
-  {
-    "blocked": 0,
-    "key": "other",
-    "queries": 118
-  }
-]
+{
+  "names_since": 1789134000000,
+  "ranks": [
+    {
+      "blocked": 0,
+      "key": "example.com.",
+      "queries": 412
+    },
+    {
+      "blocked": 0,
+      "key": "other",
+      "queries": 118
+    }
+  ]
+}
 ```
 
 ### GET /api/stats/top-blocked
@@ -2857,7 +2863,7 @@ Ranked by the blocked questions, so a name that is blocked often and asked less 
 busiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds
 now, and the hour before it in the minutes after it ended, come from the query log where the
 lists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is
-the whole truth.
+the whole truth, and `names_since` how far back it names anything.
 
 Role: any role.
 
@@ -2893,7 +2899,8 @@ curl -s --unix-socket $S -H "$A" \
       "blocked": 18,
       "key": "other"
     }
-  ]
+  ],
+  "names_since": 1789134000000
 }
 ```
 
@@ -5469,6 +5476,7 @@ The names with the most blocked questions across a range.
 | --- | --- | --- | --- |
 | `exact` | boolean | yes | Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a name that was 1001st in each of many hours can have the most blocks in the range and still be missing. It is `false` where any hour of the range holds a partial list or none: more than 1000 blocked names in an hour, an hour that an older build counted, an hour counted with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false` too for a current hour that the answer took from what was folded of it while rows of it wait: an hour of more than 30 000 rows, or a read that waited a second for another count. |
 | `names` | array of [`BlockedRank`](#schema-blockedrank) | yes | The most blocked first, then one `other` row for what the answer left out. |
+| `names_since` | integer | no | The start of the oldest hour of the range whose list names a blocked name, in milliseconds since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names one. |
 
 <a id="schema-topkind"></a>
 
@@ -5481,6 +5489,17 @@ same choice, and this one is the wire's: the API says what it accepts without th
 store having to know about schema documents.
 
 One of `domains`, `clients`.
+
+<a id="schema-toplist"></a>
+
+### TopList
+
+The busiest names or clients across a range, and how far back the list names them.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `names_since` | integer | no | The start of the oldest hour of the range whose list names a key, in milliseconds since the Unix epoch: a name, or an address for `kind=clients`. An hour before it holds no list, so its questions are in `other` alone. An hour after it can hold none either. A list goes for its share of `retention_mib`, oldest hour first, and an hour counted with `store_names` or `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names a key. The hour that holds now counts where the answer counted it from the query log. A quiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows an hour with questions before it, or a later hour with questions that no list names, which `exact` of `GET /api/stats/top-blocked` covers. |
+| `ranks` | array of [`Rank`](#schema-rank) | yes | The busiest first, then one `other` row for what the answer left out. |
 
 <a id="schema-transferallow"></a>
 
