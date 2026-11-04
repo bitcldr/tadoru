@@ -151,7 +151,7 @@ export function ListsReview(props: ReviewProps) {
           <div className="flex max-h-[50vh] flex-col gap-3 overflow-auto">
             {groups.map((group, index) => (
               <section key={group.title ?? index} className="flex flex-col gap-1.5">
-                {group.title ? <h3 className="text-sm font-medium">{group.title}</h3> : null}
+                {group.title ? <h3 className="text-sm font-semibold">{group.title}</h3> : null}
                 <ul className="divide-y rounded-lg border text-sm">
                   {group.changes.map((change) => (
                     <li key={`${change.kind}-${change.key}`} className="px-3 py-2">

@@ -15,7 +15,7 @@ export function AnameTable({ lines }: { lines: readonly AnameLine[] }) {
   const { t } = useTranslation()
   return (
     <section className="flex flex-col gap-2">
-      <h2 className="text-base font-medium">{t("zones.aname.title")}</h2>
+      <h2 className="text-base font-semibold">{t("zones.aname.title")}</h2>
       <div className="rounded-lg border">
         <table className="w-full text-sm">
           <thead className="text-muted-foreground text-left max-md:sr-only">

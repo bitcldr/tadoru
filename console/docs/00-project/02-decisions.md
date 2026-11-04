@@ -1352,7 +1352,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     folder of the core, and `@/` still names the root.
   - The commit scopes `revisions` and `queries` become `history` and `query-log`.
 
-## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog (point 7 changed by ADR-050)
+## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog (point 7 changed by ADR-050, point 4 extended by ADR-052)
 
 - **Context:** Each form that adds or edits one item, such as a record, a zone, a source, a pattern
   or an account, opens in a dialog in the middle of the screen. The dialog and the blur of its
@@ -1461,3 +1461,22 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     and rules in place in the drawer of a zone.
   - A save after a 409 can write over a change of the same setting by another user. The review
     shows that change as the old value before the save.
+
+## ADR-052: A change of view ends the armed Cancel (extends point 4 of ADR-049)
+
+- **Context:** Point 4 of ADR-049 ends the armed Cancel when the focus moves to another control.
+  The review of the transfers of a zone keeps Cancel in its footer, so Escape there arms it.
+  Safari and Firefox on macOS do not focus a clicked button. A click on "Back" thus gives no blur
+  to a control, the arm stays, and the form comes back with "Discard changes" in place of
+  "Cancel".
+- **Decision:** A change of view in a form drawer, such as from a review back to its form, ends
+  the armed state too. Each `FormDrawerCancel` ends the arm as it unmounts (`afterGone` of
+  `lib/form-close.ts`), before the browser paints the Cancel that comes next. A form with two
+  views gives each view its own key, so that each change of view mounts a new Cancel.
+- **Options rejected:**
+  - Focus "Back" on its click. It fixes only the one button, and the next form with two views can
+    miss it.
+  - Rely on the root elements of the two views being of different types. It holds only by chance,
+    and a later change to one view can break it in silence.
+- **Consequences:** A form with two views needs a key on each view. The comments of
+  `components/forms/form-drawer.tsx` and `docs/01-foundation/04-feedback.md` say so.

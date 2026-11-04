@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 import {
   afterBlur,
+  afterGone,
   cancelLook,
   cancelStep,
   cancelWord,
@@ -46,6 +47,15 @@ test("the focus that moves to another control disarms Cancel, and a focus that g
   assert.equal(afterBlur("armed", true), "idle")
   assert.equal(afterBlur("armed", false), "armed")
   assert.equal(afterBlur("idle", false), "idle")
+})
+
+test("a Cancel that goes leaves the next Cancel unarmed, also where no blur ended the arm", () => {
+  // Escape arms Cancel in a review. A click on "Back" in Safari focuses no
+  // control, so the blur keeps the arm, and the form shows a new Cancel.
+  const armed = stateAfter(closeStep("escape-key", true, "idle"))
+  assert.equal(afterBlur(armed, false), "armed")
+  assert.equal(afterGone(), "idle")
+  assert.equal(cancelWord(afterGone(), false), "cancel")
 })
 
 test("each other way to close by the user arms an edited form, and a second one discards", () => {

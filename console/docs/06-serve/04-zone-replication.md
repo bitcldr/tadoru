@@ -496,7 +496,7 @@ said that the server does not send the notice yet.
       secondary. Read `manual/settings.md` and `manual/zones.md` whole against the screens, and
       write what the check found under Testing.
 
-Four lines that this design found, and that it does not change:
+Five lines that this design found, and that it does not change:
 
 - [ ] `docs/07-parity/00-phase.md`, the table "Functions of later server phases": the rows of the
       TSIG keys, the secondary zones and the conversion of a zone still give the numbers of server
@@ -506,10 +506,12 @@ Four lines that this design found, and that it does not change:
       Give each a word, as task 3 does for `witness`. The header line of a settings form
       (`headerPhrase` of `features/settings/header.ts`) shows the word of the server for
       `witness`, `dynamic-update` and `acme`. Give each its line there too.
-- [ ] Give the title of `PanelSection` and of the ANAME table the weight 600 that
-      `03-design-system.md` gives every heading (the maintainer, 2026-11-03). Both use 500 now.
-      Add the screenshots of the pages that use them.
-- [ ] `FormDrawerCancel` drops the arm when it unmounts, so a change of view never shows an armed
+- [x] Give the title of `PanelSection` and of the ANAME table the weight 600 that
+      `03-design-system.md` gives every heading (the maintainer, 2026-11-03). Both used 500, as did
+      the headings of the Cache, Accounts and History pages and the group titles of the review of
+      the Blocklists and Rules pages. They all use 600 now.
+- [ ] Take the screenshots of the panel titles at 600, both themes and 360 px.
+- [x] `FormDrawerCancel` drops the arm when it unmounts, so a change of view never shows an armed
       Cancel. Safari and Firefox on macOS do not focus a clicked button, so the blur of Cancel does
       not end the arm when the review goes back to the form.
 

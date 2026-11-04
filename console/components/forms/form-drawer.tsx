@@ -7,6 +7,7 @@ import {
   type ReactNode,
   type RefObject,
   use,
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
@@ -18,6 +19,7 @@ import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } fr
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
   afterBlur,
+  afterGone,
   cancelLook,
   type CancelState,
   cancelStep,
@@ -44,12 +46,15 @@ type FormLink = { edited: boolean; sending: boolean; onCloseAsked?: () => void }
 const FormContext = createContext<RefObject<FormLink> | null>(null)
 
 // What the parts of the footer share with the drawer: the state of Cancel,
-// its button, its click and the end of the armed state.
+// its button, its click and the ends of the armed state: a blur, and the
+// Cancel that goes. `onGone` stays the same function, so the effect of Cancel
+// runs only as Cancel comes and goes.
 type FooterLink = {
   state: CancelState
   button: RefObject<HTMLButtonElement | null>
   onCancel: () => void
   onBlur: (event: FocusEvent<HTMLButtonElement>) => void
+  onGone: () => void
 }
 const FooterContext = createContext<FooterLink | null>(null)
 
@@ -83,7 +88,10 @@ type FormDrawerProps = {
 // second click does. Escape, a click outside, the close button and a swipe
 // arm it too, and move the focus to it. A second click or a second Escape
 // discards and closes. The armed state ends when the focus moves to another
-// control, such as a field (afterBlur). On a wide screen, the
+// control, such as a field (afterBlur), and when the Cancel goes, such as when
+// a review takes the place of the form (afterGone, ADR-052). A form with two
+// views must mount a new Cancel at each change of view: give each view its
+// own key, so that the old Cancel goes. On a wide screen, the
 // first field takes the focus as the drawer opens. On a phone, the drawer
 // takes it, so the keyboard does not cover the form before the user picks a
 // field. The focus goes back to the button that opened the drawer as it
@@ -108,6 +116,8 @@ export function FormDrawer({ open, title, description, onClosed, onClose, childr
     if (open) setOpens(opens + 1)
   }
 
+  const onGone = useCallback(() => setState(afterGone()), [])
+
   function arm() {
     setState(stateAfter("arm"))
     button.current?.focus()
@@ -124,6 +134,7 @@ export function FormDrawer({ open, title, description, onClosed, onClose, childr
       else onClose()
     },
     onBlur: (event) => setState((current) => afterBlur(current, event.relatedTarget !== null)),
+    onGone,
   }
 
   return (
@@ -232,16 +243,23 @@ export function FormDrawerFooter({
 
 // "Cancel" of the form. With a change in the form, the first click makes it
 // "Discard changes", and the second discards. The focus that moves to another
-// control makes it "Cancel" again. It is off while the form sends. In a
-// form whose action is destructive, the armed Cancel keeps the outline, with
-// red text. A review before a save says "Back" in its place (`back`): the
-// review holds no change, so "Back" never arms, and it closes at once.
+// control makes it "Cancel" again, and so does a change of view, such as from
+// the review back to the form, which shows a new Cancel. A view change must
+// mount a new Cancel, so each view has its own key: a Cancel that stays
+// mounted keeps the arm. It is off while the
+// form sends. In a form whose action is destructive, the armed Cancel keeps
+// the outline, with red text. A review before a save says "Back" in its place
+// (`back`): the review holds no change, so "Back" never arms, and it closes
+// at once.
 export function FormDrawerCancel({ back = false }: { back?: boolean }) {
   const { t } = useTranslation()
   const footer = use(FooterContext)
   const { sending, destructive } = use(CancelContext)
   const state = footer?.state ?? "idle"
   const look = cancelLook(state, destructive)
+  const onGone = footer?.onGone
+  // Before the browser paints the Cancel that comes in its place.
+  useLayoutEffect(() => onGone, [onGone])
   return (
     <Button
       ref={footer?.button}

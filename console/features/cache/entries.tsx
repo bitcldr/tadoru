@@ -230,7 +230,7 @@ function Tailored({ view }: { view: CacheView }) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-2">
-      <h3 className="font-medium">{t("cache.tailored")}</h3>
+      <h3 className="font-semibold">{t("cache.tailored")}</h3>
       <ul className="flex flex-col divide-y rounded-lg border text-sm">
         {view.tailored.map((answer, index) => (
           <li key={index} className="flex flex-col gap-1 px-3 py-2.5">
@@ -272,7 +272,7 @@ function Delegation({ delegation }: { delegation: NonNullable<CacheView["delegat
   const serversId = useId()
   return (
     <div className="flex flex-col gap-2">
-      <h3 className="flex flex-wrap items-baseline gap-x-4 font-medium">
+      <h3 className="flex flex-wrap items-baseline gap-x-4 font-semibold">
         {t("cache.delegation")}
         <span className="text-sm font-normal tabular-nums">
           <Label text={t("cache.timeLeft")} />

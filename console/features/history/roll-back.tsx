@@ -165,7 +165,7 @@ function Body({ headingId, preview, stale, onReadList, more, onRetry, onMore }: 
   const compared = ready ? comparedPhrase(ready) : null
   return (
     <>
-      <h3 id={headingId} className="font-medium">
+      <h3 id={headingId} className="font-semibold">
         {t("revisions.preview.title")}
       </h3>
       <div role="status" className="-mt-2 flex flex-col gap-3 empty:hidden">

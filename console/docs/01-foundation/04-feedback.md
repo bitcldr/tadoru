@@ -69,7 +69,10 @@ button says `feedback.discardChanges` in the destructive style, and the footer s
 `feedback.discardAgain` in a polite live region. The second click discards and closes. Escape, a
 click outside, the close button and a swipe arm the same button and move the focus to it, so a
 second Escape or a click discards. The button says "Cancel" again when the focus moves to another
-control. Arming drops an action that the form waits to run (`onCloseAsked`). In a form whose own
+control, and when the view changes, such as from a review back to its form (ADR-052). A browser
+that does not focus a clicked button, such as Safari and Firefox on macOS, gives no blur on a click
+of "Back", so the Cancel that goes ends the arm. A form with two views gives each view its own key,
+so each change of view mounts a new Cancel. Arming drops an action that the form waits to run (`onCloseAsked`). In a form whose own
 action is destructive, such as "Replace records", the armed button keeps the outline and only its
 text turns red (`cancelLook`), so the footer does not show two red actions.
 
@@ -80,7 +83,7 @@ held, so it closes the drawer also during a send. The request still runs to its 
 saved change still shows its toast. The page then keeps no pending key for it
 (`pendingAfterSend` of `features/zones/add.ts` for the zones), so the text of a file does not
 stay in memory. `closeStep`, `cancelStep`, `holds`, `closeAction`, `cancelLook`, `cancelWord`,
-`afterBlur`, `nextShown` and `takesDone` in `lib/form-close.ts` hold the rules.
+`afterBlur`, `afterGone`, `nextShown` and `takesDone` in `lib/form-close.ts` hold the rules.
 
 A review before a save shows in the same drawer, with "Back" (`feedback.back`) in place of Cancel
 (`FormDrawerCancel back`, `cancelWord`). The review of the records of a zone opens from the save

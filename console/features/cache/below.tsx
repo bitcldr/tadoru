@@ -20,7 +20,7 @@ export function Below({ view, busy, onMore }: BelowProps) {
   if (!view.names_hidden && view.below.length === 0) return null
   return (
     <section className="flex flex-col gap-2">
-      <h2 className="font-medium">{t("cache.below")}</h2>
+      <h2 className="font-semibold">{t("cache.below")}</h2>
       {view.names_hidden ? (
         <p className="text-muted-foreground text-sm">{t("cache.hidden")}</p>
       ) : (
