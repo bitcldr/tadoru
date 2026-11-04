@@ -15,6 +15,7 @@
 //! `std::io::Stdout`. The buffer of `Stdout` then stays empty, so its flush at the exit of the
 //! process has nothing to write and cannot wait on a full standard output.
 
+use std::cell::RefCell;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -67,10 +68,11 @@ impl Loss {
 /// How a drain ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Drained {
-    /// The thread wrote every line queued before the drain, and flushed standard output.
+    /// The thread wrote every line queued before the drain, and the warning of a loss, and
+    /// flushed standard output.
     Written,
-    /// The thread reached the drain, but since the last drain a line did not reach standard
-    /// output, or the flush failed. Each lost line is counted.
+    /// The thread reached the drain, but since the last drain a line or the warning did not reach
+    /// standard output, or the flush failed. Each lost line is counted.
     Failed,
     /// The bound passed first.
     TimedOut,
@@ -81,7 +83,7 @@ pub(crate) enum Drained {
 /// One piece of the queue.
 enum Piece {
     Bytes(Held),
-    /// Flush the sink, then answer whether all of it was written.
+    /// Write the warning of a loss, flush the sink, then answer whether all of it was written.
     Flush(mpsc::Sender<bool>),
 }
 
@@ -90,8 +92,15 @@ pub(super) struct Shared {
     bounds: Bounds,
     /// The bytes reserved now, never past `bounds.bytes`.
     reserved: AtomicUsize,
+    /// The lines in the queue now.
+    queued: AtomicUsize,
+    /// The lines lost since the last warning that was written, for each [`Loss`].
+    pending: [AtomicU64; 4],
     /// The lines lost since the start, for each [`Loss`]. Never reset.
     total: [AtomicU64; 4],
+    /// The subscriber of a test, which runs no global one.
+    #[cfg(test)]
+    pub(super) dispatch: std::sync::OnceLock<tracing::dispatcher::WeakDispatch>,
     /// The most bytes ever reserved at once.
     #[cfg(test)]
     pub(super) high: AtomicUsize,
@@ -105,7 +114,11 @@ impl Shared {
         Self {
             bounds,
             reserved: AtomicUsize::new(0),
+            queued: AtomicUsize::new(0),
+            pending: Default::default(),
             total: Default::default(),
+            #[cfg(test)]
+            dispatch: std::sync::OnceLock::new(),
             #[cfg(test)]
             high: AtomicUsize::new(0),
             #[cfg(test)]
@@ -116,6 +129,10 @@ impl Shared {
     /// Count one line lost for `loss`.
     fn lose(&self, loss: Loss) {
         self.total[loss.index()].fetch_add(1, Ordering::Relaxed);
+        // No thread is left to write the warning of a gone writer.
+        if loss != Loss::WriterGone {
+            self.pending[loss.index()].fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Reserve `more` bytes for a line that holds `held` already. The sum of the reservations never
@@ -156,6 +173,18 @@ impl Shared {
     #[cfg(test)]
     pub(super) fn reserved(&self) -> usize {
         self.reserved.load(Ordering::Acquire)
+    }
+
+    /// Whether the queue holds under half of its lines and under half of its bytes.
+    fn has_room(&self) -> bool {
+        self.queued.load(Ordering::Relaxed) < self.bounds.lines / 2
+            && self.reserved.load(Ordering::Relaxed) < self.bounds.bytes / 2
+    }
+
+    fn has_pending(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|count| count.load(Ordering::Relaxed) > 0)
     }
 }
 
@@ -223,6 +252,12 @@ impl Drop for Held {
     }
 }
 
+thread_local! {
+    /// On the thread of the log, while it writes the warning of a loss: the bytes of that warning.
+    /// A line made there goes here rather than into the queue, so the warning needs no room in it.
+    static DIRECT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
 /// The queue to standard output, which both forms of the log write to. A clone is another handle
 /// to the same queue.
 #[derive(Clone)]
@@ -255,9 +290,10 @@ impl Pipe {
     ) -> io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel(bounds.lines);
         let shared = Arc::new(Shared::new(bounds));
+        let writing = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("log".to_string())
-            .spawn(move || write_pieces(&receiver, sink))?;
+            .spawn(move || write_pieces(&receiver, &writing, sink))?;
         Ok(Self { shared, sender })
     }
 
@@ -274,8 +310,8 @@ impl Pipe {
         }
     }
 
-    /// Wait until the thread of the log wrote every line queued before this call, or until `bound`
-    /// passes. One deadline covers the wait for room in the queue and
+    /// Wait until the thread of the log wrote every line queued before this call, and the warning
+    /// of a loss, or until `bound` passes. One deadline covers the wait for room in the queue and
     /// the wait for the answer. It never joins the thread, so a thread held in a write cannot hold
     /// it longer.
     pub(crate) fn drain(&self, bound: Duration) -> Drained {
@@ -308,11 +344,13 @@ impl Pipe {
         if held.bytes.is_empty() {
             return held.settle(None);
         }
+        self.shared.queued.fetch_add(1, Ordering::Relaxed);
         let (piece, loss) = match self.sender.try_send(Piece::Bytes(held)) {
             Ok(()) => return,
             Err(TrySendError::Full(piece)) => (piece, Loss::QueueFull),
             Err(TrySendError::Disconnected(piece)) => (piece, Loss::WriterGone),
         };
+        self.shared.queued.fetch_sub(1, Ordering::Relaxed);
         if let Piece::Bytes(held) = piece {
             held.settle(Some(loss));
         }
@@ -340,6 +378,8 @@ pub(crate) struct Line<'a> {
 
 enum State {
     Queued(Held),
+    /// On the thread of the log, while it writes the warning of a loss.
+    Direct(Vec<u8>),
     /// Refused and counted, so the rest of the event is dropped too.
     Refused,
 }
@@ -348,7 +388,11 @@ impl<'a> MakeWriter<'a> for Pipe {
     type Writer = Line<'a>;
 
     fn make_writer(&'a self) -> Self::Writer {
-        let state = State::Queued(Held::new(&self.shared));
+        let direct = DIRECT.with(|direct| direct.try_borrow().is_ok_and(|buffer| buffer.is_some()));
+        let state = match direct {
+            true => State::Direct(Vec::new()),
+            false => State::Queued(Held::new(&self.shared)),
+        };
         Line { pipe: self, state }
     }
 }
@@ -357,6 +401,10 @@ impl Write for Line<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let refused = match &mut self.state {
             State::Queued(held) => held.extend(bytes).err(),
+            State::Direct(buffer) => {
+                buffer.extend_from_slice(bytes);
+                None
+            }
             State::Refused => None,
         };
         if let Some(loss) = refused
@@ -376,6 +424,13 @@ impl Drop for Line<'_> {
     fn drop(&mut self) {
         match std::mem::replace(&mut self.state, State::Refused) {
             State::Queued(held) => self.pipe.send(held),
+            State::Direct(bytes) => DIRECT.with(|direct| {
+                if let Ok(mut direct) = direct.try_borrow_mut()
+                    && let Some(buffer) = direct.as_mut()
+                {
+                    buffer.extend_from_slice(&bytes);
+                }
+            }),
             State::Refused => {}
         }
     }
@@ -481,7 +536,7 @@ impl<W: Write> Out<W> {
 }
 
 /// The thread of the log: write each piece in the order of the queue, until every handle is gone.
-fn write_pieces<W: Write>(receiver: &Receiver<Piece>, sink: W) {
+fn write_pieces<W: Write>(receiver: &Receiver<Piece>, shared: &Shared, sink: W) {
     let mut out = Out {
         sink,
         cut: false,
@@ -490,16 +545,73 @@ fn write_pieces<W: Write>(receiver: &Receiver<Piece>, sink: W) {
     while let Ok(piece) = receiver.recv() {
         match piece {
             Piece::Bytes(held) => {
+                shared.queued.fetch_sub(1, Ordering::Relaxed);
                 let failed = out.write(&held.bytes).is_err();
                 held.settle(failed.then_some(Loss::WriteFailed));
+                if shared.has_pending() && shared.has_room() {
+                    report(shared, &mut out);
+                }
             }
             Piece::Flush(ack) => {
+                report(shared, &mut out);
                 let flushed = out.sink.flush().is_ok();
                 // Both are read, so a failure is said at one drain, the one after it.
                 let failed = std::mem::take(&mut out.failed);
                 let _ = ack.send(flushed && !failed);
             }
         }
+    }
+}
+
+/// Write one warning with the lines lost since the last one, on this thread. The warning obeys
+/// the level and the targets of the log. The count goes down only by what a written warning
+/// names, so a warning that the filter hides or that fails to write leaves it for the next one.
+fn report<W: Write>(shared: &Shared, out: &mut Out<W>) {
+    let named = [Loss::QueueFull, Loss::TooLarge, Loss::WriteFailed];
+    let counts = named.map(|loss| shared.pending[loss.index()].load(Ordering::Relaxed));
+    if counts.iter().all(|&count| count == 0) {
+        return;
+    }
+    DIRECT.with(|direct| {
+        if let Ok(mut direct) = direct.try_borrow_mut() {
+            *direct = Some(Vec::new());
+        }
+    });
+    let warn = || {
+        tracing::warn!(
+            queue_full = counts[0],
+            too_large = counts[1],
+            write_failed = counts[2],
+            "the log dropped lines, because standard output did not take them"
+        );
+    };
+    // A test runs its subscriber on its own threads, and hands it to the queue.
+    #[cfg(test)]
+    {
+        match shared
+            .dispatch
+            .get()
+            .and_then(tracing::dispatcher::WeakDispatch::upgrade)
+        {
+            Some(dispatch) => tracing::dispatcher::with_default(&dispatch, warn),
+            None => warn(),
+        }
+    }
+    #[cfg(not(test))]
+    warn();
+    let written = DIRECT
+        .with(|direct| {
+            direct
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut direct| direct.take())
+        })
+        .unwrap_or_default();
+    if written.is_empty() || out.write(&written).is_err() {
+        return;
+    }
+    for (loss, count) in named.into_iter().zip(counts) {
+        shared.pending[loss.index()].fetch_sub(count, Ordering::Relaxed);
     }
 }
 

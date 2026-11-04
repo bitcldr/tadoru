@@ -4083,9 +4083,18 @@ image keeps the state root in the `/data` volume, which does.
 
 ## A log with lines missing, or a log that cannot start
 
-The log drops a line rather than wait for a reader of standard output that does not read. Look at
-what reads standard output then: the journal, the log driver of the container, or a terminal that is
-paused or scrolled back.
+The log drops a line rather than wait for a reader of standard output that does not read. Where it
+dropped some, it says so in one line, once the reader takes lines again:
+
+```
+WARN tadoru::logging::pipe: the log dropped lines, because standard output did not take them queue_full=120 too_large=0 write_failed=0
+```
+
+`queue_full` counts the lines that found the queue full. `too_large` counts a line larger than the
+whole queue, 8 MiB. `write_failed` counts a line that standard output refused, such as a pipe with
+no reader. A level that hides warnings hides this line too, and the count waits for the next line
+that shows. Look at what reads standard output: the journal, the log driver of the container, or a
+terminal that is paused or scrolled back.
 
 A start that cannot start the thread of the log stops at once, before it binds a socket or writes
 a file, with exit status 1:

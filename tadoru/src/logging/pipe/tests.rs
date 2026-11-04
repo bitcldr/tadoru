@@ -7,6 +7,7 @@ use std::sync::{Condvar, Mutex};
 
 use config::{LogFormat, LogLevel};
 use tracing::Dispatch;
+use tracing_subscriber::EnvFilter;
 
 use super::*;
 
@@ -28,6 +29,8 @@ enum Mode {
     Panics,
     /// It takes at most 3 bytes of each write.
     Short,
+    /// It refuses a write of the warning of a loss, and keeps the rest.
+    RefusesWarning,
     /// It keeps the bytes, and its flush fails.
     FlushFails,
     /// It refuses each write, and its flush fails.
@@ -75,6 +78,12 @@ impl Sink {
 
     fn set(&self, open: bool) {
         self.0.gate.lock().unwrap().open = open;
+        self.0.turned.notify_all();
+    }
+
+    /// Let the next `writes` writes of a shut sink through.
+    fn allow(&self, writes: usize) {
+        self.0.gate.lock().unwrap().permits += writes;
         self.0.turned.notify_all();
     }
 
@@ -138,6 +147,13 @@ impl Write for Sink {
                     .unwrap()
                     .extend_from_slice(&bytes[..taken]);
                 Ok(taken)
+            }
+            Mode::RefusesWarning if String::from_utf8_lossy(bytes).contains(WARNING) => {
+                Err(io::Error::other("the disk is full"))
+            }
+            Mode::RefusesWarning => {
+                self.0.written.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
             }
             Mode::Broken | Mode::Down => Err(io::ErrorKind::BrokenPipe.into()),
             Mode::Cut => {
@@ -224,6 +240,10 @@ fn lost(pipe: &Pipe, loss: Loss) -> u64 {
     pipe.shared().total[loss.index()].load(Ordering::Relaxed)
 }
 
+fn waiting(pipe: &Pipe, loss: Loss) -> u64 {
+    pipe.shared().pending[loss.index()].load(Ordering::Relaxed)
+}
+
 /// A drain on a thread of its own, whose answer the test reads.
 fn draining(pipe: &Pipe) -> Receiver<Drained> {
     let (done, answer) = mpsc::channel();
@@ -234,10 +254,13 @@ fn draining(pipe: &Pipe) -> Receiver<Drained> {
     answer
 }
 
-/// A log of the form `format` at `level` that writes into `pipe`.
+/// A log of the form `format` at `level` that writes into `pipe`, whose subscriber the thread of
+/// the log also writes its warning through.
 fn logged(pipe: &Pipe, level: LogLevel, format: LogFormat) -> (Dispatch, crate::logging::Log) {
     let (subscriber, log) = crate::logging::build_from(None, None, (level, format), pipe.clone());
-    (Dispatch::new(subscriber), log)
+    let dispatch = Dispatch::new(subscriber);
+    pipe.shared().dispatch.set(dispatch.downgrade()).unwrap();
+    (dispatch, log)
 }
 
 /// Log each of `messages` at `info` through `dispatch`, on a thread of its own.
@@ -251,6 +274,17 @@ fn log_all(dispatch: &Dispatch, sink: &Sink, messages: &[&'static str]) {
             }
         });
     });
+}
+
+const WARNING: &str = "the log dropped lines, because standard output did not take them";
+
+/// The JSON objects of `sink` that hold the warning of a loss.
+fn warnings(sink: &Sink) -> Vec<serde_json::Value> {
+    sink.lines()
+        .iter()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|line| line["message"] == WARNING)
+        .collect()
 }
 
 /// A drain waits until the thread of the log wrote what was queued before it. While the sink is
@@ -381,6 +415,118 @@ fn reservations_never_pass_the_bound() {
         );
         assert_eq!(pipe.shared().reserved(), 0, "round {round}");
     }
+}
+
+/// After a loss, the thread writes one warning with the exact count, once the queue has room, in
+/// the form of the log, and never twice for one loss. Breaks: no take of the count after the
+/// warning (a second warning); a warning sent through the queue (it is lost or comes late).
+#[test]
+fn a_loss_gives_one_warning_with_its_count() {
+    for format in [LogFormat::Json, LogFormat::Text] {
+        let sink = Sink::shut();
+        let pipe = queue(4, 1 << 20, &sink);
+        let (dispatch, _log) = logged(&pipe, LogLevel::Info, format);
+        log_all(&dispatch, &sink, &["zero"]);
+        sink.entered();
+        log_all(
+            &dispatch,
+            &sink,
+            &["a", "b", "c", "d", "e", "f", "g", "h", "i"],
+        );
+        sink.set(true);
+        assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+        log_all(&dispatch, &sink, &["after"]);
+        assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+        match format {
+            LogFormat::Json => {
+                let found = warnings(&sink);
+                assert_eq!(found.len(), 1, "{:?}", sink.lines());
+                assert_eq!(found[0]["level"], "WARN");
+                assert_eq!(found[0]["queue_full"], 5);
+                assert_eq!(found[0]["too_large"], 0);
+                assert_eq!(found[0]["write_failed"], 0);
+            }
+            LogFormat::Text => {
+                let lines = sink.lines();
+                let found: Vec<_> = lines.iter().filter(|line| line.contains(WARNING)).collect();
+                assert_eq!(found.len(), 1, "{lines:?}");
+                assert!(found[0].contains("WARN"), "{lines:?}");
+                assert!(
+                    found[0].contains("queue_full=5 too_large=0 write_failed=0"),
+                    "{lines:?}"
+                );
+            }
+        }
+        assert_eq!(waiting(&pipe, Loss::QueueFull), 0);
+    }
+}
+
+/// A warning that the filter hides leaves the count as it was, and the counter of the start holds
+/// it too. Once the level shows warnings, the next drain writes one warning with the whole count.
+/// The same holds for a filter that leaves out the target of the log. Break: take the count before
+/// the check that the warning was written, and the later warning says 0 or never comes.
+#[test]
+fn a_hidden_warning_keeps_its_count() {
+    let sink = Sink::shut();
+    let pipe = queue(4, 1 << 20, &sink);
+    let (dispatch, log) = logged(&pipe, LogLevel::Error, LogFormat::Json);
+    log_all(&dispatch, &sink, &["zero"]);
+    sink.entered();
+    log_all(&dispatch, &sink, &["a", "b", "c", "d", "e", "f", "g"]);
+    sink.set(true);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert!(warnings(&sink).is_empty(), "{:?}", sink.lines());
+    assert_eq!(waiting(&pipe, Loss::QueueFull), 3);
+    assert_eq!(lost(&pipe, Loss::QueueFull), 3);
+
+    // Each reload runs under the subscriber of the test. With one subscriber alive, `tracing`
+    // rebuilds the interest of each callsite from the subscriber of the thread that reloads, and
+    // this thread has none of its own.
+    let reload = |filter: &str| {
+        tracing::dispatcher::with_default(&dispatch, || {
+            log.filter.reload(EnvFilter::new(filter)).unwrap();
+        });
+    };
+    reload("warn,tadoru::logging=off");
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert!(warnings(&sink).is_empty(), "{:?}", sink.lines());
+    assert_eq!(waiting(&pipe, Loss::QueueFull), 3);
+
+    reload("warn");
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    let found = warnings(&sink);
+    assert_eq!(found.len(), 1, "{:?}", sink.lines());
+    assert_eq!(found[0]["queue_full"], 3);
+    assert_eq!(waiting(&pipe, Loss::QueueFull), 0);
+}
+
+/// With one line of room, the room for a warning never comes before the drain, so the drain writes
+/// it, on the thread of the log and outside the queue, before it answers. The sink holds the write
+/// of the warning, and the drain does not answer meanwhile. Breaks: the warning sent through the
+/// queue, or written after the answer, and the drain answers while the warning is held.
+#[test]
+fn a_drain_writes_the_warning_before_it_answers() {
+    let sink = Sink::shut();
+    let pipe = queue(1, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Json);
+    log_all(&dispatch, &sink, &["zero"]);
+    sink.entered();
+    log_all(&dispatch, &sink, &["one", "two", "three"]);
+    assert_eq!(lost(&pipe, Loss::QueueFull), 2);
+    let answer = draining(&pipe);
+    // The two lines, and then the sink holds the warning.
+    sink.allow(2);
+    sink.entered();
+    assert!(
+        answer.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the drain answered before the warning was written: {:?}",
+        sink.lines()
+    );
+    sink.set(true);
+    assert_eq!(answer.recv_timeout(DEADLINE), Ok(Drained::Written));
+    let found = warnings(&sink);
+    assert_eq!(found.len(), 1, "{:?}", sink.lines());
+    assert_eq!(found[0]["queue_full"], 2);
 }
 
 /// A drain at a sink that never takes its write ends at its bound, and says so. Break: a wait for
@@ -584,6 +730,28 @@ fn a_refused_write_is_counted() {
     assert_eq!(lost(&pipe, Loss::WriteFailed), 3);
     assert_eq!(pipe.shared().reserved(), 0);
     assert_eq!(sink.text(), "");
+}
+
+/// A warning that the sink refuses fails the drain, and is no lost line: the count of the loss
+/// waits for the next warning. Break: a drain that answers `Written` whatever was written.
+#[test]
+fn a_refused_warning_fails_the_drain() {
+    let sink = Sink::new(false, Mode::RefusesWarning);
+    let pipe = queue(4, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Json);
+    log_all(&dispatch, &sink, &["zero"]);
+    sink.entered();
+    log_all(
+        &dispatch,
+        &sink,
+        &["a", "b", "c", "d", "e", "f", "g", "h", "i"],
+    );
+    sink.set(true);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Failed);
+    assert!(warnings(&sink).is_empty(), "{:?}", sink.lines());
+    assert_eq!(waiting(&pipe, Loss::QueueFull), 5);
+    assert_eq!(lost(&pipe, Loss::WriteFailed), 0);
+    assert_eq!(sink.lines().len(), 5, "{:?}", sink.lines());
 }
 
 /// A flush that fails fails the drain, though every line was written. Control: the same lines into
