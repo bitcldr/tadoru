@@ -5056,6 +5056,12 @@ export type ZoneRow = {
      */
     enabled: boolean;
     /**
+     * The first serial of the history of the apex in the serial witness: every serial that the
+     * apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present
+     * with it alone.
+     */
+    first_serial?: number;
+    /**
      * When the freeze was made, in seconds since 1970. Present for a frozen zone alone.
      */
     frozen_since?: number | null;
@@ -5097,6 +5103,17 @@ export type ZoneRow = {
      * its own.
      */
     serial?: number;
+    /**
+     * The last serial that the apex of the zone served, from its row in the serial witness. A
+     * zone of the apex never serves a serial behind it. The value is the last copy of the rows
+     * that the witness published, so a write in flight can leave it behind the row on the disk
+     * for a moment. It can be ahead of `serial`: the row is written before the zone serves its new
+     * serial, and a zone that the witness stops can hold a serial behind its row until its serial
+     * moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or
+     * past the bound too. A row stays after its zone goes, so a zone made again at the apex, under
+     * any id, counts from it.
+     */
+    served_serial?: number;
     /**
      * What the zone answers where it is not served as usual: turned off, stopped for its
      * journal, at its files, or unsettled. Absent where the zone answers from its records and
@@ -8501,7 +8518,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history
      */
     200: ZoneRow;
 };
