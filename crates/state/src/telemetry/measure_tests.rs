@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use super::live_tests::{HOUR, NOW, log};
 use super::recount::Recount;
-use super::share::{hold_lists, lists_bytes};
+use super::share::{hold_lists, lists_bytes, measures};
 use super::*;
 
 const MIB: u64 = 1024 * 1024;
@@ -234,22 +234,19 @@ fn the_live_read_at_the_size_of_the_log() {
     );
 }
 
-/// The three lists at `TADORU_LISTS_MIB` MiB, 512 by default, as the fold writes them: for each
-/// hour 1000 names, 1000 clients and 1000 blocked names and their remainder rows, about 300 KiB
-/// an hour. Then the time of `lists_bytes` (three runs), and of `hold_lists` with a share 10
-/// percent under the lists, which cuts one pass of rows (`PRUNE_ROWS`).
-/// `cargo test --release -p state --lib -- --ignored the_measure_of_the_lists --nocapture`
-#[test]
-#[ignore = "a measure, run by hand in release mode"]
-fn the_measure_of_the_lists() {
-    let target = number("TADORU_LISTS_MIB", 512) * MIB;
-    let log = log();
-    let connection = &log.writer;
+/// Hours of lists of `target` bytes in a log of migration 16, written straight into their tables
+/// as the fold writes them: 1000 names, 1000 clients and 1000 blocked names and their `other` rows
+/// an hour. Then the log opens at the newest version, as after an upgrade, with a count that is
+/// not known.
+fn lists_of_migration_16(target: u64) -> super::live_tests::Log {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let connection = open(&path, Durability::Relaxed, &MIGRATIONS[..16]).unwrap();
     let started = Instant::now();
     let chunk = 200i64;
     let mut hours = 0i64;
-    let base = used_bytes(connection);
-    while used_bytes(connection) - base < target {
+    let base = used_bytes(&connection);
+    while used_bytes(&connection) - base < target {
         for (table, key, counts) in [
             (
                 "stats_domains",
@@ -287,24 +284,134 @@ fn the_measure_of_the_lists() {
     }
     println!(
         "built {hours} hours, {} MiB, in {:?}",
-        (used_bytes(connection) - base) / MIB,
+        (used_bytes(&connection) - base) / MIB,
         started.elapsed()
     );
+    drop(connection);
+    let started = Instant::now();
+    let log = super::live_tests::log_in(dir, super::live::Live::default());
+    println!("opened at the newest version in {:?}", started.elapsed());
+    log
+}
+
+/// Ask the system to drop the pages of the file from its cache, so the next read is from the disk,
+/// and say how much of it was cached before and after.
+fn cold(path: &std::path::Path) {
+    let cached = || {
+        std::process::Command::new("fincore")
+            .arg(path)
+            .output()
+            .map(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .replace('\n', " | ")
+            })
+            .unwrap_or_default()
+    };
+    println!("cached before: {}", cached());
+    let dropped = std::process::Command::new("dd")
+        .arg(format!("if={}", path.display()))
+        .args(["iflag=nocache", "count=0", "status=none"])
+        .status()
+        .unwrap();
+    assert!(dropped.success());
+    println!("cached after: {}", cached());
+}
+
+/// The first measure of the lists after the upgrade, on a snapshot of its own, warm and cold, and
+/// what the writer does meanwhile: a fold of an hour of 20,000 rows, timed while the thread reads.
+fn time_a_recount(log: &super::live_tests::Log, how: &str) {
+    let connection = &log.writer;
+    let mut recount = Recount::up_to(0);
+    let roomy = Retention {
+        max_bytes: u64::MAX / 2,
+        ..Retention::default()
+    };
+    let started = Instant::now();
+    let step = hold_lists(connection, roomy, &log.path, &mut recount).unwrap();
+    assert_eq!(step, super::share::Lists::Counting);
+    let rows: Vec<QueryRow> = (0..20_000)
+        .map(|at| QueryRow {
+            name: Some(format!("busy-{}.example.", at % 2000)),
+            ..super::live_tests::asked(HOUR - 3 * HOUR_MS + at, 1, 1, 0, Source::Forwarded)
+        })
+        .collect();
+    let mut folds = Vec::new();
+    while !recount.ended() {
+        if folds.len() < 5 {
+            log.write(&rows);
+            let fold = Instant::now();
+            aggregate(connection, &log.privacy).unwrap();
+            folds.push(fold.elapsed());
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    let took = started.elapsed();
+    let step = hold_lists(connection, roomy, &log.path, &mut recount).unwrap();
+    println!(
+        "{how} recount on a snapshot: {took:?} ({step:?}); folds of 20,000 rows meanwhile: {folds:?}"
+    );
+}
+
+/// The measure of the lists up to the top of `retention_mib` (ADR-323): the first measure after
+/// the upgrade from migration 16, on a snapshot of its own, warm and cold, with the folds of the
+/// writer meanwhile; the step of a pass with a known count; and one pass of the cut. `dbstat` on
+/// the writer, as the pass did before, once for comparison.
+#[test]
+#[ignore = "a measure, run by hand in release mode"]
+fn the_measure_of_the_lists() {
+    let target = number("TADORU_LISTS_MIB", 512) * MIB;
+    let log = lists_of_migration_16(target);
+    let connection = &log.writer;
+    measures::uncheck();
+
+    time_a_recount(&log, "warm");
+    pages::forget(connection).unwrap();
+    cold(&log.path);
+    time_a_recount(&log, "cold");
+
+    let started = Instant::now();
+    let bytes = lists_bytes(connection).unwrap();
+    println!(
+        "dbstat on the writer, as before: {:?} ({} MiB)",
+        started.elapsed(),
+        bytes / MIB
+    );
+
+    let roomy = Retention {
+        max_bytes: u64::MAX / 2,
+        ..Retention::default()
+    };
+    let mut recount = Recount::new();
     for run in 1..=3 {
         let started = Instant::now();
-        let bytes = lists_bytes(connection).unwrap();
+        let step = hold_lists(connection, roomy, &log.path, &mut recount).unwrap();
         println!(
-            "run {run}: lists_bytes {:?} ({} MiB)",
-            started.elapsed(),
-            bytes / MIB
+            "run {run}: the step with a known count: {:?} ({step:?})",
+            started.elapsed()
         );
     }
-    let bytes = lists_bytes(connection).unwrap();
     let retention = Retention {
         max_bytes: bytes / 10 * 9 * 4,
         ..Retention::default()
     };
     let started = Instant::now();
-    let step = hold_lists(connection, retention, &log.path, &mut Recount::new()).unwrap();
-    println!("hold_lists: {:?} ({step:?})", started.elapsed());
+    let step = hold_lists(connection, retention, &log.path, &mut recount).unwrap();
+    println!(
+        "hold_lists, one pass of the cut: {:?} ({step:?})",
+        started.elapsed()
+    );
+    let count = pages::Count::read(connection).unwrap();
+    let page_size = u64::try_from(
+        connection
+            .query_row("PRAGMA page_size", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        count.pages(),
+        Some(lists_bytes(connection).unwrap() / page_size),
+        "the count after the run is not what dbstat reads"
+    );
 }
