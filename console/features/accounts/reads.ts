@@ -169,7 +169,7 @@ export function tokenAdd(send?: typeof fetch) {
   return secret(change("token", ({ label }: { label: string | undefined }) => createToken(label, send), ok))
 }
 
-// The secret of a new token, out of the mutation: the dialog keeps it in its own state alone. The
+// The secret of a new token, out of the mutation: the form keeps it in its own state alone. The
 // cache dropped the mutation as it settled, and the reset drops the answer from the observer.
 export function takeSecret(answer: { data: Created }, reset: () => void): string {
   reset()

@@ -66,7 +66,7 @@ export function Accounts() {
     historyAgain()
   }
 
-  // The dialog that is open, by the id of its account.
+  // The form drawer or the question that is open, by the id of its account.
   const [making, setMaking] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
   const [settingPassword, setSettingPassword] = useState<string | null>(null)

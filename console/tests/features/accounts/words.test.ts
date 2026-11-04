@@ -124,7 +124,6 @@ test("the tokens of Your account use the keys of the table", () => {
     "yourAccount.tokenOnce",
     "yourAccount.copy",
     "yourAccount.copied",
-    "yourAccount.close",
     "tokens.revokeTitle",
     "tokens.revokeAction",
     "tokens.revoked",
