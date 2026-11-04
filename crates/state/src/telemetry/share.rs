@@ -8,7 +8,8 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-use super::pages::{self, Count, ListPages};
+use super::pages::{self, ListPages};
+use super::recount::Recount;
 use super::{PRUNE_ROWS, Retention, StoreError, checkpoint_without_waiting, room};
 
 /// The three lists of an hour, which ADR-320 holds to [`Retention::share`] together. The record
@@ -23,6 +24,9 @@ pub(super) enum Lists {
     /// Over it, and the step cut the lists of the oldest hours. A cut stops at [`PRUNE_ROWS`], and
     /// the next pass reads the count to say whether they are within it now.
     Cut,
+    /// Not known: their count is being measured on a snapshot of its own, off the writer
+    /// (`recount.rs`). Nothing was cut.
+    Counting,
 }
 
 /// Hold the three lists to [`Retention::share`]: where they take more, the lists of the oldest
@@ -31,7 +35,9 @@ pub(super) enum Lists {
 ///
 /// The measure is the pages of the lists, from the count that each write of them keeps
 /// (`pages.rs`, ADR-323), so it reads none of their pages. Where the count is not known, as after
-/// the migration that adds it or a `VACUUM`, `dbstat` measures them first. The cut takes the
+/// the migration that adds it or a `VACUUM`, `recount` measures them first: on the writer in a
+/// small file, and on a thread of its own in a larger one, which answers [`Lists::Counting`] until
+/// it ends. The cut takes the
 /// oldest hour, then the next, and counts the pages each gives back, until the lists are within
 /// their share or [`PRUNE_ROWS`] rows went, at least one hour; the last hour can pass that budget
 /// by its own rows. A cut answers [`Lists::Cut`], and the next pass reads the count again before
@@ -40,23 +46,20 @@ pub(super) fn hold_lists(
     connection: &Connection,
     retention: Retention,
     path: &Path,
+    recount: &mut Recount,
 ) -> Result<Lists, StoreError> {
     let page_size = pages::Layout::read(connection)?.page_size().max(1);
-    let count = Count::read(connection)?;
-    let pages = match count.pages() {
-        Some(pages) => {
-            // Every test that reaches here checks the count against `dbstat`, so a write of the
-            // lists that skips the count fails the tests of its own feature.
-            #[cfg(test)]
-            assert_eq!(
-                pages,
-                lists_bytes(connection)? / page_size,
-                "the count of the pages of the lists is not what dbstat reads"
-            );
-            pages
-        }
-        None => measure_now(connection, count, page_size)?,
+    let Some(pages) = recount.pages(connection, path, page_size)? else {
+        return Ok(Lists::Counting);
     };
+    // Every test that reaches here checks the count against `dbstat`, so a write of the lists that
+    // skips the count fails the tests of its own feature.
+    #[cfg(test)]
+    assert_eq!(
+        pages,
+        lists_bytes(connection)? / page_size,
+        "the count of the pages of the lists is not what dbstat reads"
+    );
     let share = retention.share() / page_size;
     if pages <= share {
         return Ok(Lists::Within);
@@ -73,16 +76,6 @@ pub(super) fn hold_lists(
     }
     checkpoint_without_waiting(connection, path);
     Ok(Lists::Cut)
-}
-
-/// Measure the lists by `dbstat` on the writer, and set the count from it. Nothing else writes
-/// between the read of `count` and the measure.
-fn measure_now(connection: &Connection, count: Count, page_size: u64) -> Result<u64, StoreError> {
-    #[cfg(test)]
-    measures::add();
-    let measured = lists_bytes(connection)? / page_size;
-    pages::settle(connection, count, measured)?;
-    Ok(measured)
 }
 
 /// Cut the lists of the oldest hours, `pages` of them over `share` pages, in one transaction.
@@ -197,7 +190,7 @@ pub(super) mod measures {
         static MEASURES: Cell<u64> = const { Cell::new(0) };
     }
 
-    pub(super) fn add() {
+    pub(in crate::telemetry) fn add() {
         MEASURES.with(|count| count.set(count.get() + 1));
     }
 

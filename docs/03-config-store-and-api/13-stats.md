@@ -178,7 +178,16 @@ server finds it: the tests do, by comparing the count with `dbstat` after every 
 (`telemetry/pages.rs`).
 
 The step of the lists in each pass reads the count. Where it is not known, `dbstat` measures the
-lists on the writer and sets it (ADR-323).
+lists and sets it (ADR-323, `telemetry/recount.rs`). Where the file holds at most 128 MiB of data,
+the lists are part of it and the writer measures them: about 0.1 s from the cache of the system,
+and about 1.5 s from the disk (552 MiB took 6.2 s from the disk). In a larger file a thread of its
+own measures them, on a read snapshot that reads the count too, and the writer goes on writing. The
+writes add their pages to the count meanwhile, so the writer adds to it the difference that the
+thread found at its snapshot. A measure of an older epoch is not taken: the next pass starts
+another. Until the count is known, the rows give way by age and not by size, as before any
+measure, and the pass comes at its minute and when the thread ends. A thread that fails is a failed
+measure: the rows give way by size, and it starts again a minute later (decision 123). The
+snapshot holds the write-ahead log for its time, and the log counts against the size.
 
 The cut takes the oldest hour, then the next, and counts the pages that each gives back, until the
 lists are within their share or `PRUNE_ROWS` rows of the three tables went. It takes one hour at

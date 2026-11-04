@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use rusqlite::Connection;
 
+use super::recount::Recount;
 use super::share::{self, Lists};
 use super::{Limits, PRUNE_EVERY, Retention, checkpoint_without_waiting, prune, prune_buckets};
 
@@ -30,6 +31,10 @@ pub(super) enum Pruned {
     /// The lists were cut, and no measure has found them within their share since, so the rows
     /// waited to give way by size. The next pass follows at once and measures them.
     Lists,
+    /// The count of the pages of the lists was not known, and a measure on a snapshot of its own
+    /// runs, so the rows waited to give way by size. The next pass comes at its minute, or when
+    /// the measure ends (ADR-323).
+    Counting,
     /// Still over the size, with no row and no gap record left to remove. What is left is the
     /// hourly counts, their lists and the write-ahead log, so another pass at once removes
     /// nothing more.
@@ -37,6 +42,13 @@ pub(super) enum Pruned {
     /// Still over the size, and a delete failed. The next pass tries at its minute, rather than at
     /// once on every turn of the writer.
     Failed,
+}
+
+/// What a prune of the rows did: what it left, and whether it ran a `VACUUM`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Swept {
+    pub(super) pruned: Pruned,
+    pub(super) vacuumed: bool,
 }
 
 /// What the prune knows of the lists of the hours.
@@ -70,13 +82,15 @@ pub(super) struct Passed {
 /// by size, whatever the room: a shortcut that skipped the measure while the data looked roomy
 /// let the rows give way once the prune by age had grown the write-ahead log (review R-RET2-002,
 /// the maintainer's decision 124). `may_try_lists` is false while a failed measure or cut waits
-/// its minute. Then the rows give way by size without a measure, as after a failure.
+/// its minute. Then the rows give way by size without a measure, as after a failure. `recount`
+/// measures the lists where their count is not known.
 pub(super) fn pass(
     connection: &Connection,
     limits: &Limits,
     path: &Path,
     lists: Known,
     may_try_lists: bool,
+    recount: &mut Recount,
 ) -> Option<Passed> {
     let retention = limits.for_a_pass()?;
     #[cfg(test)]
@@ -95,12 +109,18 @@ pub(super) fn pass(
 
     let share = retention.share();
     let mut lists_failed = false;
-    let (lists, rows_may_go) = if lists == (Known::Within { share }) || !may_try_lists {
+    let mut counting = false;
+    let (mut lists, rows_may_go) = if lists == (Known::Within { share }) || !may_try_lists {
         (lists, true)
     } else {
-        match share::hold_lists(connection, retention, path) {
+        match share::hold_lists(connection, retention, path, recount) {
             Ok(Lists::Within) => (Known::Within { share }, true),
             Ok(Lists::Cut) => (Known::Unmeasured, false),
+            // Not yet measured, and not failed: the rows wait, as for any measure (ADR-323).
+            Ok(Lists::Counting) => {
+                counting = true;
+                (Known::Unmeasured, false)
+            }
             // Measured again at its own deadline, the next minute, and not with the catch-up of
             // the rows: an `Over` of the rows ran the failed step again at once, on every turn of
             // the writer (reviews R-RET-003 and R-RET2-001). The rows still give way by size,
@@ -113,18 +133,30 @@ pub(super) fn pass(
         }
     };
 
-    let pruned = if rows_may_go {
-        prune(connection, retention, path)
-    } else {
-        // By age the rows go as ever. By size they wait for the next measure.
-        prune(
-            connection,
+    // By age the rows go as ever. By size they wait for the next measure where they may not go.
+    let swept = prune(
+        connection,
+        if rows_may_go {
+            retention
+        } else {
             Retention {
                 max_bytes: u64::MAX,
                 ..retention
-            },
-            path,
-        );
+            }
+        },
+        path,
+    );
+    if swept.vacuumed {
+        // A measure that runs can hold the pages before the `VACUUM`, and the forget after it can
+        // have failed: give the measure up, and measure again (review R-LM2-001).
+        recount.give_up();
+        lists = Known::Unmeasured;
+    }
+    let pruned = if rows_may_go {
+        swept.pruned
+    } else if counting {
+        Pruned::Counting
+    } else {
         Pruned::Lists
     };
     Some(Passed {
@@ -147,6 +179,8 @@ pub(super) struct Pruning {
     lists: Known,
     /// Where the measure or the cut of the lists failed, the moment from which a pass tries again.
     lists_retry: Option<Instant>,
+    /// The measure of the lists where their count is not known.
+    recount: Recount,
 }
 
 impl Pruning {
@@ -157,6 +191,16 @@ impl Pruning {
             spent: false,
             lists: Known::Unmeasured,
             lists_retry: None,
+            recount: Recount::new(),
+        }
+    }
+
+    /// [`Self::new`], with `recount` in place of the one it makes, so a test can hold its thread.
+    #[cfg(test)]
+    pub(super) fn with_recount(recount: Recount) -> Self {
+        Self {
+            recount,
+            ..Self::new()
         }
     }
 
@@ -188,8 +232,15 @@ impl Pruning {
     /// And when the minute of a failed step of the lists has gone by. The catch-up of the rows
     /// sets back the minute of the passes, so without this the retry waited for a pass up to a
     /// minute past its own deadline (review R-RET3-002).
+    ///
+    /// And when a measure of the lists on its own snapshot ended, so the rows that waited for it
+    /// give way without a minute more (ADR-323). Not while a failed step of the lists waits its
+    /// minute: the pass would not take the answer, and would run on every turn of the writer
+    /// (review A-LM-003).
     pub(super) fn due(&self) -> bool {
+        let may_try_lists = self.lists_retry.is_none_or(|retry| Instant::now() >= retry);
         self.over
+            || (self.recount.ended() && may_try_lists)
             || self.last.elapsed() >= PRUNE_EVERY
             || self
                 .lists_retry
@@ -198,7 +249,14 @@ impl Pruning {
 
     pub(super) fn run(&mut self, connection: &Connection, limits: &Limits, path: &Path) {
         let may_try_lists = self.lists_retry.is_none_or(|retry| Instant::now() >= retry);
-        let passed = pass(connection, limits, path, self.lists, may_try_lists);
+        let passed = pass(
+            connection,
+            limits,
+            path,
+            self.lists,
+            may_try_lists,
+            &mut self.recount,
+        );
         let pruned = passed.map(|passed| passed.pruned);
         if let Some(passed) = passed {
             self.lists = passed.lists;

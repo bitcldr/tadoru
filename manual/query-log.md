@@ -288,6 +288,15 @@ lists of the oldest hours go before any row does, and those hours keep their cou
 lists of an old range can name less than they did, while the counts of the range stay whole. The
 rows keep at least half of the size.
 
+The server counts the pages of the lists as it writes them, so it knows their size without reading
+them. Once after the upgrade to this release, and after it compacts a file of an older layout with
+`VACUUM`, it measures them again. On a log with more than 128 MiB of data, a thread of its own
+reads the lists for that, while the log goes on taking rows. The log says when it starts and when
+it ends, with the time it took and the bytes of the lists. Until it ends, rows still go by
+`retention_days`, but no row goes to make room, so the file can pass `retention_mib` for that
+time. At the top of `retention_mib`, with 16 GiB of lists, that can be a few minutes. If the
+measure fails, rows go to make room again, and the server tries again a minute later.
+
 So both top lists say how far back they name anything. The answer of `/api/stats/top` is
 `{ "ranks": [...], "names_since": 1789134000000 }`: the list, and the start of the oldest hour of
 the range whose list names a key, in milliseconds since the Unix epoch. The questions of an older

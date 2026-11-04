@@ -9042,13 +9042,23 @@ the lists in `10-web-console/07-hourly-stats.md`.
      their share or `PRUNE_ROWS` rows of the three tables went.
   4. The count is not known after the migration that adds it, after a `VACUUM`, which repacks the
      trees and forgets the count before it, and after a write that would take it below zero. Then
-     `dbstat` measures the lists once, and the count is known again.
+     `dbstat` measures the lists once, and the count is known again. Where the file holds more than
+     128 MiB of data, a thread of its own measures them, on a read snapshot that reads the count
+     too, so the writer does not stop for it. The writes add their pages to the count meanwhile,
+     and the writer adds the difference that the snapshot found. A measure from before a forget is
+     not taken. Until the count is known, the rows give way by age and not by size; a measure that
+     fails lets them give way by size and starts again at its minute (decision 123). In a smaller
+     file the writer measures them, in about 0.1 s from the cache of the system and about 1.5 s
+     from the disk.
   5. Rules that stand: the rows give way by size only after a measure within the share; a failed
      measure or cut lets them give way by size and tries again at its own minute (decision 123); the
      lists of an hour go from the three tables in one transaction.
 - **Consequences:**
   - The pass reads one row where it read every page of the lists. A cut of one pass reads only the
     rows that it deletes, where it counted every row of the three tables.
+  - The log says when a measure on its own snapshot starts and when it ends, with the time and the
+    bytes. While it runs, the file can pass `retention_mib`, and the snapshot holds the
+    write-ahead log.
   - A count that lost a change upwards stays too high, and the lists then lose names that fit.
     Nothing in a running server finds it. The tests compare the count with `dbstat` after every
     write of every writer, and every test that passes the step of the lists checks it too.

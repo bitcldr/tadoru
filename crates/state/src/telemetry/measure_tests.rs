@@ -9,6 +9,7 @@
 use std::time::Instant;
 
 use super::live_tests::{HOUR, NOW, log};
+use super::recount::Recount;
 use super::share::{hold_lists, lists_bytes};
 use super::*;
 
@@ -304,6 +305,6 @@ fn the_measure_of_the_lists() {
         ..Retention::default()
     };
     let started = Instant::now();
-    let step = hold_lists(connection, retention, &log.path).unwrap();
+    let step = hold_lists(connection, retention, &log.path, &mut Recount::new()).unwrap();
     println!("hold_lists: {:?} ({step:?})", started.elapsed());
 }
