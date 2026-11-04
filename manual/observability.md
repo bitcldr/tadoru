@@ -256,6 +256,18 @@ by default, because the numbers describe the inside of the server:
 curl -s http://127.0.0.1:9153/metrics | grep '^dns_'
 ```
 
+Each metric includes a `# HELP` line that describes what it measures. The `# TYPE` line names its
+type, such as a counter or a gauge. For example:
+
+```text
+# HELP dns_queries_total Parsed DNS queries, by transport and opcode.
+# TYPE dns_queries_total counter
+dns_queries_total{transport="udp",opcode="QUERY"} 1
+```
+
+Descriptions do not create samples. A metric appears only after the server records its first
+value, so an unused metric stays absent from the output.
+
 `metrics_listen` in `node.toml` names the address, and an empty string turns the endpoint off.
 [Configuration](configuration.md) has the setting. The server installs the endpoint once in the life
 of the process:
