@@ -91,6 +91,8 @@ The page is `SettingsForm` with the file `blocking`, scoped to the single settin
 | `settings.list.move`                   | Move {{entry}} from {{from, number}} to {{to, number}}                                                                                                          |
 | `settings.list.remove`                 | Remove {{entry}}                                                                                                                                                |
 | `settings.list.comments`               | Comments in blocking.toml stay at their place in the file. After a removal or a move, a comment can sit above another entry. Comments inside an entry are lost. |
+| `settings.list.file`                   | File                                                                                                                                                            |
+| `settings.list.setting`                | Setting                                                                                                                                                         |
 
 The label and the help of each setting are keys of `settingsFields.blocking.<key>.label` and
 `.help`, written from the descriptions of the server.

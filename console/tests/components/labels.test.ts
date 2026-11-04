@@ -55,6 +55,15 @@ test("the lines of the review of records keep their title and their verb", () =>
   assert.match(source, /<span className="font-medium">\{t\(row\.verb\)\}<\/span>\s*<span[^>]*>\{row\.record\}<\/span>/)
 })
 
+// The file and the setting of a refusal in the review of a list each have the
+// label of placeOfProblem, so the two values never show as a bare line.
+test("the file and the setting of a refusal in the review keep their labels", () => {
+  const source = sourceOf("components/forms/list-parts.tsx")
+  assert.ok(source.includes("{above ? <RefusalLines problem={above} /> : null}"), "the review draws no RefusalLines")
+  assert.match(source, /const places = placeOfProblem\(problem\)/)
+  assert.match(source, /<dt[^>]*>\{t\(place\.label\)\}<\/dt>\s*<dd[^>]*>\{place\.value\}<\/dd>/)
+})
+
 // Under 640 px the blocking switch hides its words, so "on" and every other
 // state differ in the icon, not in the color alone (03-design-system.md,
 // "Color").

@@ -284,7 +284,9 @@
       "change": "Change {{entry}}: {{members}}",
       "move": "Move {{entry}} from {{from, number}} to {{to, number}}",
       "remove": "Remove {{entry}}",
-      "comments": "Comments in blocking.toml stay at their place in the file. After a removal or a move, a comment can sit above another entry. Comments inside an entry are lost."
+      "comments": "Comments in blocking.toml stay at their place in the file. After a removal or a move, a comment can sit above another entry. Comments inside an entry are lost.",
+      "file": "File",
+      "setting": "Setting"
     },
     "fileLabel": "File"
   },

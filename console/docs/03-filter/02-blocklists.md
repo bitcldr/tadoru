@@ -352,6 +352,13 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
   alone, such as `url` or `id`, and the list alone, `source`. It also covers a member of a source
   that has the name of a single setting, such as `refresh_hours` or `min_rules`. A 422 whose `file`
   is `clients.toml`, such as `group.kids.sources`, adds a link to the Devices page.
+- A refusal above the list of the review also shows the `file` and the `setting` that it names, in
+  this order, each with its label: "File" `clients.toml`, "Setting" `group.kids.sources`. The values
+  are in the mono type. The server sends the full path of the file, such as
+  `/var/lib/tadoru/config/clients.toml`, and the line gives its name alone. A field that the server
+  leaves out gives no line. `placeOfProblem` of
+  `lib/drafts/problems.ts` gives the lines. So a user who removes a source sees which group still
+  names it, because the `detail` of the server names no group.
 - The row of a refusal at a place shows the words of the server under it, and an error mark at its
   left edge. An edit of the list clears the refusal.
 - A 413 `body-too-large` shows the words of the server above the table, and the review stays open.
@@ -546,9 +553,12 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
 - [x] Send "Refresh all" as one `POST /api/blocking/refresh`, with the reads after a 202, the
       toasts of 200, 202, 409, 500 and 503, and their tests. Write ADR-044, which supersedes
       ADR-021. Remove the row of `server-requests.md`. Update `manual/blocklists.md`.
-- [ ] Show the `file` and the `setting` of a refusal in the review, such as `clients.toml` and
+- [x] Show the `file` and the `setting` of a refusal in the review, such as `clients.toml` and
       `group.kids.sources`. Then a user who removes a source sees which group still names it.
       The `detail` of the server names no group. About 50 lines.
+- [ ] Show the "File" and the "Setting" of a refusal above the table of Blocklists, and above the
+      tabs of Rules, after "Back". Export `RefusalLines` of `components/forms/list-parts.tsx` for
+      it. Show them only for a refusal that does not show under a row already.
 
 ## Testing
 
@@ -599,7 +609,9 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
   of `url` and of `source`. `fieldOfProblem` with the scope `source` gives null for `refresh_hours`.
   `entryOfProblem` and `fieldOfProblem` give null for `group.kids.sources` of `clients.toml`.
   `entryOfProblem` gives for `source[1].url` the key of the second sent entry, also when the draft
-  holds a removed row before it.
+  holds a removed row before it. `placeOfProblem` gives the name of the file of a full path, then
+  the setting, each with its label, and no line for a field that is absent or empty.
+- `tests/components/labels.test.ts`: the file and the setting in the review keep their labels.
 - `tests/lib/drafts/list-changes.test.ts` also holds the keys: a read again with a list that
   equals the base by value keeps the keys, and a list that differs takes new keys.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the

@@ -141,6 +141,9 @@ the server by hand.
 - A place in a refusal of the check, such as `regex[1].pattern`, marks the line of that entry in the
   review (ADR-040.6). The review shows in the form drawer, with "Back". "Back" then opens the tab of
   the entry, marks its row and moves the focus to its menu button. Every other refusal of the check shows above the list of the review.
+- A refusal above the list of the review also shows the `file` and the `setting` that it names, each
+  with its label "File" and "Setting" (`placeOfProblem` of `lib/drafts/problems.ts`). The review is
+  `ListsReview`, which the Blocklists page shares.
 - A 409 reads the lists again and keeps the edits. A conflict is on a whole list (ADR-033).
 
 ### The states of the page
