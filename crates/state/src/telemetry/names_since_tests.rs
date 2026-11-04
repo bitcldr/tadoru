@@ -80,14 +80,21 @@ fn no_list_that_names_a_key_answers_none() {
 }
 
 /// The share cuts the lists of the oldest hour, and `names_since` moves to the next hour, while
-/// the bucket of the hour that lost its lists stays. Break: answer the oldest bucket of the range,
-/// and it stays at the first hour.
+/// the bucket of the hour that lost its lists stays. Each hour holds 300 long names, so its lists
+/// take pages of their own, and a share one page short frees them by the oldest hour alone.
+/// Break: answer the oldest bucket of the range, and it stays at the first hour.
 #[test]
 fn the_share_moves_names_since_to_the_oldest_hour_it_kept() {
     let log = log();
     for (place, hour) in [back(3), back(2), back(1)].into_iter().enumerate() {
         let client = u8::try_from(place).unwrap() + 1;
-        log.write(&[blocked(hour + 1, Some("ads.example."), client)]);
+        let rows: Vec<QueryRow> = (0..300)
+            .map(|at| {
+                let name = format!("n{at}.{}.ads.example.", "x".repeat(40));
+                blocked(hour + 1 + at, Some(&name), client)
+            })
+            .collect();
+        log.write(&rows);
     }
     log.fold();
     assert_eq!(since(&log, 0, i64::MAX, LATER), [Some(back(3)); 3]);

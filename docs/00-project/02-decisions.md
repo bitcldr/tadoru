@@ -8887,6 +8887,9 @@ the review.
   - A restore keeps the file as it is, and the restored configuration prunes it at the next start.
   - `top` and `top-blocked` answer an object with the list and `names_since`, the oldest hour that still holds
     names, so a reader can say how far back the names reach. The maintainer chose the new field on 2026-11-02.
+- **Superseded in part by ADR-323:** the consequence that the prune reads `dbstat` over the three
+  lists every five minutes. Each write of the lists keeps a count of their pages, and the pass reads
+  it. `dbstat` measures them only where the count is not known.
 
 ## ADR-321: A restore onto a machine that holds no journal of a zone passes a thaw that the restored revision records for that zone (amends task 19e of `12-zone-replication/01-serial-witness.md`)
 
@@ -9009,3 +9012,48 @@ IX14B-P-003 of the plan pass of task 14b.
   - A secondary that holds a serial ahead of the one served, or equal to it, keeps its old copy,
     because it asks for nothing. The line of `reset` still tells the operator to start a fresh
     transfer on it.
+
+## ADR-323: The share of the lists is measured by a count of their pages that each write of the lists keeps (amends ADR-320, the consequence on `dbstat`)
+
+Decided 2026-11-04 by the maintainer (lane D, plan pass LM-P-001 to LM-P-004), with the measure of
+the lists in `10-web-console/07-hourly-stats.md`.
+
+- **Context:**
+  - ADR-320 holds the three lists of the hours to a quarter of `retention_mib`, and says that the
+    prune reads `dbstat` over them. The rows give way by size only after a measure has found the
+    lists within their share (decisions 123 and 124).
+  - `dbstat` reads every page of the trees. At the top of `retention_mib` the lists take 16 GiB,
+    and one measure took 20 to 164 s on the writer thread, in the first pass after each fold, every
+    five minutes (`99-reference/benchmarks.md`, 2026-11-04). The queue of 4096 rows drops rows after
+    a few seconds of a busy log.
+  - The share must count pages and not the bytes of the rows: a page that keeps one row stays, and
+    pages sit from about a third full to full, so a count of bytes says less than the lists take.
+- **Decision:**
+  1. `stats_lists_pages` (migration 17) holds the pages of the three lists. Inside a transaction of
+     the writer, `page_count` less `freelist_count` less the pointer-map pages and the lock-byte
+     page is the pages of every b-tree, and a statement that writes one list table changes its own
+     two trees alone. So each write of a list adds the change across it to the count, in the
+     transaction of the write: the fold, the fold of an hour with no question, a purge, the prune
+     by age and the cut. A rollback or a crash takes the count back with the write.
+  2. The pointer-map pages are placed by the usable size, the page size less the bytes that the
+     header of the file reserves at the end of each page.
+  3. The pass compares the count with the share and reads no page of the lists. The cut takes the
+     oldest hours one by one and counts the pages that each gives back, until the lists are within
+     their share or `PRUNE_ROWS` rows of the three tables went.
+  4. The count is not known after the migration that adds it, after a `VACUUM`, which repacks the
+     trees and forgets the count before it, and after a write that would take it below zero. Then
+     `dbstat` measures the lists once, and the count is known again.
+  5. Rules that stand: the rows give way by size only after a measure within the share; a failed
+     measure or cut lets them give way by size and tries again at its own minute (decision 123); the
+     lists of an hour go from the three tables in one transaction.
+- **Consequences:**
+  - The pass reads one row where it read every page of the lists. A cut of one pass reads only the
+    rows that it deletes, where it counted every row of the three tables.
+  - A count that lost a change upwards stays too high, and the lists then lose names that fit.
+    Nothing in a running server finds it. The tests compare the count with `dbstat` after every
+    write of every writer, and every test that passes the step of the lists checks it too.
+  - A later migration that writes a list table forgets the count in the same migration.
+  - Rejected: a count of the bytes of the rows (it says less than the pages take); a `dbstat` of
+    the pages that a write touched (it cannot be limited so); the lists in a file of their own (a
+    transaction across two files is not atomic across a crash); a measure again on a timer (the
+    stall again).

@@ -1,6 +1,6 @@
 //! The count of the pages of the lists of the hours, which each write of a list keeps, so the
-//! share of the lists can be known without reading their pages
-//! (`10-web-console/07-hourly-stats.md`).
+//! share of the lists is known without reading their pages (ADR-323,
+//! `10-web-console/07-hourly-stats.md`).
 //!
 //! Inside a transaction of the writer, `page_count` less `freelist_count` less the pointer-map
 //! pages and the lock-byte page is the number of pages of every b-tree of the file, and both
@@ -10,8 +10,8 @@
 //! and the sum of those changes, kept in `stats_lists_pages` in the transaction of the writes,
 //! is their pages. A rollback or a crash takes the change back with the writes.
 //!
-//! Until a measure sets it, the count is not known. It still sums the changes, so a measure that
-//! read the count can add the difference that it found.
+//! Until a measure sets it, the count is not known. It still sums the changes, so a measure on
+//! a snapshot that read the count adds the difference that it found (ADR-323).
 
 use std::io::Read;
 
@@ -57,6 +57,10 @@ impl Layout {
             usable: page_size.saturating_sub(reserve),
             pointer_maps,
         }
+    }
+
+    pub(super) const fn page_size(&self) -> u64 {
+        self.page_size
     }
 
     /// The pages of a file of `page_count` pages that belong to no b-tree and to no free list:
@@ -154,6 +158,11 @@ impl ListPages {
         Ok(done)
     }
 
+    /// The pages that the writes so far took, less those they gave back.
+    pub(super) const fn change(&self) -> i64 {
+        self.change
+    }
+
     /// Add the change to the count, in the caller's transaction.
     ///
     /// A known count that the change takes below zero has lost a change of a write that did not
@@ -190,23 +199,51 @@ pub(super) struct Count {
     /// was forgotten, which a measure turns into the pages.
     pub(super) pages: i64,
     pub(super) known: bool,
+    /// One more at each [`forget`], so a measure taken before it is not added after it.
+    pub(super) epoch: i64,
 }
 
 impl Count {
     pub(super) fn read(connection: &Connection) -> Result<Self, StoreError> {
         connection
             .query_row(
-                "SELECT pages, known FROM stats_lists_pages WHERE id = 1",
+                "SELECT pages, known, epoch FROM stats_lists_pages WHERE id = 1",
                 [],
                 |row| {
                     Ok(Self {
                         pages: row.get(0)?,
                         known: row.get(1)?,
+                        epoch: row.get(2)?,
                     })
                 },
             )
             .map_err(|error| StoreError::failed("reading the count of the hourly lists", &error))
     }
+
+    /// The pages of the lists, where the count is known.
+    pub(super) fn pages(&self) -> Option<u64> {
+        self.known.then(|| u64::try_from(self.pages).unwrap_or(0))
+    }
+}
+
+/// Set the count from a measure of `measured` pages, taken where the count read `at`. The pages
+/// the writes changed since then are in the count already, so the difference is what it lacked.
+/// Nothing changes where the count was forgotten since, or became known: answers whether it
+/// took.
+pub(super) fn settle(
+    connection: &Connection,
+    at: Count,
+    measured: u64,
+) -> Result<bool, StoreError> {
+    let measured = i64::try_from(measured).unwrap_or(i64::MAX);
+    connection
+        .execute(
+            "UPDATE stats_lists_pages SET pages = pages + ?1, known = 1
+              WHERE id = 1 AND known = 0 AND epoch = ?2",
+            params![measured.saturating_sub(at.pages), at.epoch],
+        )
+        .map(|changed| changed == 1)
+        .map_err(|error| StoreError::failed("setting the count of the hourly lists", &error))
 }
 
 /// The count is no longer known: a `VACUUM` repacks the trees, and a count below zero lost a

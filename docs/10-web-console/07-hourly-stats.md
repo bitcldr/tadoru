@@ -584,12 +584,14 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
       measure of the three lists by `dbstat`, and the cut of the lists of the oldest hours out of
       the three tables together, with the test at the share and the crash test of the step.
       - What it built, beyond the line. `share::lists_bytes` measures `stats_domains`,
-        `stats_clients` and `stats_blocked` and their indexes, one query a tree, so `dbstat` reads
-        only their pages. `share::hold_lists` cuts the share of the rows of the lists that the
-        excess is of their bytes, oldest hour first, at least one hour and at most `PRUNE_ROWS`
-        rows. It counts rows and not bytes, so a cut answers `Cut` and never "within": only a new
-        measure says that (review R-RET-002). Its fold of the log after a cut does not wait for a
-        reader (R-RET3-001). The pass calls it from the next line.
+        `stats_clients` and `stats_blocked` and their indexes by `dbstat`, one query a tree, so it
+        reads only their pages. Since ADR-323 the pass reads a count of those pages in its place,
+        and `dbstat` measures them only where the count is not known. `share::hold_lists` cuts the
+        lists of the oldest hours one hour at a time, and counts the pages that each gives back,
+        until the lists are within their share or `PRUNE_ROWS` rows of the three tables went, one
+        hour at least (plan pass LM-P-001). A cut answers `Cut` and never "within": the next pass
+        reads the count before a row gives way by size (review R-RET-002). Its fold of the log
+        after a cut does not wait for a reader (R-RET3-001). The pass calls it from the next line.
 - [x] The share of the lists in the pass: a quarter of `retention_mib`, measured after a fold and
       after a reload of another size, and the rows by size only after a measure within the share,
       with the test at 64 MiB and the warning when no row is left. `13-stats.md`,

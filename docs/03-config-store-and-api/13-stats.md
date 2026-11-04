@@ -38,7 +38,7 @@ One row per hour per counted thing:
 | `stats_qtypes`   | hour, qtype                | Queries per record type: the 32 most frequent, and -1 for the rest (since migration 16, `10-web-console/07-hourly-stats.md`) |
 | `stats_rcodes`   | hour, rcode                | Queries per response code: the 16 most frequent, and -1 for the rest |
 | `stats_blocked`  | hour, name                 | Blocked queries, per name: the 1000 most blocked, and `other` for the rest |
-| `stats_lists_pages` | one row                 | The pages of `stats_domains`, `stats_clients` and `stats_blocked`, which each write of them counts (since migration 17) |
+| `stats_lists_pages` | one row                 | The pages of `stats_domains`, `stats_clients` and `stats_blocked`, which each write of them counts (since migration 17, ADR-323) |
 
 The hour is the truncated timestamp, so a bucket is addressable rather than
 found by a range.
@@ -70,7 +70,8 @@ default size"):
 - The measure of the lists by `dbstat` reads every page of the three tables: about 0.1 s at the
   default share of 128 MiB (an estimate from the run at 552 MiB), 1.8 s at 2 GiB of lists, and from
   about 20 s to 164 s at 16 GiB, the share at the top
-  of `retention_mib` (65536 MiB). It runs on the writer thread in the first pass after a fold.
+  of `retention_mib` (65536 MiB). So the pass reads the count of the pages of the lists in its
+  place (ADR-323), and `dbstat` measures them only where the count is not known.
 
 ### Aggregation is a job, not a trigger
 
@@ -173,8 +174,15 @@ prune forgets the count before one, and again when it returns. The count is not 
 migration that adds it, and it still sums the changes then, so a measure can add what it lacks.
 `epoch` moves at each forget. A count that a write takes below zero lost a change, and is
 forgotten. A count that lost a change the other way stays too high, and nothing in a running
-server finds it: the tests do, by comparing the count with `dbstat` after every write
+server finds it: the tests do, by comparing the count with `dbstat` after every write, and every test of the step checks it
 (`telemetry/pages.rs`).
+
+The step of the lists in each pass reads the count. Where it is not known, `dbstat` measures the
+lists on the writer and sets it (ADR-323).
+
+The cut takes the oldest hour, then the next, and counts the pages that each gives back, until the
+lists are within their share or `PRUNE_ROWS` rows of the three tables went. It takes one hour at
+least, and its last hour can pass that budget by its own rows.
 
 One answer of `GET /api/stats/hourly` holds 744 hours at most, so a year is read in parts, each starting at the start of the hour after the hour of the last `to`
 (`10-web-console/07-hourly-stats.md`, "`GET /api/stats/hourly`, whole").
