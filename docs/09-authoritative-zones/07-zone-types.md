@@ -1391,8 +1391,16 @@ mode with `synchronous=NORMAL`. It is derived state: it goes, and only the times
 | `points` | zone id, records version, revision, identity of its record, digest of the files of the zone, journal id, sequence | zone id |
 
 The digest is `blake3` over a fixed encoding: the tag `tadoru/record-times/1`, then the key of the
-owner, the type and the canonical data, each after its length in four bytes. The schema version of
-the store names the version of the encoding.
+owner, the type and the canonical data, each after its length as four bytes in network order. The
+tag has no length. The key of the owner is each label after its length byte, in lower case, with no
+root byte, as `zone::record_key` writes it. The type is its two bytes in network order. An ANAME line
+has no type number (ADR-068), so it takes the reserved type 65535, which no record of a zone has
+(a zone file and the replay refuse it), and its data is its target in lower case wire form. The
+lifetime of an ANAME set is outside the identity, as for a record. The state of an ANAME line has
+the lifetime of the ANAME set of its owner, the smallest lifetime of its lines, as the zone keeps
+it. So a new lifetime of a line above the smallest moves no time, and a line with a smaller
+lifetime moves the time of every ANAME line of its owner. The schema version of the store names the
+version of the encoding.
 
 The row of `points` is the point of the times: the place in the history of the zone that its rows
 match. Each field has a job:
@@ -1426,11 +1434,17 @@ rule 3.
 | A generation that leaves the zone     | none, and its point moves to the new revision                | none                     |
 | A zone deleted                        | every row of the zone, and its point                         | none                     |
 
-A frame changes the rows by its lists. Each is judged against the zone before the frame, never
-against the store, so a record with no row never takes the time of a refresh:
+A frame changes the rows by its lists. The identities that its lists name are judged by their
+lifetime and off flag in the zone before the frame and in the zone that the frame gave, never
+against the store, so a record with no row never takes the time of a refresh. The replay decides
+the zone after, in the order of the lists, so an add of a record held off changes nothing, and one
+identity can take more than one entry, such as a turn off and then a deletion while off. A frame
+that does not apply has no zone after, and no rows. The rules below are what that gives:
 
-1. A removal and an add of one identity in one frame are paired first. A pair with the same
-   lifetime and off flag changes no row. A pair with another lifetime sets it and the time.
+1. An identity takes the state that the replay leaves it in: a removal and an add of one identity
+   give the state of the add, except that a turn off and then an add leave it off, because an add
+   of a record held off changes nothing. Where that state is the state before, no row changes;
+   another lifetime sets it and the time.
 2. `Removal::Deleted` and `Removal::DeletedWhileOff` delete the row.
 3. `Removal::TurnedOff` and `Addition::TurnedOn` set the off flag and the time.
 4. `Addition::New` and `Addition::AddedOff` of an identity that the zone did not hold add a row.
@@ -2734,8 +2748,8 @@ jumps gives the times of that clock.
       it, moved aside before the new store opens; and a `-journal` with no store moved aside.
 - [ ] The time a record last changed, task 2: `zone` and `config`: the digest of the identity,
       `blake3` over the tag `tadoru/record-times/1` and each part after its length; the rows that a
-      frame changes, judged against the zone before the frame, with a removal and an add of one
-      identity paired first; and the diff of two zones. Tests: a new lifetime and turning off or on
+      frame changes, judged by the state of each identity before and after the frame, a removal and
+      an add of one identity giving the state of the add; and the diff of two zones. Tests: a new lifetime and turning off or on
       move the time, a refresh alone does not, a refresh of a record with no row gives no row, a
       change of case of an owner alone does not move the time, a type of RFC 3597 by its bytes, two
       encodings that differ in where one part ends give two digests, a time of 0 or past the range

@@ -51,6 +51,7 @@ mod master;
 mod notify;
 mod policy;
 mod publish;
+mod record_times;
 mod refreshed;
 mod replay;
 mod serial;
@@ -85,6 +86,9 @@ pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, r
 pub use notify::NotifyTargets;
 pub use policy::{Aging, AgingNow, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
+pub use record_times::{
+    RECORD_IDENTITY_TAG, RecordIdentity, RecordTimesChange, RecordTimesError, RecordTimesSet,
+};
 pub use refreshed::Refreshed;
 pub use replay::ReplayError;
 pub use serial::{SerialScheme, is_ahead};

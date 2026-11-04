@@ -792,6 +792,22 @@ fn seeds_of_the_bound_for_the_replay_fold_target() {
                 ],
             ),
         ),
+        (
+            "bound-turn-off-then-delete-while-off",
+            raw(
+                vec![
+                    Removed {
+                        record: record("www 60 IN A 192.0.2.80"),
+                        how: Removal::TurnedOff,
+                    },
+                    Removed {
+                        record: record("www 60 IN A 192.0.2.80"),
+                        how: Removal::DeletedWhileOff,
+                    },
+                ],
+                Vec::new(),
+            ),
+        ),
     ];
     for (label, frame) in frames {
         assert!(

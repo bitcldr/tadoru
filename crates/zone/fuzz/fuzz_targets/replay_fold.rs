@@ -30,6 +30,8 @@
 //!   that skips the broken transaction, or the rules at the head, fails here.
 //! - Nothing else: the fold never gives a zone where the replay one by one refuses for another
 //!   reason, and never refuses where it gives one.
+//! - At each frame that the replay one by one applies, what the frame does to the times of the
+//!   records is the diff of the zones before and after it (ADR-307, `record_times.rs`).
 
 #![no_main]
 
@@ -177,6 +179,28 @@ fn bounds_carry(zone: &Zone, transactions: &[Transaction]) {
     }
 }
 
+/// At each frame of a run that replays, the rows that it gives the times of the records are the
+/// diff of the zones on both sides of it (ADR-307).
+fn times_follow(zone: &Zone, transactions: &[Transaction]) {
+    let mut at = zone.clone();
+    for transaction in transactions {
+        let Ok(after) = at.replay(transaction) else {
+            return;
+        };
+        // The replay takes a change and a freeze alone, and each has rows of its own.
+        let change = at
+            .record_times_change(&after, transaction)
+            .expect("a frame that replays has the rows of its change");
+        assert_eq!(
+            change,
+            at.record_times_difference(&after),
+            "the frame at {} changes other times than the diff",
+            transaction.sequence
+        );
+        at = after;
+    }
+}
+
 fuzz_target!(|input: &[u8]| {
     let end = input
         .iter()
@@ -200,6 +224,7 @@ fuzz_target!(|input: &[u8]| {
         .into_iter()
         .map(|(transaction, _)| transaction)
         .collect();
+    times_follow(&zone, &transactions);
     let fold = zone.replay_all(&transactions);
     let each = transactions
         .iter()
