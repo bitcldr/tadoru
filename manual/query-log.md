@@ -282,6 +282,12 @@ The hourly buckets carry the counts and the latency at the middle and at the tai
 bucket is kept for 400 days after the hour it counts, so it outlives the rows it was
 folded from. A question about last month has an answer after those rows are gone.
 
+Each hour also keeps lists: its busiest names, its busiest clients and its most blocked names.
+Together they take a quarter of the size bound of the log at most. Past it, the
+lists of the oldest hours go before any row does, and those hours keep their counts. So the top
+lists of an old range can name less than they did, while the counts of the range stay whole. The
+rows keep at least half of the size.
+
 One answer of `/api/stats/hourly` holds 744 hours (31 days) at most. Both ends of a range are
 inside, so the hour that starts at `to` is in the answer. With no `from`, it answers the 744 hours
 that end with the hour of `to`, or of now. A range that holds more hours is refused with 400 and

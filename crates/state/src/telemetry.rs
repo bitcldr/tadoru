@@ -75,10 +75,6 @@ mod prune;
 #[cfg(test)]
 mod prune_tests;
 mod room;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pass calls it from the next commit")
-)]
 mod share;
 #[cfg(test)]
 mod start_tests;
@@ -2182,6 +2178,7 @@ fn write_rows(
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     write_and_clear(&connection, &mut batch, dropped, privacy);
                     do_work(&connection, work, privacy);
+                    pruning.lists_changed();
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -2220,6 +2217,7 @@ fn write_rows(
             more_to_fold = match aggregate(&connection, privacy) {
                 Ok(folded) => {
                     if folded.hours > 0 {
+                        pruning.lists_changed();
                         tracing::debug!(
                             hours = folded.hours,
                             folded_to = folded.folded_to,

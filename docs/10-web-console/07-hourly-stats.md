@@ -466,10 +466,23 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         rows. It counts rows and not bytes, so a cut answers `Cut` and never "within": only a new
         measure says that (review R-RET-002). Its fold of the log after a cut does not wait for a
         reader (R-RET3-001). The pass calls it from the next line.
-- [ ] The share of the lists in the pass: a quarter of `retention_mib`, measured after a fold and
+- [x] The share of the lists in the pass: a quarter of `retention_mib`, measured after a fold and
       after a reload of another size, and the rows by size only after a measure within the share,
       with the test at 64 MiB and the warning when no row is left. `13-stats.md`,
       `11-query-log.md` and `manual/query-log.md` say what is kept and for how long.
+      - What it built, beyond the line. `prune::Known` is what the pass knows of the lists:
+        unmeasured, or within the share of a pass that measured them. A fold, a redaction, a cut
+        and a failure make them unmeasured, and a pass with another share measures them again, so
+        a reload of a smaller size with no fold after it still cuts them (review R-RET-001). After
+        a cut the rows wait to give way by size, and the next pass follows at once and measures
+        (R-RET-002). A failed measure or cut waits its own minute, apart from the catch-up of the
+        rows, and the rows give way by size meanwhile, because the size protects the machine
+        (R-RET-003, R-RET2-001). The end of that minute makes a pass due by itself, so the catch-up of
+        the rows does not put the retry off (R-RET3-002). The lists are measured whatever the room: a shortcut that skipped
+        the measure while the data looked roomy let rows give way once the prune by age had grown
+        the write-ahead log, and the maintainer dropped it (decision 124, R-RET2-002). A fold does
+        not make a pass due, so the pass of the next minute measures. A cut of the lists does not end a spent store (A-RET-003). The test at
+        64 MiB holds 40 MiB of lists and of rows: the lists come down to 16 MiB, and no row goes.
 - [ ] The prune of the counts and the lists by `Retention::stats_max_age`, 1826 days by default, in
       place of `BUCKET_DAYS`, in one transaction per pass. `stats_retention_days` sets it in the
       next line.
@@ -481,6 +494,9 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
 - [ ] The measure of the live read at 512 MiB, recorded in `docs/99-reference/benchmarks.md`, with the
       cost of the fold of the busiest hour, the measure of the lists by `dbstat`, and the size of an
       hour of counts. `03-config-store-and-api/13-stats.md` names the new tables and the live hours.
+      The measure of the lists also at the top of `retention_mib`: at 65536 MiB the lists can take
+      16 GiB, and one measure reads every page of them, in the first pass after each fold
+      (reviews A-RET-004 and R-RET2-002).
 - [ ] The console fills its five waiting panels from the fields, and the pin of
       `01-console-listener.md` moves to a console release that has them (needs the release
       workflow).

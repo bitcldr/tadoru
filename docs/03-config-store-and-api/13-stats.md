@@ -109,12 +109,22 @@ review.
 
 ### Retention: buckets outlive rows
 
-| Data            | Kept        |
-| --------------- | ----------- |
-| Query log rows  | 30 days     |
-| Hourly buckets  | 400 days    |
+| Data                     | Kept                                              |
+| ------------------------ | ------------------------------------------------- |
+| Query log rows           | 30 days                                           |
+| Hourly buckets           | 400 days                                          |
+| The lists of each hour   | 400 days, in a quarter of the size of the log     |
 
 400 rather than 365, so a year-on-year comparison has both ends.
+
+The lists of an hour are its busiest names, its busiest clients and its most blocked names. They
+can hold about 200 KiB an hour, so a year of them is larger than the log. They take a quarter of
+the size limit of the log at most, and past it the lists of the
+oldest hours go, from the three tables in one transaction. The rows give way by size only after a
+measure has found the lists within their share, or after the measure or the cut failed, because
+the size protects the machine. The bucket of an hour whose lists went, and its types and codes, stay, so an old range keeps its
+counts and loses its names. The rows keep at least half of the size, because they are what an
+operator reads to find out why a name failed (ADR-320, `10-web-console/07-hourly-stats.md`).
 
 One answer of `GET /api/stats/hourly` holds 744 hours at most, so a year is read in parts, each starting at the start of the hour after the hour of the last `to`
 (`10-web-console/07-hourly-stats.md`, "`GET /api/stats/hourly`, whole").
