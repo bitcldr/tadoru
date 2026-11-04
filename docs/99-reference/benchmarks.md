@@ -2213,3 +2213,59 @@ before they would have waited for the whole measure.
 Until it ends, the rows give way by age and not by size. A file with at most 128 MiB of data is
 still measured on the writer, once: about 0.1 s from the cache and about 1.5 s from the disk, by
 the rows of 552 MiB above.
+
+## What a redaction and its scrub cost
+
+Measured 2026-11-04 in release mode, on the code of the commit that records it, on top of
+`9ec6f6c6`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory,
+local NVMe disk). The load average was 3 to 7 for the log of 256 MiB and 13 to 19 for the log of
+2 GiB, from other builds, so the times of the larger log are rough. The test is
+`the_cost_of_a_redaction_and_its_scrub` in `crates/state/src/telemetry/scrub_tests.rs`, ignored:
+`TADORU_QUERIES_MIB=256 cargo test --release -p state --lib -- --ignored
+the_cost_of_a_redaction_and_its_scrub --nocapture`.
+
+It writes rows until the file holds the size. Half the rows carry a path of 200 to 6000 bytes, as on
+a server that forwards or walks half its queries, with its upstream; every row has a name, a client
+name and a group. Each way of redacting runs on its own copy of the file, on a connection opened as
+the writer opens one, and with no writer thread, so nothing else writes meanwhile. "Redaction" is the
+`UPDATE`, the purge of the lists and the commit, with the checkpoint that SQLite runs at the commit.
+"Temporary files" is the most that the deleted files that the process held open took, sampled
+every 20 ms. The scrub runs in chunks of 1024 pages, as on a server. ADR-324 says what each part is
+for.
+
+| Log     | Way                         | Redaction | `-wal` after it | Temporary files | Freed    | Scrub work, steps, longest | File after |
+| ------- | --------------------------- | --------- | --------------- | --------------- | -------- | -------------------------- | ---------- |
+| 256 MiB | names, `ON`                 | 3.3 s     | 249 MiB         | 0               | 91 MiB   | 3.6 s, 23, 0.28 s          | 164 MiB    |
+| 256 MiB | names, `FAST` (the control) | 2.4 s     | 160 MiB         | 0               | 91 MiB   | 3.5 s, 23, 0.21 s          | 164 MiB    |
+| 256 MiB | clients, `ON`               | 5.7 s     | 250 MiB         | 2 MiB           | 2 MiB    | 0.09 s, 1, 0.09 s          | 255 MiB    |
+| 256 MiB | names, failed at last row   | 3.5 s     | 247 MiB         | 248 MiB         | 0        | 1.2 s, 1, 1.2 s            | 256 MiB    |
+| 2 GiB   | names, `ON`                 | 64 s      | 1992 MiB        | 0               | 736 MiB  | 76 s, 185, 0.89 s          | 1311 MiB   |
+| 2 GiB   | names, `FAST` (the control) | 83 s      | 1285 MiB        | 0               | 736 MiB  | 43 s, 185, 0.40 s          | 1311 MiB   |
+| 2 GiB   | clients, `ON`               | 68 s      | 1998 MiB        | 30 MiB          | 18 MiB   | 1.7 s, 5, 0.47 s           | 2038 MiB   |
+| 2 GiB   | names, failed at last row   | 81 s      | 1990 MiB        | 1986 MiB        | 0        | 0.46 s, 1, 0.46 s          | 2048 MiB   |
+
+The log of 2 GiB holds 1,039,000 rows, and writing it took 13 minutes.
+
+What the figures say:
+
+- `ON` costs the pages that the redaction frees, once more, in the write-ahead log: 249 against
+  160 MiB at 256 MiB, and 1992 against 1285 MiB at 2 GiB. The difference, 89 and 707 MiB, is about
+  the freed pages, 91 and 736 MiB, as the bound of the plan says. The times of the two ways are
+  within the noise of the load.
+- A redaction rewrites about the whole table: its write-ahead log is about the size of the file.
+  It needs that much free room on the disk, and the check of that room is an open task.
+- A redaction that succeeds opens no statement journal. The failed one is held to its last row by
+  a trigger that can raise an error, which makes SQLite keep a statement journal the size of the
+  log in a temporary file. A redaction of a server has no such trigger.
+- The writer takes no row while a redaction runs: 3 to 6 s at 256 MiB, and about a minute at 2 GiB.
+  The queue holds 4096 rows, so at 1000 queries a second it drops rows after about 4 s. That is
+  the cost of the redaction before ADR-324 as well, and the control shows it.
+- The scrub gives back the freed pages and the file shrinks by them. Its longest step held the
+  writer 0.28 s at 256 MiB and 0.89 s at 2 GiB under load. At 1000 queries a second the queue
+  takes 4 s to fill, so a step drops no row.
+- "Scrub work" is the steps run back to back, as the test runs them. On the writer, a pass runs
+  steps for up to 0.1 s and comes every 0.5 s, and a step here takes about 0.15 s, so a pass runs
+  one. At that pace the scrub ends after about 15 s at 256 MiB and about 3 minutes at 2 GiB. That
+  is an estimate from the steps, not a measure (review A-SD-004).
+- At 16 GiB, the rate of 2 GiB gives a redaction of about 9 minutes and about 10 minutes of
+  scrub work. That is an estimate from the two sizes, not a measure.

@@ -22,7 +22,8 @@ use rand::{Rng, SeedableRng};
 use super::gate::{Gate, Point};
 use super::pages::Count;
 use super::scrub::{
-    CHUNK, Ended, RETRY_AFTER, Redacting, Scrub, Stepped, fail_a_chunk, fail_a_read, pragma,
+    CHUNK, Ended, RETRY_AFTER, Redacting, SCRUB_PAGES, Scrub, Stepped, fail_a_chunk, fail_a_read,
+    pragma,
 };
 use super::*;
 
@@ -1557,4 +1558,189 @@ fn a_failed_read_of_the_free_list_is_a_failed_step() {
     assert_eq!(scrub.step(&connection, &path), Stepped::Failed);
     assert!(scrub.owed(), "a failed read dropped the debt");
     assert_eq!(scrub.step(&connection, &path), Stepped::Idle);
+}
+
+/// The largest sum of the sizes of the deleted files that this process holds open, sampled until
+/// `stop`: the temporary files of SQLite, which it deletes as it opens them.
+fn sample_temp_files(stop: Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<u64> {
+    std::thread::spawn(move || {
+        let mut most = 0;
+        while !stop.load(Ordering::SeqCst) {
+            let mut sum = 0;
+            if let Ok(entries) = std::fs::read_dir("/proc/self/fd") {
+                for entry in entries.flatten() {
+                    let deleted = std::fs::read_link(entry.path())
+                        .is_ok_and(|target| target.to_string_lossy().ends_with("(deleted)"));
+                    if deleted && let Ok(metadata) = std::fs::metadata(entry.path()) {
+                        sum += metadata.len();
+                    }
+                }
+            }
+            most = most.max(sum);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        most
+    })
+}
+
+/// One way to redact, for the measure.
+#[derive(Debug, Clone, Copy)]
+enum Variant {
+    /// Names, with the purge, under `ON`.
+    Names,
+    /// The same under `FAST`, for the cost of `ON`.
+    NamesAtFast,
+    /// Clients, with the purge, under `ON`.
+    Clients,
+    /// Names under `ON`, failed at the last row.
+    RolledBack,
+}
+
+const MIB: u64 = 1024 * 1024;
+
+/// B1 of the plan pass (ADR-324): what a redaction and its scrub cost on a log of
+/// `TADORU_QUERIES_MIB` MiB (256 by default), in a directory under `TADORU_BENCH_DIR` (the temporary
+/// directory by default). Half the rows carry a path of 200 to 6000 bytes, as a log of a server that
+/// forwards or walks half its queries. Each way of redacting runs on its own copy of the file:
+/// names with the purge under `ON`, the same under `FAST`, clients under `ON`, and names that fail
+/// at the last row. For each it prints the time of the redaction (the `UPDATE` and the commit,
+/// with its checkpoint), the size of the write-ahead log after it, the most that the temporary files
+/// of SQLite held, the time of the scrub with its steps, and the file before and after.
+/// `TADORU_QUERIES_MIB=256 cargo test --release -p state --lib -- --ignored
+/// the_cost_of_a_redaction_and_its_scrub --nocapture`.
+#[test]
+#[ignore = "a measure, run by hand: see `99-reference/benchmarks.md`"]
+fn the_cost_of_a_redaction_and_its_scrub() {
+    let mib: u64 = std::env::var("TADORU_QUERIES_MIB")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(256);
+    let place = std::env::var_os("TADORU_BENCH_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let dir = tempfile::tempdir_in(place).unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let source = source.join(FILE);
+
+    let began = Instant::now();
+    let connection = writer_at(&source);
+    let mut rng = StdRng::seed_from_u64(324);
+    let mut rows = 0_usize;
+    let page_size = pragma(&connection, "page_size").unwrap();
+    while pragma(&connection, "page_count").unwrap() * page_size < mib * MIB {
+        let batch: Vec<QueryRow> = (0..1000)
+            .map(|_| {
+                rows += 1;
+                let path = rng.random_bool(0.5).then(|| {
+                    format!(
+                        "[{{\"zone\":\"{}\"}}]",
+                        "s".repeat(rng.random_range(200..6000))
+                    )
+                });
+                QueryRow {
+                    client: Some(IpAddr::from([10, 0, rng.random(), rng.random()])),
+                    client_name: Some(format!("host-{}", rng.random_range(0..500))),
+                    client_group: Some(String::from("default")),
+                    name: Some(format!("n{}.example.", rng.random_range(0..200_000))),
+                    upstream: path.as_ref().map(|_| String::from("192.0.2.53:53")),
+                    path,
+                    answers: 1,
+                    ..QueryRow::new(now_millis(), 1, 0, Source::Forwarded)
+                }
+            })
+            .collect();
+        write(&connection, &batch);
+    }
+    drop(connection);
+    fold_in(&source);
+    let source_bytes = std::fs::metadata(&source).unwrap().len();
+    println!(
+        "a log of {rows} rows, {} MiB, written in {:.1} s",
+        source_bytes / MIB,
+        began.elapsed().as_secs_f64()
+    );
+
+    for variant in [
+        Variant::Names,
+        Variant::NamesAtFast,
+        Variant::Clients,
+        Variant::RolledBack,
+    ] {
+        let place = dir.path().join(format!("{variant:?}"));
+        std::fs::create_dir(&place).unwrap();
+        let path = place.join(FILE);
+        std::fs::copy(&source, &path).unwrap();
+        let connection = writer_at(&path);
+        if matches!(variant, Variant::RolledBack) {
+            connection
+                .execute_batch(
+                    "CREATE TRIGGER fail_last BEFORE UPDATE ON queries
+                     WHEN OLD.id = (SELECT MAX(id) FROM queries)
+                     BEGIN SELECT RAISE(ABORT, 'a test fails the redaction'); END;",
+                )
+                .unwrap();
+        }
+        let column = match variant {
+            Variant::Clients => Column::Client,
+            _ => Column::Name,
+        };
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sampler = sample_temp_files(Arc::clone(&stop));
+        let started = Instant::now();
+        let answer = match variant {
+            Variant::NamesAtFast => {
+                connection
+                    .pragma_update(None, "synchronous", "FULL")
+                    .unwrap();
+                let answer = redact_column(&connection, column, true, "alice", 1, &everything());
+                connection
+                    .pragma_update(None, "synchronous", "NORMAL")
+                    .unwrap();
+                answer
+            }
+            _ => Redacting::begin(&connection).and_then(|_redacting| {
+                redact_column(&connection, column, true, "alice", 1, &everything())
+            }),
+        };
+        let redacted = started.elapsed();
+        stop.store(true, Ordering::SeqCst);
+        let temp = sampler.join().unwrap();
+        let wal = wal_len(&path) as u64;
+        let free = free_pages(&connection) * page_size;
+
+        let mut scrub = Scrub::owed_in_chunks_of(SCRUB_PAGES);
+        let scrub_began = Instant::now();
+        let mut steps = 0;
+        let mut longest = Duration::ZERO;
+        loop {
+            let step_began = Instant::now();
+            let stepped = scrub.step(&connection, &path);
+            longest = longest.max(step_began.elapsed());
+            steps += 1;
+            match stepped {
+                Stepped::Ended(_) => break,
+                Stepped::More => {}
+                other => panic!("the scrub stopped at {other:?}"),
+            }
+        }
+        let scrubbed = scrub_began.elapsed();
+        println!(
+            "{variant:?}: answer {}, redaction {:.2} s, -wal after it {} MiB, temporary files \
+             {} MiB at most, free pages {} MiB; scrub {:.2} s in {steps} steps, the longest \
+             {:.3} s; file {} MiB before, {} MiB after",
+            match answer {
+                Ok(rows) => format!("{rows} rows"),
+                Err(_) => String::from("failed"),
+            },
+            redacted.as_secs_f64(),
+            wal / MIB,
+            temp / MIB,
+            free / MIB,
+            scrubbed.as_secs_f64(),
+            longest.as_secs_f64(),
+            source_bytes / MIB,
+            std::fs::metadata(&path).unwrap().len() / MIB,
+        );
+        drop(connection);
+        std::fs::remove_dir_all(&place).unwrap();
+    }
 }
