@@ -297,6 +297,10 @@ shows no line about a check (ADR-036.6).
   list of servers, an empty list, or `null`. A list equal by text to the read is no change. The
   server also compares the checked lists, so `192.0.2.53` against the read `192.0.2.53:53` changes
   nothing there.
+- `transfersSaveBody(rows, read, inputs, sent)` gives the body that "Save changes" sends: the keys
+  of `transfersBody` for the rows that the drawer shows, and no other key. After `unknown`, it
+  gives `sent`, the body that went, so "Save changes" sends it again with its key, also where the
+  new read already holds the change. The server then gives the first answer under the key again.
 - The save sends `changeZone` with the body, the tag of the read of the zone in `If-Match`, and a
   key through `sendKeyed`. The key takes the rule of ADR-038.3, because the route keeps its first
   refusal under the key. `keyFor` gives the key of the pending save while the body is the same.
@@ -320,12 +324,15 @@ shows no line about a check (ADR-036.6).
 | 422 with `notify` or `notify[i]` | It goes back to the form. The words of the server show under the servers                      |
 | Another 422, a 400 or a 403      | It goes back to the form. The words of the server show above the fields                       |
 | Any other `failed`               | It goes back to the form. The words of the server show above the fields, and the drawer stays |
-| `unknown`                        | It stays, with the line of a form: the same save sends the same key                           |
+| `unknown`                        | It stays on the review, with the line of a form. "Save changes" sends the same body and key   |
 | `aborted`                        | Nothing shows, because the page went away. The key stays for the next save                    |
 
-After a 409 `stale-revision`, the drawer keeps the inputs over the new read, as the records draft
-does (ADR-038.2, ADR-051). The review compares the inputs with the new read. So where the other
-change touched the same setting, the review shows the value of the other change as the old value.
+After a 409 `stale-revision`, the page reads the zone again. The drawer keeps the read that the
+form opened from. `transfersRebase(opened, read, inputs)` moves each setting that the user did not
+change against that read onto the new read. A setting that the user changed keeps the inputs, as
+the records draft does (ADR-038.2, ADR-051). So a save never sends an old value back over the other
+change, and only a setting that both users changed is written over. The review compares the inputs
+with the new read, so for such a setting it shows the value of the other change as the old value.
 The drawer shows no pick of two values, as the settings form does (ADR-043). The focus moves to the
 line or to the words of the server, as in the Add form of `01-zones.md`. "Any other `failed`"
 covers a 500, a 408, a 429, a 503 and a failure with no answer, the status 0.
@@ -456,10 +463,19 @@ said that the server does not send the notice yet.
       `PATCH /api/zones/{id}` with `notify`, on `main`, and with `transfer.allow` (needs the task
       "`config` and `api`: ... `PATCH /api/zones/{id}` takes `transfer.allow`" of server
       `02-axfr.md`). (about 350 lines)
-- [ ] Add "Edit" to the panel: the form drawer, the review and the save, in
-      `features/zones/transfers-form.tsx` and `features/zones/use-transfers-save.ts`. Update
-      `manual/zones.md`, and remove the row of the write from `server-requests.md`. Route:
-      `PATCH /api/zones/{id}` (needs the task above). (about 400 lines)
+- [x] Write `transfersReview`, `transfersRebase` and `transfersSaveBody` in
+      `features/zones/transfers.ts`, with their tests, the body of the transfers in `ZoneChange`,
+      and the save of the drawer in `features/zones/use-transfers-save.ts`. No screen changes.
+      Route: `PATCH /api/zones/{id}`, on `main`. (about 200 lines, the first part of the task of
+      the drawer)
+- [ ] Add "Edit" to the panel: the form drawer, the review and the save of "Servers to notify", in
+      `features/zones/transfers-form.tsx`. Update `manual/zones.md`. Route:
+      `PATCH /api/zones/{id}` with `notify`, on `main`. (about 450 lines, the second part)
+- [ ] Add "Who can transfer this zone" to the drawer, with the rules in place: "Networks", "Remove
+      rule", "Add a rule", the checks of each rule and the place of a refusal under the Networks
+      of its rule. Update `manual/zones.md`, and remove the row of `transfer.allow` from
+      `server-requests.md`. Route: `PATCH /api/zones/{id}` with `transfer.allow`, on `main`.
+      (about 190 lines, the third part)
 - [ ] Add "Last serial served" and "First serial" to the panel, with their tests. Update
       `manual/zones.md`, and remove the row from `server-requests.md`. Route: `GET /api/zones/{id}`
       with `served_serial` and `first_serial` (needs task 19, "What an operator sees", of server
@@ -483,8 +499,8 @@ Three lines that this design found, and that it does not change:
       Add the screenshots of the pages that use them.
 
 The first three tasks need no new route. The tasks that need a route wait for it, in the order of
-this list. Task 9 can land before task 5 where its route comes first: it then adds the panel with
-the two serial rows alone.
+this list. The task of the two serials can land before task 5 where its route comes first: it
+then adds the panel with the two serial rows alone.
 
 ## Testing
 
@@ -530,6 +546,10 @@ the two serial rows alone.
     row of `aborted` included. A 422 with `transfer.allow[1].from` gives rule 2.
   - `transfersPendingAfter`: after a 409 `zone-frozen`, the same body takes a new key. After
     `unknown`, `aborted` and a 503, the key stays.
+  - `transfersRebase` and `transfersSaveBody`: after a 409, a change of the notify list alone
+    sends and reviews the notify list alone, and a setting that the user changed keeps the
+    inputs. The body holds only the rows of the drawer. After `unknown`, the same body goes
+    again, also to a read that holds it.
 - `tests/features/zones/words.test.ts`: holds `common.json` to the table of this file too. No key
   is in two tables.
 - By hand, against a scratch Tadoru on the server `main` with the routes of each task:
