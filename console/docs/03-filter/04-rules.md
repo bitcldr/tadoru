@@ -144,6 +144,11 @@ the server by hand.
 - A refusal above the list of the review also shows the `file` and the `setting` that it names, each
   with its label "File" and "Setting" (`placeOfProblem` of `lib/drafts/problems.ts`). The review is
   `ListsReview`, which the Blocklists page shares.
+- After "Back", a refusal of "Save changes" that names no row shows above the tabs with the same
+  lines, through `RefusalLines` of `components/forms/list-parts.tsx`. `refusalAbove` of
+  `lib/drafts/lists-draft.ts` picks it: a refusal with no key, or with a key that names no row of
+  the three lists, such as after "Take the list of revision N" of its list. A refusal of the check
+  that names no row goes when the review closes (ADR-040.6).
 - A 409 reads the lists again and keeps the edits. A conflict is on a whole list (ADR-033).
 
 ### The states of the page
@@ -255,6 +260,9 @@ task.
       `manual/rules.md`. About 350 lines.
 - [x] Build the dialog of a pattern, with the groups of `GET /api/clients`. Add the words test of
       the page. Extend `manual/rules.md` with the edits of a pattern. About 350 lines.
+- [ ] When "Find a name" hides the row that a refusal names, show the words of the server above
+      that list. Write a pure helper in `features/rules/`, with Node tests for a row that the
+      filter hides, a row that it keeps, and a row of another list.
 
 ## Testing
 

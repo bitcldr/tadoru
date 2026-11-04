@@ -199,10 +199,12 @@ export function ListsReview(props: ReviewProps) {
   )
 }
 
-// A problem above the list: the words of the server, then the file and the
-// setting that it names, each with its label. So a refusal of clients.toml
-// shows the group that still names a removed source.
-function RefusalLines({ problem }: { problem: Problem }) {
+// A refusal that names no row: the words of the server, then the file and
+// the setting that it names, each with its label. So a refusal of
+// clients.toml shows the group that still names a removed source. The review
+// shows it above its list, and the Blocklists page and the Rules page above
+// their table and their tabs after "Back".
+export function RefusalLines({ problem }: { problem: Problem }) {
   const { t } = useTranslation()
   const places = placeOfProblem(problem)
   return (

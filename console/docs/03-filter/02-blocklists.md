@@ -359,6 +359,12 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
   leaves out gives no line. `placeOfProblem` of
   `lib/drafts/problems.ts` gives the lines. So a user who removes a source sees which group still
   names it, because the `detail` of the server names no group.
+- After "Back", a refusal of "Save changes" that names no row shows above the table with the same
+  lines: `RefusalLines` of `components/forms/list-parts.tsx`, which the review uses too. The link
+  to the Devices page comes under them. `refusalAbove` of `lib/drafts/lists-draft.ts` picks the refusal.
+  A refusal whose key names a row, also a removed row, shows under that row alone. A refusal with
+  a key that names no row shows above the table too. A refusal of the check that names no row goes
+  when the review closes (ADR-040.6), so it shows only in the review.
 - The row of a refusal at a place shows the words of the server under it, and an error mark at its
   left edge. An edit of the list clears the refusal.
 - A 413 `body-too-large` shows the words of the server above the table, and the review stays open.
@@ -556,7 +562,7 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
 - [x] Show the `file` and the `setting` of a refusal in the review, such as `clients.toml` and
       `group.kids.sources`. Then a user who removes a source sees which group still names it.
       The `detail` of the server names no group. About 50 lines.
-- [ ] Show the "File" and the "Setting" of a refusal above the table of Blocklists, and above the
+- [x] Show the "File" and the "Setting" of a refusal above the table of Blocklists, and above the
       tabs of Rules, after "Back". Export `RefusalLines` of `components/forms/list-parts.tsx` for
       it. Show them only for a refusal that does not show under a row already.
 
@@ -602,7 +608,9 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
   add alone. Two entries with the same text stay apart by their keys.
 - `tests/lib/drafts/lists-draft.test.ts`: the draft of the sources as a list of its own. Its add,
   edit, move, removal and "Undo", the merge after a 409, a conflict and both picks, the keys of
-  "Keep your list" by value and by id, the save, the check and their refusals.
+  "Keep your list" by value and by id, the save, the check and their refusals. `refusalAbove`
+  gives a refusal with no key or with a key of no row, and null for a key of a row of either list,
+  also of a removed row.
 - `tests/features/blocklists/edits.test.ts`: the list of the sources, `joinRows`, `takenIds` and
   `aboutDevices`.
 - `tests/lib/drafts/problems.test.ts`: `entryOfProblem` of `source[2].url`, of `regex[0].pattern`,
@@ -612,6 +620,8 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
   holds a removed row before it. `placeOfProblem` gives the name of the file of a full path, then
   the setting, each with its label, and no line for a field that is absent or empty.
 - `tests/components/labels.test.ts`: the file and the setting in the review keep their labels.
+  The Blocklists page and the Rules page draw `RefusalLines` for the refusal of `refusalAbove`,
+  and the Blocklists page keeps the link to the Devices page under it.
 - `tests/lib/drafts/list-changes.test.ts` also holds the keys: a read again with a list that
   equals the base by value keeps the keys, and a list that differs takes new keys.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
