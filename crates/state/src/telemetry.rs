@@ -38,6 +38,8 @@ mod filter;
 mod hourly_tests;
 #[cfg(test)]
 mod lists_tests;
+#[cfg(test)]
+mod live_tests;
 
 /// A hook of the tests between the read of the buckets and the read of their lists in
 /// [`Reader::hourly`], so a test can commit a fold there and show that the read does not see it.
@@ -1932,13 +1934,18 @@ impl TelemetryStore {
         connection
             .busy_timeout(crate::open::BUSY_TIMEOUT)
             .map_err(|error| StoreError::unopenable(&self.path, &error))?;
-        Ok(Reader { connection })
+        Ok(Reader {
+            connection,
+            privacy: Arc::clone(&self.privacy),
+        })
     }
 }
 
 /// A read-only view of the query log.
 pub struct Reader {
     connection: Connection,
+    /// The switches of the writer, so a live read of an hour follows them as the folding does.
+    privacy: Arc<Privacy>,
 }
 
 impl Reader {
@@ -6068,6 +6075,10 @@ pub struct Hourly {
     pub qtypes: Option<Vec<Tallied>>,
     /// The response codes the same way.
     pub rcodes: Option<Vec<Tallied>>,
+    /// Whether the answer counted the hour from the rows: it is the hour that holds now, or it
+    /// held rows past the watermark. An hour that reads `false` can still change, where a later
+    /// fold or a row written late into it moves its counts.
+    pub counting: bool,
 }
 
 /// How the questions of one hour were answered, and the transports they came over.
@@ -6188,32 +6199,147 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 /// pass that reaches this bound is followed by another at once. Found by review.
 const HOURS_PER_PASS: usize = 24;
 
+/// How many hours a read counts from the rows that the folding has not reached: the hour that
+/// holds now, and the hour before it in the minutes after it ended. An older hour past the
+/// watermark comes from its bucket, or is absent, until the folding reaches it
+/// (`10-web-console/07-hourly-stats.md`, "The current hour").
+pub const LIVE_HOURS: usize = 2;
+
+/// The hours between two moments that hold a row past the watermark, the newest first.
+///
+/// A range of the primary key: the rows past the watermark, a few minutes of them. `+at` keeps the
+/// time index out of the walk, which would read every row of the two hours instead. The walk starts
+/// at the smallest `id` of the two hours, from the time index, where that is past the watermark, so
+/// a watermark far behind, after a restore or folds that fail, does not walk the whole log. Review
+/// found it. With no row in the two hours, the bound is NULL and the walk reads nothing.
+const HOURS_PAST_THE_WATERMARK: &str = "SELECT at / ?1 * ?1 AS hour FROM queries
+     WHERE id > MAX(?2, (SELECT MIN(id) - 1 FROM queries WHERE at >= ?3 AND at < ?4))
+       AND +at >= ?3 AND +at < ?4
+     GROUP BY hour ORDER BY hour DESC LIMIT ?5";
+
 impl Reader {
-    /// The hourly buckets in a range, oldest first.
+    /// The hours in a range, oldest first.
     ///
-    /// From the buckets and never from the rows, which is what lets a question about
-    /// a year be answered after the rows for it were pruned.
+    /// From the buckets, which is what lets a question about a year be answered after the rows
+    /// for it were pruned. The hours of [`LIVE_HOURS`] that hold rows past the watermark are
+    /// counted from those rows, with the code of the folding, in place of their buckets. An older
+    /// hour past the watermark is its bucket, or absent, until the folding reaches it.
     ///
-    /// The buckets and their lists of types and codes come from one snapshot, so a fold that
-    /// commits during the read cannot give a bucket beside the lists of another fold.
+    /// One snapshot holds the buckets, their lists of types and codes, the watermark and the rows,
+    /// so a fold that commits during the read cannot give an old bucket beside a watermark that
+    /// hides its rows. One reading of the switches holds for the whole answer.
     pub fn hourly(&self, from: i64, to: i64) -> Result<Vec<Hourly>, StoreError> {
+        self.hourly_at(from, to, now_millis())
+    }
+
+    /// [`Reader::hourly`] at a moment that the caller gives, so a test can choose the clock hours.
+    fn hourly_at(&self, from: i64, to: i64, now: i64) -> Result<Vec<Hourly>, StoreError> {
+        const FAILED: &str = "reading the hourly buckets";
+        let reading = self.privacy.reading();
         // A guard rather than a bare `BEGIN`, as in `between`: it rolls back however the read
         // ends, so no snapshot stays open to pin the log.
         let snapshot = self
             .connection
             .unchecked_transaction()
-            .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
         let mut hours = self.buckets(from, to)?;
         #[cfg(test)]
         between_reads::run();
         let mut qtypes = self.tallies(Tally::Types, from, to)?;
         let mut rcodes = self.tallies(Tally::Codes, from, to)?;
+        let mut counted = Vec::new();
+        for hour in self.live_hours(now)? {
+            if hour < from || hour > to {
+                continue;
+            }
+            let bucket = bucket_of(&self.connection, hour, reading)?;
+            let types = tally_of(&self.connection, hour, Tally::Types)?;
+            let codes = tally_of(&self.connection, hour, Tally::Codes)?;
+            counted.push((hour, bucket, types, codes));
+        }
         drop(snapshot);
         for hour in &mut hours {
             hour.qtypes = qtypes.remove(&hour.hour);
             hour.rcodes = rcodes.remove(&hour.hour);
         }
+
+        // Each hour as the next fold leaves it.
+        for (hour, bucket, types, codes) in counted {
+            let at = hours.partition_point(|held| held.hour < hour);
+            let held = hours.get(at).filter(|held| held.hour == hour);
+            // An hour of updates alone has no bucket, and the fold deletes one that is there.
+            if bucket.queries == 0 {
+                if held.is_some() {
+                    hours.remove(at);
+                }
+                continue;
+            }
+            // With `store_clients` off, the fold keeps the count of devices that the bucket holds.
+            let devices = match reading.clients {
+                true => bucket.devices.map(i64::unsigned_abs),
+                false => held.and_then(|held| held.devices),
+            };
+            let live = Hourly {
+                hour,
+                queries: bucket.queries.unsigned_abs(),
+                blocked: bucket.blocked.unsigned_abs(),
+                cached: bucket.cached.unsigned_abs(),
+                failed: bucket.failed.unsigned_abs(),
+                p50_us: bucket.p50_us.unsigned_abs(),
+                p95_us: bucket.p95_us.unsigned_abs(),
+                p99_us: bucket.p99_us.unsigned_abs(),
+                devices,
+                breakdown: Some(bucket.breakdown),
+                qtypes: Some(types),
+                rcodes: Some(codes),
+                counting: true,
+            };
+            match held.is_some() {
+                true => hours[at] = live,
+                false => hours.insert(at, live),
+            }
+        }
+        let current = now.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
+        for hour in &mut hours {
+            hour.counting |= hour.hour == current;
+        }
         Ok(hours)
+    }
+
+    /// The hours of [`LIVE_HOURS`], the hour of `now` and the one before it, that hold a row past
+    /// the watermark, the newest first. Inside the snapshot of the caller.
+    fn live_hours(&self, now: i64) -> Result<Vec<i64>, StoreError> {
+        const FAILED: &str = "looking for the hours that the folding has not reached";
+        let watermark: i64 = self
+            .connection
+            .query_row(
+                "SELECT folded_rowid FROM stats_watermark WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| StoreError::failed(FAILED, &error))?
+            .unwrap_or(0);
+        let hours = i64::try_from(LIVE_HOURS).unwrap_or(i64::MAX);
+        let last = now
+            .div_euclid(HOUR_MS)
+            .saturating_add(1)
+            .saturating_mul(HOUR_MS);
+        let first = last.saturating_sub(hours.saturating_mul(HOUR_MS));
+        let mut statement = self
+            .connection
+            .prepare(HOURS_PAST_THE_WATERMARK)
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
+        let found = statement
+            .query_map(params![HOUR_MS, watermark, first, last, hours], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
+        let mut live = Vec::new();
+        for hour in found {
+            live.push(hour.map_err(|error| StoreError::failed(FAILED, &error))?);
+        }
+        Ok(live)
     }
 
     /// The lists of types or codes of the hours in a range, by hour, each most frequent first.
@@ -6323,6 +6449,7 @@ impl Reader {
                     breakdown,
                     qtypes: None,
                     rcodes: None,
+                    counting: false,
                 })
             })
             .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;

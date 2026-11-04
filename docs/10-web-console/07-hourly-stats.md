@@ -421,9 +421,22 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         `Result` hides from the OpenAPI document where its parameters are, and the document gave
         `from`, `to` and `limit` of `top-blocked` as required parameters of the path. Both types
         name the query now, and a test holds every parameter of a path to a placeholder of it.
-- [ ] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the
+- [x] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the
       rows, and `counting`, in `hourly`. An hour with rows and no bucket outside the two clock hours
       is absent.
+      - What it built, beyond the line. `Reader` holds the switches of the store, so a live read
+        takes its one `Reading` itself. For `hourly`, step 3 is `bucket_of` and `tally_of`, and
+        `top_of` waits for the live read of the top lists. The read of step 2 asks for the hours of
+        the two clock hours alone, so a row with a time in the future does not take a place. It is a
+        range of the primary key, with `+at` to keep the time index out, and a test reads its plan.
+        The walk starts at the smallest `id` of the two hours, from one read of the time index, so a
+        watermark far behind does not walk the whole log (Athena A-LR-001). `counting` says that the
+        answer counted the hour from the rows. An hour that reads `false` can still change, where a
+        later fold or a row written late into it moves its counts (A-LR-002). A live hour is what
+        the next fold writes: with `store_clients` off it keeps the `devices` of its bucket, and an
+        hour of updates alone is absent, its bucket too. `hourly_at` takes the moment, so the tests
+        choose the clock hours, and they run with no writer thread, so no pass of the writer folds
+        an hour that a test reads from its rows.
 - [ ] The live read in `top` and `top-blocked`, `Live`, `LIVE_ROWS`, `LIVE_EVERY` and `epoch`, with
       the test of a purge and the live `exact`. (#350) `Live` is stored only where the epoch still
       matches, and the test of the merge runs the statement of `top`.
