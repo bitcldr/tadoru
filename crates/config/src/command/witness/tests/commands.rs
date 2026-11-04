@@ -258,6 +258,7 @@ pub(super) fn raised_by_hand(
         },
         head: state::FreezeHead::NotFrozen,
         stated_expire: None,
+        stated_old: None,
     }];
     let intent = store
         .intent_of(WitnessCommandKind::Raise, &writes, at)
@@ -719,12 +720,20 @@ fn a_raise_keeps_room_for_one_more_serial() {
         "other.test",
         (1 << 31) - 1,
         None,
+        None,
         "uid:1000",
         NOW + 10,
     ));
     assert!(words.contains("is 2147483646"), "{words}");
     stopped(&dir)
-        .raise_witness("other.test", (1 << 31) - 2, None, "uid:1000", NOW + 10)
+        .raise_witness(
+            "other.test",
+            (1 << 31) - 2,
+            None,
+            None,
+            "uid:1000",
+            NOW + 10,
+        )
         .unwrap();
     let raised = row(&rows_of(&dir), "other.test").unwrap().clone();
     assert_eq!((raised.first, raised.serial), (0, (1 << 31) - 2));
@@ -746,10 +755,10 @@ fn a_raise_of_an_apex_with_no_zone_needs_its_expire() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let words = refusal(stopped(&dir).raise_witness("new.test", 70, None, "uid:1000", NOW));
+    let words = refusal(stopped(&dir).raise_witness("new.test", 70, None, None, "uid:1000", NOW));
     assert!(words.contains("--max-expire"), "{words}");
     let done = stopped(&dir)
-        .raise_witness("new.test", 70, Some(100), "uid:1000", NOW)
+        .raise_witness("new.test", 70, Some(100), None, "uid:1000", NOW)
         .unwrap();
     assert_eq!(done.rows[0].stated, Some(100));
     assert_eq!(
@@ -762,7 +771,7 @@ fn a_raise_of_an_apex_with_no_zone_needs_its_expire() {
     let new = row(&rows_of(&dir), "new.test").unwrap().clone();
     assert_eq!((new.first, new.serial, new.digest), (70, 70, None));
     let done = stopped(&dir)
-        .raise_witness("example.test", 9, None, "uid:1000", NOW)
+        .raise_witness("example.test", 9, None, None, "uid:1000", NOW)
         .unwrap();
     assert_eq!(done.rows[0].stated, Some(604_800));
 }
@@ -787,7 +796,7 @@ fn a_raise_after_a_lost_witness_lifts_its_apex_alone() {
     }
     drop(manager);
     stopped(&dir)
-        .raise_witness("example.test", 5, None, "uid:1000", NOW + 20)
+        .raise_witness("example.test", 5, None, None, "uid:1000", NOW + 20)
         .unwrap();
     let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});
     replayed.unwrap();
@@ -820,6 +829,7 @@ fn a_raise_of_a_frozen_zone_keeps_one_step_from_its_head() {
                 "example.test",
                 head.wrapping_add(past),
                 None,
+                None,
                 "uid:1000",
                 NOW + 10,
             ));
@@ -835,6 +845,7 @@ fn a_raise_of_a_frozen_zone_keeps_one_step_from_its_head() {
                 .raise_witness(
                     "example.test",
                     head.wrapping_add((1 << 31) - 2),
+                    None,
                     None,
                     "uid:1000",
                     NOW + 10,
@@ -854,7 +865,7 @@ fn a_raise_of_a_zone_whose_head_does_not_read_is_refused() {
         if damaged {
             std::fs::write(super::freeze::example_journal(&dir), b"not a journal").unwrap();
         }
-        let done = stopped(&dir).raise_witness("example.test", 9, None, "uid:1000", NOW + 10);
+        let done = stopped(&dir).raise_witness("example.test", 9, None, None, "uid:1000", NOW + 10);
         match damaged {
             true => {
                 let words = refusal(done);
@@ -978,7 +989,7 @@ fn an_accept_of_other_records_at_the_serial_of_the_row_is_left_out() {
                 );
                 assert_eq!(state, WitnessState::Fenced);
                 stopped(&dir)
-                    .raise_witness("example.test", 5, None, "uid:1000", NOW + 30)
+                    .raise_witness("example.test", 5, None, None, "uid:1000", NOW + 30)
                     .unwrap();
                 let again = stopped(&dir)
                     .accept_witness(None, "uid:1000", NOW + 40)
@@ -1178,7 +1189,7 @@ fn every_command_with_no_mark_leaves_a_damaged_store_as_it_is() {
                 .accept_witness(None, "uid:1000", NOW + 10)
                 .map(|_| ()),
             stopped(&dir)
-                .raise_witness("example.test", 9, None, "uid:1000", NOW + 10)
+                .raise_witness("example.test", 9, None, None, "uid:1000", NOW + 10)
                 .map(|_| ()),
             stopped(&dir)
                 .reset_witness("example.test", "uid:1000", NOW + 10)

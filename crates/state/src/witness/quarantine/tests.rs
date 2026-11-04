@@ -297,6 +297,7 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
         ),
         head: FreezeHead::NotFrozen,
         stated_expire: Some(60),
+        stated_old: None,
     };
     let accepted = command_at(&store, &[accept], NOW).unwrap();
     let raised = command_at(&store, &[raise], NOW).unwrap();
@@ -416,6 +417,7 @@ fn a_deadline_with_no_expire_counts_the_largest_value() {
         ),
         head: FreezeHead::NotFrozen,
         stated_expire: Some(7_200),
+        stated_old: None,
     };
     command_at(&store, &[raise], NOW).unwrap();
     store
@@ -472,6 +474,7 @@ fn accept_and_raise_keep_the_largest_expire() {
         ),
         head: FreezeHead::NotFrozen,
         stated_expire: Some(60),
+        stated_old: None,
     };
     for write in [
         accept(5, Some(u32::MAX)),
@@ -528,6 +531,7 @@ fn a_row_with_no_expire_needs_a_stated_one() {
                 ),
                 head: FreezeHead::NotFrozen,
                 stated_expire,
+                stated_old: None,
             },
             WitnessWrite::Raise {
                 row: expiring(
@@ -539,6 +543,7 @@ fn a_row_with_no_expire_needs_a_stated_one() {
                 ),
                 head: FreezeHead::NotFrozen,
                 stated_expire,
+                stated_old: None,
             },
         ]
     };
@@ -841,6 +846,7 @@ fn raise(name: &str, first: u32, serial: u32) -> WitnessWrite {
         ),
         head: FreezeHead::NotFrozen,
         stated_expire: Some(60),
+        stated_old: None,
     }
 }
 
@@ -952,4 +958,157 @@ fn accept_and_raise_write_every_serial() {
     command_at(&store, &[raise("r.test", 20, 40)], NOW).unwrap();
     assert_eq!(old_of(&store, "a.test"), Some(OldSerials::EVERY));
     assert_eq!(old_of(&store, "r.test"), Some(OldSerials::EVERY));
+}
+
+/// `raise` of `name` at `serial`, with no digest, stating `stated_old`.
+fn raise_stating(
+    name: &str,
+    first: u32,
+    serial: u32,
+    stated_old: Option<OldSerials>,
+) -> WitnessWrite {
+    match raise(name, first, serial) {
+        WitnessWrite::Raise {
+            row,
+            head,
+            stated_expire,
+            ..
+        } => WitnessWrite::Raise {
+            row,
+            head,
+            stated_expire,
+            stated_old,
+        },
+        other => other,
+    }
+}
+
+/// A statement of `raise` writes its own arc in place of the arc that stands, which every serial
+/// held, also for a new row (ADR-322 point 2). The control: with no statement, every serial.
+/// Break: ignore the statement, and both rows hold every serial.
+#[test]
+fn a_statement_of_raise_writes_its_arc() {
+    let (_dir, store) = store();
+    serve_to(&store, "s.test", 10, 20);
+    command_at(&store, &[raise("s.test", 10, 30)], NOW).unwrap();
+    assert_eq!(old_of(&store, "s.test"), Some(OldSerials::EVERY));
+    command_at(
+        &store,
+        &[raise_stating(
+            "s.test",
+            10,
+            40,
+            Some(OldSerials::new(15, 40)),
+        )],
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(old_of(&store, "s.test"), Some(OldSerials::new(15, 40)));
+    command_at(
+        &store,
+        &[raise_stating("new.test", 7, 7, Some(OldSerials::new(1, 5)))],
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(old_of(&store, "new.test"), Some(OldSerials::new(1, 5)));
+}
+
+/// A statement that leaves out an end of a standing arc that some serial passes is refused: that
+/// arc is known, and a statement never drops a serial of it (A-14B-005). The controls: one that
+/// holds both ends lands, and over a standing arc of every serial any passable statement lands.
+/// Break: drop the check of the standing arc, and the first statement lands.
+#[test]
+fn a_statement_holds_the_ends_of_a_known_standing_arc() {
+    let (_dir, store) = store();
+    serve_to(&store, "s.test", 10, 20);
+    command_at(&store, &[reset("s.test")], NOW).unwrap();
+    assert_eq!(old_of(&store, "s.test"), Some(OldSerials::new(10, 20)));
+    match command_at(
+        &store,
+        &[raise_stating(
+            "s.test",
+            20,
+            40,
+            Some(OldSerials::new(15, 40)),
+        )],
+        NOW,
+    ) {
+        Err(StoreError::WitnessRefused { problem, .. }) => {
+            assert!(problem.contains("leave out an end"), "{problem}");
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!(old_of(&store, "s.test"), Some(OldSerials::new(10, 20)));
+    command_at(
+        &store,
+        &[raise_stating(
+            "s.test",
+            20,
+            40,
+            Some(OldSerials::new(5, 40)),
+        )],
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(old_of(&store, "s.test"), Some(OldSerials::new(5, 40)));
+
+    serve_to(&store, "e.test", 10, 20);
+    command_at(&store, &[raise("e.test", 10, 30)], NOW).unwrap();
+    command_at(
+        &store,
+        &[raise_stating(
+            "e.test",
+            10,
+            40,
+            Some(OldSerials::new(25, 40)),
+        )],
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(old_of(&store, "e.test"), Some(OldSerials::new(25, 40)));
+}
+
+/// A statement of `raise` that spans 2^31 - 1 steps or more is refused, because no serial is ahead
+/// of it, and so is one that does not hold the last serial of the row before it (ADR-322 point 2).
+/// Neither writes anything. The controls: 2^31 - 2 steps, and an arc that holds that serial.
+#[test]
+fn a_statement_of_raise_holds_the_last_serial_and_can_be_passed() {
+    let (_dir, store) = store();
+    serve_to(&store, "home.arpa", 10, 20);
+    let refused = |stated: OldSerials| match command_at(
+        &store,
+        &[raise_stating("home.arpa", 10, 30, Some(stated))],
+        NOW,
+    ) {
+        Err(StoreError::WitnessRefused { kind, problem, .. }) => {
+            assert_eq!(kind, "raise");
+            problem
+        }
+        other => panic!("{stated:?} not refused: {other:?}"),
+    };
+    let half = 1_u32 << 31;
+    for span in [half - 1, half, u32::MAX] {
+        let problem = refused(OldSerials::new(20, 20_u32.wrapping_add(span)));
+        assert!(problem.contains("no serial is ahead"), "{problem}");
+    }
+    let problem = refused(OldSerials::new(21, 25));
+    assert!(problem.contains("last serial of the row"), "{problem}");
+    assert_eq!(quarantine(&store), [], "nothing written");
+    assert_eq!(home(&store).serial, 20);
+
+    command_at(
+        &store,
+        &[raise_stating(
+            "home.arpa",
+            10,
+            30,
+            Some(OldSerials::new(20, 20 + (half - 2))),
+        )],
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        old_of(&store, "home.arpa"),
+        Some(OldSerials::new(20, 20 + (half - 2)))
+    );
 }

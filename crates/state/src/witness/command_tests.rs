@@ -35,6 +35,7 @@ fn raise(row: WitnessRow, head: FreezeHead) -> WitnessWrite {
         row: kept(row),
         head,
         stated_expire: Some(EXPIRE),
+        stated_old: None,
     }
 }
 

@@ -584,7 +584,7 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
             let mut serial = None;
             if two {
                 stopped(&dir)
-                    .raise_witness("example.test.", middle, None, "uid:1000", NOW + 21)
+                    .raise_witness("example.test.", middle, None, None, "uid:1000", NOW + 21)
                     .unwrap();
                 let first = start_serves(&dir, first_start, || NOW + 30);
                 // The case of a clock one past the copy: that start already serves ahead of it.
@@ -605,7 +605,7 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
                 Some(serial) => serial,
                 None => {
                     stopped(&dir)
-                        .raise_witness("example.test.", past, None, "uid:1000", NOW + 41)
+                        .raise_witness("example.test.", past, None, None, "uid:1000", NOW + 41)
                         .unwrap();
                     start_serves(&dir, last_start, || NOW + 100)
                 }

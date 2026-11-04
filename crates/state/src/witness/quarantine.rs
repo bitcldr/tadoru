@@ -113,6 +113,14 @@ pub(super) fn read(connection: &Connection) -> Result<Vec<QuarantineRow>, StoreE
     Ok(read)
 }
 
+/// The arc of old serials of the quarantine row of `apex`, or `None` where it has none.
+pub(super) fn old_serials_of(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+) -> Result<Option<OldSerials>, StoreError> {
+    Ok(stored(transaction, apex)?.map(|row| row.old))
+}
+
 /// The quarantine row of `apex`, or `None`.
 fn stored(transaction: &Transaction<'_>, apex: &[u8]) -> Result<Option<QuarantineRow>, StoreError> {
     transaction

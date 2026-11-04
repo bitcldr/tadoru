@@ -420,6 +420,18 @@ pub enum ZoneCommand {
     },
 }
 
+/// The value of `--old-serials`: two serials, `A..B`, the arc from A forward to B (ADR-322).
+fn old_serials(text: &str) -> Result<state::OldSerials, String> {
+    let (first, last) = text
+        .split_once("..")
+        .ok_or_else(|| format!("{text} is no range of serials: write it as A..B"))?;
+    let serial = |part: &str| {
+        part.parse::<u32>()
+            .map_err(|_| format!("{part} is no serial from 0 to 4294967295"))
+    };
+    Ok(state::OldSerials::new(serial(first)?, serial(last)?))
+}
+
 /// What a `zone witness` command asks for.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ZoneWitnessCommand {
@@ -455,6 +467,12 @@ pub enum ZoneWitnessCommand {
         /// the EXPIRE of the SOA of the zone at the apex. An apex that no zone holds needs it.
         #[arg(long, value_name = "SECONDS")]
         max_expire: Option<u32>,
+        /// Every serial that a secondary of the apex can still hold of its old history, reachable
+        /// or cut off, as `A..B`: from A forward to B. Incremental transfers of the apex then send
+        /// differences again once the zone serves past them. Left out, every serial. The server
+        /// cannot check it.
+        #[arg(long, value_name = "A..B", value_parser = old_serials)]
+        old_serials: Option<state::OldSerials>,
     },
     /// Start the history of one apex again on purpose: its first serial becomes its last serial.
     ///

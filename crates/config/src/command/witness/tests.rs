@@ -738,6 +738,7 @@ fn raised(
         },
         head: state::FreezeHead::NotFrozen,
         stated_expire: None,
+        stated_old: None,
     }];
     let intent = store
         .intent_of(WitnessCommandKind::Raise, &writes, at)

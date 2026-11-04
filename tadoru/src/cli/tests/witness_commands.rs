@@ -94,6 +94,7 @@ fn each(roots: &Roots) -> Vec<(&'static str, Result<(), String>)> {
                     apex: String::from("other.test"),
                     serial: 40,
                     max_expire: Some(3600),
+                    old_serials: None,
                 },
             ),
         ),
@@ -271,4 +272,34 @@ fn a_statement_after_a_cut_records_the_uid_of_the_process() {
     // A run again finds no zone in doubt, so it refuses and records no second statement.
     let again = witness::settle_freeze(&roots, "home-arpa", config::Stated::NotFrozen);
     assert!(again.is_err(), "{again:?}");
+}
+
+/// 14b9: `raise --old-serials A..B` reaches the quarantine row of the apex, which holds the stated
+/// arc, and the audit row of the command, whose intent names it (ADR-322 point 2). The control: a
+/// raise with no statement writes every serial. Break: drop the flag on its way to `config`, and
+/// the row holds every serial.
+#[test]
+fn the_stated_old_serials_reach_the_row_and_the_audit() {
+    for stated in [Some(state::OldSerials::new(10, 39)), None] {
+        let (_dir, roots) = witnessed();
+        witness::run(
+            &roots,
+            ZoneWitnessCommand::Raise {
+                apex: String::from("other.test"),
+                serial: 40,
+                max_expire: Some(3600),
+                old_serials: stated,
+            },
+        )
+        .unwrap();
+        let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+        let row = store.read_all().unwrap().quarantine.remove(0);
+        assert_eq!(row.old, stated.unwrap_or(state::OldSerials::EVERY));
+        let audit = state::ControlStore::open(&roots.state.path)
+            .unwrap()
+            .witness_command(row.command)
+            .unwrap()
+            .unwrap();
+        assert_eq!(audit.intent.rows[0].stated_old, stated);
+    }
 }

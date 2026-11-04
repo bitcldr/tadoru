@@ -61,6 +61,7 @@ fn command(kind: Kind) -> ZoneWitnessCommand {
             apex,
             serial: 9,
             max_expire: None,
+            old_serials: None,
         },
         Kind::Reset => ZoneWitnessCommand::Reset { apex },
     }
@@ -248,6 +249,7 @@ fn raised_in_the_archive() -> (tempfile::TempDir, Roots, PathBuf) {
         apex: String::from("other.test"),
         serial,
         max_expire: Some(3600),
+        old_serials: None,
     };
     run(&roots, other(40), None).unwrap();
     let archive = dir.path().join("node.tar.gz");

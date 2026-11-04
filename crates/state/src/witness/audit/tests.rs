@@ -42,6 +42,7 @@ fn raise(serial: u32) -> Vec<WitnessWrite> {
         row: raised(serial),
         head: FreezeHead::NotFrozen,
         stated_expire: Some(EXPIRE),
+        stated_old: None,
     }]
 }
 
@@ -55,6 +56,7 @@ fn raise_on(serial: u32) -> Vec<WitnessWrite> {
         },
         head: FreezeHead::NotFrozen,
         stated_expire: Some(EXPIRE),
+        stated_old: None,
     }]
 }
 
