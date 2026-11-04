@@ -100,6 +100,7 @@ fn each_case_of_list_gives_its_words() {
                 until: NOW + 604_800,
                 max_expire: Some(604_800),
                 command: [1; 16],
+                old: state::OldSerials::EVERY,
             }],
             uncovered: Vec::new(),
         },

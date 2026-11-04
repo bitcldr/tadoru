@@ -1,7 +1,7 @@
 //! The merge of the largest EXPIRE and of the quarantine rows (task 6a, ADR-195, ADR-177).
 
 use super::*;
-use crate::witness::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
+use crate::witness::{MAX_QUARANTINE_ROWS, OldSerials, QuarantineRow, UNKNOWN_EXPIRE};
 
 /// `row` with the EXPIRE `max_expire`.
 fn expiring(row: WitnessRow, max_expire: Option<u32>) -> WitnessRow {
@@ -16,6 +16,7 @@ fn deadline(name: &str, until: i64, max_expire: Option<u32>, command: u8) -> Qua
         until,
         max_expire,
         command: [command; 16],
+        old: OldSerials::EVERY,
     }
 }
 
@@ -26,9 +27,17 @@ fn put_deadlines(dir: &tempfile::TempDir, rows: &[QuarantineRow]) {
     for row in rows {
         transaction
             .execute(
-                "INSERT INTO quarantine (apex, name, until, max_expire, command)
-                 VALUES (?1, 'x.', ?2, ?3, ?4)",
-                params![row.apex, row.until, row.max_expire, row.command.as_slice()],
+                "INSERT INTO quarantine (apex, name, until, max_expire, command, old_first,
+                   old_last)
+                 VALUES (?1, 'x.', ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    row.apex,
+                    row.until,
+                    row.max_expire,
+                    row.command.as_slice(),
+                    row.old.first(),
+                    row.old.last()
+                ],
             )
             .unwrap();
     }
@@ -643,6 +652,7 @@ fn a_copy_row_whose_deadline_passes_its_own_expire_merges() {
         until: NOW - 100 + i64::from(UNKNOWN_EXPIRE),
         max_expire: Some(1_000),
         command: reset,
+        old: OldSerials::EVERY,
     };
     assert_eq!(written, held);
     assert!(held.until > NOW + 1_000);
@@ -676,4 +686,65 @@ fn a_passed_row_of_the_copy_comes_in_beside_a_witness_row_of_either_side() {
     assert!(held("r.test"), "a witness row of the copy");
     assert!(!held("q.test"), "no witness row, and its deadline passed");
     assert!(held("s.test"), "before its deadline");
+}
+
+/// Set the old serials of the quarantine row of `name` in the file of `dir` by hand.
+fn put_old(dir: &tempfile::TempDir, name: &str, old: OldSerials) {
+    by_hand(dir)
+        .execute(
+            "UPDATE quarantine SET old_first = ?1, old_last = ?2 WHERE apex = ?3",
+            params![old.first(), old.last(), apex(name)],
+        )
+        .unwrap();
+}
+
+/// The merge keeps, for an apex on both sides, the shortest arc that holds both arcs of old
+/// serials, and every serial where one side holds every serial, as a copy of an older build does
+/// (ADR-322 point 6). The controls: an apex on one side keeps its own arc, and a second merge
+/// changes nothing. Break: the union keeps the local arc, and the first case holds 10 to 20.
+#[test]
+fn the_merge_takes_the_shortest_arc_of_both_sides() {
+    let (dir, local) = store();
+    let (copy_dir, copy) = copy_of(&local);
+    put_deadlines(
+        &dir,
+        &[
+            QuarantineRow {
+                old: OldSerials::new(10, 20),
+                ..deadline("a.test", NOW + 100, Some(10), 1)
+            },
+            QuarantineRow {
+                old: OldSerials::new(10, 20),
+                ..deadline("b.test", NOW + 100, Some(10), 1)
+            },
+            QuarantineRow {
+                old: OldSerials::new(10, 20),
+                ..deadline("c.test", NOW + 100, Some(10), 1)
+            },
+        ],
+    );
+    put_deadlines(
+        &copy_dir,
+        &[
+            deadline("a.test", NOW + 100, Some(10), 2),
+            deadline("b.test", NOW + 100, Some(10), 2),
+        ],
+    );
+    put_old(&copy_dir, "a.test", OldSerials::new(30, 40));
+    merge(&local, &copy).unwrap();
+    let old = |name: &str| deadline_of(&local, name).map(|row| row.old);
+    assert_eq!(old("a.test"), Some(OldSerials::new(10, 40)));
+    assert_eq!(
+        old("b.test"),
+        Some(OldSerials::EVERY),
+        "the copy held every serial"
+    );
+    assert_eq!(
+        old("c.test"),
+        Some(OldSerials::new(10, 20)),
+        "one side alone"
+    );
+    let merged = deadlines(&local);
+    merge(&local, &copy).unwrap();
+    assert_eq!(deadlines(&local), merged);
 }

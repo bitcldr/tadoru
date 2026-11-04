@@ -640,8 +640,65 @@ fn a_file_of_the_second_migration_opens_marked_with_the_last() {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
     }
+}
+
+/// A file of the fifth migration opens at the sixth (ADR-322): each quarantine row holds every
+/// serial, because no write before it recorded the old serials, and the marks of the table
+/// `uncovered` stay. The control: a reset after the open of a covered row writes its own serials.
+/// Break: a default of one serial for the columns, and the row holds 1.
+#[test]
+fn a_file_of_the_fifth_migration_holds_every_old_serial() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (hand, _) =
+            open_versioned(&dir.path().join(FILE), Durability::Flush, &MIGRATIONS[..5]).unwrap();
+        for name in ["home.arpa", "lab.arpa"] {
+            hand.execute(
+                "INSERT INTO witness (apex, name, first, serial, digest, digest_version, state,
+                   zone_id, served_at)
+                 VALUES (?1, ?2, 40, 41, zeroblob(32), 1, 'served', NULL, 0)",
+                rusqlite::params![apex(name), format!("{name}.")],
+            )
+            .unwrap();
+        }
+        hand.execute(
+            "INSERT INTO quarantine (apex, name, until, max_expire, command)
+             VALUES (?1, 'home.arpa.', ?2, 604800, zeroblob(16))",
+            rusqlite::params![apex("home.arpa"), NOW + 100],
+        )
+        .unwrap();
+        hand.execute(
+            "INSERT INTO uncovered (apex) VALUES (?1)",
+            rusqlite::params![apex("home.arpa")],
+        )
+        .unwrap();
+    }
+    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    let found = start(&dir);
+    assert_eq!(found.rows.quarantine.len(), 1);
+    assert_eq!(
+        found.rows.quarantine[0].old,
+        crate::witness::OldSerials::EVERY
+    );
+    assert_eq!(found.rows.uncovered, [apex("home.arpa")]);
+    crate::witness::tests::audited(
+        &found.store,
+        &[WitnessWrite::Reset {
+            apex: apex("lab.arpa"),
+        }],
+    )
+    .unwrap();
+    let read = found.store.read_all().unwrap();
+    let lab = read
+        .quarantine
+        .iter()
+        .find(|row| row.apex == apex("lab.arpa"));
+    assert_eq!(
+        lab.map(|row| row.old),
+        Some(crate::witness::OldSerials::new(40, 41))
+    );
 }
 
 /// A file of the fourth migration opens at the fifth (ADR-322): each witness row that stood is

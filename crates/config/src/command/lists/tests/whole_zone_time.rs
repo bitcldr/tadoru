@@ -394,8 +394,9 @@ fn the_statement_of_accept_sets_the_whole_zone_time() {
 
 /// The first start of the witness seeds the row of each zone that it serves and marks its apex
 /// uncovered, because the zone served serials before it that no row holds (decision 122,
-/// A-14B-001). The control: a zone made after the first start, in the same process, is served with
-/// no mark. Break: seed with a plain serve, and no apex is marked.
+/// A-14B-001), so a reset after it writes every serial. The control: a zone made after the first
+/// start, in the same process, is served with no mark, and its reset writes its first and last
+/// serial. Break: seed with a plain serve, and the reset of the seed writes 2 to 3.
 #[test]
 fn the_seeds_of_a_first_start_are_uncovered() {
     let (dir, manager, live) = kept();
@@ -408,12 +409,27 @@ fn the_seeds_of_a_first_start_are_uncovered() {
         zone_files("lab", &meta, &records),
         NOW + 5,
     );
+    update(&manager, EXAMPLE, "e1", NOW + 6);
+    update(&manager, ("lab-test", "lab.test"), "l1", NOW + 7);
     drop(manager);
-    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
-    let read = store.read_all().unwrap();
-    assert_eq!(read.rows.len(), 2, "{:?}", read.rows);
-    assert_eq!(
-        read.uncovered,
-        [Name::from_text("example.test").unwrap().wire().to_vec()]
-    );
+    let wire = |name: &str| Name::from_text(name).unwrap().wire().to_vec();
+    let read = |dir: &tempfile::TempDir| {
+        let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+        store.read_all().unwrap()
+    };
+    let before = read(&dir);
+    assert_eq!(before.rows.len(), 2, "{:?}", before.rows);
+    assert_eq!(before.uncovered, [wire("example.test")]);
+    for apex in ["example.test", "lab.test"] {
+        stopped(&dir).reset_witness(apex, "test", NOW + 10).unwrap();
+    }
+    let arc = |name: &str| {
+        read(&dir)
+            .quarantine
+            .into_iter()
+            .find(|row| row.apex == wire(name))
+            .map(|row| row.old)
+    };
+    assert_eq!(arc("example.test"), Some(state::OldSerials::EVERY));
+    assert_eq!(arc("lab.test"), Some(state::OldSerials::new(5, 6)));
 }

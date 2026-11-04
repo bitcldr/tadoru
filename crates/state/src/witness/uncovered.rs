@@ -71,6 +71,17 @@ pub(super) fn read(connection: &Connection) -> Result<Vec<Vec<u8>>, StoreError> 
     Ok(read)
 }
 
+/// Whether `apex` is in the table.
+pub(super) fn is_uncovered(transaction: &Transaction<'_>, apex: &[u8]) -> Result<bool, StoreError> {
+    transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM uncovered WHERE apex = ?1)",
+            params![apex],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading the uncovered apexes", &error))
+}
+
 /// Put `apex` in the table.
 pub(super) fn uncover(transaction: &Transaction<'_>, apex: &[u8]) -> Result<(), StoreError> {
     transaction
