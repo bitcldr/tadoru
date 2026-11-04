@@ -1099,11 +1099,13 @@ Each deviation, plainly:
    every admitted answer drain. A reset or a failed write is a closed connection, and cancels every
    transfer. A strict reading cancels at the half-close too. A client that closed its half after its
    query then gets no zone.
-3. **Deviation from RFC 1995 section 2, until `03-ixfr.md`.** An IXFR over UDP stays REFUSED, where
-   the RFC answers it with the SOA of the server. A client then asks over TCP, which is what that
-   SOA tells it to do.
-4. **Deviation from RFC 1995, until `03-ixfr.md`.** An IXFR over TCP gets the whole zone. Section 4
-   allows that, so this is a gap rather than a breach, and it costs a whole transfer per change.
+3. **Closed by `03-ixfr.md` (task 15b, ADR-195).** An IXFR over UDP was REFUSED, where the RFC
+   answers it with the SOA of the server. A server of one node now answers it with that SOA, so
+   the client asks over TCP. The gate `Whole`, which a cluster keeps until phase 14, still
+   refuses it.
+4. **Closed by `03-ixfr.md` (task 15b, ADR-195).** An IXFR over TCP got the whole zone. A server
+   of one node now sends the differences that it published since its start, and the whole zone
+   where it holds none from the serial of the client.
 5. **Not offered: one record per message (RFC 5936 section 7.1).** The RFC allows a server to send
    one record per message to an old client that needs it, by configuration. No client of the last
    twenty years needs it, and no setting turns it on.

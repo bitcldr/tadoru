@@ -844,10 +844,36 @@ These zones do not transfer:
   transfer gets SERVFAIL, as every other name of the zone does.
 
 An incremental transfer, IXFR, asks for the changes since the serial of the secondary
-([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995)). This build answers it over TCP with
-the whole zone, in the form of an AXFR. Where the secondary already holds the serial of the zone, or
-a newer one, the answer is the SOA record alone. Over UDP an IXFR gets REFUSED, and a secondary
-then asks over TCP.
+([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995)). The server keeps in memory the changes
+that each zone published since the server started, an update or a hand edit alike. A secondary at
+a serial that this server served since its start gets the changes from that serial alone. Where the
+secondary already holds the serial of the zone, or a newer one, the answer is the SOA record
+alone. Any other secondary gets the whole zone, in the form of an AXFR:
+
+- After a restart. The server starts with no changes kept, so a secondary behind the zone gets the
+  whole zone once, and the changes again after the next one.
+- When the changes from its serial are no longer kept. A zone keeps up to 1,000 changes, and never
+  more than the size of the whole zone. All zones together keep at most 64 MiB of them. A zone
+  also starts again with no change kept when its serial moves past a serial that it served, when
+  it is stopped or turned off and comes back, when it moves to another apex, and when a change does
+  not fit those limits.
+- After `tadoru zone witness reset`, `accept` or `raise`, which start a new history of the apex.
+  Its serials can reuse those of the old history, which a secondary can still hold with other
+  records. So every IXFR of the apex gets the whole zone, a secondary at the serial of the zone
+  included, until two things are both true: the time that the command printed passed, and the zone
+  served a serial ahead of every serial that a secondary can still hold of the old history. The
+  time ends at the next change that the zone publishes after both are true, and a secondary at the
+  serial before that change gets it alone. A restart after both are true ends it too. `tadoru zone
+  witness list` names both bounds. The log says `an apex sends whole zones after a new history` once, when the apex first
+  serves inside that time.
+
+Over UDP, an IXFR gets the SOA record alone, and a secondary behind the zone then asks again over
+TCP. Inside that time after a new history, the answer over UDP has the TC bit and no record, so the
+secondary asks over TCP and gets the whole zone. No change goes over UDP.
+
+Give one zone one primary. A secondary that takes a zone from two servers can hold a serial of the
+other server, with other records under the same number, and then takes the changes of this server
+onto the wrong records. No server can tell. A cluster of servers sends whole zones for every IXFR.
 
 A transfer goes over plain TCP alone. DNS over TLS, HTTPS and QUIC refuse it. A rule trusts the
 network of an address, and is no proof of who sent the request: TCP proves that the reply reached
@@ -1136,7 +1162,7 @@ create` makes primary zones alone. [The API](api.md) has the request, and
 
 - No secondary zones. `kind` takes `primary` or `stub`. A zone of yours transfers out to a
   secondary, as [Zone transfers](#zone-transfers) says, and no zone transfers in.
-- No incremental transfer of the changes alone. An IXFR gets the whole zone.
+- No changes kept across a restart. After one, an IXFR gets the whole zone once.
 - No NOTIFY is taken in. A NOTIFY that this server gets is answered NOTIMP, since it has no
   secondary zone. It sends NOTIFY to the secondaries of its own zones, as [NOTIFY](#notify) says.
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`

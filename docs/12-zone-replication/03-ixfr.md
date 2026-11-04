@@ -1143,6 +1143,9 @@ keeps its status.
    in the witness, before any answer sends it (section 2).
 3. **Not a deviation: IXFR over UDP.** An answer over UDP is the SOA alone, which section 2 allows
    for an answer that does not fit. This server sends no difference over UDP, even where one fits.
+   Inside the whole-zone time of item 7 the answer is TC with no record, a choice: the SOA alone
+   would tell a client at the serial of the zone that it is current, and a new history can reuse
+   that serial (A-IX15-003 of the review of task 15).
 4. **Not a deviation: no condensation.** Section 6 makes condensation optional. Each difference is
    one change that the zone served, so each serial between C and Z was served.
 5. **Not a deviation: purging.** The list keeps the newest differences inside the size of a whole
@@ -1150,7 +1153,8 @@ keeps its status.
 6. **Not a deviation: an unknown serial.** It gets the whole zone, never an error (section 6).
 7. **A choice where no RFC speaks: the whole-zone time.** After a new history of an apex, each IXFR
    gets the whole zone for one expire time, and until the zone serves a serial ahead of every
-   serial that a secondary can still hold of the old history (ADR-322).
+   serial that a secondary can still hold of the old history (ADR-322). Over UDP that is TC with
+   no record, as item 3 says.
 8. **A choice for the reader, where the RFC says nothing.** A difference must move ahead and stay on
    the arc from C to Z, each boundary SOA must be one record, and an empty message fails the stream.
 9. **Closes deviations 3 and 4 of `02-axfr.md`,** once the gate opens. An IXFR over UDP is answered,
@@ -1558,7 +1562,7 @@ A task that needs an ADR says so.
         IX15-P-003).
       - Tests: the fields of both lines, the large SOA over UDP, and the info line once, with its
         way out, a failed publish, a zone turned off and a zone at another apex. Each has a break.
-- [ ] 15b. `tadoru`: incremental answers open for one node (needs tasks 11a, 11b, 14b9, 15a1 and
+- [x] 15b. `tadoru`: incremental answers open for one node (needs tasks 11a, 11b, 14b9, 15a1 and
       15a2, and task 7 of `01-serial-witness.md`, the call of `open_witness` at the start: before
       it, no zone enters its whole-zone time).
       - `tadoru` sets `Settings::ixfr` to `Incremental` and keeps the lists, from one constant, for a
@@ -1574,10 +1578,19 @@ A task that needs an ADR says so.
         stopped, whose arc is 100..101. After a start, `dig ixfr=101` over TCP gets the whole zone
         with the reason `whole-zone-time`, and TC with no record over UDP. The control, with no
         reset, gets the SOA alone. A row that is not covered counts every serial (IX15-P-001).
-      - Test of the whole-zone time with a move (IX5P-001, IX15-P-002): inside a whole-zone time, a
-        restore leaves the zone behind its row, and the `SerialMove` of the start lands at N, which
-        its line proves. An IXFR at N, and one ahead of N, gets the whole zone over TCP with the
-        reason `whole-zone-time`, and TC over UDP. The control, with no reset, gets the SOA at N.
+      - Test of the whole-zone time with a move (IX5P-001, IX15-P-002): inside a whole-zone time, the
+        zone is behind its row, and the `SerialMove` of the start lands at N, which the line of the
+        moves of the start proves. An IXFR at N, and one ahead of N, gets the whole zone over TCP
+        with the reason `whole-zone-time`, and TC over UDP. The control, with no reset, gets the
+        SOA at N.
+      - What it built. The row of the move test is moved ahead by hand with the server stopped, as
+        a restore of an older copy leaves it. The plan named a restore, but a restore of a static
+        zone moves the serial in the revision of the restore, which is a generation, so it proves
+        no `SerialMove`. A zone that takes updates refuses a hand edit outside a freeze, so the
+        tests of hand edits use a zone with a transfer rule alone. The dig of the test machine
+        prints no header for an IXFR over UDP, so the tests read the TC bit from the answer
+        itself, and dig asks over TCP alone (A-IX15-005 of the review). The move test runs in a
+        build with debug assertions, which the hand-written row needs (A-IX15-001).
 - [ ] 16. The manual and the RFC index.
       - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
         `manual/query-log.md` and `manual/rfcs.md`. The row of RFC 1995 names this file.

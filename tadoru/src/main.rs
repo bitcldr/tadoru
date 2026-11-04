@@ -873,7 +873,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             service.update_queue().unwrap_or_default(),
             ANSWER_ALLOWANCE,
         ))
-        .with_clock(Arc::clone(&clock));
+        .with_clock(Arc::clone(&clock))
+        // The differences of each zone, which the IXFR answers of the gate read.
+        .with_difference_lists(lists_of(IXFR));
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, runtime, telemetry);
     }
@@ -1983,6 +1985,21 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
     pipeline::Groups::new(default, groups.collect())
 }
 
+/// How this server answers an IXFR. Every server of this build is one node, so it sends the
+/// differences that it published (`12-zone-replication/03-ixfr.md`, "One node", ADR-195 point 7).
+/// A cluster keeps `Whole` and keeps no list until phase 14 carries the apex, the serial and the
+/// digest of each change, and the whole-zone time with the witness (`14-clustering/00-phase.md`).
+const IXFR: pipeline::Ixfr = pipeline::Ixfr::Incremental;
+
+/// The lists of differences that the gate `ixfr` reads: kept where it answers with them, so a
+/// server that sends whole zones pays for none. One constant feeds both, so they never disagree.
+const fn lists_of(ixfr: pipeline::Ixfr) -> config::DifferenceLists {
+    match ixfr {
+        pipeline::Ixfr::Incremental => config::DifferenceLists::Kept,
+        pipeline::Ixfr::Whole => config::DifferenceLists::Off,
+    }
+}
+
 /// What the pipeline runs, from what a generation says.
 ///
 /// The whole snapshot rather than a field per file. Everything here comes from one revision, and
@@ -2055,9 +2072,8 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // No rule by default, so no client can, loopback included. The listener of plain TCP
         // streams a transfer that these rules or those of the zone allow.
         zone_transfer: settings.zone_defaults().transfer().clone(),
-        // The answers of `02-axfr.md` to every IXFR, until incremental answers open for a server
-        // of one node (`12-zone-replication/03-ixfr.md`, task 15).
-        ixfr: pipeline::Ixfr::Whole,
+        // The differences that this node published, for a server of one node.
+        ixfr: IXFR,
         // The built-in zones alone, for a client outside that list: no zone of an operator
         // shadows them here. A set of no zone of an operator is never refused.
         built_in_zones: std::sync::Arc::new(
@@ -4261,6 +4277,32 @@ mod tests {
         // A gate this process never built leaves it off too, which is what a test harness gets.
         let nothing = build_settings(&snapshot(""), &Walking::default());
         assert!(nothing.dnssec.is_none());
+    }
+
+    /// A server of one node answers IXFR with the differences that it published, and keeps the
+    /// lists that those answers read; a server that sends whole zones keeps none, so the gate and
+    /// the lists never disagree (`12-zone-replication/03-ixfr.md`, task 15b). Break: the gate
+    /// `Whole` in `build_settings`, or the lists of `Whole` kept.
+    #[test]
+    fn a_server_of_one_node_answers_ixfr_with_its_differences() {
+        let snapshot = config::Snapshot::new(
+            7,
+            config::Node::default(),
+            config::Server::default(),
+            config::Blocking::default(),
+            Default::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        );
+        assert_eq!(
+            build_settings(&snapshot, &Walking::default()).ixfr,
+            pipeline::Ixfr::Incremental
+        );
+        assert_eq!(lists_of(IXFR), config::DifferenceLists::Kept);
+        assert_eq!(
+            lists_of(pipeline::Ixfr::Whole),
+            config::DifferenceLists::Off
+        );
     }
 
     /// The two built-in settings cross the same bridge, in both directions.
