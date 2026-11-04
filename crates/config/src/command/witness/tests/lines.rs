@@ -222,7 +222,7 @@ fn a_raise_prints_its_row_and_list_gives_it_after() {
     replayed.unwrap();
     drop(manager);
     let done = stopped(&dir)
-        .raise_witness("example.test", 9, Some(3600), "uid:1000", NOW + 10)
+        .raise_witness("example.test", 9, Some(3600), None, "uid:1000", NOW + 10)
         .unwrap();
     let lines = done.lines();
     let command: String = done.command.iter().map(|o| format!("{o:02x}")).collect();
@@ -335,7 +335,7 @@ fn a_command_that_made_the_witness_again_says_so_first() {
             std::fs::remove_file(state_root(&dir).join("serials.sqlite")).unwrap();
         }
         let lines = stopped(&dir)
-            .raise_witness("example.test", 9, None, "uid:1000", NOW + 10)
+            .raise_witness("example.test", 9, None, None, "uid:1000", NOW + 10)
             .unwrap()
             .lines();
         let first = lines[0].as_str();
@@ -395,7 +395,7 @@ fn accept_exits_1_where_it_left_a_zone_out_and_0_otherwise() {
     );
     // The raise lifts it, and an accept then finds none stopped.
     stopped(&dir)
-        .raise_witness("example.test", 5, None, "uid:1000", NOW + 30)
+        .raise_witness("example.test", 5, None, None, "uid:1000", NOW + 30)
         .unwrap();
     let before = audit_rows(&dir);
     let none = stopped(&dir)
@@ -485,7 +485,7 @@ fn no_line_holds_only_while_transfers_are_open() {
     replayed.unwrap();
     drop(manager);
     let mut lines = stopped(&dir)
-        .raise_witness("example.test", 9, None, "uid:1000", NOW + 10)
+        .raise_witness("example.test", 9, None, None, "uid:1000", NOW + 10)
         .unwrap()
         .lines();
     lines.extend(

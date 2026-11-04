@@ -648,6 +648,7 @@ fn each_way_in_past_the_limit_is_refused() {
             },
             head: FreezeHead::NotFrozen,
             stated_expire: Some(EXPIRE),
+            stated_old: None,
         },
     ];
     for way in audited_ways {

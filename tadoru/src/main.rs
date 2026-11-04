@@ -5192,6 +5192,22 @@ mod tests {
             "3600"
         ]));
         assert!(parses(&["zone", "witness", "reset", "home.arpa"]));
+        let raise = [
+            "zone",
+            "witness",
+            "raise",
+            "home.arpa",
+            "40",
+            "--old-serials",
+        ];
+        assert!(parses(&[&raise[..], &["10..39"]].concat()));
+        assert!(
+            parses(&[&raise[..], &["4294967295..3"]].concat()),
+            "an arc across 0"
+        );
+        for bad in ["10", "10..", "..39", "10..x", "10-39", "10..4294967296"] {
+            assert!(!parses(&[&raise[..], &[bad]].concat()), "{bad} is no arc");
+        }
         assert!(
             !parses(&["zone", "witness", "raise", "home.arpa"]),
             "no serial"

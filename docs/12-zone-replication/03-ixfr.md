@@ -1513,7 +1513,7 @@ A task that needs an ADR says so.
         zone made in the same process adds a difference at its first update.
       - Tests of IX14B-P-003: arcs of 2^31 - 1 and 2^31 steps name `raise`; one of 2^31 - 2 steps
         names its one passing serial.
-- [ ] 14b9. The statement `raise <apex> <serial> --old-serials A..B`: its rule in `state`, its
+- [x] 14b9. The statement `raise <apex> <serial> --old-serials A..B`: its rule in `state`, its
       parameter in `config`, its flag in `tadoru`, and its part of `manual/cli.md` (ADR-322 point
       2, A-14B-002, A-14B-005).
       - Tests: the statement replaces the arc; it refuses an arc of 2^31 - 1 steps, one without the

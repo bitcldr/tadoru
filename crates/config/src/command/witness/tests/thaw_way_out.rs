@@ -319,6 +319,7 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
                 false => (1 << 31) - 1,
             },
             None,
+            None,
             "uid:1000",
             NOW + 10,
         ));
@@ -345,7 +346,7 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
                     "{why}"
                 );
                 stopped(&dir)
-                    .raise_witness("lab.test", 101, None, "uid:1000", NOW + 20)
+                    .raise_witness("lab.test", 101, None, None, "uid:1000", NOW + 20)
                     .unwrap();
                 let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});
                 replayed.unwrap();
@@ -371,7 +372,8 @@ fn a_raise_with_no_room_names_the_reset() {
             false => (1 << 31) - 2,
         };
         row_by_hand(&dir, "lab.test", (0, witness), false);
-        let done = stopped(&dir).raise_witness("lab.test", witness + 1, None, "uid:1000", NOW);
+        let done =
+            stopped(&dir).raise_witness("lab.test", witness + 1, None, None, "uid:1000", NOW);
         if room {
             done.unwrap();
             continue;
@@ -385,7 +387,7 @@ fn a_raise_with_no_room_names_the_reset() {
             .reset_witness("lab.test", "uid:1000", NOW + 10)
             .unwrap();
         stopped(&dir)
-            .raise_witness("lab.test", witness + 1, None, "uid:1000", NOW + 20)
+            .raise_witness("lab.test", witness + 1, None, None, "uid:1000", NOW + 20)
             .unwrap();
     }
 }
@@ -462,7 +464,7 @@ fn a_raise_past_a_row_behind_the_head_across_the_wrap_lands() {
         drop(manager);
         row_by_hand(&dir, "lab.test", (witness, witness), false);
         stopped(&dir)
-            .raise_witness("lab.test", 4, None, "uid:1000", NOW + 10)
+            .raise_witness("lab.test", 4, None, None, "uid:1000", NOW + 10)
             .unwrap();
         let (manager, live, _witness, replayed) = started(&dir, NOW + 20, |_| {});
         replayed.unwrap();

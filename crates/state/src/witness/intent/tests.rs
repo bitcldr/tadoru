@@ -33,6 +33,7 @@ fn raise(serial: u32, stated: u32) -> Vec<WitnessWrite> {
         },
         head: FreezeHead::NotFrozen,
         stated_expire: Some(stated),
+        stated_old: None,
     }]
 }
 

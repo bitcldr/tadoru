@@ -586,7 +586,10 @@ impl ConfigManager {
     /// hold, `max_expire`, or the EXPIRE of the SOA of the zone at the apex where it is left out.
     /// A new row takes F and W at `serial`. A row that exists keeps F, and takes W at `serial`,
     /// with W plus 1 still inside the bound. On a zone that is frozen or `freeze-uncertain`,
-    /// `serial` stays less than 2^31 - 1 ahead of H (SWE-003).
+    /// `serial` stays less than 2^31 - 1 ahead of H (SWE-003). `old_serials` is the arc that
+    /// `--old-serials` states: every serial that a secondary of the apex can still hold. The
+    /// quarantine row takes it in place of its arc, and `None` writes every serial (ADR-322 point
+    /// 2). The server cannot check it, as it cannot check `max_expire`.
     ///
     /// # Errors
     ///
@@ -599,6 +602,7 @@ impl ConfigManager {
         apex: &str,
         serial: u32,
         max_expire: Option<u32>,
+        old_serials: Option<state::OldSerials>,
         actor: &str,
         now: i64,
     ) -> Result<WitnessCommandDone, WitnessCommandError> {
@@ -706,6 +710,7 @@ impl ConfigManager {
             },
             head,
             stated_expire: Some(stated),
+            stated_old: old_serials,
         };
         self.audited(opened, WitnessCommandKind::Raise, &[write], actor, now)
     }

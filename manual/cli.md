@@ -567,7 +567,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone journal settle-freeze` | A zone, by its directory under `zones/` | `--not-frozen` or `--frozen-at`                                  |
 | `zone witness list` | none                                           | none                                                                     |
 | `zone witness accept` | none                                         | `--max-expire`                                                           |
-| `zone witness raise` | An apex, and a serial                         | `--max-expire`                                                           |
+| `zone witness raise` | An apex, and a serial                         | `--max-expire`, `--old-serials`                                          |
 | `zone witness reset` | An apex                                       | none                                                                     |
 
 | Option       | Default    | Values                                                     |
@@ -1088,6 +1088,19 @@ whole-zone time of the apex. `accept`, `raise` with no `--old-serials`, and a `r
 row or of a row from a restore or from a build before this one cannot know them, so they count
 every serial: the apex then sends whole zones until `raise` names them. The line of each command,
 and `zone witness list`, say what ends the wait.
+
+`--old-serials <A..B>` of `raise` names them: every serial that a secondary of the apex can still
+hold of its old history, reachable or cut off, from A forward to B, such as `--old-serials
+2026110100..2026110204`. Read each secondary for it, as for the serial of `raise`, and give the
+range that holds them all: the server cannot check it. The range takes the place of the one that
+stands. It is refused where it spans 2^31 - 1 serials or more, since no serial is ahead of it, where
+it leaves out the serial that the row of the apex holds before the command, and where it leaves out
+an end of a range that stands and that a serial can pass, which the server knows already. Run it
+after `accept`, once for each apex, and after a `reset` that counted every serial.
+
+```bash
+tadoru zone witness raise home.arpa 2026110205 --old-serials 2026110100..2026110204
+```
 
 ## `tadoru blocking`
 

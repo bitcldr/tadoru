@@ -57,8 +57,9 @@ pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), Stri
             apex,
             serial,
             max_expire,
+            old_serials,
         } => manager
-            .raise_witness(&apex, serial, max_expire, &actor, at)
+            .raise_witness(&apex, serial, max_expire, old_serials, &actor, at)
             .map_err(said)?
             .lines(),
         ZoneWitnessCommand::Reset { apex } => manager

@@ -91,6 +91,7 @@ fn a_reset_alone_clears_the_mark() {
         },
         head: FreezeHead::NotFrozen,
         stated_expire: Some(EXPIRE),
+        stated_old: None,
     };
     let problem = refusal(audited(&store, &[raise]), "raise");
     assert!(problem.contains("2^31"), "{problem}");

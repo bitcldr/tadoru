@@ -117,6 +117,7 @@ fn moved_after_the_backup() -> (tempfile::TempDir, Roots, PathBuf) {
             apex: String::from("other.test"),
             serial: 40,
             max_expire: Some(3600),
+            old_serials: None,
         },
     );
     let archive = dir.path().join("node.tar.gz");
@@ -133,6 +134,7 @@ fn moved_after_the_backup() -> (tempfile::TempDir, Roots, PathBuf) {
             apex: String::from("home.arpa"),
             serial: 5,
             max_expire: None,
+            old_serials: None,
         },
     );
     (dir, roots, archive)
@@ -159,6 +161,7 @@ fn a_command_after_step_one(roots: &Roots) {
                 row,
                 head: state::FreezeHead::NotFrozen,
                 stated_expire: None,
+                stated_old: None,
             }],
             now,
         )

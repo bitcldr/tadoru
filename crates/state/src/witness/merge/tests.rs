@@ -1113,6 +1113,7 @@ fn a_restore_settles_the_audit_rows_in_place_before_it_replaces_the_ledger() {
             row: raised(served("a.test", 1, 7)),
             head: FreezeHead::NotFrozen,
             stated_expire: None,
+            stated_old: None,
         }];
         let intent = local
             .intent_of(WitnessCommandKind::Raise, &writes, NOW - 60)

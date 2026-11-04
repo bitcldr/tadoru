@@ -290,11 +290,15 @@ pub enum WitnessWrite {
     /// `raise` writes a serial and no digest: a new row with F and W at the serial, or W ahead of
     /// the old W with W plus 1 still inside the bound, so the move past W has room (SWD-002). F
     /// never changes, and the row becomes `Served`. `head`, `stated_expire` and `row.max_expire`
-    /// are as for `accept`. An audited command writes it.
+    /// are as for `accept`. `stated_old` is the arc of every serial that a secondary of the apex
+    /// can still hold, as the operator states it with `--old-serials`: the quarantine row holds it
+    /// in place of its arc, and `None` writes every serial (ADR-322 point 2). An audited command
+    /// writes it.
     Raise {
         row: WitnessRow,
         head: FreezeHead,
         stated_expire: Option<u32>,
+        stated_old: Option<OldSerials>,
     },
     /// `reset` of an apex with a zone: F becomes W, and the row becomes `Served`. An audited
     /// command writes it.
@@ -348,12 +352,20 @@ impl WitnessWrite {
         }
     }
 
+    /// The arc of old serials that the command states, or `None`.
+    fn stated_old(&self) -> Option<OldSerials> {
+        match self {
+            Self::Raise { stated_old, .. } => *stated_old,
+            _ => None,
+        }
+    }
+
     /// How the command writes the old serials of the quarantine row of its apex, where `old` is the
     /// row before it and `covered` says whether the apex is out of the table `uncovered`
     /// (ADR-322 point 2). A reset of a covered `Served` row takes its first and its last serial
-    /// with the arc that stands, and of any other row every serial. `accept` and `raise` write
-    /// every serial: their row lifts a fence or a lost history, whose old serials this node does
-    /// not know.
+    /// with the arc that stands, and of any other row every serial. `accept`, and `raise` with no
+    /// statement, write every serial: their row lifts a fence or a lost history, whose old serials
+    /// this node does not know. A statement writes its arc.
     fn old_serials(&self, old: Option<&WitnessRow>, covered: bool) -> OldWrite {
         match self {
             Self::Reset { .. } | Self::Forget { .. } => match old {
@@ -362,8 +374,10 @@ impl WitnessWrite {
                 }
                 _ => OldWrite::Take(OldSerials::EVERY),
             },
+            Self::Raise { stated_old, .. } => {
+                OldWrite::Replace(stated_old.unwrap_or(OldSerials::EVERY))
+            }
             Self::Accept { .. }
-            | Self::Raise { .. }
             | Self::Serve(_)
             | Self::Seed(_)
             | Self::Import(_)
@@ -696,7 +710,7 @@ impl SerialWitness {
                 new: new_content,
                 stated: write.stated_expire(),
                 quarantine: written,
-                stated_old: None,
+                stated_old: write.stated_old(),
             });
         }
         let intent = kind.map(|kind| WitnessIntent {
@@ -995,6 +1009,11 @@ fn apply(
         | WitnessWrite::Accept { row: new, .. }
         | WitnessWrite::Raise { row: new, .. } => {
             let old = old.map(inside_bound).transpose()?;
+            // The arc of the quarantine row that a statement of `raise` meets (A-14B-005).
+            let standing = match write.stated_old() {
+                Some(_) => quarantine::old_serials_of(transaction, write.apex())?,
+                None => None,
+            };
             let allowed = match write {
                 WitnessWrite::Serve(_) | WitnessWrite::Seed(_) => {
                     serve_allows(old.as_ref(), new, lost)
@@ -1002,7 +1021,8 @@ fn apply(
                 WitnessWrite::Accept { head, .. } => accept_allows(old.as_ref(), new, *head)
                     .and_then(|()| expire_kept(old.as_ref(), new, write.stated_expire())),
                 WitnessWrite::Raise { head, .. } => raise_allows(old.as_ref(), new, *head)
-                    .and_then(|()| expire_kept(old.as_ref(), new, write.stated_expire())),
+                    .and_then(|()| expire_kept(old.as_ref(), new, write.stated_expire()))
+                    .and_then(|()| stated_old_fits(old.as_ref(), standing, write.stated_old())),
                 _ => import_allows(old.as_ref(), new, lost),
             };
             allowed.map_err(refused)?;
@@ -1286,6 +1306,43 @@ fn raise_allows(
     if !is_inside_bound(new.serial.wrapping_add(1), new.first) {
         return Err(
             "the serial leaves no room for one more step inside 2^31 from the first serial",
+        );
+    }
+    Ok(())
+}
+
+/// The rule of the arc of old serials that a `raise` states, over the row `old` and the arc
+/// `standing` of the quarantine row of its apex (ADR-322 point 2): it spans fewer than 2^31 - 1
+/// steps, since no serial is ahead of a longer one; it holds the last serial of a row that stands,
+/// which a node served; and it holds both ends of a standing arc that some serial passes, which is
+/// known, so a statement never drops a serial of it (A-14B-005). A standing arc that no serial
+/// passes, every serial among them, is what a statement exists to replace.
+fn stated_old_fits(
+    old: Option<&WitnessRow>,
+    standing: Option<OldSerials>,
+    stated: Option<OldSerials>,
+) -> Result<(), &'static str> {
+    let Some(stated) = stated else {
+        return Ok(());
+    };
+    if !stated.is_passable() {
+        return Err(
+            "the old serials that it states span 2^31 - 1 steps or more, so no serial is ahead of \
+             them",
+        );
+    }
+    if old.is_some_and(|old| !stated.holds(old.serial)) {
+        return Err(
+            "the old serials that it states do not hold the last serial of the row, which a node \
+             served",
+        );
+    }
+    if standing.is_some_and(|arc| {
+        arc.is_passable() && !(stated.holds(arc.first()) && stated.holds(arc.last()))
+    }) {
+        return Err(
+            "the old serials that it states leave out an end of the old serials of the quarantine \
+             row, which are known",
         );
     }
     Ok(())
