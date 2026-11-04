@@ -1,0 +1,328 @@
+//! The way from a log line to standard output: a bounded queue in memory, and one thread that
+//! writes it (ADR-326).
+//!
+//! Each thread that logs formats its line and puts the bytes in the queue. It never waits: where
+//! the queue is full, the new line is dropped whole and counted. A reader of standard output that
+//! stops reading, such as a log driver in its blocking mode or a paused terminal, then holds the
+//! thread of the log alone, and the server, its stop and the thread of the signals go on.
+
+use std::io::{self, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::time::{Duration, Instant};
+
+use tracing_subscriber::fmt::MakeWriter;
+
+/// The lines that the queue holds.
+const LINES: usize = 16_384;
+
+/// How long a stop gives the queue to reach standard output.
+pub(crate) const DRAIN: Duration = Duration::from_secs(2);
+
+/// How long a second signal gives the queue before the process ends.
+pub(crate) const DRAIN_AGAIN: Duration = Duration::from_millis(500);
+
+/// The bounds of one queue.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Bounds {
+    pub(super) lines: usize,
+}
+
+/// Why a line never reached standard output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Loss {
+    /// The queue had no room.
+    QueueFull,
+    /// Standard output refused the write, or took part of it.
+    WriteFailed,
+    /// The thread of the log ended, after a panic: the lines that it held, those in the queue
+    /// then, and those sent after.
+    WriterGone,
+}
+
+impl Loss {
+    const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// How a drain ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Drained {
+    /// The thread wrote every line queued before the drain, and flushed standard output.
+    Written,
+    /// The bound passed first.
+    TimedOut,
+    /// The thread of the log ended.
+    WriterGone,
+}
+
+/// One piece of the queue.
+enum Piece {
+    Bytes(Held),
+    /// Flush the sink, then answer.
+    Flush(mpsc::Sender<()>),
+}
+
+/// What the producers and the thread of the log share.
+pub(super) struct Shared {
+    /// The lines lost since the start, for each [`Loss`]. Never reset.
+    total: [AtomicU64; 3],
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            total: Default::default(),
+        }
+    }
+
+    /// Count one line lost for `loss`.
+    fn lose(&self, loss: Loss) {
+        self.total[loss.index()].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The bytes of one line.
+struct Held {
+    bytes: Vec<u8>,
+    shared: Arc<Shared>,
+}
+
+impl Held {
+    fn new(shared: &Arc<Shared>) -> Self {
+        Self {
+            bytes: Vec::new(),
+            shared: Arc::clone(shared),
+        }
+    }
+
+    /// Add `more` to the line.
+    fn extend(&mut self, more: &[u8]) -> Result<(), Loss> {
+        self.bytes.extend_from_slice(more);
+        Ok(())
+    }
+
+    /// The line was written, or is lost for `loss`, and is counted once.
+    fn settle(self, loss: Option<Loss>) {
+        if let Some(loss) = loss {
+            self.shared.lose(loss);
+        }
+    }
+}
+
+/// The queue to standard output, which both forms of the log write to. A clone is another handle
+/// to the same queue.
+#[derive(Clone)]
+pub(crate) struct Pipe {
+    shared: Arc<Shared>,
+    sender: SyncSender<Piece>,
+}
+
+impl Pipe {
+    /// Start the thread of the log, which writes standard output. Where it cannot start, the start
+    /// of the server fails, because a log that writes on the thread of each line is what this
+    /// replaces.
+    pub(crate) fn start() -> io::Result<Self> {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("TADORU_TEST_FAIL_LOG_WRITER").is_some() {
+            return Err(io::Error::other("a test asked the writer not to start"));
+        }
+        Self::with_bounds(Bounds { lines: LINES }, io::stdout())
+    }
+
+    pub(super) fn with_bounds<W: Write + Send + 'static>(
+        bounds: Bounds,
+        sink: W,
+    ) -> io::Result<Self> {
+        let (sender, receiver) = mpsc::sync_channel(bounds.lines);
+        let shared = Arc::new(Shared::new());
+        std::thread::Builder::new()
+            .name("log".to_string())
+            .spawn(move || write_pieces(&receiver, sink))?;
+        Ok(Self { shared, sender })
+    }
+
+    #[cfg(test)]
+    pub(super) fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
+    /// A handle that drains this queue for at most `bound` when it drops.
+    pub(crate) fn drain_at_drop(&self, bound: Duration) -> DrainAtDrop {
+        DrainAtDrop {
+            pipe: self.clone(),
+            bound,
+        }
+    }
+
+    /// Wait until the thread of the log wrote every line queued before this call, or until `bound`
+    /// passes. One deadline covers the wait for room in the queue and
+    /// the wait for the answer. It never joins the thread, so a thread held in a write cannot hold
+    /// it longer.
+    pub(crate) fn drain(&self, bound: Duration) -> Drained {
+        let deadline = Instant::now() + bound;
+        let (ack, acked) = mpsc::channel();
+        let mut piece = Piece::Flush(ack);
+        loop {
+            match self.sender.try_send(piece) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => return Drained::WriterGone,
+                Err(TrySendError::Full(back)) => {
+                    if Instant::now() >= deadline {
+                        return Drained::TimedOut;
+                    }
+                    piece = back;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+        match acked.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(()) => Drained::Written,
+            Err(mpsc::RecvTimeoutError::Timeout) => Drained::TimedOut,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Drained::WriterGone,
+        }
+    }
+
+    /// Hand the line in `held` to the thread of the log, or count it as lost.
+    fn send(&self, held: Held) {
+        if held.bytes.is_empty() {
+            return held.settle(None);
+        }
+        let (piece, loss) = match self.sender.try_send(Piece::Bytes(held)) {
+            Ok(()) => return,
+            Err(TrySendError::Full(piece)) => (piece, Loss::QueueFull),
+            Err(TrySendError::Disconnected(piece)) => (piece, Loss::WriterGone),
+        };
+        if let Piece::Bytes(held) = piece {
+            held.settle(Some(loss));
+        }
+    }
+}
+
+/// A [`Pipe`] that drains at its drop, for at most its bound, so each way out of the start writes
+/// what waits in the queue: a return, an error and an unwind ([`Pipe::drain_at_drop`]).
+pub(crate) struct DrainAtDrop {
+    pipe: Pipe,
+    bound: Duration,
+}
+
+impl Drop for DrainAtDrop {
+    fn drop(&mut self) {
+        let _ = self.pipe.drain(self.bound);
+    }
+}
+
+/// The writer of one event.
+pub(crate) struct Line<'a> {
+    pipe: &'a Pipe,
+    state: State,
+}
+
+enum State {
+    Queued(Held),
+    /// Refused and counted, so the rest of the event is dropped too.
+    Refused,
+}
+
+impl<'a> MakeWriter<'a> for Pipe {
+    type Writer = Line<'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        let state = State::Queued(Held::new(&self.shared));
+        Line { pipe: self, state }
+    }
+}
+
+impl Write for Line<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let refused = match &mut self.state {
+            State::Queued(held) => held.extend(bytes).err(),
+            State::Refused => None,
+        };
+        if let Some(loss) = refused
+            && let State::Queued(held) = std::mem::replace(&mut self.state, State::Refused)
+        {
+            held.settle(Some(loss));
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Line<'_> {
+    fn drop(&mut self) {
+        match std::mem::replace(&mut self.state, State::Refused) {
+            State::Queued(held) => self.pipe.send(held),
+            State::Refused => {}
+        }
+    }
+}
+
+/// The sink of the thread of the log, and whether its last write stopped part way.
+struct Out<W> {
+    sink: W,
+    cut: bool,
+}
+
+impl<W: Write> Out<W> {
+    /// Write `bytes` whole. After a write that stopped part way, a newline goes first, so the cut
+    /// line is one broken line and the next one is whole.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.cut_ended().and_then(|()| self.whole(bytes))
+    }
+
+    fn cut_ended(&mut self) -> io::Result<()> {
+        if self.cut {
+            self.whole(b"\n")?;
+            self.cut = false;
+        }
+        Ok(())
+    }
+
+    fn whole(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        let mut started = false;
+        while !bytes.is_empty() {
+            match self.sink.write(bytes) {
+                Ok(0) => {
+                    self.cut |= started;
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                Ok(written) => {
+                    started = true;
+                    bytes = bytes.get(written..).unwrap_or_default();
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    self.cut |= started;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The thread of the log: write each piece in the order of the queue, until every handle is gone.
+fn write_pieces<W: Write>(receiver: &Receiver<Piece>, sink: W) {
+    let mut out = Out { sink, cut: false };
+    while let Ok(piece) = receiver.recv() {
+        match piece {
+            Piece::Bytes(held) => {
+                let failed = out.write(&held.bytes).is_err();
+                held.settle(failed.then_some(Loss::WriteFailed));
+            }
+            Piece::Flush(ack) => {
+                let _ = out.sink.flush();
+                let _ = ack.send(());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

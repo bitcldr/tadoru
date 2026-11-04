@@ -92,6 +92,9 @@ tokio = { workspace = true, features = ["test-util"] }
 base64.workspace = true
 # A record of the `log` crate, for the test that the bridge to `tracing` is installed.
 log.workspace = true
+# A pipe that the test fills, and a paused pseudoterminal, as standard output of the server
+# (`tests/log_stuck.rs`).
+rustix = { workspace = true, features = ["pipe", "termios", "pty"] }
 tempfile.workspace = true
 # A DNS over TLS client and its certificates, for the tests that a TLS address of the listener
 # set answers.

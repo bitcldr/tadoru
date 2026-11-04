@@ -9068,3 +9068,57 @@ the lists in `10-web-console/07-hourly-stats.md`.
     the pages that a write touched (it cannot be limited so); the lists in a file of their own (a
     transaction across two files is not atomic across a crash); a measure again on a timer (the
     stall again).
+
+## ADR-326: A log line is dropped rather than hold the server where standard output does not take it (adds to ADR-083 to ADR-085)
+
+Decided 2026-11-04 by the maintainer (decision 129), for the open line of review R-NTS-001 in
+`12-zone-replication/04-notify.md`. ADR-083 to ADR-085 choose what is logged and in what form, and
+they stand. This decides how a line reaches standard output.
+
+- **Context:** each thread that logged wrote standard output itself. A reader that stops reading,
+  such as a log driver in its blocking mode, a paused terminal or a stuck collector, held every
+  thread that logged: the start, the query path where it logs, NOTIFY, the updates and the stop.
+  The thread of the signals logged too, so a second SIGTERM could not end the process, and only
+  SIGKILL did.
+- **Decision:**
+  1. A line goes into a bounded queue in memory, of 16 384 lines and 8 MiB, and one thread, `log`,
+     writes the queue to standard output. The bytes of a line are reserved before they are copied,
+     and a buffer that grows reserves its old and its new size for the moment of the move. So the
+     queue, the line being written and the copies being made stay inside 8 MiB together.
+  2. Where the queue is full, the new line is dropped whole. The log never cuts a line it admits,
+     and keeps the oldest lines rather than the newest. A thread that logs never waits.
+  3. Every log line is best effort, at every level, the lines of the start, of the stop and of
+     errors included. The audit rows of `auth.sqlite` and the command ledger are records, not log
+     lines, and keep their guarantees. A record that must not be lost goes to durable storage,
+     never to a class of log lines that waits.
+  4. The thread of the log writes one `WARN` line with the count of what was dropped, once the
+     queue has room again, on its own thread and outside the queue. The line obeys the level and
+     the targets of the log. The count waits until such a line is written.
+  5. The counter `dns_log_dropped_total{reason}` counts every line lost while the process runs:
+     `queue_full`, `too_large`, `write_failed`, and `writer_gone` for the lines of a thread of the
+     log that ended in a panic. Each reason is on the page from the start, at 0. It counts where
+     the warning cannot: while standard output is blocked and while warnings are hidden. The lines
+     that still wait at the exit are lost with no count.
+  6. A stop gives the queue 2 seconds to reach standard output, and a second signal 500
+     milliseconds. Past them, what waits is lost. The numbers are constants.
+  7. A start whose thread of the log cannot start fails before it serves, with exit status 1.
+     There is no fallback to a log that waits.
+  8. The setup token on a terminal goes through the same queue, outside the log, and a full queue
+     drops it. The file of the token holds it.
+  9. Standard error is outside the queue: the message of a panic and the last error line of a
+     start still write it at once, and can wait on a full standard error at the very end.
+- **Consequences:**
+  - The server and its stop never wait on whoever reads the log, and the second signal ends the
+    process again.
+  - Lines can be lost at a stalled reader, at a crash, and past the bound of a stop. A reader
+    slower than a log at `trace` loses lines rather than slowing the queries.
+  - Up to about 9 MiB more memory: 8 MiB of lines and about 1 MiB of slots of the queue. The
+    buffer of each thread in which `tracing-subscriber` formats an event is outside that bound.
+  - A test that reads the log of a built binary reads it after the exit, so it relies on the drain
+    at each way out of the start. A new `std::process::exit` in the server path loses the queue.
+  - Rejected: a queue that waits when full (it moves the wait, and does not remove it);
+    `O_NONBLOCK` on standard output (unsafe code, or a flag on a descriptor that other processes
+    share, which changes their writes); dropping the oldest lines (a lock across the queue, and
+    the start of an incident is what an operator reads first); a class of lines that waits and is
+    never dropped (it brings the wait back); a fallback to the old writer where the thread cannot
+    start (it brings the stall back).
