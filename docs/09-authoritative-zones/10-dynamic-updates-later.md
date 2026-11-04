@@ -397,6 +397,15 @@ the design of each stays in `05-dynamic-updates.md`.
       delta of each kind of change written out. `manual/troubleshooting.md` says what a mark counts.
 - [x] Aging, A1b3: the bound after a change equals the bound of the zone after, in the fuzz targets
       `zone_update`, `zone_edit` and `replay_fold`, and in the edit property test.
+- [x] Aging, A1b3a: the check of the bound in `replay_fold` takes a frame that deletes a line
+      while off and adds its record again as new with a time. The replay serves the record with
+      its time, and the bound of the zone counts its mark (ADR-156 point 2). A change reads that
+      line and that add as a turn on, which has no time, so no change writes that add, and the
+      bound that the target read from the change was 32 octets short. A fuzz run found it. The
+      check now keeps that add out of the change and counts its line and its mark by hand. It
+      moved to `tests/support/replay_rules.rs`, so `cargo test` runs it on every regression of
+      `replay_fold`. The replay and the bound do not change. Test: the regression
+      `off-line-added-again-timed`, with its named test.
 - [x] Aging, A1b4: `Change.times` as `zone::Times`, sorted in canonical DNS order (the order of
       `Zone::times`), with one entry per record, and checked against the records that the change
       adds as new (A1BP-004).

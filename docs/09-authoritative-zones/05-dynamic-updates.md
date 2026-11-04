@@ -2171,6 +2171,14 @@ As built so far (A1a2 to A4c2, and A3a1 to A3a4):
   record that the zone serves as written, which the change does not remove or turn on, is a time
   change: its line stays, and its mark comes, goes or stays. So a set on a static record adds 32
   octets, a clear takes 32 away, and a new time adds nothing. A record turned off has no mark.
+  A change has no flag per record, so a record that it removes off and adds again is a turn on,
+  with no mark, and `Transaction::change` writes it as one. A frame of another writer can delete
+  a line while off and add its record again as new with a time. The replay serves that record
+  with its time, as point 2 of ADR-156 reads the adds after the removals, and the bound of the
+  zone counts its mark. No change writes that add, so `Change::text_bound_after` has no change for
+  it. The check of the bound in the fuzz target `replay_fold` and in `tests/regressions.rs`
+  (`tests/support/replay_rules.rs`) keeps that add out of the change, and counts its line and its
+  mark by hand.
 - `Change.times` is a `zone::Times` (A1b4): one time per record by its identity, in canonical DNS
   order, built by `Times::new`, which refuses a record twice. So the order of a list never decides
   which time a frame writes. The field is the crate's, and `Change::with_times` is the one way to

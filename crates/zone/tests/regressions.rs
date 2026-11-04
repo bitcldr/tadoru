@@ -33,6 +33,11 @@ mod mark_rules;
 #[path = "support/transfer_rules.rs"]
 mod transfer_rules;
 
+/// The rule that each frame carries the bound of the text, as the fuzz target `replay_fold` holds
+/// it.
+#[path = "support/replay_rules.rs"]
+mod replay_rules;
+
 /// The targets that have a replay below. A regression directory of another target would sit there
 /// untested, so `every_regression_directory_is_replayed` fails on one.
 const REPLAYED: &[&str] = &["zone_read", "zone_update", "replay_fold", "zone_rewrite"];
@@ -580,7 +585,8 @@ fn folded(
 /// Every input of `replay_fold` folds to what the replay one by one gives, as the target holds it:
 /// the same zone, the same error, or a zone where the replay one by one finds a zone that breaks a
 /// rule. Then the break is not the last transaction, and the run up to it folds to the same
-/// refusal.
+/// refusal. Where both give a zone, each frame carries the bound of the text
+/// (`support/replay_rules.rs`), and each time of the zone is the time of a record that it serves.
 #[test]
 fn every_journal_folds_as_it_replays() {
     for (name, bytes) in inputs("replay_fold") {
@@ -591,7 +597,11 @@ fn every_journal_folds_as_it_replays() {
             continue;
         };
         match (&fold, &each) {
-            (Ok(fold), Ok(each)) => assert_eq!(fold, each, "{name}"),
+            (Ok(fold), Ok(each)) => {
+                assert_eq!(fold, each, "{name}");
+                replay_rules::bounds_carry(&zone, &transactions);
+                assert!(fold.times_are_held(), "{name}");
+            }
             (Err(fold), Err(each)) => assert_eq!(fold, each, "{name}"),
             (Ok(_), Err(zone::ReplayError::Broken { sequence, .. })) => {
                 let at = transactions
@@ -652,6 +662,99 @@ fn a_break_at_the_end_is_refused() {
         "{each:?}"
     );
     assert_eq!(fold, each);
+}
+
+/// A frame that deletes a line while off and adds its record again as new, with a time, replays to
+/// the record served with that time, and the bound of the text counts its mark (ADR-156 point 2:
+/// the adds come after the removals, and a new record takes its time). No `Change` writes the
+/// frame: a change reads that line and that add as a turn on, which has no time. So its frame
+/// refuses the time, and its bound lacks the mark. The target judged the bound of that change, and
+/// failed on the 32 octets of the mark. `support/replay_rules.rs` now keeps that add out of the
+/// change and counts its line and its mark by hand, and `every_journal_folds_as_it_replays` runs
+/// it on this input. Breaks: a replay that keeps the record off, or drops its time, and a bound
+/// that leaves the mark out.
+#[test]
+fn an_off_line_added_again_with_a_time_is_served_with_its_mark() {
+    use zone::journal::{Addition, JournalError, Removal, Transaction};
+    let bytes = inputs("replay_fold")
+        .into_iter()
+        .find(|(name, _)| name == "off-line-added-again-timed")
+        .map(|(_, bytes)| bytes)
+        .expect("the input off-line-added-again-timed");
+    let (zone, transactions) = as_the_fold_reads(&bytes).expect("an input that reads");
+    let [frame] = transactions.as_slice() else {
+        panic!("one frame: {transactions:?}");
+    };
+    let line = zone
+        .turned_off()
+        .first()
+        .expect("the zone holds a line off")
+        .clone();
+    let deleted = frame
+        .removed
+        .iter()
+        .find(|removed| removed.record == line)
+        .expect("the frame removes the line");
+    assert_eq!(deleted.how, Removal::DeletedWhileOff);
+    let again = frame
+        .added
+        .iter()
+        .find(|added| added.record == line)
+        .expect("the frame adds the record again");
+    assert_eq!(again.how, Addition::New);
+    let time = again
+        .refreshed
+        .and_then(|time| zone::Refreshed::new(time.get()))
+        .expect("the add carries a time");
+
+    let (fold, each) = folded(&bytes).expect("an input that reads");
+    let after = each.expect("the frame replays");
+    assert_eq!(fold.as_ref(), Ok(&after));
+    assert!(after.turned_off().is_empty(), "the line leaves the list");
+    assert!(
+        after.holds().any(|record| *record == line),
+        "the record is served"
+    );
+    assert_eq!(after.time_of(&line), Some(time));
+    assert!(after.times_are_held());
+
+    // The bound of the zone after: the SOA and the line go, the new SOA and the record with its
+    // mark of 32 octets come.
+    let soa = |zone: &Zone| {
+        zone.holds()
+            .find(|record| record.record_type() == RecordType::SOA)
+            .expect("a SOA")
+            .clone()
+    };
+    let (soa_before, soa_after) = (soa(&zone), soa(&after));
+    let bound = zone.text_bound()
+        - Zone::record_text_bound(&soa_before, None)
+        - Zone::record_text_bound(&line, None)
+        + Zone::record_text_bound(&soa_after, None)
+        + Zone::record_text_bound(&line, Some(time));
+    assert_eq!(after.text_bound(), bound);
+    assert_eq!(
+        Zone::record_text_bound(&line, Some(time)) - Zone::record_text_bound(&line, None),
+        32
+    );
+
+    // The change that names the same records is a turn on: its bound has no mark, and its frame
+    // refuses the time, so no change writes this frame.
+    let mut change = zone::Change::default();
+    change.removed = vec![soa_before];
+    change.added = vec![soa_after, line.clone()];
+    change.off_removed = vec![line.clone()];
+    let change = change
+        .with_times(zone::Times::new(vec![(line.clone(), time)]).expect("one time"))
+        .expect("a change takes a time on a record that it turns on");
+    assert_eq!(
+        change.text_bound_after(&zone, zone.text_bound()),
+        Some(bound - 32)
+    );
+    assert!(matches!(
+        Transaction::change(1, (1, 2), 0, [0; 16], &change),
+        Err(JournalError::TimeUnwritten { .. })
+    ));
 }
 
 /// The text and the document of one input of `zone_rewrite`, as the target reads them: the text up
