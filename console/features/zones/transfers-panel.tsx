@@ -114,9 +114,7 @@ function Panel({ zone, tag, rows, lines, limits }: PanelProps) {
             if (edit === "thawFirst") focusThaw()
           }}
           name={name}
-          // The drawer changes the servers to notify. Who can transfer the
-          // zone comes to the drawer in the next task of the design.
-          rows={rows.filter((row) => row === "notify")}
+          rows={rows}
           replication={zone.replication}
           tag={tag}
           limits={limits}

@@ -251,9 +251,9 @@ those servers. The panel shows:
 A zone transfer copies the whole zone to a secondary server, which then answers for it too. NOTIFY
 is a short message that tells a secondary server that the zone changed, so that it asks for the new
 version at once. Click the title of the panel to read both meanings. Every role reads the panel.
-An operator and an admin change "Servers to notify" with "Edit" ("Change the transfers of a
-zone" below). The console does not change "Who can transfer" of a zone yet. On the server, both
-settings are in the file `zones/<zone-id>/zone.toml` of the configuration root.
+An operator and an admin change both settings with "Edit" ("Change the transfers of a zone"
+below). On the server, they are in the file `zones/<zone-id>/zone.toml` of the configuration
+root.
 
 The panel has two rows. Each row first says where its value comes from:
 
@@ -297,16 +297,23 @@ NOTIFY of home.arpa" opens at the right side of the page. On a phone, it rises f
 A frozen zone has no "Edit", because the server does not change a frozen zone. The panel says
 "Thaw the zone first." in its place. A viewer gets neither. A zone that is off keeps "Edit".
 
-"Servers to notify" is a group of three choices: "The list of the DNS settings", "Nobody" and
-"Only these servers". The Tab key moves to the group, and the arrow keys move between its
-choices. The form opens with the choice that the zone has now. Under "Only these servers",
-"Servers" takes one server on each line, such as `192.0.2.53` or `[2001:db8::53]:5300`. Without
-a port, the server uses port 53.
+Each setting is a group of three choices. The Tab key moves to a group, and the arrow keys move
+between its choices. The form opens with the choices that the zone has now.
+
+- "Who can transfer this zone": "The rules of the DNS settings", "Nobody" or "Only these rules".
+  Under "Only these rules", each rule has "Networks": one address or network on each line, such
+  as `192.0.2.53` or `198.51.100.0/28`. "Remove rule" takes a rule out, and "Add a rule" adds
+  one, up to the limit of the server. A rule that has more conditions says "This rule has more
+  conditions, which the console does not show." The save keeps those conditions.
+- "Servers to notify": "The list of the DNS settings", "Nobody" or "Only these servers". Under
+  "Only these servers", "Servers" takes one server on each line, such as `192.0.2.53` or
+  `[2001:db8::53]:5300`. Without a port, the server uses port 53.
 
 A switch to another choice keeps what you typed until the panel closes. The save sends only the
 choice that shows. "Review" is off while the form holds no change. Click "Review". The panel
-first looks for "Only these servers" with no server, and for more servers than the limit of the
-server. The problem shows under "Servers". The server checks the form of each address.
+first looks for a rule with no network, "Only these rules" with no rule, "Only these servers"
+with no server, and a count over the limit of the server. Each problem shows under its field.
+The server checks the form of each address and network.
 
 The review takes the place of the form. It lists each setting that you changed, with its "Old
 value" and its "New value". "Back" returns to the form with what you typed. "Cancel" stays in the
@@ -324,8 +331,8 @@ check a change of `zone.toml` before the save, so the review says nothing about 
   zone first." takes the place of "Edit", and the focus goes to it.
 - The zone is gone. The toast says "home.arpa is gone. Another change removed it.", and the page
   goes back to the list.
-- The server refuses a value. The form comes back, with the words of the server under
-  "Servers", or above the fields.
+- The server refuses a value. The form comes back, with the words of the server under the
+  "Networks" of the rule, under "Servers", or above the fields.
 - The server does not say whether it saved. The review stays and says so. Click "Save changes"
   again to ask: it sends the same change again, and the server gives its first answer. The same
   change cannot apply twice.

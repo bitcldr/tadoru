@@ -1,4 +1,5 @@
-import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react"
+import { RiAddLine } from "@remixicon/react"
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
@@ -16,6 +17,7 @@ import { textOf } from "@/lib/phrase"
 import {
   CHOICE_WORDS,
   type Choice,
+  EMPTY_RULE,
   ROW_LABELS,
   type TransfersBody,
   transfersEdited,
@@ -37,7 +39,9 @@ const MOVED_ID = "transfers-moved"
 const UNKNOWN_ID = "transfers-unknown"
 const REVIEW_ID = "transfers-review"
 const REVIEW_BUTTON_ID = "transfers-review-button"
+const RULES_ERROR_ID = "transfers-rules-error"
 const SERVERS_ID = "transfers-servers"
+const ruleId = (index: number) => `transfers-rule-${index}`
 
 type TransfersDrawerProps = {
   open: boolean
@@ -120,7 +124,13 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
   function onReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setChecked(true)
-    if (transfersErrors(inputs, limits).servers) return focusOn(SERVERS_ID)
+    const found = Object.keys(transfersErrors(inputs, limits))
+    const first = found[0]
+    if (first !== undefined) {
+      const rule = /^rules\.(\d+)$/.exec(first)
+      focusOn(rule ? ruleId(Number(rule[1])) : first === "servers" ? SERVERS_ID : RULES_ERROR_ID)
+      return
+    }
     setView("review")
     focusOn(REVIEW_ID)
   }
@@ -140,7 +150,7 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
         const place = shownPlace(step.place, inputs)
         setShown({ kind: "refused", problem: step.problem, place })
         setView("form")
-        return focusOn(place.kind === "servers" ? SERVERS_ID : PROBLEM_ID)
+        return focusOn(place.kind === "rule" ? ruleId(place.index) : place.kind === "servers" ? SERVERS_ID : PROBLEM_ID)
       }
       case "unknown":
         setShown({ kind: "unknown", body })
@@ -160,7 +170,10 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
       </p>
     ) : null
   const refusal = shown.kind === "refused" ? shown : null
-  const serversRefusal = refusal?.place.kind === "servers" ? problemText(refusal.problem, t) : null
+  const refusedAt = (place: TransfersPlace["kind"], index?: number) =>
+    refusal !== null && refusal.place.kind === place && (refusal.place.kind !== "rule" || refusal.place.index === index)
+      ? problemText(refusal.problem, t)
+      : null
 
   if (view === "review") {
     return (
@@ -222,12 +235,42 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
     )
   }
 
-  const { notify } = inputs
+  const { transfer, notify } = inputs
   return (
     <form onSubmit={onReview} noValidate className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody className="gap-6">
         {refusal?.place.kind === "above" ? <ProblemLines problem={refusal.problem} id={PROBLEM_ID} /> : null}
         {movedLine}
+        {rows.includes("transfer") ? (
+          <ChoiceSet
+            legend="zones.transfers.whoThisZone"
+            row="transfer"
+            value={transfer.choice}
+            onChange={(choice) =>
+              edit({
+                ...inputs,
+                // "Only these rules" starts with one empty rule.
+                transfer: {
+                  choice,
+                  rules: choice === "these" && transfer.rules.length === 0 ? [EMPTY_RULE] : transfer.rules,
+                },
+              })
+            }
+          >
+            {transfer.choice === "these" ? (
+              <Rules
+                inputs={inputs}
+                onChange={edit}
+                most={limits.rules}
+                error={(index) => {
+                  const found = errors[`rules.${index}`]
+                  return found ? textOf(found, t) : refusedAt("rule", index)
+                }}
+                listError={errors.rules ? textOf(errors.rules, t) : null}
+              />
+            ) : null}
+          </ChoiceSet>
+        ) : null}
         {rows.includes("notify") ? (
           <ChoiceSet
             legend="zones.transfers.notify"
@@ -242,7 +285,7 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
                 help="zones.transfers.serversHelp"
                 value={notify.servers}
                 onChange={(servers) => edit({ ...inputs, notify: { ...notify, servers } })}
-                error={errors.servers ? textOf(errors.servers, t) : serversRefusal}
+                error={errors.servers ? textOf(errors.servers, t) : refusedAt("servers")}
               />
             ) : null}
           </ChoiceSet>
@@ -258,10 +301,12 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
   )
 }
 
-// Where the words of a refusal show. A place that the form does not show
-// gives the place above the fields.
+// Where the words of a refusal show. A place that the form does not show,
+// such as a rule that is not there, gives the place above the fields.
 function shownPlace(place: TransfersPlace, inputs: TransfersInputs): TransfersPlace {
-  if (place.kind === "servers" && inputs.notify.choice === "these") return place
+  const { transfer, notify } = inputs
+  if (place.kind === "rule" && transfer.choice === "these" && place.index < transfer.rules.length) return place
+  if (place.kind === "servers" && notify.choice === "these") return place
   return { kind: "above" }
 }
 
@@ -306,8 +351,95 @@ function ChoiceSet({
   )
 }
 
-// A text area with one entry on each line: its label, its help, and the
-// check of the console or the words of the server under it.
+// The rules of "Only these rules", each with its Networks and "Remove rule",
+// and "Add a rule" until the limit of the schema. After an add or a removal,
+// the focus goes to the Networks of a rule, or to "Add a rule".
+function Rules({
+  inputs,
+  onChange,
+  most,
+  error,
+  listError,
+}: {
+  inputs: TransfersInputs
+  onChange: (inputs: TransfersInputs) => void
+  most: number | undefined
+  error: (index: number) => string | null
+  listError: string | null
+}) {
+  const { t } = useTranslation()
+  const { rules } = inputs.transfer
+  const addId = useId()
+  const focusNext = useRef<string | null>(null)
+  useEffect(() => {
+    if (focusNext.current === null) return
+    document.getElementById(focusNext.current)?.focus()
+    focusNext.current = null
+  }, [rules.length])
+  const withRules = (next: TransfersInputs["transfer"]["rules"]) =>
+    onChange({ ...inputs, transfer: { ...inputs.transfer, rules: next } })
+  return (
+    <div className="border-muted flex flex-col gap-4 border-l-2 pl-4">
+      {rules.map((rule, index) => {
+        const number = index + 1
+        const titleId = `${ruleId(index)}-title`
+        return (
+          <div key={index} role="group" aria-labelledby={titleId} className="flex flex-col gap-2">
+            <p id={titleId} className="text-sm font-semibold">
+              {t("zones.transfers.rule", { number })}
+            </p>
+            <ListField
+              id={ruleId(index)}
+              label="zones.transfers.networks"
+              help="zones.transfers.networksHelp"
+              value={rule.networks}
+              onChange={(networks) => withRules(rules.map((one, at) => (at === index ? { ...one, networks } : one)))}
+              error={error(index)}
+              note={Object.keys(rule.others).length > 0 ? t("zones.transfers.moreConditions") : null}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="self-start"
+              aria-describedby={titleId}
+              onClick={() => {
+                focusNext.current = rules.length > 1 ? ruleId(Math.min(index, rules.length - 2)) : addId
+                withRules(rules.filter((_, at) => at !== index))
+              }}
+            >
+              {t("zones.transfers.removeRule")}
+            </Button>
+          </div>
+        )
+      })}
+      {most === undefined || rules.length < most ? (
+        <Button
+          id={addId}
+          type="button"
+          variant="outline"
+          size="sm"
+          className="self-start"
+          onClick={() => {
+            focusNext.current = ruleId(rules.length)
+            withRules([...rules, EMPTY_RULE])
+          }}
+        >
+          <RiAddLine aria-hidden data-icon="inline-start" />
+          {t("zones.transfers.addRule")}
+        </Button>
+      ) : null}
+      {listError ? (
+        <FieldError id={RULES_ERROR_ID} tabIndex={-1} className="outline-none">
+          {listError}
+        </FieldError>
+      ) : null}
+    </div>
+  )
+}
+
+// A text area with one entry on each line: its label, its help, a note, and
+// the check of the console or the words of the server under it.
 function ListField({
   id,
   label,
@@ -315,6 +447,7 @@ function ListField({
   value,
   onChange,
   error,
+  note = null,
 }: {
   id: string
   label: string
@@ -322,9 +455,10 @@ function ListField({
   value: string
   onChange: (value: string) => void
   error: string | null
+  note?: string | null
 }) {
   const { t } = useTranslation()
-  const describedBy = error ? `${id}-help ${id}-error` : `${id}-help`
+  const describedBy = [`${id}-help`, note ? `${id}-note` : "", error ? `${id}-error` : ""].filter(Boolean).join(" ")
   return (
     <Field data-invalid={error ? true : undefined}>
       <FieldLabel htmlFor={id}>{t(label)}</FieldLabel>
@@ -340,6 +474,11 @@ function ListField({
         aria-describedby={describedBy}
       />
       <FieldDescription id={`${id}-help`}>{t(help)}</FieldDescription>
+      {note ? (
+        <p id={`${id}-note`} className="text-muted-foreground text-sm">
+          {note}
+        </p>
+      ) : null}
       {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
     </Field>
   )
