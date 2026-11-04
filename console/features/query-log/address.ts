@@ -1,5 +1,7 @@
 // The check of the device of the query log: one IPv4 or IPv6 address, which
 // the server takes as `client`.
+import type { ComboboxRootChangeEventReason } from "@base-ui/react/combobox"
+
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
 
 // Each part of an IPv6 address is one to four hex digits. One `::` stands for
@@ -30,3 +32,22 @@ function isIpv6(text: string): boolean {
 export function isAddress(text: string): boolean {
   return IPV4.test(text) || (text.includes(":") && isIpv6(text))
 }
+
+// The device that the field applies: its text without the spaces around it,
+// or null for any device when the field is empty.
+export function deviceOf(text: string): string | null {
+  const address = text.trim()
+  return address === "" ? null : address
+}
+
+// Whether the device field takes a change of its text, by the reason that the
+// combobox gives: a key that the user typed, or a pick of a device. The
+// combobox holds no value, and puts the empty text of that value back when
+// its list closes, which would drop a typed address.
+export function takesText(reason: string): boolean {
+  return TAKEN.some((each) => each === reason)
+}
+
+// The reasons that the field takes, held to the type of Base UI, so a rename
+// of a reason fails the type check.
+const TAKEN = ["input-change", "item-press"] as const satisfies readonly ComboboxRootChangeEventReason[]
