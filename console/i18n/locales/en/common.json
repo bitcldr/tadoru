@@ -1790,7 +1790,7 @@
       "dnsSettings": "DNS settings",
       "dnsFailed": "The DNS settings did not load.",
       "servedSerial": "Last serial served",
-      "servedSerialInfo": "The newest serial that this zone served. A secondary that holds it is up to date.",
+      "servedSerialInfo": "The newest serial that the server wrote down for the name of this zone. The zone never serves a serial below it. While a change is served, or while the zone is stopped, it can be ahead of the serial in the header. A secondary is up to date when it holds the serial in the header.",
       "firstSerial": "First serial",
       "firstSerialInfo": "The serials of the zone stay less than 2^31 ahead of this one. At that point the zone stops until a command on the server starts a new history.",
       "off": "The zone is off. It transfers to nobody and sends no NOTIFY.",

@@ -7116,7 +7116,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`",
+            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
             "headers": {
               "cache-control": {
                 "schema": {
@@ -14462,6 +14462,12 @@
             "type": "boolean",
             "description": "Whether `zone.toml` turns the zone on. A zone turned off answers no name."
           },
+          "first_serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The first serial of the history of the apex in the serial witness: every serial that the\napex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present\nwith it alone.",
+            "minimum": 0
+          },
           "frozen_since": {
             "type": ["integer", "null"],
             "format": "int64",
@@ -14502,6 +14508,12 @@
             "type": "integer",
             "format": "int32",
             "description": "The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of\nits own.",
+            "minimum": 0
+          },
+          "served_serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The last serial that the apex of the zone served, from its row in the serial witness. A\nzone of the apex never serves a serial behind it. The value is the last copy of the rows\nthat the witness published, so a write in flight can leave it behind the row on the disk\nfor a moment. It can be ahead of `serial`: the row is written before the zone serves its new\nserial, and a zone that the witness stops can hold a serial behind its row until its serial\nmoves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or\npast the bound too. A row stays after its zone goes, so a zone made again at the apex, under\nany id, counts from it.",
             "minimum": 0
           },
           "serving": {

@@ -255,7 +255,7 @@ An operator and an admin change both settings with "Edit" ("Change the transfers
 below). On the server, they are in the file `zones/<zone-id>/zone.toml` of the configuration
 root.
 
-The panel has two rows. Each row first says where its value comes from:
+The panel has four rows. Each of the first two rows starts with where its value comes from:
 
 - "Who can transfer":
   - "The rules of the DNS settings": the zone takes the rules of "Who can transfer the zones" on
@@ -271,6 +271,20 @@ The panel has two rows. Each row first says where its value comes from:
     says "Nobody".
   - "Nobody": the zone tells no secondary server, whatever the DNS page says.
   - "Only these servers": the zone tells its own servers, one on each line under it.
+- "Last serial served": the newest serial that the server wrote down for the name of this zone,
+  such as 2026102104. The zone never serves a serial below it. A secondary server is up to date
+  when it holds the serial in the header of the page.
+- "First serial": the serial where the history of the zone starts. Every serial of the zone stays
+  less than 2^31 (2147483648) ahead of it. At that point the zone stops, until a command on the
+  server starts a new history.
+
+Click the label of a serial row to read what it means. The server keeps both serials in its serial
+witness, the record of the serials that each zone served, so that a serial never goes back. If the
+witness has no serials for the zone, such as a zone that never served, both rows show a dash. The
+last serial served can be ahead of the serial in the header while the server serves a new serial,
+and for as long as the zone is stopped. Both rows can also lag for a moment behind a change that
+the server is still writing, because the server copies its record after each write. Click "Read
+again" to read them again.
 
 A row that takes the value of the DNS page has the link "DNS settings" under it. The link opens
 the "Zones" tab of the DNS page. While the page reads the DNS settings, the row shows a gray line.
@@ -287,7 +301,7 @@ A line under the rows says when the server does not transfer the zone:
   of it and sends no NOTIFY."
 
 The first one that is true shows. A server that does not know a row gives no row, and a server
-that knows neither row gives no panel. If the console cannot read what the server knows, it shows
+that knows none of the four rows gives no panel. If the console cannot read what the server knows, it shows
 no panel. On a phone, each row has two lines: the label, then the value.
 
 ### Change the transfers of a zone

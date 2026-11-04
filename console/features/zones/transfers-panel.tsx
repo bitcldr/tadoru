@@ -19,6 +19,10 @@ import {
   dnsView,
   readsDnsSettings,
   ROW_LABELS,
+  SERIAL_LABELS,
+  type SerialLine,
+  serialLines,
+  showsPanel,
   type TransfersLimits,
   type TransfersLine,
   transfersEdit,
@@ -31,7 +35,8 @@ import {
 import { withoutFinalDot } from "@/features/zones/view"
 
 // The panel "Transfers and NOTIFY" of a primary zone: who can transfer the
-// zone, and the servers that it notifies. It shows only the rows that the
+// zone, the servers that it notifies, and the two serials that the serial
+// witness keeps for its apex. It shows only the rows that the
 // schema gives, and no panel while the OpenAPI document cannot be read
 // (ADR-007, ADR-013). An `operator` or an `admin` gets "Edit", which opens
 // the drawer of transfers-form.tsx. A writer of a frozen zone gets the line
@@ -44,8 +49,9 @@ export function TransfersPanel({ zone, tag }: { zone: ZoneRow; tag: string | und
   if (api.kind === "loading") return <Loading rows={2} className="h-10" />
   const rows = transfersRows(api.spec)
   const lines = transfersLines(rows, zone.replication)
-  if (lines.length === 0) return null
-  return <Panel zone={zone} tag={tag} rows={rows} lines={lines} limits={transfersLimits(api.spec)} />
+  const serials = serialLines(rows, zone)
+  if (!showsPanel(lines, serials)) return null
+  return <Panel zone={zone} tag={tag} rows={rows} lines={lines} serials={serials} limits={transfersLimits(api.spec)} />
 }
 
 type PanelProps = {
@@ -53,10 +59,11 @@ type PanelProps = {
   tag: string | undefined
   rows: readonly TransfersRow[]
   lines: readonly TransfersLine[]
+  serials: readonly SerialLine[]
   limits: TransfersLimits
 }
 
-function Panel({ zone, tag, rows, lines, limits }: PanelProps) {
+function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
   const { t } = useTranslation()
   const note = transfersNote(zone)
   const role = useSession()?.identity.role ?? null
@@ -102,6 +109,9 @@ function Panel({ zone, tag, rows, lines, limits }: PanelProps) {
         {lines.map((line) => (
           <Row key={line.row} line={line} dns={dns} />
         ))}
+        {serials.map((line) => (
+          <SerialRow key={line.row} line={line} />
+        ))}
       </dl>
       {note ? <p className="text-muted-foreground">{textOf(note, t)}</p> : null}
       {/* The drawer stays while a read freezes the zone, so a save then gets
@@ -126,6 +136,8 @@ function Panel({ zone, tag, rows, lines, limits }: PanelProps) {
   )
 }
 
+const DASH = "–"
+
 type DnsRead = UseQueryResult<Settings<ServerSettings>>
 
 // One row: its label, the word of its choice, then its entries. On a phone
@@ -140,6 +152,21 @@ function Row({ line, dns }: { line: TransfersLine; dns: DnsRead }) {
         {line.choice === "these" ? <Entries row={line.row} entries={line.entries} /> : null}
         {line.choice === "dns" ? <DnsEntries row={line.row} dns={dns} /> : null}
       </dd>
+    </>
+  )
+}
+
+// One serial: its label with the help of its tooltip, then the serial with
+// tabular figures, or a dash where the read carries none.
+function SerialRow({ line }: { line: SerialLine }) {
+  const { t } = useTranslation()
+  const { label, info } = SERIAL_LABELS[line.row]
+  return (
+    <>
+      <dt className="text-muted-foreground">
+        <CodeTip info={t(info)}>{t(label)}</CodeTip>
+      </dt>
+      <dd className="font-mono tabular-nums">{line.serial ?? DASH}</dd>
     </>
   )
 }

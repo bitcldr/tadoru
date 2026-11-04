@@ -78,8 +78,7 @@ export type TransfersLine = { row: "transfer" | "notify"; choice: Choice; entrie
 
 // The rows of the transfers and of NOTIFY, in the order of the panel. A
 // primary zone read by its id always carries `replication`. A read without
-// it, such as a stub, gives no row. The two serial rows are not here, because
-// the read of the zone does not carry the serials yet.
+// it, such as a stub, gives no row. serialLines gives the two serial rows.
 export function transfersLines(
   rows: readonly TransfersRow[],
   replication: ReplicationRow | undefined,
@@ -93,6 +92,31 @@ export function transfersLines(
     if (row === "notify") return [{ row, choice: notifyChoice(replication.notify), entries: replication.notify ?? [] }]
     return []
   })
+}
+
+// A serial row of the panel, from the row of the apex in the serial witness.
+// `serial` is null where the read carries no serial, such as a zone whose
+// apex has no row, and the row then shows a dash. Both serials are the last
+// copy that the witness published, and the served serial can be ahead of the
+// serial of the zone (server manual/api.md, ZoneRow).
+export type SerialLine = { row: "servedSerial" | "firstSerial"; serial: number | null }
+
+export function serialLines(
+  rows: readonly TransfersRow[],
+  zone: Pick<ZoneRow, "served_serial" | "first_serial">,
+): SerialLine[] {
+  return rows.flatMap((row): SerialLine[] => {
+    if (row === "servedSerial") return [{ row, serial: zone.served_serial ?? null }]
+    if (row === "firstSerial") return [{ row, serial: zone.first_serial ?? null }]
+    return []
+  })
+}
+
+// The panel shows where the read fills one of its rows at least: the
+// transfers or NOTIFY, or a serial. A serial row of a read that carries no
+// serial shows a dash, but it alone gives no panel.
+export function showsPanel(lines: readonly TransfersLine[], serials: readonly SerialLine[]): boolean {
+  return lines.length > 0 || serials.some((line) => line.serial !== null)
 }
 
 // The panel reads GET /api/server only where a row takes the value of
@@ -136,6 +160,12 @@ function rulesOf(rules: readonly { from: readonly string[] }[]): string[] {
 
 // The label of each row, and the word of each choice.
 export const ROW_LABELS = { transfer: "zones.transfers.who", notify: "zones.transfers.notify" } as const
+
+// The label of each serial row, and the help of its tooltip.
+export const SERIAL_LABELS = {
+  servedSerial: { label: "zones.transfers.servedSerial", info: "zones.transfers.servedSerialInfo" },
+  firstSerial: { label: "zones.transfers.firstSerial", info: "zones.transfers.firstSerialInfo" },
+} as const
 
 export const CHOICE_WORDS = {
   transfer: { dns: "zones.transfers.fromDns", nobody: "zones.transfers.nobody", these: "zones.transfers.theseRules" },
