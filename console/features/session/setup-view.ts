@@ -23,3 +23,12 @@ export function setupView(read: SetupRead): SetupView {
   if (!read.data.needed) return "done"
   return read.data.token_usable === false ? "new-token" : "needed"
 }
+
+// Whether the login page puts the focus in the user name. Only once the view
+// settles to one where the user logs in: "done", or "unknown". While setup is
+// needed, the note above the form comes first, so the focus stays where it
+// is. Only with a fine pointer, such as a mouse, so a phone does not open its
+// keyboard over the page.
+export function focusesUser(view: SetupView, finePointer: boolean): boolean {
+  return finePointer && (view === "done" || view === "unknown")
+}

@@ -9,10 +9,17 @@ the pages that you see.
 On a wide screen, an introduction to Tadoru sits beside the form. On a phone, the form fills the
 page. The theme control changes the appearance, and the help link opens the Tadoru help site.
 
-1. Open the console in your browser. The "Log in to Tadoru" page opens.
+1. Open the console in your browser. The "Log in to Tadoru" page opens. With a mouse, "User name"
+   gets the focus, unless the page shows the note about setup.
 2. In "User name", type the name of your account.
 3. In "Password", type your password.
 4. Click "Log in".
+
+To see what you typed in "Password", click the eye button at the end of the field, "Show
+password". Click it again, "Hide password", to hide the password. Each login hides it again.
+
+While Caps Lock is on, "Caps Lock is on." shows under "Password". The note comes with the first
+key that you press in the field.
 
 The console opens the overview. If the login page opened because you went to another page first,
 the console opens that page instead.

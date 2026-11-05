@@ -29,7 +29,9 @@ cat ./data/state/setup-token
 3. In "Setup token", paste the token from the file.
 4. In "User name", type the name of the new account. Use lower case letters, digits, and the
    characters `-`, `_` and `.`, with 64 characters at most.
-5. In "Password", type a password of at least 12 characters.
+5. In "Password", type a password of at least 12 characters. To see what you typed, click the
+   eye button at the end of the field, "Show password". While Caps Lock is on, "Caps Lock is on."
+   shows under the field.
 6. Click "Make the administrator".
 
 The console shows "Administrator made. Log in with the new name and password." and opens the
