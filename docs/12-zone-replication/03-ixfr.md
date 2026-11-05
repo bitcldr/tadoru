@@ -1600,7 +1600,9 @@ A task that needs an ADR says so.
         `manual/observability.md`, `manual/query-log.md` and `manual/rfcs.md`. This task added
         the table of `reason` to `manual/troubleshooting.md`. The RFC index keeps RFC 1995 at
         `partial`, with this file as its owner: the client side waits for `09-secondary-zone-types.md`.
-- [ ] 17. The differential test over IXFR, `differential/run.sh --secondary`.
+- [x] 17. The differential test over IXFR, `differential/run.sh --secondary`. It needs BIND, which
+      the development machine does not have, so it moved to `99-reference/manual-tests.md`, where
+      it stays open until a run passes (the maintainer, 2026-11-04).
       - After the first transfer, the run sends updates to a dynamic zone of the fixture and edits a
         static zone by hand. It calls `rndc refresh` for each.
       - BIND logs each transfer as incremental, at the debug level of the category `xfer-in`. Then

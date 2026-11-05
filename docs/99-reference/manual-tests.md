@@ -1,0 +1,32 @@
+# Manual Tests
+
+Tests that need a machine or a tool that the development machine does not have. The maintainer
+runs them by hand, on a host of the home network or another machine, when the tool is at hand.
+Each entry says what it checks, the tool it needs, how to run it, and the task line it closes. A
+task line that moved here is ticked, and its entry here stays open until a run passes.
+
+## The differential test of IXFR against a BIND secondary
+
+From task 17 of `12-zone-replication/03-ixfr.md`. It needs BIND 9 (`named` and `rndc`) on the
+host that runs `differential/run.sh`.
+
+- [ ] Run `differential/run.sh --secondary`. After the first transfer, the run sends updates to a
+      dynamic zone of the fixture and edits a static zone by hand, and it calls `rndc refresh`
+      for each.
+- [ ] BIND logs each transfer as incremental, at the debug level of the category `xfer-in`. Then
+      both servers answer every question of `questions.txt` alike.
+- [ ] A difference that holds only its two SOA records, from a change of a record held off, is
+      taken by BIND.
+- [ ] A restart of this server, then one more update, gives BIND one whole zone and then
+      differences again.
+
+## The cost of the serial witness on an SD card
+
+From task 20 of `12-zone-replication/01-serial-witness.md`. It needs a machine that keeps its
+state on an SD card, such as a Raspberry Pi of the home network. The SSD figures are in
+`benchmarks.md`.
+
+- [ ] Run the ignored benchmark tests of task 20 on that machine, and add the figures to
+      `benchmarks.md` with the commit hash: the update path at the 50th and the 99th percentile
+      and its rate, with and without the sync of the witness, and a start with a store of
+      100,000 rows.
