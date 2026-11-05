@@ -129,6 +129,21 @@ fold of its own, and the thread ends within one statement. No other pass starts 
 ended, and none while the scrub of a redaction is owed, for a minute at most, so the scrub ends
 first. The writer that stops waits 5 seconds for it.
 
+The prune by size counts the log too, and its own deletes grow the log that the snapshot holds. So
+while a pass holds its snapshot, the prune does not count the growth of the log since the start of
+the pass, up to an allowance of a sixteenth of `retention_mib` (16 MiB at least): the file can be
+over its size by that much, and no row gives way to the log of the pass. The writer cancels a pass
+whose log grew past the allowance, or that read for 10 minutes, before each prune, and the next pass
+waits its interval. A prune that still meets growth past the allowance counts only the excess that
+it found at its start, never the log of its own deletes, and a cancelled pass that still ends counts
+none of its log. Once a thread ends, the writer cuts the log. A fold of the writer counts as the
+pass that is due. No page moves for a cut of the lists while a pass holds the log. At the default
+size, the passes of a busy hour pass the allowance late in the hour above a sustained rate of about
+1,800 queries a second, by an estimate from the measure on one machine that counts the log of the
+inserts alone. At that rate the file fills within the hour, and the prune removes old rows at the
+same rate, so the rate is lower, down to about 900. The log warns when the passes of one watermark
+are cancelled three times in a row.
+
 ### The top lists are bounded per bucket
 
 `stats_domains` keeps the top 1000 domains of each hour and one `other` row

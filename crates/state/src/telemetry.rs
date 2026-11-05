@@ -2270,7 +2270,7 @@ fn write_rows(
     // Due at once, so a restart catches up whatever the last run left, and a dashboard opened a
     // minute after a start has something to draw. A pass that stops at its bound is followed at
     // once, so a server catching up on a month of rows does not take days to do it.
-    let mut folding = folding::Folding::new(path);
+    let mut folding = folding::Folding::new(path, Arc::clone(retention));
     // Owed at the start, so a crash between a redaction and the end of its scrub, or a stop
     // while a reader held the log, is scrubbed now (ADR-324).
     let mut scrub = scrub::Scrub::owed_at_start();
@@ -2303,6 +2303,8 @@ fn write_rows(
             }
         }
 
+        #[cfg(test)]
+        let wrote = batch.len();
         write_and_clear(&connection, &mut batch, dropped, privacy, live);
 
         // Whatever the query path dropped since the last pass, written down once
@@ -2317,12 +2319,26 @@ fn write_rows(
             dropped.put_back(window);
         }
 
+        // A pass that holds its snapshot past its allowance is cancelled before the prune, so the
+        // prune counts none of its log (review A-FS-002).
+        folding.bound(&connection);
+
         // Every pass while there is still too much, rather than once a minute.
         // One pass removes a bounded number of rows, so a busy server that is over
         // the limit needs several, and waiting a minute between them means never
         // catching up. Found by review.
-        if pruning.due() {
-            pruning.run(&connection, retention, path);
+        #[cfg(test)]
+        let asked = folding_tests::prune_now::take(path, wrote);
+        #[cfg(test)]
+        let due = pruning.due() || asked.is_some();
+        #[cfg(not(test))]
+        let due = pruning.due();
+        if due {
+            pruning.run_beside(&connection, retention, path, folding.held_log());
+        }
+        #[cfg(test)]
+        if let Some(done) = asked {
+            let _ = done.send(());
         }
 
         // The folding: every five minutes, so a dashboard is at most that far behind. A thread
@@ -2526,7 +2542,13 @@ fn do_work(
     });
     let (column, purge, who, at, live, done) = match work {
         Work::Fold { done } => {
-            let _ = done.send(aggregate(connection, privacy));
+            let folded = aggregate(connection, privacy);
+            if let Ok(folded) = &folded {
+                folding.folded_now(folded.more);
+            }
+            // As after a pass on a snapshot, so the log of the fold does not wait for the prune.
+            checkpoint_without_waiting(connection, path);
+            let _ = done.send(folded);
             return;
         }
         Work::Redact {
@@ -2959,8 +2981,32 @@ fn record_drops(connection: &Connection, window: Window) -> Result<(), StoreErro
 
 /// Remove the rows and the gap records past the limits, oldest first.
 ///
-/// [`prune::pass`] calls it with the bounds that it read once for the whole pass.
+/// [`prune::pass`] calls [`prune_beside`] with the bounds that it read once for the whole pass. This
+/// is the prune of the tests, with no fold beside it.
+#[cfg(test)]
 fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::Swept {
+    prune_beside(connection, retention, path, None)
+}
+
+/// [`prune`] beside the log that the snapshot of a fold holds: the growth of the log in the pass,
+/// up to its allowance, does not count against the size (ADR-325, decision 141). The deletes grow
+/// that log too, so a prune that counted it removed rows for its own deletes, up to
+/// [`PRUNE_ROWS`] a pass. So the growth past the allowance counts only as far as this prune found
+/// it at its start, and never the log of its own deletes (review A-FS-002).
+fn prune_beside(
+    connection: &Connection,
+    retention: Retention,
+    path: &Path,
+    held: Option<prune::HeldLog>,
+) -> prune::Swept {
+    let grown = |held: prune::HeldLog| wal_bytes(path).saturating_sub(held.wal_low);
+    let excess = held.map_or(0, |held| grown(held).saturating_sub(held.allowance));
+    let counted = |connection: &Connection| -> u64 {
+        let live = live_bytes(connection, path);
+        held.map_or(live, |held| {
+            live.saturating_sub(grown(held).saturating_sub(excess))
+        })
+    };
     let cutoff = now_millis()
         .saturating_sub(i64::try_from(retention.max_age.as_millis()).unwrap_or(i64::MAX));
 
@@ -2995,7 +3041,7 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::S
     // error read as zero rows said "spent" of a store full of rows (review A-RET-002).
     let mut spent = false;
     let mut failed = false;
-    while live_bytes(connection, path) > retention.max_bytes && removed_total < PRUNE_ROWS {
+    while counted(connection) > retention.max_bytes && removed_total < PRUNE_ROWS {
         let removed = match connection.execute(
             "DELETE FROM queries WHERE id IN
                  (SELECT id FROM queries ORDER BY at LIMIT 1000)",
@@ -3099,7 +3145,7 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::S
     #[allow(clippy::cast_precision_loss)]
     metrics::gauge!(names::BYTES).set(file_bytes(path) as f64);
 
-    let pruned = if live_bytes(connection, path) <= retention.max_bytes {
+    let pruned = if counted(connection) <= retention.max_bytes {
         prune::Pruned::Under
     } else if spent {
         prune::Pruned::Spent
@@ -4850,7 +4896,10 @@ mod tests {
                 &Privacy::default(),
                 &Live::default(),
                 &mut scrub::Scrub::owed_at_start(),
-                &mut folding::Folding::new(&dir.path().join(FILE)),
+                &mut folding::Folding::new(
+                    &dir.path().join(FILE),
+                    Arc::new(Limits::new(Retention::default())),
+                ),
                 &dir.path().join(FILE),
             );
         });

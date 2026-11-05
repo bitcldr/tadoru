@@ -64,6 +64,7 @@ fn pruned(connection: &Connection, limits: &Limits, path: &Path) -> Option<Prune
         Known::Unmeasured,
         true,
         &mut Recount::new(),
+        None,
     )
     .map(|passed| passed.pruned)
 }

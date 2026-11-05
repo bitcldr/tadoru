@@ -343,12 +343,25 @@ An hour that an earlier release counted has none of these fields.
 The server folds the query log into the hourly counts every five minutes. The fold reads the log
 beside the writes, so a busy hour does not make the new rows wait. A redaction, a purge, or a
 change of `store_names` or `store_clients` while a fold reads drops that fold, and the next one
-starts at once, so the counts can wait longer than five minutes while these repeat. The log says
-when a fold starts and when it ends. The hour that holds now,
-and the hour before it in the minutes after it ended, come from the query log itself where the
-counts do not hold all of it yet. One count of those rows answers every read for 10 seconds, so
-the answer is at most 10 seconds behind the log, and the overview, which asks three routes at once,
-counts the rows once. A redaction or a purge drops that count at once.
+starts at once, so the counts can wait longer than five minutes while these repeat.
+
+While a fold reads, the file can be over `retention_mib` by a sixteenth of it (16 MiB at least): the
+write-ahead log grows with the new rows, and no row is removed to make room for it. A fold that
+grows the write-ahead log past that much, or that reads for 10 minutes, stops, and the next one
+waits five minutes. The one exception is the moment when the log passes that much: rows can then
+give way for the part past it, once, and the file comes back under its size when the fold has
+stopped. At the default `retention_mib`, a high rate of queries for a long time stops the folds of a
+busy hour late in the hour, and the counts of that hour wait until the rate falls. On the machine
+where it was measured, an estimate that counts the log of the new rows alone gives about 1,800
+queries a second. At such a rate the file fills within the hour, and old rows give way to new ones,
+which grows the log too, so the real rate is lower: down to about 900. A larger `retention_mib`
+raises the limit. The log says when a fold starts, ends or stops. It warns when the folds of one
+hour keep stopping, and when no fold was written for 30 minutes.
+
+The hour that holds now, and the hour before it in the minutes after it ended, come from the query
+log itself where the counts do not hold all of it yet. One count of those rows answers every read
+for 10 seconds, so the answer is at most 10 seconds behind the log, and the overview, which asks
+three routes at once, counts the rows once. A redaction or a purge drops that count at once.
 
 Two cases answer what was folded of such an hour instead, which can be some minutes behind: an hour
 with more than 30 000 rows, and a read that waits more than a second for a count that another read

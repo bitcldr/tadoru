@@ -16,6 +16,11 @@ use held::Stop;
 /// The second hour of the tests.
 const NEXT: i64 = HOUR + HOUR_MS;
 
+/// The limits of a log whose write-ahead log can grow by 32 MiB under a pass.
+fn roomy() -> Arc<Limits> {
+    Arc::new(Limits::new(Retention::default()))
+}
+
 /// Turn the writer until a pass answers, ten seconds at most, and say what its answer did.
 fn answered(folding: &mut Folding, log: &Log) -> &'static str {
     for _ in 0..2000 {
@@ -143,7 +148,7 @@ fn every_pass_with_rows_goes_to_the_thread() {
         .collect();
     log.write(&busy);
     let held = held::at(&log.path, &[Stop::Opened]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
 
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Opened);
@@ -168,7 +173,7 @@ fn a_pass_reads_one_snapshot_and_publishes_its_last_row() {
     log.write(&questions(HOUR, 1, 4));
     log.write(&questions(NEXT, 1, 2));
     let held = held::at(&log.path, &[Stop::InHour]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
 
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
@@ -226,7 +231,7 @@ fn a_reader_sees_a_publication_whole() {
         assert_eq!(watermark, 4);
         saw.store(true, Ordering::SeqCst);
     });
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     let outcome = answered(&mut folding, &log);
     between_writes::clear();
 
@@ -246,7 +251,7 @@ fn a_pass_read_before_a_purge_is_dropped() {
     let log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::Pending]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.keep_reading();
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
@@ -281,7 +286,7 @@ fn a_pass_read_before_a_failed_purge_is_dropped() {
         )
         .unwrap();
     let held = held::at(&log.path, &[Stop::Pending]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.keep_reading();
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
@@ -303,7 +308,7 @@ fn a_pass_read_with_other_switches_is_dropped() {
     let log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::Pending]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
     log.privacy.set(false, true);
@@ -330,7 +335,7 @@ fn a_pass_whose_watermark_moved_is_dropped() {
     let log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::Pending]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
     log.write(&questions(HOUR, 5, 6));
@@ -388,7 +393,7 @@ fn a_publication_counts_the_pages_of_the_lists() {
     settle_on_the_writer(&log);
 
     log.write(&named(NEXT, 300));
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     assert_eq!(answered(&mut folding, &log), "written");
     let count = pages::Count::read(&log.writer).unwrap();
     assert!(count.known);
@@ -423,7 +428,7 @@ fn a_publication_after_a_prune_keeps_the_retention() {
     log.fold();
     log.write(&questions(HOUR, 3, 3));
     let held = held::at(&log.path, &[Stop::Pending]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
     prune_buckets_before(&log.writer, HOUR + 1).unwrap();
@@ -458,7 +463,7 @@ fn a_failed_publication_writes_nothing_and_the_next_pass_writes() {
              BEGIN SELECT RAISE(ABORT, 'a test fails the publication'); END;",
         )
         .unwrap();
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     assert_eq!(answered(&mut folding, &log), "failed");
     let reopened = Connection::open(&log.path).unwrap();
     assert_eq!(bucket(&reopened, HOUR), None);
@@ -483,7 +488,7 @@ fn a_failed_publication_writes_nothing_and_the_next_pass_writes() {
 fn a_thread_that_cannot_start_folds_at_the_next_pass() {
     let log = log();
     log.write(&questions(HOUR, 1, 4));
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     held::fail_next_start();
     folding.turn(&log.writer, &log.privacy);
     assert!(!folding.reading());
@@ -522,7 +527,7 @@ fn a_cancel_between_two_statements_ends_the_next_one() {
         .collect();
     log.write(&rows);
     let held = held::at(&log.path, &[Stop::InHour]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
     redact_names(&log, &mut folding, false).unwrap();
@@ -541,7 +546,7 @@ fn a_cancel_during_the_open_takes_no_snapshot() {
     let log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::Opened, Stop::Pending]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Opened);
     redact_names(&log, &mut folding, false).unwrap();
@@ -558,7 +563,7 @@ fn no_second_pass_starts_while_a_cancelled_one_ends() {
     let log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::InHour]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
     redact_names(&log, &mut folding, false).unwrap();
@@ -595,6 +600,227 @@ fn a_writer_that_stops_waits_for_its_pass() {
     );
 }
 
+/// A store 32 KiB under its size, of 2000 rows of the last seconds, held by a pass with an
+/// allowance of 1 MiB, and the limits of that store. The thread is held after its `pending`.
+fn held_at_its_size(log: &Log) -> (Folding, Retention, held::Held) {
+    let now = now_millis();
+    let rows: Vec<QueryRow> = (0..2000)
+        .map(|at| QueryRow {
+            name: Some(format!("n{at}.{}.example.", "x".repeat(100))),
+            ..asked(now - 10_000 + at, 1, 1, 0, Source::Forwarded)
+        })
+        .collect();
+    log.write(&rows);
+    checkpoint(&log.writer);
+    let retention = Retention {
+        max_bytes: live_bytes(&log.writer, &log.path) + 32 * 1024,
+        ..Retention::default()
+    };
+    let held = held::at(&log.path, &[Stop::Pending]);
+    let mut folding = Folding::new(&log.path, Arc::new(Limits::new(retention))).with_bounds(
+        1024 * 1024,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    );
+    assert_eq!(folding.allowance(), 1024 * 1024);
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::Pending);
+    (folding, retention, held)
+}
+
+/// Grow the write-ahead log that the snapshot holds past `bytes` since its start, with commits
+/// that change one row: the data stays the size it was.
+fn grow_the_log(log: &Log, bytes: u64) {
+    let start = wal_bytes(&log.path);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while wal_bytes(&log.path) - start < bytes {
+        assert!(Instant::now() < deadline, "the log did not grow");
+        // The newest row, which no prune of these tests removes.
+        let changed = log
+            .writer
+            .execute(
+                "UPDATE queries SET elapsed_us = elapsed_us + 1
+                  WHERE id = (SELECT MAX(id) FROM queries)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+}
+
+fn rows_of(log: &Log) -> i64 {
+    log.writer
+        .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// While a pass holds its snapshot, the prune by size does not count the growth of the log up to
+/// the allowance (decision 141): the file is over its size by that growth, and every row stays.
+/// Once the pass is written, the log is cut. Breaks: prune with no held log, and rows give way to
+/// the log of the pass; no cut after the answer, and the log keeps its frames.
+#[test]
+fn a_prune_under_a_fold_snapshot_keeps_every_row() {
+    let log = log();
+    let (mut folding, retention, held) = held_at_its_size(&log);
+    grow_the_log(&log, 512 * 1024);
+    assert!(
+        live_bytes(&log.writer, &log.path) > retention.max_bytes,
+        "control: the file is over its size"
+    );
+    prune_beside(&log.writer, retention, &log.path, folding.held_log());
+    folding.turn(&log.writer, &log.privacy);
+    assert_eq!(rows_of(&log), 2000);
+    assert!(!folding.cancelling());
+
+    held.go();
+    assert_eq!(answered(&mut folding, &log), "written");
+    assert_eq!(wal_bytes(&log.path), 0, "the log was not cut");
+}
+
+/// The allowance is the bound: the growth of the log past it counts against the size, so rows
+/// give way, but only for the excess that the prune found at its start, never for the log of its
+/// own deletes: one delete of 1000 rows, and the rest stay (review A-FS-002). The writer then
+/// cancels the pass, and a prune beside a cancelled pass counts none of its log, however it grows.
+/// Once its thread ends the log is cut, and the next pass waits its interval. Breaks: no bound on
+/// the growth that the prune does not count, and no row gives way; count the log of the prune's
+/// own deletes past the allowance, and the prune removes every row; the allowance beside a
+/// cancelled pass, and the second prune removes rows; no check of the growth, and the pass is not
+/// cancelled; no cut at the end of the cancel, and the log keeps its frames.
+#[test]
+fn the_allowance_bounds_what_the_prune_does_not_count() {
+    let log = log();
+    let (mut folding, retention, held) = held_at_its_size(&log);
+    grow_the_log(&log, 1024 * 1024 + 128 * 1024);
+    prune_beside(&log.writer, retention, &log.path, folding.held_log());
+    let kept = rows_of(&log);
+    assert!(kept < 2000, "no row gave way past the allowance");
+    assert!(
+        kept >= 1000,
+        "the prune removed {} rows for its own log",
+        2000 - kept
+    );
+    folding.bound(&log.writer);
+    assert!(folding.cancelling(), "the pass was not cancelled");
+    grow_the_log(&log, 256 * 1024);
+    prune_beside(&log.writer, retention, &log.path, folding.held_log());
+    assert_eq!(
+        rows_of(&log),
+        kept,
+        "rows gave way to the log of a cancelled pass"
+    );
+
+    held.go();
+    released(&mut folding, &log);
+    assert_eq!(wal_bytes(&log.path), 0, "the log was not cut");
+    assert!(!folding.reading(), "the next pass did not wait");
+    assert_eq!(log.watermark(), None);
+}
+
+/// A pass whose snapshot passes its time is cancelled, and the next pass waits its interval.
+/// Break: no check of the time, and the pass reads on.
+#[test]
+fn a_snapshot_past_its_time_is_cancelled() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let held = held::at(&log.path, &[Stop::Pending]);
+    let mut folding = Folding::new(&log.path, roomy()).with_bounds(
+        u64::MAX,
+        Duration::ZERO,
+        Duration::from_secs(3600),
+    );
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::Pending);
+    folding.turn(&log.writer, &log.privacy);
+    assert!(folding.cancelling());
+    held.go();
+    released(&mut folding, &log);
+    assert!(!folding.reading());
+    assert_eq!(log.watermark(), None);
+}
+
+/// The log warns once where rows wait and no pass is written for its time, counted from the first
+/// cancel, here as passes are cancelled every few milliseconds, and a pass written ends the
+/// warning. Break: start the time again at each cancel, and no turn warns, as no pass waits the
+/// time after the cancel before it.
+#[test]
+fn the_log_warns_when_no_pass_is_written() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let quiet = Duration::from_millis(500);
+    let mut folding = Folding::new(&log.path, roomy()).with_bounds(u64::MAX, Duration::ZERO, quiet);
+    let mut first: Option<Instant> = None;
+    // Each pass is held until its cancel, so none answers before the turn that cancels it.
+    let mut holds = Vec::new();
+    loop {
+        if !folding.reading() && !folding.cancelling() {
+            holds.push(held::cancellable(
+                &log.path,
+                &[Stop::Pending],
+                Duration::ZERO,
+            ));
+        }
+        folding.due_now();
+        folding.turn(&log.writer, &log.privacy);
+        if folding.told_quiet() {
+            break;
+        }
+        if folding.cancelling() {
+            first.get_or_insert_with(Instant::now);
+        }
+        // Each turn reads the time, so the turn after the time warns.
+        assert!(
+            first.is_none_or(|first| first.elapsed() < quiet + Duration::from_millis(300)),
+            "no warning"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(log.watermark(), None);
+    // The holds end, so the pass that reads answers.
+    drop(holds);
+
+    let mut folding = folding.with_bounds(
+        u64::MAX,
+        Duration::from_secs(3600),
+        Duration::from_millis(100),
+    );
+    released(&mut folding, &log);
+    folding.due_now();
+    assert_eq!(answered(&mut folding, &log), "written");
+    assert!(!folding.told_quiet());
+}
+
+/// The log warns once where the passes of one watermark are cancelled for the log or the time
+/// three times in a row (decision 142), and not after two. Break: count each cancel as the first,
+/// and the warning never comes.
+#[test]
+fn the_log_warns_when_the_passes_of_one_watermark_keep_being_cancelled() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let mut folding = Folding::new(&log.path, roomy()).with_bounds(
+        u64::MAX,
+        Duration::ZERO,
+        Duration::from_secs(3600),
+    );
+    for times in 1..=3 {
+        assert!(
+            !folding.told_cancelled(),
+            "warned after {} cancels",
+            times - 1
+        );
+        // Held until its cancel, so the pass does not answer before the turn that cancels it.
+        let held = held::cancellable(&log.path, &[Stop::Pending], Duration::ZERO);
+        folding.due_now();
+        folding.turn(&log.writer, &log.privacy);
+        assert!(folding.reading());
+        held.reached(Stop::Pending);
+        folding.turn(&log.writer, &log.privacy);
+        assert!(folding.cancelling());
+        released(&mut folding, &log);
+    }
+    assert!(folding.told_cancelled());
+    assert_eq!(log.watermark(), None);
+}
+
 /// A second cancel keeps the thread of the first, so the writer still waits for it to end
 /// (review R-FS-001). Break: drop what is not a pass that reads at a cancel, and the second
 /// redaction leaves no pass that ends.
@@ -603,12 +829,16 @@ fn a_second_cancel_keeps_the_thread_of_the_first() {
     let log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::InHour]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
     redact_names(&log, &mut folding, false).unwrap();
     redact_names(&log, &mut folding, false).unwrap();
     assert!(folding.cancelling(), "the second cancel lost the thread");
+    assert!(
+        folding.held_log().is_some(),
+        "the prune lost the log of the pass"
+    );
     held.go();
     released(&mut folding, &log);
 }
@@ -621,7 +851,7 @@ fn a_stop_after_a_cancel_waits_for_its_thread() {
     let log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::cancellable(&log.path, &[Stop::InHour], Duration::from_millis(300));
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
     redact_names(&log, &mut folding, false).unwrap();
@@ -637,7 +867,7 @@ fn a_thread_that_ends_after_the_wait_of_the_stop_outlives_it() {
     let log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::cancellable(&log.path, &[Stop::Pending], Duration::from_secs(2));
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
     let started = Instant::now();
@@ -663,7 +893,7 @@ fn no_pass_starts_while_a_scrub_is_owed() {
     let log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::InHour]);
-    let mut folding = Folding::new(&log.path);
+    let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
     let mut scrub = scrub::Scrub::owed_at_start();
@@ -734,6 +964,370 @@ fn the_scrub_of_a_start_ends_before_the_first_pass() {
     drop(telemetry);
 }
 
+/// A pass whose thread has answered is not cancelled for its log: its answer is taken and
+/// written, though the log grew past the allowance after the thread closed its snapshot (review
+/// A-FS-003). Break: no check that the thread ended, and the answer is thrown away.
+#[test]
+fn a_pass_that_answered_is_not_cancelled() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let held = held::at(&log.path, &[Stop::Answer]);
+    let small = Retention {
+        max_bytes: 1024 * 1024,
+        ..Retention::default()
+    };
+    let mut folding = Folding::new(&log.path, Arc::new(Limits::new(small))).with_bounds(
+        64 * 1024,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    );
+    assert_eq!(folding.allowance(), 64 * 1024);
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::Answer);
+    grow_the_log(&log, 256 * 1024);
+    held.go();
+    assert!(held.ended());
+    std::thread::sleep(Duration::from_millis(50));
+    folding.bound(&log.writer);
+    assert_eq!(answered(&mut folding, &log), "written");
+}
+
+/// A cut of the lists moves no page while a pass holds its snapshot, as the prune of the rows
+/// does not: a moved page is a frame that the snapshot keeps (ADR-324, review R-FS-002). The free
+/// pages of the cut stay free, and the count of the lists is what `dbstat` reads. Break: give the
+/// pages back whatever the reader, and the free list is empty after the cut.
+#[test]
+fn a_cut_of_the_lists_moves_no_page_under_a_fold_snapshot() {
+    let log = log();
+    for hour in 0..4 {
+        let rows: Vec<QueryRow> = (0..300)
+            .map(|at| QueryRow {
+                name: Some(format!("h{hour}n{at}.{}.example.", "x".repeat(80))),
+                ..asked(HOUR + hour * HOUR_MS + at, 1, 1, 0, Source::Forwarded)
+            })
+            .collect();
+        log.write(&rows);
+        log.fold();
+    }
+    settle_on_the_writer(&log);
+    log.write(&questions(HOUR + 4 * HOUR_MS, 1, 1));
+    checkpoint(&log.writer);
+    let held = held::at(&log.path, &[Stop::Pending]);
+    let mut folding = Folding::new(&log.path, roomy());
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::Pending);
+
+    let small = Retention {
+        max_bytes: 64 * 1024,
+        ..Retention::default()
+    };
+    let cut = share::hold_lists(&log.writer, small, &log.path, &mut recount::Recount::new());
+    assert_eq!(cut.unwrap(), share::Lists::Cut);
+    assert!(
+        scrub::pragma(&log.writer, "freelist_count").unwrap() > 0,
+        "the cut moved pages under the snapshot"
+    );
+    assert_eq!(
+        pages::Count::read(&log.writer).unwrap().pages,
+        dbstat_pages(&log.writer)
+    );
+    held.go();
+    assert_eq!(answered(&mut folding, &log), "written");
+    assert_eq!(
+        pages::Count::read(&log.writer).unwrap().pages,
+        dbstat_pages(&log.writer)
+    );
+}
+
+/// The writer prunes beside the log that its pass holds: a store whose data is under its size and
+/// whose log of the pass takes it over keeps every row, at a prune of the writer loop itself
+/// (review R-FS-004). Break: the writer gives the prune no held log, and rows give way.
+#[test]
+fn the_writer_prunes_beside_the_log_of_its_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    drop(TelemetryStore::open(dir.path(), Retention::default()).unwrap());
+    let data = {
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+                 INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us,
+                                      source, kind, transport)
+                 SELECT ?1 + i, '192.0.2.1', 'n' || i || '.example.', 1, 0, 1, 100, 'forwarded',
+                        'query', 'udp'
+                 FROM n",
+                [now_millis() - 60_000],
+            )
+            .unwrap();
+        checkpoint(&connection);
+        live_bytes(&connection, &path)
+    };
+    let retention = Retention {
+        max_bytes: data + 16 * 1024,
+        ..Retention::default()
+    };
+    let telemetry = TelemetryStore::open(dir.path(), retention).unwrap();
+    let held = held::at(&path, &[Stop::Pending]);
+    telemetry.store.reload(retention, true, true);
+    held.reached(Stop::Pending);
+
+    // Batches of a few rows, each its own commit: the log grows by pages, the data by rows.
+    let reader = telemetry.store.reader().unwrap();
+    for round in 0..6 {
+        for at in 0..5 {
+            telemetry.log.record(asked(
+                now_millis(),
+                1 + round * 5 + at,
+                1,
+                0,
+                Source::Forwarded,
+            ));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while reader.count().unwrap() < 2000 + 5 * (u64::from(round) + 1) {
+            assert!(Instant::now() < deadline, "the rows did not commit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let looking =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert!(
+        live_bytes(&looking, &path) > retention.max_bytes,
+        "control: the log takes the file over its size"
+    );
+    assert!(
+        live_bytes(&looking, &path) - wal_bytes(&path) <= retention.max_bytes,
+        "control: the data alone is under it"
+    );
+    prune_now::ask(&path, 0)
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the writer did not prune");
+    assert_eq!(
+        reader.count().unwrap(),
+        2030,
+        "rows gave way to the log of the pass"
+    );
+    held.go();
+    drop(telemetry);
+}
+
+/// A fold of the writer counts as the pass that is due: no pass starts after it until its
+/// interval. Break: leave the schedule of the passes as it was, and a pass starts at once.
+#[test]
+fn a_fold_of_the_writer_counts_as_the_pass_that_is_due() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let mut folding = Folding::new(&log.path, roomy());
+    let (done, answer) = std::sync::mpsc::channel();
+    let mut scrub = scrub::Scrub::owed_at_start();
+    do_work(
+        &log.writer,
+        Work::Fold { done },
+        &log.privacy,
+        &mut scrub,
+        &mut folding,
+        &log.path,
+    );
+    assert_eq!(answer.recv().unwrap().unwrap().hours, 1);
+    folding.turn(&log.writer, &log.privacy);
+    assert!(
+        !folding.reading(),
+        "a pass started after the fold of the writer"
+    );
+}
+
+/// The latest word on when the next pass is due stands. A pass cancelled by a redaction, then a
+/// fold of the writer that folded all that waited: no pass at the end of the cancel. A pass
+/// cancelled for its time, then a fold of the writer that left rows past its bound: the next
+/// pass at once (review R-FS2-001). Break: let the end of a cancel set the schedule after a fold
+/// of the writer, and both go the other way.
+#[test]
+fn a_fold_of_the_writer_after_a_cancel_sets_when_the_next_pass_is_due() {
+    let fold = |log: &Log, folding: &mut Folding| -> Folded {
+        let (done, answer) = std::sync::mpsc::channel();
+        do_work(
+            &log.writer,
+            Work::Fold { done },
+            &log.privacy,
+            &mut scrub::Scrub::owed_at_start(),
+            folding,
+            &log.path,
+        );
+        answer.recv().unwrap().unwrap()
+    };
+
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let held = held::at(&log.path, &[Stop::InHour]);
+    let mut folding = Folding::new(&log.path, roomy());
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::InHour);
+    redact_names(&log, &mut folding, false).unwrap();
+    assert!(!fold(&log, &mut folding).more);
+    held.go();
+    released(&mut folding, &log);
+    assert!(
+        !folding.reading(),
+        "a pass started after a fold that left nothing"
+    );
+
+    let log = super::live_tests::log();
+    let rows: Vec<QueryRow> = (0..26)
+        .map(|hour| asked(HOUR + hour * HOUR_MS, 1, 1, 0, Source::Forwarded))
+        .collect();
+    log.write(&rows);
+    let held = held::at(&log.path, &[Stop::Pending]);
+    let mut folding = Folding::new(&log.path, roomy()).with_bounds(
+        u64::MAX,
+        Duration::ZERO,
+        Duration::from_secs(3600),
+    );
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::Pending);
+    folding.bound(&log.writer);
+    assert!(folding.cancelling());
+    assert!(fold(&log, &mut folding).more);
+    held.go();
+    released(&mut folding, &log);
+    assert!(
+        folding.reading(),
+        "the rows past the bound of the fold waited"
+    );
+}
+
+/// An answer that the thread has sent before it ended is written: the check of the bounds keeps
+/// it and does not cancel the pass, though the log grew past the allowance (review R-FS2-002).
+/// Break: no look at the answer in the check of the bounds, and the pass is cancelled.
+#[test]
+fn an_answer_sent_before_its_thread_ended_is_written() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let held = held::at(&log.path, &[Stop::Sent]);
+    let small = Retention {
+        max_bytes: 1024 * 1024,
+        ..Retention::default()
+    };
+    let mut folding = Folding::new(&log.path, Arc::new(Limits::new(small)));
+    assert_eq!(folding.allowance(), 64 * 1024);
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::Sent);
+    grow_the_log(&log, 256 * 1024);
+    folding.bound(&log.writer);
+    assert!(
+        !folding.cancelling(),
+        "the pass that answered was cancelled"
+    );
+    held.go();
+    assert_eq!(answered(&mut folding, &log), "written");
+}
+
+/// The writer cancels a pass past its allowance before its prune: a batch that takes the log of
+/// the pass past the allowance, and the store over its size, while the data stays under it, loses
+/// no row at the prune of that turn (review R-FS2-003). Break: check the bounds after the prune,
+/// and the prune removes rows for the log past the allowance.
+#[test]
+fn the_writer_cancels_a_pass_past_its_allowance_before_its_prune() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    drop(TelemetryStore::open(dir.path(), Retention::default()).unwrap());
+    let data = {
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 49999)
+                 INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us,
+                                      source, kind, transport)
+                 SELECT ?1 + i, '10.' || (i * 7 % 250) || '.' || (i * 13 % 250) || '.1',
+                        'n' || (i * 7919 % 50000) || '.example.', 1, 0, 1, i * 104729 % 100000,
+                        'forwarded', 'query', 'udp'
+                 FROM n",
+                [now_millis() - 600_000],
+            )
+            .unwrap();
+        checkpoint(&connection);
+        live_bytes(&connection, &path)
+    };
+    let retention = Retention {
+        max_bytes: data + 128 * 1024,
+        ..Retention::default()
+    };
+    let telemetry = TelemetryStore::open(dir.path(), retention).unwrap();
+    let held = held::at(&path, &[Stop::Pending]);
+    telemetry.store.reload(retention, true, true);
+    held.reached(Stop::Pending);
+
+    // Rows of names, clients and times spread over the indexes, so one batch writes a page of
+    // each index for most of its rows: much log, little data. Two batches at least, and the prune
+    // at the first full one.
+    let ran = prune_now::ask(&path, BATCH);
+    let now = now_millis();
+    for at in 0..512 {
+        telemetry.log.record(QueryRow {
+            client: Some(IpAddr::from([
+                10,
+                1,
+                (at * 37 % 250) as u8,
+                (at % 250) as u8,
+            ])),
+            name: Some(format!("r{}.example.", at * 7919 % 100_000)),
+            elapsed_us: (at * 104_729 % 100_000) as u64,
+            ..QueryRow::new(now, 1, 0, Source::Forwarded)
+        });
+    }
+    ran.recv_timeout(Duration::from_secs(10))
+        .expect("the writer did not prune");
+    let reader = telemetry.store.reader().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while reader.count().unwrap() < 50_512 {
+        assert!(
+            Instant::now() < deadline,
+            "rows gave way to the log of the pass"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(reader.count().unwrap(), 50_512);
+    let looking =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert!(
+        live_bytes(&looking, &path) - wal_bytes(&path) <= retention.max_bytes,
+        "control: the data alone is under the size"
+    );
+    held.go();
+    drop(telemetry);
+}
+
+/// A hook of the tests that makes a prune of the writer of a file due at once, at the first turn
+/// that writes at least a number of rows, and says when it ran.
+pub(super) mod prune_now {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    static ASKED: Mutex<Vec<(PathBuf, usize, Sender<()>)>> = Mutex::new(Vec::new());
+
+    /// Ask the writer of the file at `path` to prune at its first turn that writes `rows` rows.
+    pub(crate) fn ask(path: &Path, rows: usize) -> Receiver<()> {
+        let (done, ran) = channel();
+        ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((path.to_path_buf(), rows, done));
+        ran
+    }
+
+    /// The ask of the file at `path`, where the turn wrote enough rows.
+    pub(in crate::telemetry) fn take(path: &Path, wrote: usize) -> Option<Sender<()>> {
+        let mut asked = ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = asked
+            .iter()
+            .position(|(of, rows, _)| of == path && wrote >= *rows)?;
+        Some(asked.swap_remove(at).2)
+    }
+}
+
 /// A hook of the tests between the write of a bucket and the write of its lists, on this thread.
 pub(super) mod between_writes {
     use std::cell::RefCell;
@@ -780,6 +1374,8 @@ pub(super) mod held {
         InHour,
         /// After the close of its connection, before the answer.
         Answer,
+        /// After the answer was sent, before the thread ends.
+        Sent,
     }
 
     /// The side of the test.
