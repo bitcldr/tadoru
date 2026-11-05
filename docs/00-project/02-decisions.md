@@ -9201,3 +9201,64 @@ they stand. This decides how a line reaches standard output.
     the start of an incident is what an operator reads first); a class of lines that waits and is
     never dropped (it brings the wait back); a fallback to the old writer where the thread cannot
     start (it brings the stall back).
+
+## ADR-327: A panic message and the last error line wait 1 second at most for standard error (supersedes point 9 of ADR-326)
+
+Decided 2026-11-04 by Zeus, for the maintainer to confirm, for the open line of decision 129 (M4)
+of the maintainer in `12-zone-replication/04-notify.md`. Point 9 of ADR-326 said that standard error is outside the
+queue, so a panic message and the last error line of a start can wait on a full standard error.
+This replaces that point. The rest of ADR-326 stands.
+
+- **Context:** the default panic hook of std writes standard error on the thread that panics,
+  before the unwind. So that thread still holds every lock that it took, and the hook holds the
+  backtrace lock of std for the whole write. A reader of standard error that stops reading held
+  the thread, its locks and every later panic for good, not for a moment. The last line of a start
+  that failed held the exit, so the status 1 that a supervisor waits for never came. Under systemd,
+  standard error and standard output are by default one stream to the journal, so the reader that
+  ADR-326 is about holds standard error too.
+- **Decision:**
+  1. The server path installs its own panic hook. The hook and the last line of a start that
+     fails go to one thread, `errors`, which writes a descriptor of its own for standard error,
+     with no buffer and no lock of std. The subcommands keep the hook of std, because their reader
+     is the person or the script that runs them.
+  2. A caller waits for its own message to be written for 1 second at most. A panic does not wait
+     at all where the write in progress began 1 second ago or more, so a reader that stopped costs
+     each thread that panics one second at most, once. The last line waits its own second whatever
+     else waits. The line comes after the drain of the log, as before.
+  3. A message that is not written within its second stays in the queue and is written later
+     while the process lives. The exit loses it, and no counter counts it.
+  4. Nine messages at most are held at once, the one being written and those being made included,
+     and each holds 64 KiB at most, its text formatted into that bound. A message that fits is
+     whole. One past 64 KiB is cut, on a character, and ends with
+     `[the message was cut at 64 KiB]`. The head comes first: the thread, its id, the place and the
+     payload, then the backtrace. A message with no free slot is dropped before it is made, and is
+     counted. The next message that is made says the count on its first line, and a count that
+     waits at the exit is lost.
+  5. The message keeps the form of std: `thread '<name>' (<id>) panicked at <place>:`, the payload,
+     and the note on `RUST_BACKTRACE` on the first panic. `RUST_BACKTRACE` is read as std reads it.
+     The short backtrace shows the frames that std shows, those between its two marks, so it holds
+     no frame of the hook. A double panic gets no forced full backtrace, and the id is left out
+     where the system gives none.
+  6. A start whose thread `errors` cannot start, or that cannot get the copy of standard error for
+     it, at a limit of open files, ends with status 1 and writes nothing, before the log starts. Writing the reason directly is the one way left, and it can wait for good.
+- **Consequences:**
+  - A thread that panics, its locks, and the exit of a start that failed wait for standard error 1
+    second at most.
+  - The bound is on the wait for standard error, not on the whole hook. The hook still allocates
+    its message, captures and resolves a backtrace under the backtrace lock of std where
+    `RUST_BACKTRACE` asks for one, and takes one mutex for a few steps. That is work on the
+    processor, and no lock is held across a write.
+  - Up to 576 KiB of memory for messages.
+  - std still writes standard error itself, outside any hook, and those writes can wait: the
+    message of a stack overflow in its signal handler, a panic inside a hook, a panic while
+    panicking, a panic that cannot unwind, a panic in the cleanup of the runtime, and a failed
+    allocation. Each of them ends the process with an abort once its write is done.
+  - Rejected: saying why not, as point 9 did (the hold is for good, with the locks of the thread);
+    `O_NONBLOCK` on standard error (under systemd it is the stream of standard output, so the flag
+    would turn the writes of the log into errors, and on a terminal it stays after the exit); a
+    pipe of our own in place of standard error, with a thread that copies it (`eprintln!` panics
+    where the pipe is full, and a drain at the exit needs a count of what the pipe holds); a thread
+    for each message (it can fail to start at the moment of a panic); the panic message through
+    the queue of the log (standard output and standard error can have two readers, the thread of
+    the log can be what panicked, and an event from the hook can come back into the subscriber or
+    a lock that it holds).

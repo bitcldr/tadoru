@@ -4145,3 +4145,14 @@ that does not read would hold the process for good.
 A start that fails before the log starts, such as on a `bootstrap.toml` that does not read, also
 ends with status 1 and nothing on standard output. Its reason goes to standard error, and where
 nothing reads standard error, the line is lost after its second.
+
+A panic message or the last line of a start that fails can be missing from standard error, or end
+with `[the message was cut at 64 KiB]`. Each waits 1 second at most for standard error, and the
+exit loses what waits then. Look at what reads standard error, as for standard output above. A
+message longer than 64 KiB is cut at that size, after its head, so the thread, the place and the
+start of the reason stay. Nine messages at most are held at once, and a burst of panics past them
+loses the rest. The next message that is made says so first:
+
+```
+[messages dropped before this one, because 9 were held at once: <count>]
+```

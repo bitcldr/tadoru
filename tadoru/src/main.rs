@@ -586,14 +586,15 @@ fn main() -> std::process::ExitCode {
         return cli::archive(what, &roots, env!("CARGO_PKG_VERSION"));
     }
 
-    // The last line of a start that fails goes to standard error through a thread of its own, and
-    // waits for it 1 second at most, so a reader of standard error that stops reading does not hold
-    // the exit (`12-zone-replication/04-notify.md`, decision 129). A writer that cannot start ends
-    // the start with status 1 and says nothing, because the one way left to say it can wait for
-    // good.
+    // A panic message and the last line of a start that fails go to standard error through a
+    // thread of their own, and wait for it 1 second at most, so a reader of standard error that
+    // stops reading holds neither a thread that panics nor the exit (ADR-327). A writer that cannot
+    // start ends the start with status 1 and says nothing, because the one way left to say it
+    // can wait for good.
     let Ok(errors) = logging::Errors::start() else {
         return std::process::ExitCode::FAILURE;
     };
+    std::panic::set_hook(Box::new(errors.hook()));
 
     // Before the first log line, so the uptime of `GET /api/info` counts the whole start.
     let started = api::info::Started::now();
@@ -685,6 +686,13 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             "RUST_LOG is set, and this server reads {} instead, so RUST_LOG changes nothing",
             logging::LEVEL_ENV
         );
+    }
+    // A panic of the start for the tests of standard error, after a line that the drain of the
+    // unwind has to write (`tests/log_stuck.rs`).
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TADORU_TEST_PANIC_IN_START").is_some() {
+        tracing::warn!("a test asked the start to panic");
+        panic!("a test asked the start to panic");
     }
 
     tracing::info!(

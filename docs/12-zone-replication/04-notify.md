@@ -1421,10 +1421,38 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
         pseudoterminal with the token, a writer that cannot start), the hold after the stop of
         NOTIFY in `tests/zone_notify.rs`, with a full pipe too, and a door that waits after
         `forget_doors`. Each break of the plan and of the review fails its test.
-- [ ] `tadoru`: standard error is outside the queue of the log. The panic hook and the last error
+- [x] `tadoru`: standard error is outside the queue of the log. The panic hook and the last error
       line of `main` write it at once, so a reader of standard error that stops reading can still
       hold the process at that moment. Give them a bounded path too, or say in ADR-326 why not
       (decision 129, M4).
+      - What it built: a bounded path, because the hold was not a moment. The hook of std writes
+        before the unwind, with every lock of the thread held and the backtrace lock of std taken,
+        so a stuck reader held them for good. ADR-327 supersedes point 9 of ADR-326. One thread,
+        `errors`, writes a descriptor of its own for standard error (`tadoru/src/logging/errors.rs`),
+        and the server path installs a hook that hands it the message. A caller waits for its own
+        message 1 second at most. A panic does not wait where the write in progress began a second
+        ago or more: the state is read from the writer's own start time under its lock, and no
+        flag of a stall is stored, so the race of a stale flag (Codex plan pass SE-P-002) has no
+        code to break. The last line of a failed start waits its own second, after the drain of
+        the log, and is formatted into its bound (review R-SE-002). Nine slots of 64 KiB bound the
+        messages, a slot is taken before a message is made, a message that fits is whole
+        (R-SE-003), and a long payload or backtrace is cut on a character after the head
+        (SE-P-005). A message dropped for want of a slot is counted, and the next one says the
+        count (A-SE-004). The hook reads the flag of the thread `errors` before it makes anything
+        (SE-P-004), keeps the form and the thread id of std, reads `RUST_BACKTRACE` as std does,
+        and shows the frames of the short backtrace that std shows (A-SE-003). A thread `errors`
+        that cannot start, or a copy of standard error that a limit of open files refuses, ends
+        the start with status 1 and writes nothing (SE-P-001, R-SE-004). The guarantee is on the
+        wait, not on the whole hook, and std's own writes of a fatal error stay outside it
+        (SE-P-003, SE-P-010).
+        The tests are those of `logging::errors` (a held sink, a timeout and its completion, a
+        newer held write, the slots, refused and cut writes, the writer itself, a writer that
+        ended, eight at once, the cuts and a line that fits, a last line never made whole, the
+        filter of the short backtrace, the bounds in the manual, and the installed hook in a child
+        process) and `tests/log_stuck.rs` (a failed start and a panic at a full standard error, the
+        drain of the log during the unwind of a panic, the form of the message and its short
+        backtrace, a writer that cannot start, no descriptor left, and the second signal with both
+        streams full). Each break that has code to break fails its test.
 - [x] `tadoru`: a SIGTERM before `Stops::listen` ends the process at once, with no stop, while the
       journal replay, the moves of the serial witness, the prune and the load of the blocklists
       run. Listen right after the runtime is built, or narrow the sentence of

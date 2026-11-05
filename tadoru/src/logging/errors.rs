@@ -1,25 +1,35 @@
-//! The way from the last error line of a start that fails to standard error, with a bound on the
-//! wait (`12-zone-replication/04-notify.md`, decision 129).
+//! The way from a panic message, and from the last error line of a start that fails, to standard
+//! error, with a bound on the wait (ADR-327).
 //!
-//! The line was written with `eprintln!` after the drain of the log, so a reader of standard error
-//! that stopped reading held the exit for good, and the status 1 that a supervisor waits for never
-//! came. Here one thread, `errors`, writes a descriptor of its own, and the caller waits for its
-//! write [`WAIT`] at most. No lock is held across a write.
+//! The default panic hook of std writes standard error on the thread that panics, before the
+//! unwind, while that thread still holds every lock that it took, and it holds the backtrace lock
+//! of std for the whole write. A reader of standard error that stops reading then held that thread,
+//! its locks and every later panic for good, and the last line of a start that failed held the
+//! exit. Here one thread, `errors`, writes a descriptor of its own, and the thread that has a
+//! message waits for its write [`WAIT`] at most.
+//!
+//! The bound is on the wait for standard error, not on the whole hook. The hook still allocates its
+//! message, captures and resolves a backtrace where `RUST_BACKTRACE` asks for one, under the
+//! backtrace lock of std, and takes one mutex for a few steps. No lock is held across a write.
 //!
 //! A message that standard error does not take within the bound stays in the queue, and is
-//! written late while the process lives. The exit loses it.
+//! written late while the process lives. The exit loses it. Where the write in progress began the
+//! bound ago or more, a panic does not wait at all, so a reader that stopped costs each thread
+//! that panics no more than one bound.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::panic::{Location, PanicHookInfo};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::pipe::Output;
 
-/// How long the last line of a start waits for standard error.
+/// How long a panic message, or the last line of a start, waits for standard error.
 pub(crate) const WAIT: Duration = Duration::from_secs(1);
 
 /// The messages held at once: the one being written, those that wait, and those being formatted.
@@ -48,6 +58,9 @@ pub(crate) enum Sent {
     Failed,
     /// The wait passed its bound. The message stays in the queue.
     TimedOut,
+    /// A write held past the bound was in progress, so the caller did not wait. The message stays
+    /// in the queue.
+    Waiting,
     /// Every slot was taken, so the message was never made.
     Dropped,
     /// The caller is the thread `errors` itself, which cannot wait for its own write.
@@ -61,8 +74,32 @@ const PENDING: u8 = 0;
 const WRITTEN: u8 = 1;
 const FAILED: u8 = 2;
 
+/// Whether a panic message carries a backtrace, by `RUST_BACKTRACE`, as std reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Style {
+    Off,
+    Short,
+    Full,
+}
+
+impl Style {
+    /// Unset or `0` is off, `full` is full, and any other value is short.
+    pub(super) fn of(value: Option<&OsStr>) -> Self {
+        match value {
+            None => Self::Off,
+            Some(value) if value == "0" => Self::Off,
+            Some(value) if value == "full" => Self::Full,
+            Some(_) => Self::Short,
+        }
+    }
+}
+
 /// A flag that is set on the thread `errors`. Its type has a destructor, so a read with
-/// `try_with` fails once the locals of the thread are being destroyed.
+/// `try_with` fails once the locals of the thread are being destroyed, and the hook then does not
+/// call `std::thread::current`, which panics once std has dropped the handle of the thread. std
+/// 1.98 drops it in `thread_cleanup`, after every destructor of a Rust thread-local
+/// (`library/std/src/sys/thread_local/guard/key.rs`), so a flag that reads means a live handle. A
+/// new toolchain can change that order: check it when `rust-toolchain.toml` moves.
 struct WriterFlag(Cell<bool>);
 
 impl Drop for WriterFlag {
@@ -91,6 +128,8 @@ impl Drop for Slot {
 
 struct State {
     queue: VecDeque<Message>,
+    /// When the write in progress began.
+    active_since: Option<Instant>,
     /// The last handle dropped, so the thread ends once the queue is empty.
     closed: bool,
     /// The thread ended.
@@ -137,6 +176,13 @@ impl Shared {
             );
         }
     }
+
+    /// Whether the write in progress began the bound ago or more.
+    fn stalled(&self, state: &State, now: Instant) -> bool {
+        state
+            .active_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= self.bounds.wait)
+    }
 }
 
 /// The last handle of a writer. Its drop lets the thread end once the queue is empty.
@@ -147,6 +193,16 @@ impl Drop for Handle {
         self.0.lock().closed = true;
         self.0.work.notify_all();
     }
+}
+
+/// How long a caller waits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// Until its message is written, or the bound passes, or the write in progress has been held
+    /// for the bound: a panic.
+    UnlessStalled,
+    /// Until its message is written, or the bound passes: the last line of a start.
+    Always,
 }
 
 /// The writer of standard error.
@@ -182,6 +238,7 @@ impl Errors {
             bounds,
             state: Mutex::new(State {
                 queue: VecDeque::with_capacity(bounds.slots),
+                active_since: None,
                 closed: false,
                 gone: false,
             }),
@@ -208,9 +265,9 @@ impl Errors {
         self.shared().slots.load(Ordering::Acquire)
     }
 
-    /// Write `text` to standard error, and wait until it is written or the bound passes. The last
-    /// line of a start that fails takes this way. The text is formatted into the bound of the
-    /// message, so a long one is never made whole.
+    /// Write `text` to standard error, and wait until it is written or the bound passes, whatever
+    /// else waits. The last line of a start that fails takes this way. The text is formatted into
+    /// the bound of the message, so a long one is never made whole.
     pub(crate) fn print(&self, text: fmt::Arguments<'_>) -> Sent {
         if ON_WRITER.try_with(|flag| flag.0.get()).unwrap_or(false) {
             return Sent::OnWriter;
@@ -221,11 +278,56 @@ impl Errors {
         let mut out = Bounded::new(self.shared().bounds.message);
         self.shared().note_dropped(&mut out);
         let _ = out.write_fmt(text);
-        self.send(out.finish(), slot)
+        self.send(out.finish(), slot, Wait::Always)
     }
 
-    /// Put `bytes` in the queue, and wait until they are written or the bound passes.
-    fn send(&self, bytes: Vec<u8>, slot: Slot) -> Sent {
+    /// The panic hook: the message, in the form of std, through the thread `errors`.
+    pub(crate) fn hook(&self) -> impl Fn(&PanicHookInfo<'_>) + Send + Sync + 'static {
+        let errors = self.clone();
+        let style = Style::of(std::env::var_os("RUST_BACKTRACE").as_deref());
+        let noted = AtomicBool::new(false);
+        move |info| {
+            let _ = errors.panicked(info, style, &noted);
+        }
+    }
+
+    /// The work of the hook. The flag of the thread `errors` is read before anything is made, so
+    /// a panic of that thread formats nothing and waits for nothing.
+    fn panicked(&self, info: &PanicHookInfo<'_>, style: Style, noted: &AtomicBool) -> Sent {
+        let alive = match ON_WRITER.try_with(|flag| flag.0.get()) {
+            Ok(true) => return Sent::OnWriter,
+            Ok(false) => true,
+            Err(_) => false,
+        };
+        let Some(slot) = self.shared().slot() else {
+            return Sent::Dropped;
+        };
+        let thread = alive.then(std::thread::current);
+        let head = Head {
+            name: thread
+                .as_ref()
+                .and_then(std::thread::Thread::name)
+                .unwrap_or("<unnamed>"),
+            tid: thread_id(),
+            location: info.location(),
+            payload: info.payload_as_str().unwrap_or("Box<dyn Any>"),
+        };
+        let backtrace = (style != Style::Off).then(std::backtrace::Backtrace::force_capture);
+        let tail = match (&backtrace, style) {
+            (Some(backtrace), Style::Full) => Tail::Trace(&Full(backtrace), Style::Full),
+            (Some(backtrace), _) => Tail::Trace(backtrace, Style::Short),
+            (None, _) if !noted.swap(true, Ordering::Relaxed) => Tail::Note,
+            (None, _) => Tail::Nothing,
+        };
+        let mut out = Bounded::new(self.shared().bounds.message);
+        let _ = out.write_str("\n");
+        self.shared().note_dropped(&mut out);
+        let bytes = message(out, &head, &tail);
+        self.send(bytes, slot, Wait::UnlessStalled)
+    }
+
+    /// Put `bytes` in the queue, and wait as `wait` says.
+    fn send(&self, bytes: Vec<u8>, slot: Slot, wait: Wait) -> Sent {
         let shared = self.shared();
         let outcome = Arc::new(AtomicU8::new(PENDING));
         let start = Instant::now();
@@ -240,6 +342,9 @@ impl Errors {
             _slot: slot,
         });
         shared.work.notify_one();
+        if wait == Wait::UnlessStalled && shared.stalled(&state, start) {
+            return Sent::Waiting;
+        }
         loop {
             match outcome.load(Ordering::Acquire) {
                 WRITTEN => return Sent::Written,
@@ -250,12 +355,20 @@ impl Errors {
                 return Sent::WriterGone;
             }
             let now = Instant::now();
-            if now >= deadline {
+            let mut until = deadline;
+            if wait == Wait::UnlessStalled
+                && let Some(held) = state
+                    .active_since
+                    .and_then(|since| since.checked_add(shared.bounds.wait))
+            {
+                until = until.min(held);
+            }
+            if now >= until {
                 return Sent::TimedOut;
             }
             state = shared
                 .ended
-                .wait_timeout(state, deadline - now)
+                .wait_timeout(state, until - now)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -272,6 +385,7 @@ fn write_messages<W: Write>(shared: &Shared, mut sink: W) {
             let mut state = shared.lock();
             loop {
                 if let Some(message) = state.queue.pop_front() {
+                    state.active_since = Some(Instant::now());
                     break message;
                 }
                 if state.closed {
@@ -286,8 +400,8 @@ fn write_messages<W: Write>(shared: &Shared, mut sink: W) {
         let written = sink.write_all(&message.bytes).and_then(|()| sink.flush());
         let code = if written.is_ok() { WRITTEN } else { FAILED };
         message.outcome.store(code, Ordering::Release);
-        // Through the lock, so a caller between its look at the outcome and its wait sees it.
-        drop(shared.lock());
+        // Under the lock, so a caller between its look at the outcome and its wait sees the change.
+        shared.lock().active_since = None;
         drop(message);
         shared.ended.notify_all();
     }
@@ -302,11 +416,67 @@ impl Drop for Gone<'_> {
         let waiting = {
             let mut state = self.0.lock();
             state.gone = true;
+            state.active_since = None;
             std::mem::take(&mut state.queue)
         };
         drop(waiting);
         self.0.ended.notify_all();
     }
+}
+
+/// The first line of a panic message: the thread, its id, the place and the payload.
+pub(super) struct Head<'a> {
+    pub(super) name: &'a str,
+    pub(super) tid: Option<u64>,
+    pub(super) location: Option<&'a Location<'a>>,
+    pub(super) payload: &'a str,
+}
+
+/// What follows the payload.
+pub(super) enum Tail<'a> {
+    /// The note of std that says how to see a backtrace, on the first panic.
+    Note,
+    Nothing,
+    Trace(&'a dyn fmt::Display, Style),
+}
+
+/// A backtrace in its full form.
+struct Full<'a>(&'a std::backtrace::Backtrace);
+
+impl fmt::Display for Full<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:#}", self.0)
+    }
+}
+
+/// The message of a panic, after what `out` holds, inside its bound. The head comes first, so a
+/// long payload or a long backtrace is what is cut.
+pub(super) fn message(mut out: Bounded, head: &Head<'_>, tail: &Tail<'_>) -> Vec<u8> {
+    let _ = write!(out, "thread '{}'", head.name);
+    if let Some(tid) = head.tid {
+        let _ = write!(out, " ({tid})");
+    }
+    let _ = match head.location {
+        Some(location) => write!(out, " panicked at {location}:\n{}\n", head.payload),
+        None => write!(out, " panicked:\n{}\n", head.payload),
+    };
+    let _ = match tail {
+        Tail::Note => out.write_str(
+            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+        ),
+        Tail::Nothing => Ok(()),
+        Tail::Trace(trace, Style::Short) => out
+            .write_str("stack backtrace:\n")
+            .and_then(|()| ShortFrames::new(&mut out).write_all(trace))
+            .and_then(|()| {
+                out.write_str(
+                    "note: Some details are omitted, run with `RUST_BACKTRACE=full` for a \
+                     verbose backtrace.\n",
+                )
+            }),
+        Tail::Trace(trace, _) => write!(out, "stack backtrace:\n{trace}"),
+    };
+    out.finish()
 }
 
 /// A buffer that takes text up to its bound. Where a text does not fit, it keeps what fits with
@@ -364,6 +534,130 @@ impl fmt::Write for Bounded {
         self.cut = true;
         Err(fmt::Error)
     }
+}
+
+/// The frames of a backtrace that its short form of std shows: those after the frame of
+/// `__rust_end_short_backtrace`, where the panic machinery and this hook end, and before the frame
+/// of `__rust_begin_short_backtrace`, where the code of the thread begins, numbered from 0. Where
+/// the first mark is missing, nothing is shown, as std does.
+struct ShortFrames<'a> {
+    out: &'a mut Bounded,
+    line: String,
+    at: Frames,
+    number: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Frames {
+    /// Before the frame of the first mark.
+    Before,
+    /// In the frame of the first mark.
+    Mark,
+    Shown,
+    /// At or past the frame of the second mark.
+    Done,
+}
+
+/// The longest line of a backtrace that is kept, a frame name with its generics included.
+const LINE: usize = 4096;
+
+impl<'a> ShortFrames<'a> {
+    fn new(out: &'a mut Bounded) -> Self {
+        Self {
+            out,
+            line: String::new(),
+            at: Frames::Before,
+            number: 0,
+        }
+    }
+
+    /// Write `trace` through the filter.
+    fn write_all(mut self, trace: &dyn fmt::Display) -> fmt::Result {
+        write!(self, "{trace}")?;
+        if self.line.is_empty() {
+            return Ok(());
+        }
+        self.take_line()
+    }
+
+    /// Show the line in `self.line` where it belongs to a shown frame, and empty it. A line that
+    /// [`LINE`] cut, or the last one, still ends with a newline.
+    fn take_line(&mut self) -> fmt::Result {
+        let mut line = std::mem::take(&mut self.line);
+        if !line.ends_with('\n') {
+            line.push('\n');
+        }
+        let trimmed = line.trim_start();
+        let digits = trimmed.len()
+            - trimmed
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .len();
+        let rest = trimmed
+            .get(digits..)
+            .and_then(|rest| rest.strip_prefix(": "));
+        let header = digits > 0 && rest.is_some();
+        if self.at == Frames::Mark && header {
+            self.at = Frames::Shown;
+        }
+        let result = match self.at {
+            Frames::Before => {
+                if line.contains("__rust_end_short_backtrace") {
+                    self.at = Frames::Mark;
+                }
+                Ok(())
+            }
+            Frames::Mark | Frames::Done => Ok(()),
+            Frames::Shown if line.contains("__rust_begin_short_backtrace") => {
+                self.at = Frames::Done;
+                Ok(())
+            }
+            Frames::Shown => match rest {
+                Some(rest) if header => {
+                    let number = self.number;
+                    self.number += 1;
+                    write!(self.out, "{number:4}: {rest}")
+                }
+                _ => self.out.write_str(&line),
+            },
+        };
+        self.line = line;
+        self.line.clear();
+        result
+    }
+}
+
+impl fmt::Write for ShortFrames<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let mut text = text;
+        while let Some(end) = text.find('\n') {
+            self.keep(text.get(..=end).unwrap_or_default());
+            self.take_line()?;
+            text = text.get(end + 1..).unwrap_or_default();
+        }
+        self.keep(text);
+        Ok(())
+    }
+}
+
+impl ShortFrames<'_> {
+    /// Add `text` to the line, up to [`LINE`] bytes.
+    fn keep(&mut self, text: &str) {
+        let room = LINE.saturating_sub(self.line.len());
+        self.line.push_str(
+            text.get(..text.floor_char_boundary(room))
+                .unwrap_or_default(),
+        );
+    }
+}
+
+/// The id of the thread in the system, as std prints it, where it is to be had.
+fn thread_id() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        u64::try_from(rustix::thread::gettid().as_raw_nonzero().get()).ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 
 #[cfg(test)]

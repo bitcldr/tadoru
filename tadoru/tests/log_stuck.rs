@@ -1,5 +1,5 @@
 //! A reader of standard output that stops reading holds no thread of the server (ADR-326), and a
-//! reader of standard error that stops reading does not hold the exit (decision 129). Each
+//! reader of standard error that stops reading holds neither a panic nor the exit (ADR-327). Each
 //! test here gives the built binary a pipe that the test filled before the start, so each write
 //! of the server to it waits, and the server still starts, answers, takes an update and stops.
 //! Linux alone: the size of a pipe comes from `F_GETPIPE_SZ`.
@@ -301,7 +301,7 @@ fn a_paused_terminal_holds_neither_the_start_nor_its_token() {
 /// second case lacks the warning.
 ///
 /// The third case gives standard error a full pipe too: the second signal still ends the process
-/// with status 1 within 3 seconds, because nothing on that way writes standard error.
+/// with status 1 within 3 seconds, because nothing on that way writes standard error (ADR-327).
 #[cfg(debug_assertions)]
 #[test]
 fn a_second_signal_ends_a_stop_at_a_full_standard_output() {
@@ -401,6 +401,40 @@ fn a_start_without_its_writer_of_the_log_fails() {
     assert!(served(dir.path(), &mut server), "{}", errors(dir.path()));
 }
 
+/// Read `read` on a thread of its own, say on `seen` once what came holds `wanted`, and give all
+/// of it at the end.
+#[cfg(debug_assertions)]
+fn read_watching(
+    read: OwnedFd,
+    wanted: &'static str,
+) -> (mpsc::Receiver<()>, mpsc::Receiver<Vec<u8>>) {
+    let (seen, saw) = mpsc::channel();
+    let (sent, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut file = std::fs::File::from(read);
+        let mut all = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut told = false;
+        while let Ok(read) = file.read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            all.extend_from_slice(&chunk[..read]);
+            if !told && String::from_utf8_lossy(&all).contains(wanted) {
+                told = true;
+                let _ = seen.send(());
+            }
+        }
+        let _ = sent.send(all);
+    });
+    (saw, received)
+}
+
+/// The payload of the panic that `TADORU_TEST_PANIC_IN_START` asks for, and the text of the line
+/// that the start logs just before it.
+#[cfg(debug_assertions)]
+const PANIC: &str = "a test asked the start to panic";
+
 /// A start that fails at a full standard error ends with status 1, and does not wait for the last
 /// line. Break: the last line written with `eprintln!`, which waits on the pipe for good.
 #[cfg(debug_assertions)]
@@ -417,6 +451,102 @@ fn a_full_standard_error_holds_no_failed_start() {
     );
     let status = ended(&mut server, Duration::from_secs(10));
     assert_eq!(status.and_then(|status| status.code()), Some(1));
+}
+
+/// A panic at a full standard error: the hook waits its second, the unwind drains the log, and
+/// the process ends with the status of a panic, 101. The line logged before the panic reaches
+/// standard output. Break: the default hook of std, which waits on the pipe for good.
+#[cfg(debug_assertions)]
+#[test]
+fn a_full_standard_error_holds_no_panic() {
+    let (dir, _) = data_dir();
+    let (read, write, _) = piped(false);
+    let (_errors_read, errors_write, _) = piped(true);
+    let shown = read_all(read);
+    let mut server = spawned_with(
+        dir.path(),
+        Stdio::null(),
+        write.into(),
+        errors_write.into(),
+        &[("TADORU_TEST_PANIC_IN_START", "1")],
+    );
+    let status = ended(&mut server, Duration::from_secs(10));
+    assert_eq!(status.and_then(|status| status.code()), Some(101));
+    let shown = shown
+        .recv_timeout(Duration::from_secs(10))
+        .expect("standard output reads to its end");
+    assert!(String::from_utf8_lossy(&shown).contains(PANIC));
+}
+
+/// A panic at a full standard output: the test starts to read standard output half a second after
+/// the panic message is on standard error, so the line logged before the panic reaches it during
+/// the drain of 2 seconds at the unwind, and only then. Break: no drain at the unwind, and the
+/// process ends within that half second with the line still in the queue.
+#[cfg(debug_assertions)]
+#[test]
+fn a_panic_drains_the_log_during_its_unwind() {
+    let (dir, _) = data_dir();
+    let (read, write, size) = piped(true);
+    let (errors_read, errors_write, _) = piped(false);
+    let (saw, errors) = read_watching(errors_read, PANIC);
+    let mut server = spawned_with(
+        dir.path(),
+        Stdio::null(),
+        write.into(),
+        errors_write.into(),
+        &[("TADORU_TEST_PANIC_IN_START", "1")],
+    );
+    saw.recv_timeout(Duration::from_secs(30))
+        .expect("the panic message on standard error");
+    std::thread::sleep(Duration::from_millis(500));
+    let shown = read_all(read);
+    let status = ended(&mut server, Duration::from_secs(10));
+    assert_eq!(status.and_then(|status| status.code()), Some(101));
+    let shown = shown
+        .recv_timeout(Duration::from_secs(10))
+        .expect("standard output reads to its end");
+    assert!(
+        String::from_utf8_lossy(&shown[size.min(shown.len())..]).contains(PANIC),
+        "{}",
+        String::from_utf8_lossy(&shown).trim_start_matches('.')
+    );
+    let errors = errors
+        .recv_timeout(Duration::from_secs(10))
+        .expect("standard error reads to its end");
+    assert!(String::from_utf8_lossy(&errors).contains("panicked at"));
+}
+
+/// The panic message on standard error, in the form of std: the thread, its id, the place, the
+/// payload, and the note on a backtrace. With `RUST_BACKTRACE=1`, a short backtrace instead, which
+/// starts at the start and holds no frame of the hook. Breaks: a hook that loses the message or
+/// changes its head; a backtrace written whole.
+#[cfg(debug_assertions)]
+#[test]
+fn a_panic_message_reaches_standard_error() {
+    for backtrace in [false, true] {
+        let (dir, _) = data_dir();
+        let mut env = vec![("TADORU_TEST_PANIC_IN_START", "1")];
+        if backtrace {
+            env.push(("RUST_BACKTRACE", "1"));
+        }
+        let mut server = spawned(dir.path(), Stdio::null(), &env);
+        let status = ended(&mut server, Duration::from_secs(30));
+        assert_eq!(status.and_then(|status| status.code()), Some(101));
+        let text = errors(dir.path());
+        assert!(text.contains("\nthread 'main' ("), "{text}");
+        assert!(text.contains(") panicked at tadoru/src/main.rs:"), "{text}");
+        assert!(text.contains(&format!(":\n{PANIC}\n")), "{text}");
+        assert_eq!(text.contains("stack backtrace:\n"), backtrace, "{text}");
+        if backtrace {
+            assert!(text.contains("tadoru::start"), "{text}");
+            assert!(!text.contains("logging::errors"), "{text}");
+        }
+        assert_eq!(
+            text.contains("note: run with `RUST_BACKTRACE=1` environment variable"),
+            !backtrace,
+            "{text}"
+        );
+    }
 }
 
 /// A start whose writer of standard error cannot start ends with status 1, writes nothing on a
