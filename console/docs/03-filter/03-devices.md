@@ -177,6 +177,8 @@ The design stays small, so a change after the review is cheap.
   - More than 64 values in the three fields together.
 - The server checks each address and each subnet. The form does not parse them, so the words of
   the server show on a refusal.
+- The form of a group refuses more than 1000 names in a field, and "Address" with no address.
+  "Words on the screen" holds the words of each check of "Done".
 - An entry keeps the members that the console does not know (ADR-033.4). An empty field is left
   out of the entry. An entry of the read keeps a `null` member as the read gave it. So an entry
   that the user did not change equals the read.
@@ -260,6 +262,8 @@ draft in the order of the file. Each text is a `Phrase`.
     lists. The server still blocks the names below and those of the Rules page."
   - The ids keep the order of the entry. A newly checked id goes at the end.
   - An id that the entry names and the read does not hold stays, checked.
+  - A word of `sources` other than `all`, from a later server, stays as the read gave it until the
+    user picks one of the two choices.
   - If `GET /api/blocking` fails, the field shows only the ids that the entry names, checked. It
     adds "The lists did not load." and the words of the server.
 - "Blocked names" (`block`) and "Allowed names" (`allow`): one name on each line, in the mono
@@ -280,7 +284,8 @@ draft in the order of the file. Each text is a `Phrase`.
   change equals the read, as for a device.
 - `groupEdited` of `features/devices/entries.ts` tells the drawer whether the form holds a change.
   A change that the user takes back is no change, also a list checked off and on that comes back
-  at another place.
+  at another place. The checked lists count only under "Only these lists", and the two addresses
+  only under "Address", because the entry leaves them out under another choice.
 - The form of the built-in `default` opens with the values of `groups[0]` of the read: `sources`
   `all`, blocking on, no names and no answer of its own. "Done" adds an entry `default` to the list
   `group` only where the inputs differ from those values.
@@ -373,7 +378,6 @@ new. The task that builds each part adds its exact words to `common.json` and mo
 | `devices.form.subnetsHelp`   | One subnet on each line, such as 192.168.20.0/24.                                                                             |
 | `devices.form.arrivedOn`     | Listening addresses of this server                                                                                            |
 | `devices.form.arrivedOnHelp` | A query that arrives on one of these addresses of this server is this device. Use it to name a network rather than a machine. |
-| `devices.form.noSelector`    | Give the device an address, a subnet or a listening address.                                                                  |
 | `devices.form.notInFile`     | {{name}} (not in this file)                                                                                                   |
 | `devices.form.blocking`      | Block for this group                                                                                                          |
 | `devices.form.blockingOff`   | The server blocks nothing for the devices of this group, also not the names below.                                            |
@@ -404,41 +408,50 @@ new. The task that builds each part adds its exact words to `common.json` and mo
 
 ### Words on the screen
 
-| Key                       | Text                                                                |
-| ------------------------- | ------------------------------------------------------------------- |
-| `devices.title`           | Devices                                                             |
-| `devices.intro`           | The names and groups of clients.toml. Edit that file on the server. |
-| `devices.readAgain`       | Read again                                                          |
-| `devices.device`          | Device                                                              |
-| `devices.group`           | Group                                                               |
-| `devices.everyOther`      | Every other device                                                  |
-| `devices.unnamed`         | No devices are named yet. Name them in clients.toml on the server.  |
-| `devices.groupsTable`     | Groups                                                              |
-| `devices.groups.devices`  | Devices                                                             |
-| `devices.groups.blocking` | Blocking                                                            |
-| `devices.groups.lists`    | Lists                                                               |
-| `devices.groups.rules`    | Own rules                                                           |
-| `devices.groups.answer`   | Answer                                                              |
-| `devices.blockingOn`      | On                                                                  |
-| `devices.blockingOff`     | Off                                                                 |
-| `devices.allLists`        | All lists                                                           |
-| `devices.noLists`         | No lists                                                            |
-| `devices.ownRules`        | {{blocks, number}} blocked, {{allows, number}} allowed              |
-| `devices.noRules`         | None                                                                |
-| `devices.mode.default`    | Default                                                             |
-| `devices.mode.zero`       | Zero address                                                        |
-| `devices.mode.nodata`     | No data                                                             |
-| `devices.mode.nxdomain`   | NXDOMAIN                                                            |
-| `devices.mode.address`    | Address                                                             |
-| `devices.mode.other`      | {{mode}}                                                            |
-| `devices.also`            | Also:                                                               |
-| `devices.part.cnameOn`    | Tests the names inside an answer.                                   |
-| `devices.part.cnameOff`   | Does not test the names inside an answer.                           |
-| `devices.part.canaryOn`   | Tells Firefox that this network filters DNS.                        |
-| `devices.part.canaryOff`  | Does not tell Firefox that this network filters DNS.                |
-| `devices.part.relayBlock` | Blocks Private Relay.                                               |
-| `devices.part.relayAllow` | Allows Private Relay.                                               |
-| `devices.part.relayOther` | Private Relay: {{value}}                                            |
+| Key                          | Text                                                                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `devices.title`              | Devices                                                                                                            |
+| `devices.intro`              | The names and groups of clients.toml. Edit that file on the server.                                                |
+| `devices.readAgain`          | Read again                                                                                                         |
+| `devices.device`             | Device                                                                                                             |
+| `devices.group`              | Group                                                                                                              |
+| `devices.everyOther`         | Every other device                                                                                                 |
+| `devices.unnamed`            | No devices are named yet. Name them in clients.toml on the server.                                                 |
+| `devices.groupsTable`        | Groups                                                                                                             |
+| `devices.groups.devices`     | Devices                                                                                                            |
+| `devices.groups.blocking`    | Blocking                                                                                                           |
+| `devices.groups.lists`       | Lists                                                                                                              |
+| `devices.groups.rules`       | Own rules                                                                                                          |
+| `devices.groups.answer`      | Answer                                                                                                             |
+| `devices.blockingOn`         | On                                                                                                                 |
+| `devices.blockingOff`        | Off                                                                                                                |
+| `devices.allLists`           | All lists                                                                                                          |
+| `devices.noLists`            | No lists                                                                                                           |
+| `devices.ownRules`           | {{blocks, number}} blocked, {{allows, number}} allowed                                                             |
+| `devices.noRules`            | None                                                                                                               |
+| `devices.mode.default`       | Default                                                                                                            |
+| `devices.mode.zero`          | Zero address                                                                                                       |
+| `devices.mode.nodata`        | No data                                                                                                            |
+| `devices.mode.nxdomain`      | NXDOMAIN                                                                                                           |
+| `devices.mode.address`       | Address                                                                                                            |
+| `devices.mode.other`         | {{mode}}                                                                                                           |
+| `devices.also`               | Also:                                                                                                              |
+| `devices.part.cnameOn`       | Tests the names inside an answer.                                                                                  |
+| `devices.part.cnameOff`      | Does not test the names inside an answer.                                                                          |
+| `devices.part.canaryOn`      | Tells Firefox that this network filters DNS.                                                                       |
+| `devices.part.canaryOff`     | Does not tell Firefox that this network filters DNS.                                                               |
+| `devices.part.relayBlock`    | Blocks Private Relay.                                                                                              |
+| `devices.part.relayAllow`    | Allows Private Relay.                                                                                              |
+| `devices.part.relayOther`    | Private Relay: {{value}}                                                                                           |
+| `devices.form.nameRule`      | Use lower case letters, digits and hyphens, 40 characters at most.                                                 |
+| `devices.form.nameDefault`   | The name default is for every other device. Pick another name.                                                     |
+| `devices.form.nameTaken`     | Another device has this name. Pick another name.                                                                   |
+| `devices.form.noSelector`    | Give the device an address, a subnet or a listening address.                                                       |
+| `devices.form.tooMany`       | A device takes {{most, number}} addresses, subnets and listening addresses at most. Remove some, or name a subnet. |
+| `devices.form.groupDefault`  | The group default is always there. Edit its row instead.                                                           |
+| `devices.form.groupTaken`    | Another group has this name. Pick another name.                                                                    |
+| `devices.form.tooManyNames`  | A field holds {{most, number}} names at most. Remove some names.                                                   |
+| `devices.form.addressNeeded` | Give the answer an IPv4 address, an IPv6 address or both.                                                          |
 
 ### Decisions
 
@@ -473,14 +486,14 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
       Blocklists and Rules pages pass `blocking.toml`. Test both files in
       `tests/lib/drafts/lists-save.test.ts` and `tests/lib/drafts/problems.test.ts`, and keep the
       tests of the two pages as they are. About 300 lines, the generated lines on top.
-- [ ] Write `features/devices/entries.ts`. It holds the members of a device and of a group, with
-      tests that hold them to `ClientsClient` and `ClientsGroup`. It also holds the inputs and the
-      entry of each form, the lines of the text fields, the checks of "Done", `deviceEdited` and
-      `groupEdited`. Change
-      `deviceRows`, `groupRows` and `isUnnamed` of `features/devices/view.ts` to take the draft and
-      the read. Add `devicesOf` and `patternsNaming` there for the questions of a removal. Tests in
-      `tests/features/devices/entries.test.ts` and `tests/features/devices/view.test.ts`. About
-      400 lines.
+- [x] 3a. Write `features/devices/entries.ts`. It holds the members of a device and of a group,
+      with tests that hold them to `ClientsClient` and `ClientsGroup`. It also holds the inputs
+      and the entry of each form, the lines of the text fields, the checks of "Done" and their
+      words, `deviceEdited` and `groupEdited`. Tests in `tests/features/devices/entries.test.ts`.
+- [ ] 3b. Change `deviceRows`, `groupRows` and `isUnnamed` of `features/devices/view.ts` to take
+      the draft, and the first two the read too. Add `devicesOf` and `patternsNaming` there for
+      the questions of a removal. The page makes a draft of each read. Tests in
+      `tests/features/devices/view.test.ts`.
 - [ ] Show the selectors: the column "Picked by", the words "Arrived on", the links of the
       addresses to the query log, and the new `devices.intro` and `devices.unnamed`. The page
       starts the draft with no edit control yet. Update `manual/devices.md`: the addresses show,

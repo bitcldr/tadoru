@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
+import { deviceInputs, deviceOf, groupInputs, groupOf } from "../../../features/devices/entries.ts"
 import { deviceRows, groupRows } from "../../../features/devices/view.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { english, laterWord, wordsTable } from "../../helpers.ts"
@@ -78,6 +79,25 @@ test("each key that the helpers give has a text", () => {
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }
+})
+
+test("each error of Done in the form of a device and of a group has a text", () => {
+  const many = (count: number) => Array.from({ length: count }, (_, index) => `n${index}`).join("\n")
+  const built = [
+    deviceOf({ ...deviceInputs(), name: "" }, []),
+    deviceOf({ ...deviceInputs(), name: "default" }, []),
+    deviceOf({ ...deviceInputs(), name: "laptop" }, ["laptop"]),
+    deviceOf({ ...deviceInputs(), name: "Laptop", addresses: many(65) }, []),
+    groupOf({ ...groupInputs(), name: "default", mode: "address", block: many(1001) }, []),
+    groupOf({ ...groupInputs(), name: "kids" }, ["kids"]),
+  ]
+  const keys = new Set<string>()
+  for (const each of built) {
+    assert.ok(!each.ok)
+    for (const error of Object.values(each.errors)) keys.add(error.key)
+  }
+  assert.equal(keys.size, 10, [...keys].join(", "))
+  for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
 
 // The page and its tables name the parts of the screen with these keys.

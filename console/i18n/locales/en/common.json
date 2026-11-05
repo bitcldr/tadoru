@@ -1758,6 +1758,17 @@
       "relayBlock": "Blocks Private Relay.",
       "relayAllow": "Allows Private Relay.",
       "relayOther": "Private Relay: {{value}}"
+    },
+    "form": {
+      "nameRule": "Use lower case letters, digits and hyphens, 40 characters at most.",
+      "nameDefault": "The name default is for every other device. Pick another name.",
+      "nameTaken": "Another device has this name. Pick another name.",
+      "noSelector": "Give the device an address, a subnet or a listening address.",
+      "tooMany": "A device takes {{most, number}} addresses, subnets and listening addresses at most. Remove some, or name a subnet.",
+      "groupDefault": "The group default is always there. Edit its row instead.",
+      "groupTaken": "Another group has this name. Pick another name.",
+      "tooManyNames": "A field holds {{most, number}} names at most. Remove some names.",
+      "addressNeeded": "Give the answer an IPv4 address, an IPv6 address or both."
     }
   },
   "zones": {
