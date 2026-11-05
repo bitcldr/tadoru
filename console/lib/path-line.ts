@@ -25,10 +25,12 @@ export function typeInfoKey(qtype: number): string | null {
 // shows them in the mono face, as a table shows names and addresses.
 const MONO_VALUES = new Set([
   "device",
+  "client",
   "address",
   "via",
   "group",
   "policy",
+  "decision",
   "source",
   "upstream",
   "origin",

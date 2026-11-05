@@ -22,6 +22,15 @@ export const keys = {
   blocking: ["blocking"],
   blockingState: ["blocking", "state"],
   blockingSources: ["blocking", "sources"],
+  blockingSearches: ["blocking", "search"],
+  blockingSearch: (name: string, by: "address" | "name", device: string, type: string | null) => [
+    "blocking",
+    "search",
+    name,
+    by,
+    device,
+    type,
+  ],
   queries: ["queries"],
   queryPage: (filters: Readonly<Record<string, unknown>>) => ["queries", filters],
   cache: ["cache"],
@@ -123,11 +132,13 @@ export function afterChange(change: Change): Action[] {
     // A rollback that did not apply changed no file, but the list can be older than the server.
     case "rollback-failed":
       return newRevision()
+    // The policy of each search follows the switch.
     case "blocking-switch":
-      return [{ do: "set", key: keys.blockingState, data: change.state }]
-    // The change stopped the read in flight first, and the state on the server did not change.
+      return [{ do: "set", key: keys.blockingState, data: change.state }, invalidate(keys.blockingSearches, false)]
+    // The change stopped the read in flight first, and the state on the server did not change. The
+    // searches read again with the state, so a search never shows a policy older than the switch.
     case "blocking-switch-failed":
-      return [invalidate(keys.blockingState)]
+      return [invalidate(keys.blockingState), invalidate(keys.blockingSearches, false)]
     // A save of a settings file met a newer revision (409 stale-revision). The read of the file
     // runs the merge under the draft. The newest revisions of its header are older than the server
     // too.

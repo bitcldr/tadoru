@@ -57,9 +57,9 @@ const TABLE: [Change, Action[]][] = [
   ],
   [
     { kind: "blocking-switch", state: { enabled: false } },
-    [{ do: "set", key: ["blocking", "state"], data: { enabled: false } }],
+    [{ do: "set", key: ["blocking", "state"], data: { enabled: false } }, invalidate(["blocking", "search"], false)],
   ],
-  [{ kind: "blocking-switch-failed" }, [invalidate(["blocking", "state"])]],
+  [{ kind: "blocking-switch-failed" }, [invalidate(["blocking", "state"]), invalidate(["blocking", "search"], false)]],
   [{ kind: "rollback-failed" }, [restart(["revisions", "list"]), invalidate(["revisions", "newest"])]],
   [
     { kind: "settings-conflict", file: "node" },
@@ -150,6 +150,7 @@ test("each key of the table belongs to one family", () => {
     keys.top("names", "day"),
     keys.logDevices("24h"),
     keys.blockingState,
+    keys.blockingSearch("ads.example.com", "address", "192.168.1.20", null),
     keys.queryPage({ client: "a" }),
     keys.cacheName("example.com."),
     keys.settings("clients"),

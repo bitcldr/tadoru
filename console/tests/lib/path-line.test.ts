@@ -24,6 +24,20 @@ test("markValues marks each name and address, and keeps numbers and words", () =
   assert.notEqual(marked.address, "192.168.1.20")
 })
 
+// The search of the lists names a device of clients.toml as `client`, and a decision of a later
+// server as `decision`.
+test("markValues marks the name of a device and the decision word of the search", () => {
+  assert.notEqual(markValues({ key: "search.decision.other", values: { decision: "rewritten" } }).decision, "rewritten")
+  const values = { client: "kids-tablet", address: "192.168.1.20" }
+  const marked = markValues({ key: "search.picked.address", values })
+  assert.notEqual(marked.client, "kids-tablet")
+  assert.deepEqual(splitMarks(`${String(marked.client)}, picked by the address ${String(marked.address)}`, values), [
+    { text: "kids-tablet", mono: true },
+    { text: ", picked by the address ", mono: false },
+    { text: "192.168.1.20", mono: true },
+  ])
+})
+
 test("splitMarks gives the plain text and each marked value in the mono face", () => {
   const values = { device: "laptop", address: "192.168.1.20" }
   const marked = markValues({ key: "queries.path.device.named", values })
