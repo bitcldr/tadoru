@@ -31,6 +31,7 @@
 // What the next commits build calls what is here.
 #![allow(dead_code)]
 
+use std::io::Read as _;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
@@ -43,6 +44,8 @@ mod fixture;
 #[cfg(test)]
 pub(crate) mod hooks;
 #[cfg(test)]
+mod look_tests;
+#[cfg(test)]
 mod root_tests;
 
 /// What the name of a copy adds to the name of its store.
@@ -51,6 +54,13 @@ pub const COPY_SUFFIX: &str = ".rewrite";
 /// The files of a copy that a rewrite which stopped can leave: the copy, and each side file that
 /// SQLite can make beside it.
 const COPY_SIDES: [&str; 4] = ["", "-journal", "-wal", "-shm"];
+
+/// Free space past the copy of a store, for the schema, the pointer map, a page of a forget and its
+/// journal, and rounding.
+const MARGIN: u64 = 16 * 1024 * 1024;
+
+/// The size of the header of a database file.
+const HEADER: usize = 100;
 
 /// What a rewrite that refused or stopped left of its store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +101,76 @@ impl std::fmt::Display for Left {
             }
         })
     }
+}
+
+/// How a store is checked after its copy (maintainer decision 152).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Check {
+    /// `PRAGMA integrity_check`: every page, and each index against its table.
+    Integrity,
+    /// `PRAGMA quick_check`: every page, and no index against its table. For the query log,
+    /// where the full check reads each index once per row. The row comparison holds the rows.
+    Quick,
+}
+
+/// What the rewrite knows of one store.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Spec {
+    /// The name of the store under the state root.
+    pub(crate) file: &'static str,
+    /// The newest schema version of this build. A store at another refuses.
+    pub(crate) newest: u32,
+    /// The tables that the store holds at that version, so a database of another kind under its
+    /// name refuses.
+    pub(crate) tables: &'static [&'static str],
+    /// The `application_id` that the store writes.
+    pub(crate) application_id: i64,
+    pub(crate) check: Check,
+    /// Whether the copy forgets the count of the pages of the hourly lists (`telemetry.sqlite`,
+    /// ADR-323): the copy packs their trees into fewer pages than the count says.
+    pub(crate) lists: bool,
+    /// The files of a start that did not finish with the store. Each refuses the store.
+    pub(crate) blockers: &'static [&'static str],
+}
+
+/// The auto-vacuum mode of a file, as its header says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoVacuum {
+    None,
+    Full,
+    Incremental,
+}
+
+/// What the look at a store before any write found: its figures, and the identity of its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    /// The name of the store under the state root.
+    pub file: &'static str,
+    /// The bytes of the main file.
+    pub main_bytes: u64,
+    /// The bytes of its write-ahead log, 0 where there is none.
+    pub wal_bytes: u64,
+    /// The bytes of the free pages that the header counts.
+    pub free_bytes: u64,
+    /// About the bytes of the copy: the pages in use.
+    pub after_bytes: u64,
+    /// About the free space that the rewrite of this store needs at its peak.
+    pub needed_bytes: u64,
+    pub auto_vacuum: AutoVacuum,
+    identity: (u64, u64),
+}
+
+/// What the rewrite of a store did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rewritten {
+    /// The name of the store under the state root.
+    pub file: &'static str,
+    /// The bytes of the main file and its write-ahead log before.
+    pub before_bytes: u64,
+    /// The bytes of the new file.
+    pub after_bytes: u64,
+    /// The auto-vacuum mode that the old file had. The new one has `Incremental`.
+    pub auto_vacuum: AutoVacuum,
 }
 
 /// The state root, opened once with no link followed, and the path with no link in it that SQLite
@@ -410,6 +490,159 @@ pub(crate) fn sweep_copies(root: &Root, file: &'static str) -> Result<Vec<Swept>
         swept.push(Swept::Failed(String::from(file), problem));
     }
     Ok(swept)
+}
+
+/// Look at the store of `spec` before any write, with no SQLite connection, so a refusal here
+/// leaves every byte as it was (RW-P-004). `None` where it has no file.
+pub(crate) fn look_at(root: &Root, spec: &Spec) -> Result<Option<Look>, StoreError> {
+    let file = spec.file;
+    let unchanged = |problem: String| refusal(file, Left::Unchanged, problem);
+    for blocker in spec.blockers {
+        if root.stat(blocker).map_err(unchanged)?.is_some() {
+            return Err(unchanged(format!(
+                "a start of the server did not finish with it, and left {blocker}. Start the \
+                 server once, stop it, and run this again"
+            )));
+        }
+    }
+    let Some(stat) = root.stat(file).map_err(unchanged)? else {
+        return Ok(None);
+    };
+    let kind = rustix::fs::FileType::from_raw_mode(stat.st_mode);
+    match kind {
+        rustix::fs::FileType::RegularFile => {}
+        rustix::fs::FileType::Symlink => {
+            return Err(unchanged(String::from(
+                "it is a link, and the rewrite follows none",
+            )));
+        }
+        _ => return Err(unchanged(String::from("it is not a regular file"))),
+    }
+    let euid = euid();
+    if stat.st_uid != euid {
+        return Err(unchanged(format!(
+            "it belongs to user {}, and this runs as user {euid}. Run the rewrite as the user of \
+             the server, as in `sudo -u tadoru tadoru rewrite`",
+            stat.st_uid
+        )));
+    }
+    let opened = rustix::fs::openat(
+        &root.handle,
+        file,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| unchanged(std::io::Error::from(error).to_string()))?;
+    let held = rustix::fs::fstat(&opened)
+        .map_err(|error| unchanged(std::io::Error::from(error).to_string()))?;
+    let identity = identity_of(&held);
+    if identity != identity_of(&stat) {
+        return Err(unchanged(String::from(
+            "it was replaced while the rewrite looked at it",
+        )));
+    }
+    let main_bytes = u64::try_from(held.st_size).unwrap_or(0);
+    let mut bytes = [0u8; HEADER];
+    std::fs::File::from(opened)
+        .read_exact(&mut bytes)
+        .map_err(|_| unchanged(String::from("it is not a database of this server")))?;
+    let header = Header::read(&bytes)
+        .ok_or_else(|| unchanged(String::from("it is not a database of this server")))?;
+    let mut wal_bytes = 0;
+    for side in ["-wal", "-shm"] {
+        let name = format!("{file}{side}");
+        let Some(stat) = root.stat(&name).map_err(unchanged)? else {
+            continue;
+        };
+        if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile {
+            return Err(unchanged(format!(
+                "{name} is not a regular file, and the rewrite follows no link"
+            )));
+        }
+        if side == "-wal" {
+            wal_bytes = u64::try_from(stat.st_size).unwrap_or(0);
+        }
+    }
+    let pages = header
+        .page_count
+        .unwrap_or(0)
+        .max(main_bytes / header.page_size);
+    let free = header.freelist.min(pages);
+    let after_bytes = (pages - free).saturating_mul(header.page_size);
+    // The frames of the log past the end of the file can add pages, and the size of the log
+    // bounds them. The fold grows the file by up to the log while the log is still there, and the
+    // log goes before the copy begins, so this bound covers the fold too.
+    Ok(Some(Look {
+        file,
+        main_bytes,
+        wal_bytes,
+        free_bytes: free.saturating_mul(header.page_size),
+        after_bytes,
+        needed_bytes: copy_needed(after_bytes.saturating_add(wal_bytes)),
+        auto_vacuum: header.auto_vacuum,
+        identity,
+    }))
+}
+
+/// About the free space that a copy of `live` bytes of pages needs: the pages, one pointer-map page
+/// for every 64 at most, and [`MARGIN`].
+fn copy_needed(live: u64) -> u64 {
+    live.saturating_add(live / 64).saturating_add(MARGIN)
+}
+
+/// What the header of a database file says (sqlite.org/fileformat.html, section 1.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Header {
+    page_size: u64,
+    /// The count of pages in the header, where the header says that it is valid.
+    page_count: Option<u64>,
+    freelist: u64,
+    auto_vacuum: AutoVacuum,
+}
+
+impl Header {
+    /// The header of a database file, or `None` where `bytes` is no such header.
+    fn read(bytes: &[u8; HEADER]) -> Option<Self> {
+        if &bytes[..16] != b"SQLite format 3\0" {
+            return None;
+        }
+        let word = |at: usize| {
+            u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        };
+        let page_size = match u16::from_be_bytes([bytes[16], bytes[17]]) {
+            1 => 65_536,
+            size if size >= 512 && size.is_power_of_two() => u64::from(size),
+            _ => return None,
+        };
+        // Bytes 28 to 31 are valid where the version at 92 equals the change counter at 24.
+        let page_count = (word(24) == word(92) && word(28) > 0).then(|| u64::from(word(28)));
+        let auto_vacuum = match (word(52), word(64)) {
+            (0, _) => AutoVacuum::None,
+            (_, 0) => AutoVacuum::Full,
+            _ => AutoVacuum::Incremental,
+        };
+        Some(Self {
+            page_size,
+            page_count,
+            freelist: u64::from(word(36)),
+            auto_vacuum,
+        })
+    }
+}
+
+/// Bytes as a person reads them, for the figures of the rewrite, which are estimates.
+pub fn size_in_words(bytes: u64) -> String {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a figure for a person, to one decimal"
+    )]
+    let at = |unit: u32| bytes as f64 / f64::from(1u32 << unit);
+    match bytes {
+        small if small < 1024 => format!("{small} bytes"),
+        small if small < 1 << 20 => format!("{:.1} KiB", at(10)),
+        small if small < 1 << 30 => format!("{:.1} MiB", at(20)),
+        _ => format!("{:.1} GiB", at(30)),
+    }
 }
 
 /// A place of the rewrite of one store, past a step.

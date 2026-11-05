@@ -8,13 +8,25 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-use super::hooks;
+use super::{Check, Spec, hooks};
 
 /// The name of the plain store of these tests.
 pub(super) const FILE: &str = "t.sqlite";
 
 /// "TADR", a value that no store writes, so the test sees it kept.
 pub(super) const APPLICATION_ID: i64 = 0x5441_4452;
+
+/// The plain store: a table with a rowid and no key of its own, a table without rowid, and a table
+/// with an `AUTOINCREMENT` key, so `sqlite_sequence` is copied too.
+pub(super) const SPEC: Spec = Spec {
+    file: FILE,
+    newest: 1,
+    tables: &["things", "keyed", "counted"],
+    application_id: APPLICATION_ID,
+    check: Check::Integrity,
+    lists: false,
+    blockers: &[],
+};
 
 /// A plain store under `root`, with `auto_vacuum` and `page_size`, in write-ahead logging where
 /// `wal`, with rows that stay (`LIVE-`) and rows deleted with no zeroing (`DROPPED-`), so their
