@@ -201,22 +201,27 @@ When a list misses the queries of some hours, a gray line under the list says so
 An hour with no query has no list either, so a quiet night gives no line.
 
 For "Top blocked names", the lines look only at the hours with blocked queries. So a range that
-blocked nothing in its first hours gives no line. The list has its own lines, and shows one of them
-at most:
+blocked nothing in its first hours gives no line. The list has its own lines. The line "The list counts from 10:00
+on" and the line "Some hours after 10:00 have no list" can show together, as on the other lists:
 
 - "The list counts from 10:00 on. An older Tadoru release, the size of the query log, the privacy
   settings or a clear took the lists before it." Some hours with blocked queries before 10:00
   have no list of blocked names. Right after an upgrade, the older hours have no such list,
-  because the older release did not count one. "A clear" is "Clear names" in the query log. This
-  line does not tell whether later hours lost names too.
+  because the older release did not count one. "A clear" is "Clear names" in the query log.
 - "This range has no list. An older Tadoru release, the size of the query log, the privacy
   settings or a clear took its lists." No hour of the range has a list of blocked names. This line
   takes the place of the rows.
-- "Some hours of this range hold only part of their blocked names, or none." The server does not
-  say which hours they are. An hour keeps its 1000 most blocked names, so an hour that blocked
-  more names holds part of them. An hour that an older Tadoru release counted, an hour while
-  "Store the names" was off, and an hour that "Clear names" cleared hold none. The hour that holds
-  now can also hold part of its names while the server counts it.
+- "Some hours after 10:00 have no list. An older Tadoru release, the privacy settings or a clear
+  took their lists." The list starts at 10:00, but some later hours with blocked queries have no
+  list of blocked names. For example, "Store the names" was off for a while, or "Clear names"
+  cleared the lists of the newest hours. The line does not say which hours they are.
+- "Some hours of this range hold only part of their blocked names, or none." The list can miss
+  some names, and no line above shows. An hour keeps its 1000 most blocked names, so an hour that
+  blocked more names holds part of them. The hour that holds now can also hold part of its names
+  while the server counts it. Until the page reads the hours, or when their read fails, this
+  line can also stand for the first or the second line: an hour before 10:00, or a range with no
+  list. An older Tadoru server that does not check the later hours gives this line in
+  place of the third line.
 
 ## How answered
 

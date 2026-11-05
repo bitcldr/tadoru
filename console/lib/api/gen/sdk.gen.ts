@@ -878,7 +878,8 @@ export const top = <ThrowOnError extends boolean = false>(options?: Options<TopD
  * busiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds
  * now, and the hour before it in the minutes after it ended, come from the query log where the
  * lists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is
- * the whole truth, and `names_since` how far back it names anything.
+ * the whole truth, and `names_since` how far back it names anything. `names_missing` says
+ * whether a later hour with blocked questions names nothing.
  *
  * Role: any role.
  */
