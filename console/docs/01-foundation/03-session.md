@@ -175,9 +175,9 @@ the login page opens, and after the login the same address opens again.
 
 ### The pages
 
-The login page uses two panels on a wide screen. A quiet introduction names Tadoru and shows a
-static illustration of a query path beside the form. The illustration describes the product and
-shows no live server data. On a phone, the large introduction hides and the form takes the width.
+The login page uses two panels on a wide screen. A quiet introduction names Tadoru and describes
+query activity, blocking rules and DNS zones beside the form. The introduction shows no live
+server data. On a phone, the large introduction hides and the form takes the width.
 The login page also offers the existing light, dark and system themes, and a link to the help site.
 The contract line stays above the page, and the setup notices keep their existing rules.
 
@@ -218,34 +218,36 @@ The contract line stays above the page, and the setup notices keep their existin
 
 ### Words on the screen
 
-| Key                        | Text                                                                                              |
-| -------------------------- | ------------------------------------------------------------------------------------------------- |
-| `login.title`              | Log in to Tadoru                                                                                  |
-| `login.description`        | Use your account on this server.                                                                  |
-| `login.welcomeTitle`       | Follow every answer.                                                                              |
-| `login.welcomeDescription` | See the path of a query, control what your network blocks, and manage your DNS zones.             |
-| `login.pathDevice`         | Your device                                                                                       |
-| `login.pathPolicy`         | Your rules                                                                                        |
-| `login.pathAnswer`         | The answer                                                                                        |
-| `login.pathDescription`    | A query follows a path from your device, through your rules, to its answer.                       |
-| `login.user`               | User name                                                                                         |
-| `login.password`           | Password                                                                                          |
-| `login.submit`             | Log in                                                                                            |
-| `login.setupLink`          | First time here? Set up the first administrator                                                   |
-| `login.noAdmin`            | This server has no administrator yet. Make one with the setup token first.                        |
-| `login.setUpNow`           | Set up Tadoru                                                                                     |
-| `setup.title`              | Set up Tadoru                                                                                     |
-| `setup.token`              | Setup token                                                                                       |
-| `setup.tokenHelp`          | The server writes this token to a file in its state folder                                        |
-| `setup.user`               | User name                                                                                         |
-| `setup.password`           | Password                                                                                          |
-| `setup.passwordHelp`       | At least 12 characters                                                                            |
-| `setup.submit`             | Make the administrator                                                                            |
-| `setup.userHelp`           | Use lower case letters, digits, and the characters - _ and . (64 characters at most)              |
-| `setup.done`               | Administrator made. Log in with the new name and password.                                        |
-| `setup.loginLink`          | Have an account? Log in                                                                           |
-| `setup.exists`             | This server has an administrator. Log in with an account that it has.                             |
-| `setup.newToken`           | The setup token in the state folder no longer works. Restart the server, and it writes a new one. |
+| Key                              | Text                                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `login.title`                    | Log in to Tadoru                                                                                  |
+| `login.description`              | Use your account on this server.                                                                  |
+| `login.welcomeTitle`             | Follow every answer.                                                                              |
+| `login.welcomeDescription`       | Understand the DNS activity on your network.                                                      |
+| `login.queryActivity`            | Query activity                                                                                    |
+| `login.queryActivityDescription` | See what devices ask for and how the server answers.                                              |
+| `login.blockingRules`            | Blocking rules                                                                                    |
+| `login.blockingRulesDescription` | Allow or block names across your network.                                                         |
+| `login.dnsZones`                 | DNS zones                                                                                         |
+| `login.dnsZonesDescription`      | Manage the DNS records served by this node.                                                       |
+| `login.user`                     | User name                                                                                         |
+| `login.password`                 | Password                                                                                          |
+| `login.submit`                   | Log in                                                                                            |
+| `login.setupLink`                | First time here? Set up the first administrator                                                   |
+| `login.noAdmin`                  | This server has no administrator yet. Make one with the setup token first.                        |
+| `login.setUpNow`                 | Set up Tadoru                                                                                     |
+| `setup.title`                    | Set up Tadoru                                                                                     |
+| `setup.token`                    | Setup token                                                                                       |
+| `setup.tokenHelp`                | The server writes this token to a file in its state folder                                        |
+| `setup.user`                     | User name                                                                                         |
+| `setup.password`                 | Password                                                                                          |
+| `setup.passwordHelp`             | At least 12 characters                                                                            |
+| `setup.submit`                   | Make the administrator                                                                            |
+| `setup.userHelp`                 | Use lower case letters, digits, and the characters - _ and . (64 characters at most)              |
+| `setup.done`                     | Administrator made. Log in with the new name and password.                                        |
+| `setup.loginLink`                | Have an account? Log in                                                                           |
+| `setup.exists`                   | This server has an administrator. Log in with an account that it has.                             |
+| `setup.newToken`                 | The setup token in the state folder no longer works. Restart the server, and it writes a new one. |
 
 ## Tasks
 
@@ -263,7 +265,7 @@ The contract line stays above the page, and the setup notices keep their existin
 - [x] Read the session back with `GET /api/session` when the page loads (ADR-030).
 - [x] Show the end of the session in the user menu.
 - [x] Read `GET /api/setup` on the login and setup pages, and show setup only while it is needed.
-- [x] Add the login introduction, static query path, theme choice and help link.
+- [x] Add the login introduction, feature summaries, theme choice and help link.
       Keep the form and setup notices usable at 360 px in both themes, and update `manual/logging-in.md`.
 
 ## Testing
