@@ -183,24 +183,15 @@ The contract line stays above the page, and the setup notices keep their existin
 
 - The task leads. The heading of the form, "Log in to Tadoru", is the h1 at `text-2xl`. The
   heading of the introduction is an h2 at `text-xl`, smaller than the h1.
-- The introduction comes after the form in the code, and the grid shows it on the left
-  (`lg:order-first`). So a screen reader meets the login first, and the h1 comes before the h2.
+- The introduction comes after the form in the code, and the CSS grid of the page shows it on the
+  left (`lg:order-first`). So a screen reader meets the login first, and the h1 comes before the h2.
 - Each of the three tasks has its name at 600 and the icon of its page in the sidebar: the query
   log, the rules and the zones. The icons come from `PAGE_ICONS` of
   `components/nav/page-icons.ts`, by the path of the page, which the sidebar uses too. The
   description is body text at 400.
-- A static grid of thin lines, like graph paper, covers the introduction
-  (`features/session/grid-pattern.tsx`). It follows Grid Pattern of shadcn.io: one SVG pattern
-  of 40 px cells in the `border` token, with no fade and no gradient. Each block of text, the
-  name, the middle block and the tagline, sits on a solid area with hard edges, so no line
-  crosses a word. The area and the panel have one opaque color: `muted` at one half over
-  `background`, mixed in Oklab. The maintainer chose this on 2026-11-04. The registry item needs
-  an account token, so the console has its own copy outside `components/ui/`, with classes only
-  and no `style` attribute. The SVG is in the page that the
-  browser draws, not in `out/index.html`, and the policy has no rule for SVG paint. Nothing moves,
-  so the grid needs no rule for `prefers-reduced-motion`. The animated Laser Grid of the same site
-  was rejected: it is a paid item, its colors are neon, and its beams move all the time, but the
-  console animates only what answers the user (`03-design-system.md`, "Motion").
+- The introduction has the background `bg-muted/50`, with no pattern behind the text. A static
+  grid of lines covered it for one change. The maintainer removed the grid on 2026-11-04, and the
+  solid areas behind the text went with it.
 - The introduction shows no node name. No open route gives the name before a login:
   `GET /api/info` needs a session, and the open answer of `GET /api/health` holds only `live`.
 - The frame fits a screen of 1366 by 768 px: it is at least 32rem high (`lg:min-h-128`), with
@@ -322,6 +313,8 @@ inputs and its button are 44 px high, and the button takes the width of the form
       600 with icons, and a static grid behind it. Focus the user name, add a toggle that shows the
       password and a Caps Lock warning, give `SessionForm` one large size, and fit the frame on a
       screen of 1366 by 768 px. Update `manual/logging-in.md` and `manual/setup.md`.
+- [x] Remove the grid and the solid areas behind the text from the login introduction, and give
+      the introduction back its background `bg-muted/50`.
 
 ## Testing
 
@@ -382,8 +375,7 @@ inputs and its button are 44 px high, and the button takes the width of the form
   a mouse, and not on a phone, that
   the toggle shows and hides the password, and that "Caps Lock is on." shows and goes with the
   key. At 1366 by 768 px, make sure that the button "Log in" shows with no scroll. Make sure that
-  no line of the grid crosses a word of the introduction. The text of the introduction sits on
-  one solid color of Oklab lightness 0.985 in the light theme and 0.207 in the dark theme. Its
-  contrast is 4.53:1 for `muted-foreground` and 18.96:1 for `foreground` in the light theme, and
-  6.88:1 and 17.08:1 in the dark theme, so each meets 4.5:1.
+  the introduction shows no grid. The introduction is `muted` at one half over `background`. In
+  the light theme, its contrast is 4.53:1 for `muted-foreground` and 18.96:1 for `foreground`. In
+  the dark theme, it is 6.84:1 and 17.00:1. So each meets 4.5:1.
   Read the setup notice and the contract line at 360 px in both themes.
