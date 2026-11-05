@@ -2045,6 +2045,9 @@ impl ConfigManager {
                 replay,
                 gate,
             }) => {
+                // The view before this generation, for the versions that say which zones it kept
+                // (ADR-307 Decision 5). Built only where the times are written.
+                let view_before = self.times_ready().then(|| self.built_view()).flatten();
                 // The waits and the stops of the serve gate, before the stops of the process are
                 // kept on the snapshot, which publishes them.
                 self.hold_generation_gate(gate);
@@ -2122,9 +2125,24 @@ impl ConfigManager {
                     });
                 // The zones that the check replayed are served at the head of this generation.
                 self.settle_generation(&replay);
+                // What the generation did to the times of the records, at `received_at` of its
+                // command, which `record_attempt` wrote from `now` (ADR-307 Decision 2, review
+                // RT3-P-005). The pointer moved, so this is after the commit.
+                if self.times_ready() {
+                    let view_after = self.built_view();
+                    self.times_queue_generation(
+                        (before.as_deref(), &snapshot),
+                        (view_before.as_deref(), view_after.as_deref()),
+                        now,
+                    );
+                }
 
+                #[cfg(not(test))]
+                let finished_at = now;
+                #[cfg(test)]
+                let finished_at = now + record_times::FINISHED_LATER.with(std::cell::Cell::get);
                 self.control
-                    .set_state(&command.id, CommandState::Activated, None, now)?;
+                    .set_state(&command.id, CommandState::Activated, None, finished_at)?;
 
                 // The config root follows the generation. A failure here leaves
                 // the two out of step and does not fail the command: the

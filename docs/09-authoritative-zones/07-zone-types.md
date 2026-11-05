@@ -2814,7 +2814,7 @@ jumps gives the times of that clock.
         which writes an empty delta with the new point (R-RT3-003). The drain writes one
         transaction per zone; a failed write sends the zone unrepaired; a panic in the drain stops
         the times and loses the view, and the change it followed stands (A-RT3-004).
-      - [ ] 3a-iii: the generations. `apply_named` queues, after the flip, for each zone of an
+      - [x] 3a-iii: the generations. `apply_named` queues, after the flip, for each zone of an
         operator: a change that keeps every record where its version is the same before and after,
         else the diff, all rows for a zone that it makes and a stub turned primary, and the deletion
         of a zone that it drops and a primary turned stub, at the `now` that `record_attempt` wrote

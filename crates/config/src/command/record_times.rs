@@ -57,6 +57,8 @@ impl TimedRows {
 }
 
 #[cfg(test)]
+mod generation_tests;
+#[cfg(test)]
 mod start_tests;
 #[cfg(test)]
 mod view_fixture;
@@ -101,10 +103,15 @@ pub(super) enum Mode {
 /// One change of the times of a zone, queued by its writer under the lock of the applier.
 #[derive(Debug, Clone)]
 pub(super) enum Pending {
-    /// The rows of a frame.
+    /// The rows of a frame, or of the diff of a generation.
     Rows(zone::ZoneId, TimedRows),
-    /// A change that keeps every record: a freeze, a prune of the journal. The point moves.
+    /// Every row of a zone that a generation makes, in place of any it had.
+    Whole(zone::ZoneId, Vec<TimedRow>),
+    /// A change that keeps every record: a freeze, a prune of the journal, a generation that keeps
+    /// the version of the zone. The point moves.
     Kept(zone::ZoneId),
+    /// A generation dropped the zone: its rows and its point go.
+    Deleted(zone::ZoneId),
     /// A writer that cannot say what it did to the times of the zone, such as a frame from a
     /// stopped stand-in of the zone: the zone is unrepaired.
     Unknown(zone::ZoneId),
@@ -113,7 +120,11 @@ pub(super) enum Pending {
 impl Pending {
     fn zone(&self) -> &zone::ZoneId {
         match self {
-            Self::Rows(zone, _) | Self::Kept(zone) | Self::Unknown(zone) => zone,
+            Self::Rows(zone, _)
+            | Self::Whole(zone, _)
+            | Self::Kept(zone)
+            | Self::Deleted(zone)
+            | Self::Unknown(zone) => zone,
         }
     }
 }
@@ -143,6 +154,11 @@ impl TimesState {
 struct Folded {
     /// Each identity that the changes set or delete, the later change winning.
     rows: BTreeMap<[u8; 32], Option<Timed>>,
+    /// The rows are every row of the zone: a generation made it, or dropped it and made it again
+    /// (review RT3-P-008, R-RT3-005).
+    whole: bool,
+    /// A generation dropped the zone, and nothing made it again yet.
+    deleted: bool,
     /// A writer could not say what it did.
     unknown: bool,
 }
@@ -160,7 +176,20 @@ impl Folded {
                         .map(|(digest, timed)| (digest, Some(timed))),
                 );
             }
+            Pending::Whole(_, rows) => {
+                self.rows = rows
+                    .into_iter()
+                    .map(|(digest, timed)| (digest, Some(timed)))
+                    .collect();
+                self.whole = true;
+                self.deleted = false;
+            }
             Pending::Kept(_) => {}
+            Pending::Deleted(_) => {
+                self.rows.clear();
+                self.whole = false;
+                self.deleted = true;
+            }
             Pending::Unknown(_) => self.unknown = true,
         }
     }
@@ -210,6 +239,8 @@ fn warn_unrepaired(id: &zone::ZoneId, cause: &str) {
 enum Decided {
     /// The new rows and point of the zone.
     Rows(Arc<KnownTimes>),
+    /// The zone went with its rows.
+    Gone,
     /// The zone is unrepaired, for this cause.
     Unrepaired(String),
 }
@@ -221,6 +252,13 @@ thread_local! {
         const { std::cell::Cell::new(None) };
     /// The write of the store fails for each zone, for a test.
     pub(super) static FAIL_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The deletion of a zone from the store fails, for a test.
+    pub(super) static FAIL_DELETES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The deletions of a zone from the store, for a test (review R-RT3-005).
+    pub(super) static DELETES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Seconds that the applier adds to `finished_at` of a generation, so a test tells it from
+    /// `received_at` (review RT3-P-005).
+    pub(super) static FINISHED_LATER: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
     /// `serve_append` queues nothing, as a writer that forgot its queue, for a test.
     pub(super) static SKIP_QUEUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The rows that the writes of the store set or replaced, for a test (review R-RT3-003).
@@ -287,6 +325,63 @@ impl ConfigManager {
             _ => Pending::Unknown(id.clone()),
         };
         self.times_queue(pending);
+    }
+
+    /// Queue what a generation did to the times of each zone of an operator, from the snapshot
+    /// `before` to `after`, with `v0` and `v1` the views before and after it and `at` its time,
+    /// the `received_at` of its command. A zone whose version the generation kept keeps its rows;
+    /// another takes the diff; a new zone, or a stub turned primary, takes every row; a zone that
+    /// went, or a primary turned stub, loses them. A zone stopped on either side holds none of its
+    /// records there, so its diff would name every record: it is unrepaired (review R-RT3-001).
+    pub(super) fn times_queue_generation(
+        &self,
+        (before, after): (Option<&crate::live::Snapshot>, &crate::live::Snapshot),
+        (v0, v1): (
+            Option<&super::view::ZoneView>,
+            Option<&super::view::ZoneView>,
+        ),
+        at: i64,
+    ) {
+        if !self.times_ready() {
+            return;
+        }
+        let at = u64::try_from(at).unwrap_or(0);
+        fn operator(snapshot: &crate::live::Snapshot) -> BTreeMap<zone::ZoneId, &zone::Zone> {
+            snapshot
+                .zones
+                .iter()
+                .filter(|zone| zone.origin() == zone::Origin::Operator)
+                .map(|zone| (zone.id().clone(), zone))
+                .collect()
+        }
+        let old = before.map(operator).unwrap_or_default();
+        let new = operator(after);
+        for (id, zone) in &new {
+            let version = |view: Option<&super::view::ZoneView>| {
+                view.and_then(|view| view.records_version(id))
+            };
+            let pending = match old.get(id) {
+                Some(_) if version(v0).is_some() && version(v0) == version(v1) => {
+                    Pending::Kept(id.clone())
+                }
+                Some(was) if was.stopped().is_some() || zone.stopped().is_some() => {
+                    Pending::Unknown(id.clone())
+                }
+                Some(was) => Pending::Rows(
+                    id.clone(),
+                    TimedRows::at(&was.record_times_difference(zone), at),
+                ),
+                None if zone.stopped().is_some() => Pending::Unknown(id.clone()),
+                None => Pending::Whole(
+                    id.clone(),
+                    TimedRows::at(&zone.record_times_whole(), at).set,
+                ),
+            };
+            self.times_queue(pending);
+        }
+        for id in old.keys().filter(|id| !new.contains_key(*id)) {
+            self.times_queue(Pending::Deleted(id.clone()));
+        }
     }
 
     /// Whether the store is ready, so that a writer queues.
@@ -421,6 +516,9 @@ impl ConfigManager {
                     times.zones.insert(id, Known::Rows(rows));
                 }
                 Decided::Rows(_) => {}
+                Decided::Gone => {
+                    times.zones.remove(&id);
+                }
                 Decided::Unrepaired(cause) => {
                     if !unrepaired {
                         warn_unrepaired(&id, &cause);
@@ -692,6 +790,19 @@ fn decide(
             ));
             continue;
         }
+        // A zone that the lock dropped and did not make again goes from the store. One that it
+        // made again takes its rows whole, in one transaction (review R-RT3-005).
+        if fold.deleted {
+            match delete(store, &id) {
+                Ok(()) => decided.push((id, Decided::Gone)),
+                Err(error) => decided.push((id, Decided::Unrepaired(error.to_string()))),
+            }
+            continue;
+        }
+        let current = match fold.whole {
+            true => Arc::default(),
+            false => current,
+        };
         let Some(point) = view.times_point(&id) else {
             decided.push((
                 id,
@@ -792,6 +903,20 @@ fn write_rows(
         point: Some(*point),
         rows: Arc::new(rows),
     })))
+}
+
+/// The deletion of zone `id` from the store, which a test can make fail.
+fn delete(store: &RecordTimes, id: &zone::ZoneId) -> Result<(), state::StoreError> {
+    #[cfg(test)]
+    {
+        if FAIL_DELETES.with(std::cell::Cell::get) {
+            return Err(state::StoreError::Refused {
+                problem: "a deletion of the times that fails, for a test".to_string(),
+            });
+        }
+        DELETES.with(|deletes| deletes.set(deletes.get() + 1));
+    }
+    store.delete_zone(id.as_str())
 }
 
 /// One write of the store, which a test can make fail, and whose rows a test counts.
