@@ -48,7 +48,8 @@ maintainer decides where privacy belongs.
 
 The user menu is at the bottom of the sidebar: Your account (`/account/`, your password and your
 tokens), the theme, and Log out. Above it, the link "Help" opens <https://tadorudns.com/> in a new
-tab.
+tab. Under it, the last line of the sidebar gives the version of the server in small gray
+type (ADR-061).
 
 ## The overview
 

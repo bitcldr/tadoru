@@ -92,13 +92,18 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   the link does not ask "Leave this page?". The login and setup pages have no sidebar, and no
   link. The content security policy limits what a page loads, not where a link goes, so it lets
   the link through.
-- Under "Help", in the same group, a line in small gray type gives the version of the server:
-  "Version 0.1.0 (build c1847881)" (`VersionLine` in `components/shell/version-line.tsx`). The
-  build is the first 8 characters of the commit, and a server that did not know its commit gives
-  no build (`versionPhrase` in `lib/version.ts`). The line reads `infoQuery`, which reads again
-  at each move to another page (`useNodeName`) and on the poll of the overview. Before the answer,
-  the line keeps its height and shows nothing, so "Help" does not move. A failed read, or an older
-  server with no route, shows no version. ADR-056 says why the version sits beside the help.
+- The last line of the sidebar, in its footer under the user menu, gives the version of the
+  server: "Version 0.1.0 (build c1847881)" (`VersionLine` in `components/shell/version-line.tsx`).
+  The version and the build are on one line. The line is apart from "Help", and its gray type
+  (`text-xs`, 12 px, weight 400) is smaller than the items of the sidebar (`text-sm`, 14 px). The
+  maintainer chose this on 2026-11-04 (decision 147, ADR-061). The build is the first 8
+  characters of the commit, and a server that did not know its commit gives no build
+  (`versionPhrase` in `lib/version.ts`). The line reads `infoQuery`, which reads again at each
+  move to another page (`useNodeName`) and on the poll of the overview. Before the answer, the
+  line keeps its height and shows nothing, so the user menu does not move. A failed read, or an
+  older server with no route, shows no version. The sidebar has no state with icons only: it
+  hides fully (`collapsible="offcanvas"`), and the line hides with it. On a phone, the line is
+  the last line of the sheet.
 - The user menu is a shadcn `dropdown-menu` with three items: Your account, the theme, and Log out.
   Above them, a line says when the server ends the session, as "Logged in until 16:32" (ADR-030).
   An end on another day comes with its date, as "Logged in until 2026-10-24 04:30".
@@ -271,6 +276,8 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
 - [x] Show "辿る, to trace a path to its end" under "Tadoru", with `lang="ja"` on the word in
       Japanese, and move the name of the node to the top bar, as "Node dns1".
 - [x] Add the link "Help" to <https://tadorudns.com/> above the user menu, in a new tab.
+- [x] Move the version line to the bottom of the sidebar, under the user menu, apart from "Help",
+      in gray type that is smaller than the items of the sidebar (decision 147, ADR-061).
 - [x] Audit every page against the labels rule of `03-design-system.md`, and fix the values that
       stand without a label.
   - [x] Label the cells of the tables that hide their header row on a phone, with one
@@ -351,7 +358,8 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
 - `tests/lib/help.test.ts`: the help link opens `HELP_URL` in a new tab with
   `rel="noopener noreferrer"`, and its words match the words table.
 - `tests/lib/version.test.ts`: `versionPhrase` with and without a build, its words match the words
-  table, and the version line sits under the help link and reads the info query.
+  table, and the version line is the last line of the footer of the sidebar, apart from the help
+  link. It is small gray type at weight 400, and it reads the info query.
 - `tests/lib/query-rows.test.ts`: `recordTypeInfoKey` gives the key of a type by its name, in
   any case.
 - `tests/components/phone-label.test.ts`: each table that hides its header row on a phone, or

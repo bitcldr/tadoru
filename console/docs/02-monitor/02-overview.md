@@ -190,8 +190,8 @@ older server with no route, `info` stays `null`, and the popup shows no more tha
   "Running since 2026-10-24 08:11". The start is the time of the read minus `uptime_seconds`, not
   `started_at`. A machine with no clock of its own can start at a wrong time, and the uptime does
   not move with a clock correction.
-- The version and the build are under "Help" in the sidebar since 2026-11-04 (ADR-056,
-  `docs/01-foundation/01-shell.md`).
+- The version and the build are in the sidebar since 2026-11-04 (ADR-056). They are its last
+  line, under the user menu (ADR-061, `docs/01-foundation/01-shell.md`).
 - `restartProblem(info)` gives one degraded problem when `waits_for_restart` is not empty: "1
   saved setting waits for a restart of the server", with a link to `/settings/node/`.
   `lineProblems` puts it last.

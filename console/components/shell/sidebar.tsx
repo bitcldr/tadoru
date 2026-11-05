@@ -59,8 +59,9 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
 }
 
 // The sidebar: the name of the console and its tagline at the top, the
-// groups and pages that the role can see, the link to the help and the
-// version low in the list, and the user menu at the bottom. It is the inset sidebar of shadcn:
+// groups and pages that the role can see, the link to the help low in the
+// list, and the user menu and the version in the footer, with the version
+// last. It is the inset sidebar of shadcn:
 // it sits on the gray of the sidebar, and the page sits beside it in a
 // rounded panel (SidebarInset in dashboard-frame.tsx). On a wide screen it
 // hides fully, and the panel takes the whole width. On a narrow screen it
@@ -166,18 +167,19 @@ export function ShellSidebar({ session }: { session: Session }) {
             </SidebarGroupContent>
           </SidebarGroup>
         ))}
-        {/* The secondary group: links that are not pages of the console,
-            and the version of the server under them. mt-auto keeps it at the
-            bottom of the list, above the user menu. */}
+        {/* The secondary group: links that are not pages of the console.
+            mt-auto keeps it at the bottom of the list, above the footer. */}
         <SidebarGroup className="mt-auto">
           <SidebarGroupContent>
             <HelpLink />
-            <VersionLine />
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
+      {/* The version of the server is the last line of the sidebar, under
+          the user menu, apart from "Help". */}
       <SidebarFooter>
         <UserMenu session={session} />
+        <VersionLine />
       </SidebarFooter>
     </Sidebar>
   )

@@ -1575,7 +1575,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The fallbacks for an older server of contract 2, such as a history row with no `running`
     (ADR-034, ADR-035), stay in the code. They cost little, and the contract line already warns.
 
-## ADR-056: A status icon beside the title replaces the health line, and the version moves to the sidebar (supersedes the line of ADR-014)
+## ADR-056: A status icon beside the title replaces the health line, and the version moves to the sidebar (supersedes the line of ADR-014, the place of the version superseded by ADR-061)
 
 - **Context:** The health line of ADR-014 took a box above the cards on every visit, also on a
   normal day. Under its problems, it gave the version, the build and the start of the server. On
@@ -1732,3 +1732,20 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   Normal categories use gray, while crimson keeps its meaning for blocked or failed queries.
   Adjacent gray shades can be close, so legends, numbers, tips and separators remain necessary.
   The separation measurements of the old hue palette no longer apply.
+
+## ADR-061: The version is the last line of the sidebar, under the user menu (supersedes the place of the version in ADR-056)
+
+- **Context:** ADR-056 put the version and the build under "Help", in the group of the help link.
+  On 2026-11-04 the maintainer asked for the line at the very bottom of the sidebar, apart from
+  "Help", in a font that is smaller than the font of the other items (decision 147).
+- **Decision:**
+  1. The version line is the last line of the footer of the sidebar, under the user menu. The
+     group of "Help" holds the link alone.
+  2. The line is gray (`muted-foreground`) at weight 400, in `text-xs` (12 px), where the items
+     of the sidebar are `text-sm` (14 px). The version and the build stay on one line, as
+     "Version 0.1.0 (build c1847881)".
+  3. The data source stays the same: the shared `infoQuery` of `GET /api/info`.
+- **Consequences:** "Help" is one link with nothing under it, and the version is fine print at
+  the edge of the sidebar. The sidebar hides fully and has no state with icons only, so the line
+  needs no rule of its own for that state. Before the answer, the line keeps its height, so the
+  user menu does not move.

@@ -99,8 +99,10 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   the frame in the light theme, and darker in the dark theme. The sidebar is 16rem wide, and it can hide fully, so the panel takes the whole width. On
   a narrow screen, the panel fills the screen with no margin, and the sidebar opens as a sheet.
 - The sidebar: the mark and the name at the top, the groups and their pages with an icon each,
-  the current page on the `sidebar-accent` gray, the link to the help at the bottom of the list
-  with the version of the server under it in small gray type, and the user menu in the footer.
+  the current page on the `sidebar-accent` gray, the link to the help at the bottom of the list,
+  and the user menu in the footer. The version of the server is the last line of the footer,
+  under the user menu. It is gray type at weight 400, smaller than the items of the sidebar:
+  `text-xs` where the items are `text-sm` (ADR-061).
 - A top bar at the top of the panel, 3rem high, with a line under it: the button of the sidebar,
   the breadcrumb, the node selector and the blocking switch (ADR-012).
 - Content is left-aligned. Tables are the main surface. A row is 36 to 40 px high.
