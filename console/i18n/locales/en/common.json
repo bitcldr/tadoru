@@ -1316,6 +1316,7 @@
       "title": "Path of this answer",
       "description": "The query for {{name}}, record type {{type}}",
       "byDevice": "Show queries of this device",
+      "searchLists": "Search lists for this name",
       "close": "Close",
       "stop": {
         "device": "Device",
@@ -1738,6 +1739,7 @@
     "remove": "Remove",
     "undo": "Undo",
     "rowActions": "Actions of {{name}}",
+    "searchLists": "Search lists for this device",
     "mark": {
       "new": "new",
       "changed": "changed",

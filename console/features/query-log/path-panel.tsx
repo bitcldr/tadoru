@@ -11,6 +11,7 @@ import { useSession } from "@/contexts/session"
 import { type DevicePolicy, devicesQuery } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { useNow } from "@/hooks/use-now"
+import { searchHref } from "@/lib/navigation"
 import { cn } from "@/lib/utils"
 import { formatAgo, formatDateTime } from "@/lib/format"
 import { type LogFilters, type LogRange, logHref } from "@/lib/polling/log-filters"
@@ -20,6 +21,7 @@ import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib
 import { ruleActionOf } from "@/features/query-log/rule-add"
 import { pathHidden, pathView } from "@/features/query-log/path-view"
 import { RuleButton } from "@/features/query-log/rule-button"
+import { searchTargetOf } from "@/features/query-log/search-link"
 
 // The color of the stop of the decision. A state color marks its state, and
 // the word of the stop names it too.
@@ -115,6 +117,7 @@ function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: Path
   // (ADR-007).
   const session = useSession()
   const rule = ruleActionOf(row, session?.identity.role ?? null)
+  const search = searchTargetOf(row, devices)
   return (
     <>
       <SheetHeader className="pr-12">
@@ -146,11 +149,18 @@ function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: Path
             <NavLink
               {...logHref({ ...sort, range, device: row.client })}
               resetScroll={false}
-              className={buttonVariants({ variant: "outline" })}
+              // cn lets the border of the outline win over the transparent border of every button.
+              className={cn(buttonVariants({ variant: "outline" }))}
             >
               {t("queries.path.byDevice")}
             </NavLink>
           ) : null}
+          {/* A name or an address that privacy hides gives no search (decision 181). */}
+          {search === null ? null : (
+            <NavLink {...searchHref(search)} className={cn(buttonVariants({ variant: "outline" }))}>
+              {t("queries.path.searchLists")}
+            </NavLink>
+          )}
         </div>
       ) : null}
     </>

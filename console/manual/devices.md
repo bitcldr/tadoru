@@ -78,7 +78,7 @@ only the settings that the group sets. A setting that the group does not set com
 
 Only an `operator` and an `admin` can change the devices. A change stays on the page until you save
 it, so you can make several changes and save them together. A `viewer` sees the same tables, with
-no menu and no bar of changes.
+no bar of changes. The menu of a device holds only "Search lists for this device" for a `viewer`.
 
 - "Add a device": opens a panel for a new device at the right side of the page, beside the tables.
   On a phone, it rises from the bottom. Click "Done", and the device goes to the end of the table.
@@ -94,7 +94,12 @@ no menu and no bar of changes.
     machine. The heading opens by itself when the device has such an address.
   - A device needs at least one address, subnet or listening address, and 64 at most in the three
     fields together. If a field is wrong, "Done" shows the error under it.
-- The menu of a row, the button with three dots, holds "Edit" and "Remove".
+- The menu of a row, the button with three dots, holds "Edit", "Search lists for this device" and
+  "Remove".
+  - "Search lists for this device" opens [Search Lists](search-lists.md) with the device picked.
+    Type a name there to learn which list or rule blocks it for the device. A new or changed device
+    gets this item after you save, because the server does not know it before. The row "Every
+    other device" has a menu with this item alone, for every role.
   - "Edit" opens the same panel. A new name shows on new queries only. The query log keeps the old
     name on the old queries.
   - "Remove" asks first: "Remove kids-tablet?". After the save, the queries of this device show as

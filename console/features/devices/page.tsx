@@ -44,6 +44,7 @@ import { historyHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, type ListsState, refusalAbove, waitingLists } from "@/lib/drafts/lists-draft"
 import { CLIENTS_LISTS } from "@/lib/drafts/lists-save"
+import { searchHref } from "@/lib/navigation"
 import { canWrite } from "@/lib/session/store"
 
 // The open form of a device or of a group: its list, the key of its row,
@@ -65,7 +66,8 @@ const unlisted = (key: string) => key === "new" || key === BUILT_IN
 // the two lists of the file, with one save and one review (ADR-043). It
 // does not poll (ADR-009). It reads on open, on "Read again" and after each
 // save. Only an operator and an admin see "Add a group", "Add a device", the
-// menu of a row and the save bar (ADR-007).
+// changes of the menu of a row and the save bar (ADR-007). Every role sees
+// "Search lists for this device" (decision 181).
 export function Devices() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -146,7 +148,34 @@ export function Devices() {
     setRemoving(next)
   }
 
-  const actions = (row: Extract<DeviceRow, { kind: "named" }>) =>
+  // "Search lists for this device" writes nothing, so every role sees it (decision 181). A new or
+  // changed device gets it after the save, because the server does not know it before.
+  const searchItem = (client: string): MenuItem => ({
+    label: t("devices.searchLists"),
+    onClick: () => void navigate(searchHref({ client })),
+  })
+  const actions = (row: DeviceRow) => {
+    if (row.kind === "every-other") {
+      return (
+        <div data-row="every-other">
+          <EntryMenu
+            label={t("devices.rowActions", { name: t("devices.everyOther") })}
+            items={[searchItem("default")]}
+          />
+        </div>
+      )
+    }
+    if (!writer) {
+      return row.mark === null ? (
+        <div data-row={row.key}>
+          <EntryMenu label={t("devices.rowActions", { name: row.name })} items={[searchItem(row.name)]} />
+        </div>
+      ) : null
+    }
+    return writerActions(row)
+  }
+
+  const writerActions = (row: Extract<DeviceRow, { kind: "named" }>) =>
     row.mark === "removed" ? (
       <div data-row={row.key}>
         {undoAllowed(state, "client", row.key) ? (
@@ -177,6 +206,7 @@ export function Devices() {
                   entry: devices.list.find((item) => item.key === row.key)?.entry,
                 }),
             },
+            ...(row.mark === null ? [searchItem(row.name)] : []),
             { label: t("devices.remove"), destructive: true, onClick: () => ask({ list: "client", key: row.key }) },
           ]}
         />
@@ -289,7 +319,7 @@ export function Devices() {
         {isUnnamed(state) ? (
           <Empty title={t("devices.unnamed")} description={writer ? undefined : t("devices.unnamedViewer")} />
         ) : (
-          <DeviceTable rows={rows} actions={writer ? actions : undefined} />
+          <DeviceTable rows={rows} actions={actions} />
         )}
         <Conflict list="group" state={state} onPick={edit.pick} />
         <GroupTable rows={groupRows(state, policy)} actions={writer ? groupActions : undefined} />
