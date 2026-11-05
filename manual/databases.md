@@ -40,10 +40,13 @@ retries at its start and every minute. The other four zero only the cells inside
 page, an overflow page and an old frame of the `-wal` keep their bytes until the space is reused. A redaction of the query
 log scrubs its free pages and cuts its `-wal` ([The query log](query-log.md) says how). In every file, the unused space
 inside a page that stays in use can keep a copy of old bytes until the file is rewritten.
+`tadoru rewrite`, with the server stopped, writes each of the five files with data again, with
+every row and none of those copies ([The command line](cli.md#tadoru-rewrite) says how). The file
+then has a new inode, and its next open puts it back in WAL mode.
 
 ### Side files
 
-These names can appear next to a file. The server makes all of them.
+These names can appear next to a file. The server and `tadoru rewrite` make them.
 
 | Name                  | What it is                                                                                           |
 | --------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -51,6 +54,8 @@ These names can appear next to a file. The server makes all of them.
 | `owner.sqlite-journal` | The rollback journal of `owner.sqlite`, while the lock is held.                                    |
 | `<file>.damaged`      | A file that a start found damaged and moved aside, kept for a person. A second one is `<file>.damaged.2`. The server never reads it. |
 | `<file>.new`          | The new file that a start makes after a loss, before it renames it into place. A start deletes one it finds. |
+| `<file>.rewrite`      | The copy of a file that `tadoru rewrite` writes and checks before it takes the name of the file, with its `-journal` for a moment. A copy of `auth.sqlite` is secret. The next rewrite and the next start delete one that a rewrite left. |
+| `<file>.rewrite-aside-...` | For a moment while `tadoru rewrite` puts its copy in place: the copy, or the file it replaced. The next rewrite and the next start delete it, or put it back where another program wrote that file. Where they cannot prove which file holds the rows, both stay, a rewrite refuses the store, and the server does not start until you keep one. |
 | `serials.sqlite.aside` | The name that a start picks for a serial witness it moves aside. A start after a crash reads it to finish the move, so leave it. |
 
 A damaged `serials.sqlite` or `record_times.sqlite` moves aside and a new one takes its place. A damaged `control.sqlite`

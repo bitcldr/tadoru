@@ -182,12 +182,12 @@ fn hashed(file: &Path) -> Result<String, String> {
         .map_err(|error| format!("that password could not be hashed: {error}"))
 }
 
-/// The refusal while a restore holds the gate of the accounts, which it holds from before it waits
-/// for the lock to its end.
+/// The refusal while a restore or a rewrite holds the gate of the accounts, which each holds from
+/// before it waits for the lock to its end.
 fn restore_running(roots: &Roots) -> String {
     format!(
-        "a restore of this state root holds {}, and it can replace {}, so this command neither read \
-         nor changed an account. Run it again when the restore has finished",
+        "a restore or a rewrite of this state root holds {}, and it can replace {}, so this \
+         command neither read nor changed an account. Run it again when it has finished",
         roots.state.path.join(state::auth_lock::GATE).display(),
         roots.state.path.join(state::auth::FILE).display()
     )

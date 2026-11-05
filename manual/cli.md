@@ -8,13 +8,13 @@ command that changes something goes through the server's socket where a server a
 takes the state root's lock where none does. The `accounts` commands let the database order
 the writers, and a backup copies a live state root. `config validate` asks a running server to
 check `server.toml`, `node.toml`, `blocking.toml` and `clients.toml`, and reads a file on its own
-where no server answers. `config show` asks nothing and reads on its own. Two need the server
-stopped: `restore`, because it replaces the files the server is reading, and `blocklist import`,
-because the import does not go through the socket yet.
+where no server answers. `config show` asks nothing and reads on its own. Some need the server
+stopped, such as `restore` and `rewrite`, because they replace the files the server is reading, and
+`blocklist import`, because the import does not go through the socket yet.
 
 ```
 tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|blocklist|blocking|cache|regex-test|zone|health|backup|restore] ...
+        [config|accounts|blocklist|blocking|cache|regex-test|zone|health|backup|restore|rewrite] ...
 ```
 
 ## The flags every command takes
@@ -74,9 +74,11 @@ one command's own.
 | `health`            | Needs it. It reads the running server over the socket           |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
+| `rewrite`           | Refused. It replaces each state store that the server holds open |
 
-Ten commands need the server stopped. `restore` replaces the files the server is reading, so it
-takes the state root's lock. `blocklist import` writes `blocking.toml` without the socket, so it
+Eleven commands need the server stopped. `restore` replaces the files the server is reading, so it
+takes the state root's lock. `rewrite` replaces each state store with a copy of it, so it takes the
+lock too. `blocklist import` writes `blocking.toml` without the socket, so it
 takes the lock as well. `acme rotate-account-key` writes the account key, which the
 running server writes too. `zone journal
 remake`, `zone journal cut` and `zone journal settle-freeze` write the journal of a zone and
@@ -99,8 +101,9 @@ transaction.
 A restore can replace `auth.sqlite`, so it keeps the `accounts` commands out while it runs. Each
 command holds `auth.lock` in the state root shared, `list` included, and a restore holds it
 exclusive, behind `auth.gate`, which keeps a new command out while the restore waits for one that
-runs. A command that finds a restore there refuses at once and reads and changes no account. Run
-it again when the restore has finished. After a restore that stopped half-way, the commands refuse
+runs. A `tadoru rewrite` of `auth.sqlite` holds them the same way. A command that finds a restore
+or a rewrite there refuses at once and reads and changes no account. Run it again when that has
+finished. After a restore that stopped half-way, the commands refuse
 until the same archive runs again.
 
 What proves the command to a running server is the kernel. The uid on the other end of the
@@ -1330,3 +1333,82 @@ archive with no copy, from an older build, keeps the witness of the node as it i
 replaces nothing. That is the preview, and reading it is the point of having one. It does
 make the three roots and take the state root's lock before it prints, so a preview against
 a path that does not exist creates it.
+
+## `tadoru rewrite`
+
+```bash
+# Rewrite every state store, with the server stopped.
+tadoru rewrite --data-dir ./data
+
+# Rewrite the query log and the accounts alone.
+tadoru rewrite --data-dir ./data --only telemetry --only auth
+```
+
+| Option         | What it does                                                                     |
+| -------------- | -------------------------------------------------------------------------------- |
+| `--only STORE` | Rewrite this store alone. It repeats. Without it, every store                    |
+
+A store is one of these, and the rewrite takes them in this order:
+
+| `STORE`        | File                  |
+| -------------- | --------------------- |
+| `auth`         | `auth.sqlite`         |
+| `control`      | `control.sqlite`      |
+| `serials`      | `serials.sqlite`      |
+| `record-times` | `record_times.sqlite` |
+| `telemetry`    | `telemetry.sqlite`    |
+
+SQLite leaves copies of old values inside the pages of a file that stay in use: a page that it
+rebuilds, a free page that comes back as part of the free list, the end of a page that a new row
+reuses. A redaction of the query log and the removal of an account zero what they free, and these
+copies still stay ([The query log](query-log.md) and [Accounts](accounts.md) say which). A release
+before those fixes left more. `rewrite` writes each store again as a new file that holds its rows
+and nothing else, checks it against the old file row by row, and puts it in place. Every row stays,
+with its number, so a cursor of the history of the accounts still works, and nobody is logged out.
+A store also gets incremental auto-vacuum, where it had none.
+
+Run it as the user of the server, with the server stopped. It takes the lock of the state root, and
+refuses while the server or another command holds it. Where `auth.sqlite` is chosen, it also waits
+for an `accounts` command that is running, and says so. It never makes a root: with no state root,
+it says so and ends.
+
+The command trusts its own process and the folders of the state root and the folders above it. It
+notices a folder that somebody moved by hand, or another `tadoru` command, and refuses. It does not
+protect a store from a program that can write those folders and changes them on purpose while it
+runs, such as another program of the user of the server or of root. Keep other programs out of the
+state root while it runs.
+
+Before it writes anything, it prints the figures of each store: the main file, its write-ahead
+log, its free pages, and about how large it is after. Then it prints the room that the largest
+store needs, about the size of that store after the rewrite, and the free room of the state root.
+Where the room is short, it rewrites nothing. The figures are estimates. While a large store is
+copied, standard error says how far the copy is every 5 seconds.
+
+```
+auth.sqlite: main file 212.0 KiB, free pages 96.0 KiB; about 116.0 KiB after the rewrite
+telemetry.sqlite: main file 1.9 GiB, write-ahead log 4.1 MiB, free pages 0.7 GiB; about 1.2 GiB after the rewrite. It has no incremental auto-vacuum, and it gets it
+the rewrite needs about 1.3 GiB free at most in /var/lib/tadoru/state, and 41.2 GiB is free
+rewrote auth.sqlite: 212.0 KiB to 116.0 KiB, in 0.1 s
+rewrote telemetry.sqlite: 1.9 GiB to 1.2 GiB, in 41.0 s, and it has auto-vacuum now
+```
+
+A store whose file is not there is skipped. A copy that an earlier rewrite left, such as
+`auth.sqlite.rewrite`, is deleted first, and the start of the server deletes one too. A rewrite
+that stopped while it put its copy in place can leave a file under a name such as
+`auth.sqlite.rewrite-aside-...`. The next rewrite and the next start sort it out where they can
+prove which file holds the rows. Where they cannot, both files stay, the rewrite refuses that store,
+and the server does not start until you keep one of them. The first
+store that refuses stops the run. The refusal says whether that store is unchanged or holds the
+same rows, and the run lists the stores that it rewrote and the stores that it did not reach. A
+second run is safe, and rewrites every store again. [Troubleshooting](troubleshooting.md#tadoru-rewrite-refuses)
+has each refusal.
+
+A store at an older schema is refused until a start of the server has brought it up: stop the
+server again, and run the rewrite. That start serves, so the query log can take new rows
+meanwhile, and the rewrite keeps them as rows.
+
+What stays out of reach: the blocks of the disk that held the old file, which a file system, a
+snapshot or a solid-state disk can keep; an archive taken before, which a restore brings back, so
+run the rewrite after a restore too; and what the server writes after the rewrite. Run it when it
+matters, such as after a redaction, after an account was removed, and before a backup that leaves
+the machine.

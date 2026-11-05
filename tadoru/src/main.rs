@@ -307,6 +307,15 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Rewrite each state store whole, with the server stopped, so the old copies of deleted and
+    /// cleared values that the file still holds go. Every row stays.
+    // The design is `03-config-store-and-api/08-state-stores.md` and ADR-330. It is not in the doc
+    // comment above, because that comment is what `--help` prints.
+    Rewrite {
+        /// Rewrite this store alone. It repeats. Without it, every store.
+        #[arg(long, value_name = "STORE")]
+        only: Vec<cli::RewriteStore>,
+    },
 }
 
 impl Args {
@@ -571,6 +580,19 @@ fn main() -> std::process::ExitCode {
         return cli::health(&roots, json);
     }
 
+    // The rewrite of the state stores, with the server stopped (ADR-330).
+    if let Some(Command::Rewrite { only }) = args.command.clone() {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("tadoru rewrite: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::rewrite(&roots, &only);
+    }
+
     // A backup or a restore, which are the other two things this binary does
     // besides serving and reading the configuration (`14-backup-restore.md`).
     if let Some(command) = args.command.clone()
@@ -620,7 +642,8 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::Acme { .. }
         | Command::RegexTest { .. }
         | Command::Zone { .. }
-        | Command::Health { .. } => None,
+        | Command::Health { .. }
+        | Command::Rewrite { .. } => None,
         Command::Backup {
             output,
             include_telemetry,
@@ -721,6 +744,50 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     config::make_roots(&roots)?;
 
     let _owner = owned_and_whole(&roots)?;
+    // A copy that a rewrite left when it stopped, before any store opens: a copy of `auth.sqlite`
+    // holds verifiers, and no store reads it (ADR-330). A failure is said and the start goes on.
+    // A publication that a rewrite left unresolved stops the start before any store opens, so no
+    // server writes a store whose other version waits aside (RW-R3-001). A copy that does not
+    // delete is said, and the start goes on.
+    let mut unresolved = Vec::new();
+    match state::rewrite::sweep_all(&roots.state.path) {
+        Ok(swept) => {
+            for swept in swept {
+                match &swept {
+                    state::rewrite::Swept::Deleted(name) => tracing::warn!(
+                        file = %name,
+                        "deleted a copy that a rewrite left when it stopped"
+                    ),
+                    state::rewrite::Swept::PutBack(name) => tracing::warn!(
+                        file = %name,
+                        "put back a store that a rewrite held aside when it stopped, and deleted \
+                         its copy"
+                    ),
+                    state::rewrite::Swept::Failed(name, problem) => tracing::warn!(
+                        file = %name,
+                        %problem,
+                        "could not delete a copy that a rewrite left"
+                    ),
+                    state::rewrite::Swept::Kept(_) | state::rewrite::Swept::Unresolved(..) => {
+                        unresolved.push(swept.to_string());
+                    }
+                }
+            }
+        }
+        // A sweep that did not run, such as one whose lock of the accounts does not open, may leave
+        // a publication unresolved, so it stops the start too (RW-R4-001). The harmless failures of
+        // a sweep that ran are `Failed` above.
+        Err(error) => unresolved.push(format!("the sweep did not run: {error}")),
+    }
+    if !unresolved.is_empty() {
+        return Err(format!(
+            "a rewrite that stopped left a store unresolved, so the server opens no store: {}. \
+             Look at the files that it names, keep the one with the rows that you need under the \
+             name of the store, delete the other, and start the server again",
+            unresolved.join("; ")
+        )
+        .into());
+    }
     // The lock of the prune of a journal, made by the server alone, as its own user, so a backup
     // and a restore find it with its mode whatever their umask (ADR-151).
     state::prune_lock::PruneLock::make(&roots.state.path)?;

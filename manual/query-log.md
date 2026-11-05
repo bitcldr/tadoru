@@ -568,11 +568,11 @@ A redaction cannot reach these:
   release before this one left more there: rows that it pruned, columns that it cleared, and the old
   spelling of names that the upgrade to lower case rewrote. A prune after the scrub can free such a
   page with its copies in it, and no new scrub follows. Only a rewrite of the whole file clears
-  that space, with the server stopped, and the server has no command for it yet
+  that space: `tadoru rewrite --only telemetry` does it, with the server stopped ([The command line](cli.md#tadoru-rewrite))
 
 A log made by hand without auto-vacuum cannot give its free pages back. Its scrub ends with
 `the query log was made without auto-vacuum` instead, and its free pages keep what earlier
-deletions left. Only a rewrite of the file clears them.
+deletions left. `tadoru rewrite --only telemetry` clears them, and gives the file auto-vacuum.
 
 Only an operator or an administrator clears a column.
 
