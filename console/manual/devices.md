@@ -101,9 +101,11 @@ no bar of changes. The menu of a device holds only "Search lists for this device
     gets this item after you save, because the server does not know it before. The row "Every
     other device" has a menu with this item alone, for every role.
   - "Edit" opens the same panel. A new name shows on new queries only. The query log keeps the old
-    name on the old queries.
+    name on the old queries. "Top devices" on the overview shows the new name for the whole time
+    range ([Names of the top devices](overview.md#names-of-the-top-devices)).
   - "Remove" asks first: "Remove kids-tablet?". After the save, the queries of this device show as
-    "Every other device". A removed device stays in the table, struck out, with "Undo", until you
+    "Every other device". On the overview, "Top devices" then shows the addresses of the device
+    alone. A removed device stays in the table, struck out, with "Undo", until you
     save. Click "Undo" to keep the device. "Undo" does not show while another device has the same
     name, or while the group of the device is removed.
 - "Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a

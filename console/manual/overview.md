@@ -181,14 +181,15 @@ Three panels side by side list what was busiest in the time range. On a phone, t
 under the other.
 
 - "Top names" lists the 10 names that devices asked for most.
-- "Top devices" lists the 10 devices that sent the most queries. Click the address of a device to
-  open the query log with the queries of that device only, in the same time range, including "30 days".
+- "Top devices" lists the 10 addresses that sent the most queries. Click a device to open the
+  query log with the queries of its address only, in the same time range, including "30 days".
 - "Top blocked names" lists the 10 names that a blocklist blocked most. A name that devices asked
   for less than the busiest names can be here, but not in "Top names".
 
 "Top names" and "Top devices" have three columns:
 
-- "Name" or "Device": the name, or the IP address of the device.
+- "Name" or "Device": the name, or the device. A device shows its IP address, or its name with
+  its address under it in gray, as "Names of the top devices" says.
 - "Queries": the number of queries.
 - "Blocked": the percent of those queries that a blocklist blocked.
 
@@ -201,6 +202,28 @@ blocked names" says "No blocked queries in this range".
 
 An older server does not list the blocked names. Then "Top blocked names" says "Arrives with a
 later Tadoru release".
+
+### Names of the top devices
+
+The server counts the queries of each address on its own. If a device of the Devices page picks
+an address with its "Addresses" or "Subnets", "Top devices" shows the name of that device, and the
+address under it in gray. An address of "Addresses" wins over a subnet. Of two subnets that hold
+the address, the narrower one wins. This is the order that the server uses to name a query.
+
+- The list uses the devices of today. So a device that you add names the queries that its
+  addresses sent before you added it.
+- One device can have more than one row, one for each of its addresses.
+- If you rename a device, the list shows the new name for the whole time range. If you remove a
+  device, the list shows its addresses alone. The query log keeps the name that each query had.
+- An address that no device picks shows the address alone. So does an address of a device that
+  only "Listening addresses of this server" picks, because the list does not keep the address that
+  a query arrived on.
+- The list names an address by "Addresses" and "Subnets" alone. The server can also name a query
+  by a client subnet that a trusted resolver sends, or by the client that a trusted proxy names. So
+  behind such a resolver or proxy, the name in the list can differ from the name in the query log.
+- The list shows the addresses first, and the names when the page has read the devices. If the
+  first read fails, the list shows the addresses alone. If a later read fails, the list keeps the
+  names of the last read.
 
 The server keeps the names and the devices of each hour for a shorter time than the counts. When
 the lists pass their share of the size of the query log, a quarter of it at most, the server
