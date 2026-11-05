@@ -183,6 +183,7 @@ fn a_copy_from_before_the_mark_brings_none() {
         let (hand, _) = crate::open::open_versioned(
             &copy_dir.path().join(crate::witness::FILE),
             crate::open::Durability::Flush,
+            crate::open::Freed::Left,
             &crate::witness::MIGRATIONS[..3],
         )
         .unwrap();

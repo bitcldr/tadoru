@@ -196,9 +196,10 @@ fn an_older_build_refuses_the_file_and_leaves_the_mark() {
     drop(store);
     let path = dir.path().join(FILE);
     let older = &MIGRATIONS[..MIGRATIONS.len() - 1];
-    let error = crate::open::open_versioned(&path, Durability::Flush, older)
-        .map(|_| ())
-        .expect_err("the file is newer than the build");
+    let error =
+        crate::open::open_versioned(&path, Durability::Flush, crate::open::Freed::Left, older)
+            .map(|_| ())
+            .expect_err("the file is newer than the build");
     assert!(
         matches!(error, StoreError::SchemaFromTheFuture { .. }),
         "{error:?}"

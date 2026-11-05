@@ -601,9 +601,13 @@ fn a_file_of_the_second_migration_opens_marked_with_the_last() {
     for drop in [None, Some("applied"), Some("witness")] {
         let dir = tempfile::tempdir().unwrap();
         {
-            let (hand, before) =
-                open_versioned(&dir.path().join(FILE), Durability::Flush, &MIGRATIONS[..2])
-                    .unwrap();
+            let (hand, before) = open_versioned(
+                &dir.path().join(FILE),
+                Durability::Flush,
+                crate::open::Freed::Left,
+                &MIGRATIONS[..2],
+            )
+            .unwrap();
             assert_eq!(before, 0);
             hand.execute(
                 "INSERT INTO witness (apex, name, first, serial, digest, digest_version, state,
@@ -652,8 +656,13 @@ fn a_file_of_the_second_migration_opens_marked_with_the_last() {
 fn a_file_of_the_fifth_migration_holds_every_old_serial() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let (hand, _) =
-            open_versioned(&dir.path().join(FILE), Durability::Flush, &MIGRATIONS[..5]).unwrap();
+        let (hand, _) = open_versioned(
+            &dir.path().join(FILE),
+            Durability::Flush,
+            crate::open::Freed::Left,
+            &MIGRATIONS[..5],
+        )
+        .unwrap();
         for name in ["home.arpa", "lab.arpa"] {
             hand.execute(
                 "INSERT INTO witness (apex, name, first, serial, digest, digest_version, state,
@@ -709,8 +718,13 @@ fn a_file_of_the_fifth_migration_holds_every_old_serial() {
 fn a_file_of_the_fourth_migration_opens_with_its_rows_uncovered() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let (hand, before) =
-            open_versioned(&dir.path().join(FILE), Durability::Flush, &MIGRATIONS[..4]).unwrap();
+        let (hand, before) = open_versioned(
+            &dir.path().join(FILE),
+            Durability::Flush,
+            crate::open::Freed::Left,
+            &MIGRATIONS[..4],
+        )
+        .unwrap();
         assert_eq!(before, 0);
         hand.execute(
             "INSERT INTO witness (apex, name, first, serial, digest, digest_version, state,

@@ -18,7 +18,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 
 use crate::error::StoreError;
-use crate::open::{Durability, Migration, open};
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+use crate::open::open;
+use crate::open::{Durability, Freed, Migration, open_as};
 
 mod freeze_statements;
 mod ledger_prune;
@@ -477,7 +479,9 @@ impl ControlStore {
     /// Open it under the state root, creating and migrating as needed.
     pub fn open(state_root: &Path) -> Result<Self, StoreError> {
         let path = state_root.join(FILE);
-        let connection = open(&path, Durability::Flush, MIGRATIONS)?;
+        // FAST: the ledger holds no secret (ADR-012), so a delete zeroes its cells and adds no
+        // write. The pages that the prune frees keep their bytes (ADR-328 point 6).
+        let connection = open_as(&path, Durability::Flush, Freed::ZeroedInPlace, MIGRATIONS)?;
         Ok(Self {
             connection: Mutex::new(connection),
             path,
@@ -2875,6 +2879,19 @@ mod testing {}
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The ledger zeroes the cells that a delete drops, and adds no write for it: FAST (ADR-328
+    /// point 6). Break: open it with the default of SQLite.
+    #[test]
+    fn the_ledger_zeroes_the_cells_that_it_drops() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let set: i64 = store
+            .lock()
+            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(set, 2);
+    }
 
     /// A write that the log holds is in the file after [`ControlStore::close`], so a copy of the
     /// file alone carries it, and no log stays (R-B14A-C01). A close that fails says so. The

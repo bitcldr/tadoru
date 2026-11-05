@@ -145,6 +145,7 @@ fn a_copy_of_schema_4_over_an_identical_row_leaves_it_of_unknown_past() {
                 let (hand, _) = crate::open::open_versioned(
                     &staged.path().join(crate::witness::FILE),
                     crate::open::Durability::Flush,
+                    crate::open::Freed::Left,
                     &crate::witness::MIGRATIONS[..4],
                 )
                 .unwrap();

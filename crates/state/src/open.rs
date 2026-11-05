@@ -47,16 +47,38 @@ impl Durability {
 ///
 /// SQLite leaves them in the free space of the file until the space is reused, so a backup, a copy
 /// of the file or its write-ahead log can still hold what a row held. Not stored in the file: each
-/// open sets it again (ADR-324).
+/// open sets it again (ADR-324, ADR-328). Neither setting clears the unused space inside a page
+/// that stays in use, which only a rewrite of the file clears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Freed {
-    /// SQLite's default: the bytes stay until the space is reused. The stores other than the
-    /// query log, for now (ADR-324 point 7).
+    /// SQLite's default: the bytes stay until the space is reused. No store asks for it since
+    /// ADR-328: [`open`] gives it, for the fixtures of the tests that write a file as an older build
+    /// did.
+    #[cfg_attr(
+        not(any(test, all(debug_assertions, feature = "test-support"))),
+        allow(dead_code)
+    )]
     Left,
     /// Zeroed where that costs no write of its own (`PRAGMA secure_delete = FAST`): what a delete
     /// or an update frees inside a page that stays in use. A page that goes to the free list keeps
-    /// its bytes. The query log, whose redaction zeroes those too (`telemetry/scrub.rs`).
+    /// its bytes. The query log, whose redaction zeroes those too (`telemetry/scrub.rs`), and the
+    /// stores that hold no secret: `control.sqlite`, `serials.sqlite`, `record_times.sqlite`.
     ZeroedInPlace,
+    /// Zeroed whatever it costs (`PRAGMA secure_delete = ON`): the cells that a delete drops, and
+    /// each page that it frees, at one more write for each freed page. `auth.sqlite` (ADR-328).
+    Zeroed,
+}
+
+impl Freed {
+    /// The value of `PRAGMA secure_delete` that asks for this, and the value that SQLite answers
+    /// once it holds: 1 for `ON`, 2 for `FAST`. `None` for the default, which no open sets.
+    fn setting(self) -> Option<(&'static str, i64)> {
+        match self {
+            Self::Left => None,
+            Self::ZeroedInPlace => Some(("FAST", 2)),
+            Self::Zeroed => Some(("ON", 1)),
+        }
+    }
 }
 
 /// The mode a state database is created with.
@@ -116,28 +138,42 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf, StoreError> {
     Ok(directory.join(name))
 }
 
-/// Open a database, set it up, and bring it to the newest schema.
+/// Open a database, set it up, and bring it to the newest schema, with what its deletes leave as
+/// SQLite's default. For the fixtures of the tests that write a file as an older build did: a
+/// store opens with [`open_as`], which names its setting (ADR-328). Only a test build has it.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub(crate) fn open(
     path: &Path,
     durability: Durability,
     migrations: &[Migration],
 ) -> Result<Connection, StoreError> {
-    open_versioned(path, durability, migrations).map(|(connection, _)| connection)
+    open_as(path, durability, Freed::Left, migrations)
 }
 
-/// [`open`], with the schema version that the database held before this open migrated it: 0 for a
-/// database that this open made, a missing file and an empty one included. The version is read
+/// [`open`], with `freed` for what its deletes leave.
+pub(crate) fn open_as(
+    path: &Path,
+    durability: Durability,
+    freed: Freed,
+    migrations: &[Migration],
+) -> Result<Connection, StoreError> {
+    open_versioned(path, durability, freed, migrations).map(|(connection, _)| connection)
+}
+
+/// [`open_as`], with the schema version that the database held before this open migrated it: 0 for
+/// a database that this open made, a missing file and an empty one included. The version is read
 /// under the lock of the first migration that this open applies, so of two openers only the one
 /// that applied a migration sees the older version.
 pub(crate) fn open_versioned(
     path: &Path,
     durability: Durability,
+    freed: Freed,
     migrations: &[Migration],
 ) -> Result<(Connection, u32), StoreError> {
     open_with(
         path,
         durability,
-        Freed::Left,
+        freed,
         migrations,
         &Steps {
             prepare: &|_, _| Ok(()),
@@ -224,14 +260,15 @@ fn open_with(
         .map_err(|error| StoreError::unopenable(path, &error))?;
 
     // Before the migrations, so a step that rewrites rows zeroes what it frees too. A store that
-    // asks for it and does not get it is not opened: its redaction would answer that the values
-    // are gone while every other write left them (ADR-324). SQLite answers the new setting, 2 for
-    // `FAST`.
-    if freed == Freed::ZeroedInPlace {
+    // asks for it and does not get it is not opened: its deletes would leave what it says they
+    // zero (ADR-324, ADR-328). SQLite answers the new setting.
+    if let Some((asked, answer)) = freed.setting() {
         let set: i64 = connection
-            .query_row("PRAGMA secure_delete = FAST", [], |row| row.get(0))
+            .query_row(&format!("PRAGMA secure_delete = {asked}"), [], |row| {
+                row.get(0)
+            })
             .map_err(|error| StoreError::unopenable(path, &error))?;
-        if set != 2 {
+        if set != answer {
             return Err(StoreError::Unopenable {
                 path: path.to_path_buf(),
                 problem: format!("would not zero what it deletes, and reports {set}"),
@@ -514,6 +551,25 @@ fn narrow_mode(_path: &Path, _opened: &Path) -> Result<(), StoreError> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Each setting of what a delete leaves reads back on the connection that asked for it, and
+    /// the default of SQLite sets nothing (ADR-328). Break: send `Zeroed` to `FAST`.
+    #[test]
+    fn each_setting_of_what_a_delete_leaves_reads_back() {
+        for (freed, expected) in [
+            (Freed::Left, 0),
+            (Freed::ZeroedInPlace, 2),
+            (Freed::Zeroed, 1),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("a.sqlite");
+            let connection = open_as(&path, Durability::Flush, freed, &[]).unwrap();
+            let set: i64 = connection
+                .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(set, expected, "{freed:?}");
+        }
+    }
 
     const ONE: &[Migration] = &[Migration {
         version: 1,

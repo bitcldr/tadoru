@@ -27,7 +27,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tadoru_core::Role;
 
 use crate::error::StoreError;
-use crate::open::{Durability, Migration, open};
+use crate::open::{Durability, Freed, Migration, open_as};
 
 /// The file name inside the state root.
 pub const FILE: &str = "auth.sqlite";
@@ -512,7 +512,9 @@ impl AuthStore {
     /// Open it under the state root, creating and migrating as needed.
     pub fn open(state_root: &Path) -> Result<Self, StoreError> {
         let path = state_root.join(FILE);
-        let connection = open(&path, Durability::Flush, MIGRATIONS)?;
+        // ON: the cells that a delete drops and the pages that it frees hold zeros, so no
+        // verifier of a removed account or an old password stays in them (ADR-328).
+        let connection = open_as(&path, Durability::Flush, Freed::Zeroed, MIGRATIONS)?;
         // Per connection, not per database: SQLite defaults it off, so the
         // reference in `tokens` does nothing without this.
         connection
@@ -1677,6 +1679,10 @@ pub mod testing {
 /// compile where the gate is lost (`04-command-write-path.md`).
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 mod testing {}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod zero_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
