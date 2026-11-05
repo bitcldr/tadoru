@@ -30,6 +30,9 @@ use crate::error::StoreError;
 use crate::open::open;
 use crate::open::{Durability, Freed, Migration, Steps, open_committing_with};
 
+pub mod bands;
+#[cfg(test)]
+mod bands_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
 
