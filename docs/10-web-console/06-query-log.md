@@ -984,6 +984,16 @@ what it adds too.
       refusal of a cursor of another sort.
 - [x] The health report says the state of the query log: `opening`, `ready` or `off`, from
       `TelemetryStore::lifecycle`, in `GET /api/health` and in `tadoru health`.
+- [x] A manual page of the databases, `manual/databases.md`: each store of the state root, what it
+      is for, whether a backup copies it and what a restore does, its journal and sync setting, what
+      a delete costs, and a table for each SQL table with its row, its reason and its retention,
+      held by a test (the maintainer, 2026-11-05, decision 166).
+      - What it built. The page lists `owner.sqlite`, `control.sqlite`, `serials.sqlite`,
+        `record_times.sqlite`, `auth.sqlite` and `telemetry.sqlite`, and says that `leases.sqlite`
+        comes with DHCP. The test `crates/state/tests/databases_page.rs` opens each store in a
+        temporary state root, reads the table names from `sqlite_master`, and fails when a table has
+        no row in the section of its file or the section names a table the file lacks. A new table
+        needs its row on the page in the same commit.
 
 ## Testing
 

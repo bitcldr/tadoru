@@ -293,7 +293,39 @@ fn open_with(
         .map_err(|error| StoreError::unopenable(path, &error))?;
 
     let before = migrate(&connection, path, migrations, steps)?;
+    #[cfg(test)]
+    seen::record(path, &connection);
     Ok((connection, before))
+}
+
+/// What `manual/databases.md` says of each store, read from the connection that its constructor
+/// configured, so a change of `Durability` or `Freed` in a store fails `page_tests`.
+#[cfg(test)]
+pub(crate) mod seen {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    use rusqlite::Connection;
+
+    thread_local! {
+        /// The file name, `PRAGMA synchronous` and `PRAGMA secure_delete` of each open on this
+        /// thread, in order.
+        pub(crate) static OPENED: RefCell<Vec<(String, i64, i64)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record(path: &Path, connection: &Connection) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let read = |pragma: &str| -> i64 {
+            connection
+                .query_row(&format!("PRAGMA {pragma}"), [], |row| row.get(0))
+                .unwrap_or(-1)
+        };
+        let seen = (name, read("synchronous"), read("secure_delete"));
+        OPENED.with(|opened| opened.borrow_mut().push(seen));
+    }
 }
 
 /// Bring a database forward to the newest migration, one transaction each, and give the version
