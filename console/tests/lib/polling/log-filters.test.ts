@@ -52,6 +52,18 @@ const NOW = 1_760_000_000_000
 // The page reads the search that the route gives, as the address holds it.
 const read = (query: string) => parseFilters(logSearch(parseSearch(query)))
 
+test("a 30 day overview link keeps its range and slowest first order in the query log", () => {
+  const filters = read("range=30d&sort=duration")
+  assert.equal(filters.range, "30d")
+  assert.equal(filters.sort, "duration")
+  assert.equal(filters.order, "desc")
+  assert.deepEqual(logSpan(filters.range, Date.UTC(2026, 10, 4, 17, 35)), {
+    from: Date.UTC(2026, 9, 5, 17),
+    to: Date.UTC(2026, 10, 4, 17, 35),
+  })
+  assert.equal(`${logHref(filters).to}${stringifySearch(logHref(filters).search)}`, "/queries/?range=30d&sort=duration")
+})
+
 test("parseFilters reads the range and the device of the query string", () => {
   assert.deepEqual(read("range=7d&device=192.168.1.20"), {
     range: "7d",
@@ -68,12 +80,12 @@ test("parseFilters gives the last hour and any device by default", () => {
 
 test("logSearch leaves out a key that the address does not hold, and an unknown range", () => {
   assert.deepEqual(logSearch({}), {})
-  assert.deepEqual(logSearch({ range: "30d", device: "" }), {})
+  assert.deepEqual(logSearch({ range: "90d", device: "" }), {})
   assert.deepEqual(logSearch({ range: "24h", other: "x" }), { range: "24h" })
 })
 
 test("parseFilters gives the last hour for an unknown range", () => {
-  for (const text of ["30d", "1H", "", "all "]) {
+  for (const text of ["90d", "1H", "", "all "]) {
     assert.equal(read(`range=${encodeURIComponent(text)}`).range, "1h", text)
   }
   assert.equal(read("range=all").range, "all")

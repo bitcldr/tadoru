@@ -5,15 +5,16 @@
 import type { Probe } from "../api/capabilities.ts"
 import { DAY_MS, floorToUtcHour, HOUR_MS } from "../hours.ts"
 
-export type LogRange = "1h" | "24h" | "7d" | "all"
+export type LogRange = "1h" | "24h" | "7d" | "30d" | "all"
 
-export const LOG_RANGES: readonly LogRange[] = ["1h", "24h", "7d", "all"]
+export const LOG_RANGES: readonly LogRange[] = ["1h", "24h", "7d", "30d", "all"]
 
 // The length of each range in milliseconds. "all" has no start.
 export const RANGE_MS: Readonly<Record<LogRange, number | null>> = {
   "1h": HOUR_MS,
   "24h": DAY_MS,
   "7d": 7 * DAY_MS,
+  "30d": 30 * DAY_MS,
   all: null,
 }
 

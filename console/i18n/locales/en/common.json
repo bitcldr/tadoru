@@ -262,20 +262,36 @@
       "add": {
         "forward": "Add a forward",
         "negative_trust_anchor": "Add a suffix",
-        "zones": { "transfer": { "allow": "Add a rule" } }
+        "zones": {
+          "transfer": {
+            "allow": "Add a rule"
+          }
+        }
       },
       "editTitle": {
         "forward": "Edit the forward of {{suffix}}",
         "negative_trust_anchor": "Edit the checks of {{suffix}}",
-        "zones": { "transfer": { "allow": "Edit the rule from {{suffix}}" } }
+        "zones": {
+          "transfer": {
+            "allow": "Edit the rule from {{suffix}}"
+          }
+        }
       },
       "about": {
         "forward": "The names under the suffix go to these servers instead of the forwarders.",
         "negative_trust_anchor": "The server does not check the signatures of names under the suffix until the end time.",
-        "zones": { "transfer": { "allow": "A secondary server at one of these networks can transfer the zones." } }
+        "zones": {
+          "transfer": {
+            "allow": "A secondary server at one of these networks can transfer the zones."
+          }
+        }
       },
       "emptyOf": {
-        "zones": { "transfer": { "allow": "Nobody can transfer a zone." } }
+        "zones": {
+          "transfer": {
+            "allow": "Nobody can transfer a zone."
+          }
+        }
       },
       "edit": "Edit",
       "remove": "Remove",
@@ -1089,7 +1105,22 @@
       "noLists": "No blocklists",
       "slowest": "Slowest answers",
       "newestAt": "95 of 100 answers in the hour at {{time}} came within this time",
-      "worstAt": "Slowest hour, at {{time}}: {{duration}}"
+      "worstAt": "Slowest hour, at {{time}}: {{duration}}",
+      "activity": "Query activity",
+      "responseTime": "Response time",
+      "blocklists": "Blocklists",
+      "currentRules": "Current count",
+      "openQueries": "Open query log",
+      "slowQueries": "Inspect slow queries",
+      "openBlocklists": "Open blocklists",
+      "latestHour": "Latest recorded hour, {{time}}",
+      "p50": "p50",
+      "p95": "p95",
+      "p99": "p99",
+      "p50Info": "Half the answers in this hour finished within this time.",
+      "p95Info": "95 of 100 answers in this hour finished within this time.",
+      "p99Info": "99 of 100 answers in this hour finished within this time.",
+      "worstP95": "Highest hourly p95 in this range: {{duration}}, at {{time}}"
     },
     "chart": {
       "title": "Queries per hour, by answer",
@@ -1139,10 +1170,21 @@
       "biggest": "The biggest part is {{part}}, with {{share}}."
     },
     "parts": {
-      "cached": { "meaning": "Answered from the cache, also past its time to live or from a denial proved before" },
-      "authoritative": { "label": "Authoritative", "meaning": "Answered from a zone of this server" },
-      "resolved": { "label": "Resolved", "meaning": "Walked from the root by this server" },
-      "forwarded": { "label": "Forwarded", "meaning": "Asked of an upstream server" },
+      "cached": {
+        "meaning": "Answered from the cache, also past its time to live or from a denial proved before"
+      },
+      "authoritative": {
+        "label": "Authoritative",
+        "meaning": "Answered from a zone of this server"
+      },
+      "resolved": {
+        "label": "Resolved",
+        "meaning": "Walked from the root by this server"
+      },
+      "forwarded": {
+        "label": "Forwarded",
+        "meaning": "Asked of an upstream server"
+      },
       "written": {
         "label": "Written by this server",
         "meaning": "An answer with no zone, such as a refusal of this server"
@@ -1153,11 +1195,26 @@
       "missing": "{{count, number}} queries have no source. An older Tadoru release counted them."
     },
     "transportParts": {
-      "udp": { "label": "UDP", "meaning": "Plain DNS over UDP, which anybody on the network can read" },
-      "tcp": { "label": "TCP", "meaning": "Plain DNS over TCP, which anybody on the network can read" },
-      "tls": { "label": "DoT", "meaning": "DNS over TLS, encrypted" },
-      "https": { "label": "DoH", "meaning": "DNS over HTTPS, encrypted" },
-      "quic": { "label": "DoQ", "meaning": "DNS over QUIC, encrypted" },
+      "udp": {
+        "label": "UDP",
+        "meaning": "Plain DNS over UDP, which anybody on the network can read"
+      },
+      "tcp": {
+        "label": "TCP",
+        "meaning": "Plain DNS over TCP, which anybody on the network can read"
+      },
+      "tls": {
+        "label": "DoT",
+        "meaning": "DNS over TLS, encrypted"
+      },
+      "https": {
+        "label": "DoH",
+        "meaning": "DNS over HTTPS, encrypted"
+      },
+      "quic": {
+        "label": "DoQ",
+        "meaning": "DNS over QUIC, encrypted"
+      },
       "missing_one": "{{count, number}} query has no transport. An older Tadoru release or the privacy settings left it out.",
       "missing": "{{count, number}} queries have no transport. An older Tadoru release or the privacy settings left it out."
     },
@@ -1185,6 +1242,7 @@
       "1h": "Last hour",
       "24h": "Last 24 hours",
       "7d": "Last 7 days",
+      "30d": "Last 30 days",
       "all": "Everything"
     },
     "device": "Device",
@@ -1227,8 +1285,14 @@
       "end": "No more queries in this time range."
     },
     "sorted": {
-      "time": { "desc": "Sorted by time, newest first.", "asc": "Sorted by time, oldest first." },
-      "duration": { "desc": "Sorted by time taken, slowest first.", "asc": "Sorted by time taken, fastest first." },
+      "time": {
+        "desc": "Sorted by time, newest first.",
+        "asc": "Sorted by time, oldest first."
+      },
+      "duration": {
+        "desc": "Sorted by time taken, slowest first.",
+        "asc": "Sorted by time taken, fastest first."
+      },
       "reset": "Show newest first"
     },
     "result": {

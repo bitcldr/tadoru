@@ -3,7 +3,7 @@
 ## What
 
 The overview is the first screen. A status icon beside the title says whether the server is
-healthy, and its popup names each problem. Five cards give the counts of the time range. A chart
+healthy, and its popup names each problem. Three grouped cards give the query counts, response times and current blocklist rules. A chart
 shows the queries per hour by how each was answered, and a chart under it shows the active devices
 per hour. Three top lists show the busiest names, the most blocked names and the busiest devices.
 Three donuts show how the queries were answered, their record types and their transports. Panels
@@ -196,19 +196,26 @@ older server with no route, `info` stays `null`, and the popup shows no more tha
 
 ### The cards
 
-`overviewCards(hours)` in `features/overview/card-data.ts` gives the four cards of the hours. `rulesCard(sources)`
-gives the card "Rules on lists" from its own read.
+`overviewCards(hours)` in `features/overview/card-data.ts` gives the figures from the hourly read.
+`rulesCard(sources)` gives the current rule count from its own read. Three cards group the figures
+by meaning (ADR-060):
 
-- Queries: the sum of `queries`.
-- Blocked: the sum of `blocked`, and its share of the queries.
-- Answered from cache: the sum of `cached` over the sum of `queries`.
-- Rules on lists: the sum of `serving.rules`. A 503 of the blocklists gives "No blocklists".
+- Query activity shows Queries, Blocked with its share, and Answered from cache as a share.
+  Queries sums `queries`, Blocked sums `blocked`, and the cache share divides summed `cached` by summed `queries`.
+- Response time shows `p50_us`, `p95_us` and `p99_us` from the latest recorded hour.
+  The card names the start of that hour, which can be hours or days old.
+  p50 means half the answers finished within that time. p95 means 95 of 100, and p99 means 99 of 100.
+  Each label has a tip with its meaning.
+  A separate line gives the highest hourly `p95_us` in the range and the start of that hour.
+  Ranges of 7 or 30 days include the date. These figures describe individual hours, not percentiles of the whole range.
+- Blocklists shows Rules on lists, the sum of `serving.rules`, labeled "Current count".
+  The count does not depend on the selected range. A 503 of the blocklists gives "No blocklists".
   The server names no problem type for that 503, so any 503 gives it.
-- Slowest answers: the `p95_us` of the newest hour, and the highest `p95_us` of the range as
-  "Slowest hour, at 14:00: 340 ms", with the start of that hour. The newest hour is the newest
-  bucket that the server sent, which can be hours or days old, so the line under the figure
-  names its start: "95 of 100 answers in the hour at 13:00 came within this time". In a range of 7 or 30 days, the hour has its date.
-  Percentiles of hours cannot be added into one percentile of the range.
+
+"Open query log" keeps the selected range. "Inspect slow queries" keeps the range and sorts by duration, highest first.
+The query log supports 24 hours, 7 days and 30 days. "Open blocklists" opens `/blocklists/`.
+The links stay available while the figures load or fail. Query activity and Response time share the hourly read.
+Blocklists keeps its own loading and error state, so a failed hourly read does not hide its count.
 
 Each card has its own loading and error state. The error state names the problem and has a
 small "Try again" button, which reads the whole page again (`PanelFailure` in
@@ -285,8 +292,7 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   gives it the `ranks` of the answer. The read asks for 10 rows, so the server sends no more.
   Each row has the key, the queries and the blocked queries.
 - The top tables use TanStack Table. Names and addresses use the mono face. A device links to
-  the query log of that device, over the range of the overview. The query log has no range of 30
-  days, so 30 days opens all its rows. `deviceHref(address, range)` in `lib/top-rows.ts`
+  the query log of that device, over the same range: 24 hours, 7 days or 30 days. `deviceHref(address, range)` in `lib/top-rows.ts`
   builds the link, such as `/queries/?range=7d&device=<address>`, and encodes the colons of an
   IPv6 address.
 - The tables of names and devices have three columns: the name or the device, the queries, and
@@ -384,14 +390,12 @@ HourTransports`, so a transport that a newer server adds fails the type check of
   to less than its queries. Those queries are `missing`, and a gray line under the legend says how
   many: "120 queries have no record type." Where no part has a count, the line takes the place of
   "No queries in this range". `CountedDonut` holds the parts, the hole and `missing`.
-- The colors are the categories of ADR-058, in the same order for both donuts: blue, a second
-  blue, purple, cyan and violet, and a gray for Other, as the tokens `category-1` to `category-5`
-  and `category-other`. Each swatch is written out in full in `donuts.ts`, because Tailwind finds
-  only a whole class name. The order is the order on the ring, and two parts side by side stay
-  apart for a reader who cannot see red or green. No color is near `pine`, `ochre` or `crimson`.
-  Two parts that are not side by side can be close in color. A part of 0 leaves the ring, and
-  then its neighbors meet. The legend with words, the numbers, the tip and the line of the page
-  color between the parts keep each part apart.
+- The colors use the neutral gray ramp of ADR-060, in the same fixed order for both donuts.
+  The tokens are `category-1` to `category-5` and `category-other`.
+  Each swatch is written out in full in `donuts.ts`, because Tailwind finds only a whole class name.
+  A part of 0 leaves the ring, and its neighbors meet. Gray shades can be close.
+  The legend with words, numbers, tips and separators identifies each part.
+  Cached and Blocked in "How answered" keep their colors from the chart of queries.
 - `donutSummary(donut, looks, missing, lang)` gives the line for a screen reader: the queries "in
   all", or "The ring counts" where some queries have no part, and the biggest part with its
   percent, the first in the order of the parts in a tie. `missingPhrase(key, missing)` gives the
@@ -549,9 +553,21 @@ lists:
 | `overview.cards.cached`                        | Answered from cache                                                                                                                                  |
 | `overview.cards.rules`                         | Rules on lists                                                                                                                                       |
 | `overview.cards.noLists`                       | No blocklists                                                                                                                                        |
-| `overview.cards.slowest`                       | Slowest answers                                                                                                                                      |
-| `overview.cards.newestAt`                      | 95 of 100 answers in the hour at {{time}} came within this time                                                                                      |
-| `overview.cards.worstAt`                       | Slowest hour, at {{time}}: {{duration}}                                                                                                              |
+| `overview.cards.activity`                      | Query activity                                                                                                                                       |
+| `overview.cards.responseTime`                  | Response time                                                                                                                                        |
+| `overview.cards.blocklists`                    | Blocklists                                                                                                                                           |
+| `overview.cards.currentRules`                  | Current count                                                                                                                                        |
+| `overview.cards.openQueries`                   | Open query log                                                                                                                                       |
+| `overview.cards.slowQueries`                   | Inspect slow queries                                                                                                                                 |
+| `overview.cards.openBlocklists`                | Open blocklists                                                                                                                                      |
+| `overview.cards.latestHour`                    | Latest recorded hour, {{time}}                                                                                                                       |
+| `overview.cards.p50`                           | p50                                                                                                                                                  |
+| `overview.cards.p95`                           | p95                                                                                                                                                  |
+| `overview.cards.p99`                           | p99                                                                                                                                                  |
+| `overview.cards.p50Info`                       | Half the answers in this hour finished within this time.                                                                                             |
+| `overview.cards.p95Info`                       | 95 of 100 answers in this hour finished within this time.                                                                                            |
+| `overview.cards.p99Info`                       | 99 of 100 answers in this hour finished within this time.                                                                                            |
+| `overview.cards.worstP95`                      | Highest hourly p95 in this range: {{duration}}, at {{time}}                                                                                          |
 | `overview.chart.title`                         | Queries per hour, by answer                                                                                                                          |
 | `overview.chart.summary`                       | The most queries in one hour: {{queries, number}}, at {{time}}.                                                                                      |
 | `overview.chart.blockedSummary`                | The most blocked queries in one hour: {{blocked, number}}, at {{time}}.                                                                              |
@@ -688,6 +704,9 @@ lists:
       `names_missing` of `GET /api/stats/top-blocked`, beside the note of `names_since`. Show the
       note of `exact` only where no other note shows.
 
+- [x] Group the summary into Query activity, Response time and Blocklists. Show latest-hour p50, p95 and p99,
+      keep the highest hourly p95, preserve 30-day links, and use the neutral donut palette of ADR-060.
+
 ## Testing
 
 - `tests/lib/format.test.ts`. `withQuery` and `tests/lib/api/query-string.test.ts` went once the
@@ -746,7 +765,7 @@ lists:
   queries of no transport apart, and their looks, words, colors and whole swatches. The record
   types sum the hours in their order, with
   Other last, the queries with no part, the looks with their words, meanings and
-  colors of ADR-058, the tokens of `app/globals.css`, and `partDetail` with a code and with words.
+  neutral ramps of ADR-060, the tokens of `app/globals.css`, and `partDetail` with a code and with words.
   `donutSummary` gives the biggest part, the first of a tie, nothing for an empty donut, and "in
   all" only where every query has a part. `missingPhrase` gives no line for 0, and its count
   otherwise. Each swatch is a whole literal of the source.

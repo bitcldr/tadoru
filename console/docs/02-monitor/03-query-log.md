@@ -72,7 +72,7 @@ screen the poll bar goes under the chips. The page does not scroll to the side a
 ```
 +---------------------------------------------------------------------------------------+
 | Query log                                                                     [Clear] |
-| [Last hour] [Last 24 hours] [Last 7 days] [Everything]                                |
+| [Last hour] [Last 24 hours] [Last 7 days] [Last 30 days] [Everything]                                |
 | Device                                                                                |
 | [Any device  v] [Apply] (Name) (Type) (Result)    Read at 21:40:12 [Pause] [Read now] |
 | 3 new queries. Show the newest                                                        |
@@ -475,6 +475,7 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.range.1h`                  | Last hour                                                |
 | `queries.range.24h`                 | Last 24 hours                                            |
 | `queries.range.7d`                  | Last 7 days                                              |
+| `queries.range.30d`                 | Last 30 days                                             |
 | `queries.range.all`                 | Everything                                               |
 | `queries.device`                    | Device                                                   |
 | `queries.deviceAny`                 | Any device                                               |
@@ -624,6 +625,8 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
       kept in memory, and the count of new rows with `after` where the rows do not move.
 - [x] Pick the device in the combobox of shadcn, at the request of the maintainer: it offers the
       busiest devices of the range, takes a typed address, and keeps the check and its error.
+
+- [x] Add Last 30 days and preserve the range from Overview links, including slowest-first and device links.
 
 ## Testing
 

@@ -9,8 +9,7 @@ the filters.
 
 ## Choose the time range
 
-Above the filter bar are four buttons: "Last hour", "Last 24 hours", "Last 7 days" and
-"Everything". The page starts with "Last hour". Click a button to show the queries of that time
+Above the filter bar are five buttons: "Last hour", "Last 24 hours", "Last 7 days", "Last 30 days" and "Everything". The page starts with "Last hour". Click a button to show the queries of that time
 range. The button of the range that is open is shaded.
 
 The page shows the queries of the range one page at a time, the newest 100 first. See "Pages"

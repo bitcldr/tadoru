@@ -1700,3 +1700,35 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   legend with its numbers is the relief. Rings with two parts or more at 0 were not checked. An
   hour that an older build counted has no sources, so its queries other than cached and blocked
   have no part, and a line says how many.
+
+## ADR-060: Group the overview summary and use neutral donut colors (supersedes the colors of ADR-058 and ADR-059)
+
+- **Context:** The maintainer approved groups that reflect the meaning of the five summary figures.
+  The category hues of the donuts also differ from the neutral charts on the same page.
+- **Decision:**
+  1. Three cards replace five separate cards: Query activity, Response time and Blocklists.
+     Query activity keeps the query count, blocked count and share, and cache share.
+     Blocklists keeps the current rule count, independent of the selected time range.
+  2. Response time shows p50, p95 and p99 from the latest recorded hour, with its start time.
+     The API already returns these fields. The console does not add p90.
+     A separate line keeps the highest hourly p95 in the selected range and its hour.
+     The console does not average hourly percentiles or label them as percentiles of the whole range.
+  3. Explicit links open the query log, the query log sorted by duration, or blocklists.
+     Query links preserve 24 hours, 7 days or 30 days. The query log adds Last 30 days.
+  4. Category tokens use neutral gray ramps in both themes:
+
+     | Token            | Light     | Dark      |
+     | ---------------- | --------- | --------- |
+     | `category-1`     | `#333333` | `#eeeeee` |
+     | `category-2`     | `#606060` | `#c5c5c5` |
+     | `category-3`     | `#858585` | `#9a9a9a` |
+     | `category-4`     | `#adadad` | `#737373` |
+     | `category-5`     | `#c8c8c8` | `#505050` |
+     | `category-other` | `#dedede` | `#353535` |
+
+     The source math, fixed order and token mappings of ADR-059 stay the same.
+     Cached and Blocked keep `series-cached` and `series-blocked`. The chart of queries and state colors stay the same.
+- **Consequences:** Hour labels identify the scope of each response time, including older recorded hours.
+  Normal categories use gray, while crimson keeps its meaning for blocked or failed queries.
+  Adjacent gray shades can be close, so legends, numbers, tips and separators remain necessary.
+  The separation measurements of the old hue palette no longer apply.

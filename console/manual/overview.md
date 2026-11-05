@@ -4,7 +4,7 @@ The overview is the first page after you log in. It tells you whether the server
 how many queries it answered. To open it, click "Overview" in the sidebar.
 
 From top to bottom, the page shows the title with the status icon, then the time range and the
-poll bar on one row, then five cards. On a narrow screen, such as a phone, the poll bar is under
+poll bar on one row, then three grouped cards. On a narrow screen, such as a phone, the poll bar is under
 the time range. Under the cards are the chart "Queries per hour, by answer" and the panel "Active
 devices per hour". Under them are three top lists. At the bottom are three rings: "How answered",
 "Record types" and "Transports".
@@ -78,19 +78,27 @@ A problem with a link opens the page where you fix it. Click the words of the pr
 
 ## The cards
 
-The five cards count the queries of the time range:
+Three cards group the information by meaning.
 
-- "Queries" is the number of DNS queries that the server answered.
-- "Blocked" is the number of queries that a blocklist blocked, and their percent of all queries.
-- "Answered from cache" is the percent of queries that the server answered from its cache.
-- "Rules on lists" is the number of rules of all blocklists. A rule that is in two lists counts
-  two times. If the server keeps no blocklists, the card says "No blocklists".
-- "Slowest answers" is the time in which 95 of 100 queries got their answer, in the newest hour
-  that had queries. The line under it names that hour. The hour can be some time ago, because an
-  hour with no queries is not kept. The next line gives the slowest such time of the range, and
-  the hour when it started, for example "Slowest hour, at 14:00: 340 ms".
-  In the ranges "7 days" and "30 days", the hour has its date. If the range has no queries, the
-  card says "No queries in this range".
+"Query activity" shows "Queries", "Blocked" with its percent, and "Answered from cache" as a percent.
+The figures cover the selected time range. "Open query log" opens the queries for that range.
+
+"Response time" shows the latest recorded hour and three times:
+
+- "p50": half the answers finished within this time.
+- "p95": 95 of 100 answers finished within this time.
+- "p99": 99 of 100 answers finished within this time.
+
+Click a label to read its meaning. The hour can be some time ago, because the server keeps no hour without queries.
+A separate line gives the highest hourly p95 in the range and the start of that hour.
+These values describe individual hours. They do not describe all queries of the range together.
+The ranges "7 days" and "30 days" include the date beside each hour.
+If the range has no queries, the card says "No queries in this range".
+"Inspect slow queries" opens the query log for the same range, with the longest answers first.
+
+"Blocklists" shows "Rules on lists" and "Current count". This count does not depend on the selected time range.
+A rule that is in two lists counts twice. If the server keeps no blocklists, the card says "No blocklists".
+"Open blocklists" opens the page of blocklists. The links stay available while the figures load or fail.
 
 ## The chart of queries
 
@@ -156,8 +164,7 @@ under the other.
 
 - "Top names" lists the 10 names that devices asked for most.
 - "Top devices" lists the 10 devices that sent the most queries. Click the address of a device to
-  open the query log with the queries of that device only, in the same time range. The query log
-  has no range of 30 days, so from "30 days" it opens all the queries of the device.
+  open the query log with the queries of that device only, in the same time range, including "30 days".
 - "Top blocked names" lists the 10 names that a blocklist blocked most. A name that devices asked
   for less than the busiest names can be here, but not in "Top names".
 
@@ -265,6 +272,9 @@ not count the sources. Then the ring has the four parts of the chart of queries:
 of the queries, and a cached answer with an error counts in two parts, so these parts can add up to
 more than the queries. A line under the list then says "Authoritative, resolved and forwarded
 arrive with a later Tadoru release.".
+
+The rings use shades of gray for categories. "Cached" and "Blocked" keep the colors from the chart of queries.
+Each ring has its own list with names and counts. Use those names to identify parts with similar shades.
 
 ## Record types
 

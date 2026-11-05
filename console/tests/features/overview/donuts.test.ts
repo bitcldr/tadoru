@@ -211,7 +211,7 @@ test("typesDonut counts the queries of the hours without record types apart", ()
   assert.deepEqual(typesDonut([]), { parts: [], total: 0, missing: 0 })
 })
 
-test("each part of the record types has words, a meaning and a color of ADR-058", () => {
+test("each part of the record types has words, a meaning and a neutral category color", () => {
   for (const look of Object.values(TYPE_LOOKS)) {
     if (typeof look.label !== "string") assert.equal(typeof english(look.label.key), "string", look.label.key)
     assert.equal(typeof english(look.meaning.key), "string", look.meaning.key)
@@ -221,7 +221,7 @@ test("each part of the record types has words, a meaning and a color of ADR-058"
   // The record types are codes, shown as they are, with their plain description beside them.
   assert.equal(TYPE_LOOKS.AAAA.label, "AAAA")
   assert.equal(english(TYPE_LOOKS.AAAA.meaning.key), "IPv6 address")
-  // Each donut gives its parts the colors in the order of ADR-058, Other last.
+  // Each category keeps its shade in the order of the ring, Other last.
   assert.deepEqual(
     Object.values(TYPE_LOOKS).map((look) => look.color),
     ["1", "2", "3", "4", "5", "other"].map((slot) => `var(--category-${slot})`),
@@ -230,6 +230,35 @@ test("each part of the record types has words, a meaning and a color of ADR-058"
   for (const slot of ["1", "2", "3", "4", "5", "other"]) {
     assert.equal(css.match(new RegExp(`--category-${slot}: #[0-9a-f]{6};`, "g"))?.length, 2, slot)
     assert.match(css, new RegExp(`--color-category-${slot}: var\\(--category-${slot}\\);`))
+  }
+})
+
+test("category shades stay neutral and ordered in both themes", () => {
+  const css = readFileSync(new URL("../../../app/globals.css", import.meta.url), "utf8")
+  const slots = ["1", "2", "3", "4", "5", "other"]
+  const channels = slots.map((slot) => {
+    const values = [...css.matchAll(new RegExp(`--category-${slot}: #([0-9a-f]{6});`, "g"))]
+    assert.equal(values.length, 2, slot)
+    return values.map(([, hex]) => {
+      assert.ok(hex, `${slot}: missing color value`)
+      const red = Number.parseInt(hex.slice(0, 2), 16)
+      const green = Number.parseInt(hex.slice(2, 4), 16)
+      const blue = Number.parseInt(hex.slice(4, 6), 16)
+      assert.equal(red, green, `${slot}: #${hex} has a hue`)
+      assert.equal(green, blue, `${slot}: #${hex} has a hue`)
+      return red
+    })
+  })
+  for (let index = 1; index < channels.length; index++) {
+    const current = channels[index]
+    const previous = channels[index - 1]
+    assert.ok(current && previous, "each shade has its preceding shade")
+    const [light, dark] = current
+    const [previousLight, previousDark] = previous
+    assert.ok(light !== undefined && dark !== undefined, "each shade has light and dark theme values")
+    assert.ok(previousLight !== undefined && previousDark !== undefined, "preceding shade has both theme values")
+    assert.ok(light > previousLight, "light shades grow lighter in ring order")
+    assert.ok(dark < previousDark, "dark shades grow darker in ring order")
   }
 })
 
@@ -356,7 +385,7 @@ test("transportsDonut counts the queries with no transport apart", () => {
   })
 })
 
-test("each transport has its words, its meaning and a color of ADR-058, in the order of the ring", () => {
+test("each transport has its words, its meaning and a neutral shade in the order of the ring", () => {
   assert.deepEqual(
     Object.entries(TRANSPORT_LOOKS).map(([key, look]) => [key, english(look.label.key), look.color]),
     [
@@ -472,7 +501,7 @@ test("failedPhrase gives the line of the failed queries only where some failed",
 })
 
 // Cached and Blocked keep their words and colors of the chart. The other parts take colors of the
-// categories and of the series (ADR-059), and no color of a state.
+// neutral categories (ADR-060), and no color of a state.
 test("the parts by source keep the looks of the chart for Cached and Blocked, and have their own words", () => {
   assert.deepEqual(Object.keys(SOURCE_LOOKS), [
     "cached",

@@ -45,15 +45,23 @@ and an hour that was not counted has a band in `muted`.
 | `series-failed`   | `crimson`          | `crimson`          | Failed                 |
 | `series-devices`  | `#525252`          | `#d4d4d4`          | Devices (ADR-057)      |
 
-The donuts of record types and transports take the categories of ADR-058, in the order of their
-parts on the ring: `category-1` to `category-5` are blue `#2a6fd0`, a second blue `#7cc4f0`,
-purple `#9a3fb8`, cyan `#22b8c2` and violet `#5b45cc` in the light theme, and `category-other` is a
-gray. The dark theme has its own steps. No category is green, yellow, orange or red, so none
-reads as a state.
+The donuts use a neutral gray ramp for categories (ADR-060). Record types and transports keep
+one order on the ring, with the tokens below. Each theme has its own ramp.
 
-The donut "How answered" has six parts by source (ADR-059). Cached and Blocked keep the colors of
-the chart. Authoritative, Written by this server, Forwarded and Resolved take `category-1`,
-`category-2`, `category-5` and `category-4`, which no part of the chart uses.
+| Token            | Light     | Dark      |
+| ---------------- | --------- | --------- |
+| `category-1`     | `#333333` | `#eeeeee` |
+| `category-2`     | `#606060` | `#c5c5c5` |
+| `category-3`     | `#858585` | `#9a9a9a` |
+| `category-4`     | `#adadad` | `#737373` |
+| `category-5`     | `#c8c8c8` | `#505050` |
+| `category-other` | `#dedede` | `#353535` |
+
+The donut "How answered" keeps its six sources (ADR-059). Cached and Blocked keep the chart
+colors, `series-cached` and `series-blocked`. Authoritative, Written by this server, Forwarded and
+Resolved take `category-1`, `category-2`, `category-5` and `category-4`.
+The legends, numbers, tips and separators identify the parts when gray shades are close.
+Crimson keeps its meaning for blocked or failed queries. The chart of queries keeps its existing colors.
 
 Each chart also has a legend with words, so a part of a chart is never named by its color alone.
 

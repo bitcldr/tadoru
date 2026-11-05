@@ -47,9 +47,8 @@ test("deviceHref opens the query log of one device over the range of the overvie
   assert.equal(address(deviceHref("192.168.1.20", "7d")), "/queries/?range=7d&device=192.168.1.20")
 })
 
-// The query log has no range of 30 days. Its next range is all the rows.
-test("deviceHref opens all the rows of the device for 30 days", () => {
-  assert.equal(address(deviceHref("192.168.1.20", "30d")), "/queries/?range=all&device=192.168.1.20")
+test("deviceHref keeps the 30 day range for the device", () => {
+  assert.equal(address(deviceHref("192.168.1.20", "30d")), "/queries/?range=30d&device=192.168.1.20")
 })
 
 test("deviceHref encodes the colons of an IPv6 address", () => {
