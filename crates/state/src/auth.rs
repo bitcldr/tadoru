@@ -506,7 +506,56 @@ impl AccountChange {
 pub struct AuthStore {
     connection: Mutex<Connection>,
     path: PathBuf,
+    /// Why the write-ahead log holds frames that the last cut of this store could not take, or
+    /// `None` after a cut (ADR-328 points 2 and 3). The gauge [`names::LOG_CUT_PENDING`] follows
+    /// it.
+    pending: Mutex<Option<String>>,
 }
+
+/// The names of the metrics of this store.
+pub mod names {
+    /// 1 while the write-ahead log of `auth.sqlite` holds frames that the last cut of this
+    /// process could not take, and 0 after a cut (ADR-328 point 3).
+    pub const LOG_CUT_PENDING: &str = "dns_auth_log_cut_pending";
+}
+
+/// What a cut of the write-ahead log of `auth.sqlite` did (ADR-328).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogCut {
+    /// Nothing was owed and the log was empty, so nothing ran.
+    Clean,
+    /// The log was folded into the file and emptied.
+    Cut,
+    /// A reader, another writer or a failure kept frames in the log, and why. The next cut tries
+    /// again.
+    Pending(String),
+}
+
+/// A test stops a process here, after the commit of a delete and before its cut, as a crash
+/// there does: it writes the file that the variable names, and waits to be killed.
+#[cfg(test)]
+const STOP_BEFORE_CUT: &str = "TADORU_TEST_AUTH_STOP_BEFORE_CUT";
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the next cut on this thread fails, as a cut does on a cause other than a reader,
+    /// such as the disk.
+    static FAIL_NEXT_CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What a test runs in [`AuthStore::publish_log_cut`] on this thread, between its read of the
+    /// state of the cut and its set of the gauge.
+    static AFTER_PUBLISH_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Set the gauge [`names::LOG_CUT_PENDING`] to `pending`, the state of the cut, read under its
+/// lock.
+fn gauge_of(pending: &Option<String>) {
+    metrics::gauge!(names::LOG_CUT_PENDING).set(if pending.is_some() { 1.0 } else { 0.0 });
+}
+
+/// The most that `auth.sqlite-wal` keeps on the disk after SQLite resets it, in bytes (ADR-328
+/// point 9): a log that a long reader let grow goes back to this, even where a cut never ends.
+pub const LOG_LIMIT: i64 = 1024 * 1024;
 
 impl AuthStore {
     /// Open it under the state root, creating and migrating as needed.
@@ -515,6 +564,20 @@ impl AuthStore {
         // ON: the cells that a delete drops and the pages that it frees hold zeros, so no
         // verifier of a removed account or an old password stays in them (ADR-328).
         let connection = open_as(&path, Durability::Flush, Freed::Zeroed, MIGRATIONS)?;
+        // A log that a long reader let grow goes back to this at its next reset (ADR-328 point 9).
+        let limit: i64 = connection
+            .query_row(
+                &format!("PRAGMA journal_size_limit = {LOG_LIMIT}"),
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
+        if limit != LOG_LIMIT {
+            return Err(StoreError::Unopenable {
+                path: path.clone(),
+                problem: format!("would not bound its write-ahead log, and reports {limit}"),
+            });
+        }
         // Per connection, not per database: SQLite defaults it off, so the
         // reference in `tokens` does nothing without this.
         connection
@@ -550,11 +613,95 @@ impl AuthStore {
         Ok(Self {
             connection: Mutex::new(connection),
             path,
+            pending: Mutex::new(None),
         })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Cut the write-ahead log where a cut is owed or the log holds frames, whoever wrote them: the
+    /// retry of the server, at its start and every minute (ADR-328 point 2). It never waits for a
+    /// reader.
+    pub fn cut_log(&self) -> LogCut {
+        let connection = self.locked();
+        if self.log_cut_pending().is_none() && log_bytes(&self.path) == 0 {
+            metrics::gauge!(names::LOG_CUT_PENDING).set(0.0);
+            return LogCut::Clean;
+        }
+        self.cut(&connection)
+    }
+
+    /// Set the gauge [`names::LOG_CUT_PENDING`] to what the last cut of this store left: for a
+    /// recorder of metrics installed after that cut (AZ-A-008).
+    pub fn publish_log_cut(&self) {
+        // The lock of the state is held through the set of the gauge, as a cut holds it, so a cut
+        // between the read and the set cannot be written over (AZ-R2-001).
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(test)]
+        AFTER_PUBLISH_READ.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+        gauge_of(&pending);
+    }
+
+    /// Why the last cut of this store left frames in the write-ahead log, or `None` where it
+    /// ended.
+    pub fn log_cut_pending(&self) -> Option<String> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Cut the write-ahead log on `connection`, the connection of this store under its lock, after
+    /// a commit that deleted a row or replaced a verifier (ADR-328 point 1). The commit stands
+    /// whatever the cut does: a cut that does not end marks the cut pending, and logs it once.
+    fn cut(&self, connection: &Connection) -> LogCut {
+        #[cfg(test)]
+        if let Some(reached) = std::env::var_os(STOP_BEFORE_CUT) {
+            let _ = std::fs::write(reached, "");
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        }
+        let cut = checkpoint(connection, &self.path);
+        let now = match &cut {
+            LogCut::Pending(problem) => Some(problem.clone()),
+            LogCut::Cut | LogCut::Clean => None,
+        };
+        // The state and its gauge change under one hold of the lock (AZ-R2-001).
+        let was = {
+            let mut pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let was = std::mem::replace(&mut *pending, now.clone());
+            gauge_of(&pending);
+            was
+        };
+        match (was, now) {
+            // The line says that the log was not cut, and not that it holds a deleted row: a
+            // login leaves frames too (AZ-002).
+            (None, Some(problem)) => tracing::warn!(
+                path = %self.path.display(),
+                %problem,
+                "the write-ahead log of auth.sqlite could not be cut, so it can keep older copies \
+                 of the rows that changed. The server retries every minute"
+            ),
+            (Some(_), None) => tracing::info!(
+                path = %self.path.display(),
+                "the write-ahead log of auth.sqlite is cut"
+            ),
+            _ => {}
+        }
+        cut
     }
 
     /// Make an account, with its audit row, in one transaction.
@@ -910,6 +1057,7 @@ impl AuthStore {
         transaction
             .commit()
             .map_err(|error| StoreError::failed("removing an account", &error))?;
+        self.cut(&connection);
         Ok(Removed::Applied(account))
     }
 
@@ -970,6 +1118,7 @@ impl AuthStore {
         transaction
             .commit()
             .map_err(|error| StoreError::failed("setting a password", &error))?;
+        self.cut(&connection);
         Ok(Replaced::Applied)
     }
 
@@ -1256,6 +1405,8 @@ impl AuthStore {
         transaction
             .commit()
             .map_err(|error| StoreError::failed("redeeming a setup token", &error))?;
+        // A mend replaces a verifier and ends the sessions of the account (ADR-328 point 1).
+        self.cut(&connection);
         Ok(Some(set_up))
     }
 
@@ -1310,11 +1461,13 @@ impl AuthStore {
     /// accounts stay, because carrying them is what the archive is for. Found by review.
     pub fn forget_every_session(&self) -> Result<usize, StoreError> {
         let connection = self.locked();
-        connection
+        let ended = connection
             .execute("DELETE FROM sessions", [])
             .map_err(|error| {
                 StoreError::failed("ending the sessions in a restored database", &error)
-            })
+            })?;
+        self.cut(&connection);
+        Ok(ended)
     }
 
     /// Revoke a token. `false` means there was no such token.
@@ -1362,6 +1515,9 @@ impl AuthStore {
         transaction
             .commit()
             .map_err(|error| StoreError::failed("revoking a token", &error))?;
+        if removed > 0 {
+            self.cut(&connection);
+        }
         Ok(removed > 0)
     }
 
@@ -1395,6 +1551,9 @@ impl AuthStore {
         let removed = connection
             .execute("DELETE FROM sessions WHERE id = ?1", params![id])
             .map_err(|error| StoreError::failed("ending a session", &error))?;
+        if removed > 0 {
+            self.cut(&connection);
+        }
         Ok(removed > 0)
     }
 
@@ -1405,9 +1564,13 @@ impl AuthStore {
     /// grows for ever.
     pub fn prune_sessions(&self, now: i64) -> Result<usize, StoreError> {
         let connection = self.locked();
-        connection
+        let pruned = connection
             .execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now])
-            .map_err(|error| StoreError::failed("pruning sessions", &error))
+            .map_err(|error| StoreError::failed("pruning sessions", &error))?;
+        if pruned > 0 {
+            self.cut(&connection);
+        }
+        Ok(pruned)
     }
 
     /// The lock, taking it back from a panic rather than refusing every call
@@ -1679,6 +1842,52 @@ pub mod testing {
 /// compile where the gate is lost (`04-command-write-path.md`).
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 mod testing {}
+
+/// Fold the write-ahead log of `path` into its file and empty it, on `connection`, with no wait: a
+/// reader or another writer makes it answer at once (ADR-328 point 2). Where its busy timeout
+/// does not come back, the next write of this connection fails at once on a lock rather than
+/// waits, and says so.
+fn checkpoint(connection: &Connection, path: &Path) -> LogCut {
+    #[cfg(test)]
+    if FAIL_NEXT_CUT.with(|fail| fail.replace(false)) {
+        return LogCut::Pending(String::from("a test failed the cut"));
+    }
+    if let Err(error) = connection.busy_timeout(std::time::Duration::ZERO) {
+        return LogCut::Pending(error.to_string());
+    }
+    let folded = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        row.get::<_, i64>(0)
+    });
+    if let Err(error) = connection.busy_timeout(crate::open::BUSY_TIMEOUT) {
+        tracing::warn!(
+            path = %path.display(),
+            %error,
+            "auth.sqlite could not set back its wait for another writer"
+        );
+    }
+    match folded {
+        Err(error) => LogCut::Pending(error.to_string()),
+        Ok(busy) if busy != 0 => {
+            LogCut::Pending(String::from("another connection reads or writes the file"))
+        }
+        Ok(_) => match log_bytes(path) {
+            0 => LogCut::Cut,
+            left => LogCut::Pending(format!("{left} bytes stay in the log")),
+        },
+    }
+}
+
+/// How many bytes the write-ahead log of `path` holds: 0 where it is not there, and `u64::MAX`
+/// where it does not read, so a cut runs.
+fn log_bytes(path: &Path) -> u64 {
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    match std::fs::metadata(PathBuf::from(log)) {
+        Ok(found) => found.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(_) => u64::MAX,
+    }
+}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

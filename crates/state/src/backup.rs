@@ -4454,6 +4454,68 @@ mod tests {
         );
     }
 
+    /// An archive holds `auth.sqlite` as the backup's copy of it ended (ADR-328 point 5). Sessions
+    /// pruned before the backup leave nothing in it, not even in the pages that their prune freed,
+    /// and sessions pruned after the copy of the databases and before the archive is written are in
+    /// it. Break: `FAST` for `auth.sqlite`, and the freed pages of the copy keep the sessions
+    /// pruned before.
+    #[test]
+    fn an_archive_holds_the_credentials_as_their_copy_ended() {
+        let (dir, what) = a_server();
+        let store = std::sync::Arc::new(crate::AuthStore::open(&what.state_root).unwrap());
+        let by = crate::Actor::nobody("test");
+        let held = "$argon2id$v=19$m=19456,t=2,p=1$held";
+        let bob = store
+            .create_account(
+                "bob",
+                tadoru_core::Role::Operator,
+                None,
+                Some(held),
+                &by,
+                100,
+            )
+            .unwrap();
+        let csrf = |when: &str, n: usize| format!("csrf-{when}-{n:03}-0123456789abcdef0123456789");
+        for (when, expires_at) in [("before", 150), ("after", 250)] {
+            let count = if when == "before" { 300 } else { 3 };
+            for n in 0..count {
+                let session = crate::Session {
+                    id: format!("{when}-{n:03}"),
+                    verifier: format!("verifier-{when}-{n:03}"),
+                    account: bob.id.clone(),
+                    csrf: csrf(when, n),
+                    created_at: 100,
+                    expires_at,
+                };
+                assert!(store.start_session(&session, held).unwrap());
+            }
+        }
+        assert_eq!(store.prune_sessions(200).unwrap(), 300);
+        let after = std::sync::Arc::clone(&store);
+        AFTER_DATABASES.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                assert_eq!(after.prune_sessions(300).unwrap(), 3);
+            }));
+        });
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        let copied = std::fs::read(
+            staged
+                .directory
+                .path()
+                .join("state")
+                .join(crate::auth::FILE),
+        )
+        .unwrap();
+        for n in 0..300 {
+            assert!(!in_bytes(&copied, csrf("before", n).as_bytes()), "{n}");
+        }
+        for n in 0..3 {
+            assert!(in_bytes(&copied, csrf("after", n).as_bytes()), "{n}");
+        }
+    }
+
     /// A database's write-ahead log goes with the database it belonged to. Left
     /// beside a restored file, the next open can replay pages from another database.
     #[test]
