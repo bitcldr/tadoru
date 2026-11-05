@@ -54,11 +54,15 @@ export type ListsCell = { label: Phrase | null; ids: string[] }
 export type AnswerCell = { mode: Phrase; addresses: string[] }
 
 // `key` is the key of the entry in the draft, or null for the built-in group
-// `default`, which the file does not hold.
+// `default`, which the file does not hold. A refusal that names the group by
+// its place or by its name, such as group.kids.sources, marks its row
+// (ADR-062.8).
 export type GroupRow = {
   name: string
   key: string | null
   mark: Mark | null
+  // The refusal of the server that names the group, or null.
+  refused: Problem | null
   devices: number
   blocking: Phrase & { color: "ochre" | null }
   lists: ListsCell
@@ -118,8 +122,9 @@ export function groupRows(state: ListsState, policy: DevicePolicy): GroupRow[] {
   const rows = rowsOf(state, "group")
   const own = rows.find((row) => textOf(row.entry.name) === DEFAULT_GROUP)
   const builtIn = read.get(DEFAULT_GROUP)
-  const first = own ? [entryRow(own, read, devices)] : builtIn ? [readRow(builtIn, devices)] : []
-  return [...first, ...rows.filter((row) => row !== own).map((row) => entryRow(row, read, devices))]
+  const entry = (row: Row) => entryRow(row, read, devices, state.refusal)
+  const first = own ? [entry(own)] : builtIn ? [readRow(builtIn, devices)] : []
+  return [...first, ...rows.filter((row) => row !== own).map(entry)]
 }
 
 // The row of the built-in group, from the read.
@@ -132,6 +137,7 @@ function readRow(group: Group, devices: (name: string) => number): GroupRow {
     name: group.name,
     key: null,
     mark: null,
+    refused: null,
     devices: devices(group.name),
     blocking: blockingOf(group.blocking),
     lists,
@@ -145,7 +151,12 @@ function readRow(group: Group, devices: (name: string) => number): GroupRow {
 // server adds later, so it keeps its word, with the ids that the read
 // resolves where the read holds the group on all lists too. A word of
 // `sources` that the console does not know shows as it is.
-function entryRow(row: Row, read: ReadonlyMap<string, Group>, devices: (name: string) => number): GroupRow {
+function entryRow(
+  row: Row,
+  read: ReadonlyMap<string, Group>,
+  devices: (name: string) => number,
+  refusal: ListsState["refusal"],
+): GroupRow {
   const { entry } = row
   const name = textOf(entry.name)
   const sources = entry.sources
@@ -163,6 +174,7 @@ function entryRow(row: Row, read: ReadonlyMap<string, Group>, devices: (name: st
     name,
     key: row.key,
     mark: row.mark,
+    refused: refusal !== null && refusal.key === row.key ? refusal.problem : null,
     devices: devices(name),
     blocking: blockingOf(entry.blocking !== false),
     lists,

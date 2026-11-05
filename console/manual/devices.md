@@ -8,15 +8,16 @@ of that device and the rules of the group. To open the page, click "Devices" in 
 The page reads the devices at two times: on open, and after a click on "Read again". It does not
 read again by itself.
 
-An `operator` and an `admin` can add, change and remove a device on this page. You cannot change a
-group on this page yet. To change a group, edit `clients.toml` on the server, then click "Read
-again".
+An `operator` and an `admin` can add, change and remove a device on this page, and add a group. You
+cannot change or remove a group on this page yet. To do that, edit `clients.toml` on the server,
+then click "Read again".
 
 ## The header
 
 Under the title "Devices", one line says: "The devices that the server names, and the policy of
 each group." On the right is "Read again". Click it to read the devices again, for example after
-somebody changed `clients.toml`. An `operator` and an `admin` also see "Add a device".
+somebody changed `clients.toml`. An `operator` and an `admin` also see "Add a group" and "Add a
+device".
 
 ## The devices table
 
@@ -107,7 +108,31 @@ no menu and no bar of changes.
 - A changed row has a line at its left edge, and a word next to its name: "new", "changed" or
   "removed".
 
-### Save the changes
+## Add a group
+
+Only an `operator` and an `admin` can add a group. "Add a group" opens a panel for a new group at
+the right side of the page. On a phone, it rises from the bottom. Click "Done", and the group goes
+to the end of the groups table. Then pick the group in the panel of a device. Save the group and
+the devices in one save, or save the group first.
+
+- "Name": lower case letters, digits and hyphens, 40 characters at most. Each group has its own
+  name, and the group `default` is always there. The name of a group does not change after its
+  add.
+- "Block for this group": on by default. Off means that the server blocks nothing for the devices
+  of this group, also not the names below.
+- "Lists": "Every list, also the ones added later", or "Only these lists" with a check box for each
+  list of the Blocklists page. With no list checked, the server still blocks the names below and
+  those of the Rules page. If the page cannot read the lists, the panel says "The lists did not
+  load.", with the words of the server.
+- "Blocked names" and "Allowed names": the names that this group blocks or allows, one name on
+  each line, 1000 at most in each field. A name covers the names under it, so `example.com` also
+  covers `www.example.com`.
+
+A new or changed group has a line at its left edge, and the word "new" or "changed" next to its
+name. When the server refuses a group by its name, such as `group.kids.sources`, its words show
+under the row of that group, with a red line at its left edge.
+
+## Save the changes
 
 At the bottom of the page, a bar counts your changes, with "Discard" and "Review and save".
 

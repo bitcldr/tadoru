@@ -17,6 +17,7 @@ import {
   NAME_RULE,
   NAMES_MOST,
   SELECTORS_MOST,
+  sourceChoices,
   toggleSource,
   withMode,
 } from "../../../features/devices/entries.ts"
@@ -421,4 +422,15 @@ test("groupEdited sees no change for addresses typed under Address and then anot
 test("the name that no device takes is the default device of the query log", () => {
   assert.equal(DEFAULT_DEVICE, "default")
   assert.equal(deviceError({ name: DEFAULT_DEVICE }).name?.key, "devices.form.nameDefault")
+})
+
+test("sourceChoices gives the ids of blocking.toml in their order, then each id that the entry names and the read lacks", () => {
+  assert.deepEqual(sourceChoices(["hagezi-pro", "oisd"], ["oisd"]), ["hagezi-pro", "oisd"])
+  assert.deepEqual(sourceChoices(["hagezi-pro", "oisd"], ["gone", "oisd"]), ["hagezi-pro", "oisd", "gone"])
+  assert.deepEqual(
+    sourceChoices(null, ["oisd", "gone"]),
+    ["oisd", "gone"],
+    "a failed read gives only the ids of the entry",
+  )
+  assert.deepEqual(sourceChoices([], []), [])
 })

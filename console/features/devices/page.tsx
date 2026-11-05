@@ -3,6 +3,7 @@ import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { DeviceForm } from "@/features/devices/device-form"
+import { GroupForm } from "@/features/devices/group-form"
 import { DeviceTable, GroupTable } from "@/features/devices/tables"
 import { Ask } from "@/components/feedback/ask"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
@@ -31,18 +32,18 @@ import { draftOf, entryChanges, type ListsState, refusalAbove, waitingLists } fr
 import { CLIENTS_LISTS } from "@/lib/drafts/lists-save"
 import { canWrite } from "@/lib/session/store"
 
-// The open form of a device: the key of its row, or "new", and the entry
-// that it edits as it opened. The drawer keeps it while it slides out, so
-// its title does not change.
-type Opened = { key: string; entry?: Entry }
+// The open form of a device or of a group: its list, the key of its row or
+// "new", and the entry that it edits as it opened. The drawer keeps it while
+// it slides out, so its title does not change.
+type Opened = { list: "client" | "group"; key: string; entry?: Entry }
 
 // The devices page: the devices that clients.toml names, with the addresses
 // that pick each one and its group, and the policy of each group. The design
 // is in docs/03-filter/03-devices.md (ADR-062). The page keeps the draft of
 // the two lists of the file, with one save and one review (ADR-043). It
 // does not poll (ADR-009). It reads on open, on "Read again" and after each
-// save. Only an operator and an admin see "Add a device", the menu of a row
-// and the save bar (ADR-007).
+// save. Only an operator and an admin see "Add a group", "Add a device", the
+// menu of a row and the save bar (ADR-007).
 export function Devices() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -68,24 +69,30 @@ export function Devices() {
   const asked = useRef<string | null>(null)
 
   const devices = draftOf(state, "client")
-  // The device that the form edits, or null. A device that went away, such
-  // as by a pick of the other list, closes its form.
+  // The entry that the form edits, or null. An entry that went away, such as
+  // by a pick of its list, closes its form.
   const editing =
-    dialog === null || dialog.key === "new" ? null : (devices.list.find((item) => item.key === dialog.key) ?? null)
+    dialog === null || dialog.key === "new"
+      ? null
+      : (draftOf(state, dialog.list).list.find((item) => item.key === dialog.key) ?? null)
   if (dialog !== null && dialog.key !== "new" && editing === null) setDialog(null)
   const open = dialog !== null && (dialog.key === "new" || editing !== null) ? dialog : null
-  // The drawer keeps its last form while it slides out (nextShown).
-  const [shown, setShown] = useState<Shown<Opened>>(null)
-  const next = nextShown(shown, open)
-  if (next !== shown) setShown(next)
-  // "Done" adds or edits only while the form is open (takesDone).
-  function done(entry: Entry) {
-    const form = takesDone(open !== null) ? open : null
+  // Each drawer keeps its last form while it slides out (nextShown).
+  const [shownDevice, setShownDevice] = useState<Shown<Opened>>(null)
+  const nextDevice = nextShown(shownDevice, open?.list === "client" ? open : null)
+  if (nextDevice !== shownDevice) setShownDevice(nextDevice)
+  const [shownGroup, setShownGroup] = useState<Shown<Opened>>(null)
+  const nextGroup = nextShown(shownGroup, open?.list === "group" ? open : null)
+  if (nextGroup !== shownGroup) setShownGroup(nextGroup)
+  // "Done" adds or edits only in the open form of its list (takesDone).
+  function done(list: Opened["list"], entry: Entry) {
+    const form = takesDone(open?.list === list) ? open : null
     if (form === null) return
-    if (form.key === "new") edit.add("client", entry)
-    else edit.edit("client", form.key, entry)
+    if (form.key === "new") edit.add(list, entry)
+    else edit.edit(list, form.key, entry)
     setDialog(null)
   }
+  const keyOf = (form: Shown<Opened>) => (form === null || form.item.key === "new" ? null : form.item.key)
 
   const rows = policy === undefined ? [] : deviceRows(state, policy)
   // The question keeps its last name while it closes, so its words do not
@@ -120,7 +127,11 @@ export function Devices() {
             {
               label: t("devices.edit"),
               onClick: () =>
-                setDialog({ key: row.key, entry: devices.list.find((item) => item.key === row.key)?.entry }),
+                setDialog({
+                  list: "client",
+                  key: row.key,
+                  entry: devices.list.find((item) => item.key === row.key)?.entry,
+                }),
             },
             {
               label: t("devices.remove"),
@@ -193,7 +204,12 @@ export function Devices() {
             {t("devices.readAgain")}
           </Button>
           {writer && state.loaded ? (
-            <Button size="sm" onClick={() => setDialog({ key: "new" })}>
+            <Button variant="outline" size="sm" onClick={() => setDialog({ list: "group", key: "new" })}>
+              {t("devices.addGroup")}
+            </Button>
+          ) : null}
+          {writer && state.loaded ? (
+            <Button size="sm" onClick={() => setDialog({ list: "client", key: "new" })}>
               {t("devices.addDevice")}
             </Button>
           ) : null}
@@ -239,14 +255,23 @@ export function Devices() {
           }
         />
       ) : null}
-      {shown === null ? null : (
+      {shownDevice === null ? null : (
         <DeviceForm
-          open={open !== null}
-          entry={shown.item.entry}
-          taken={takenNames(state, "client", shown.item.key === "new" ? null : shown.item.key)}
+          open={open?.list === "client"}
+          entry={shownDevice.item.entry}
+          taken={takenNames(state, "client", keyOf(shownDevice))}
           groups={(current) => groupChoices(state, current)}
           onClose={() => setDialog(null)}
-          onDone={done}
+          onDone={(entry) => done("client", entry)}
+        />
+      )}
+      {shownGroup === null ? null : (
+        <GroupForm
+          open={open?.list === "group"}
+          entry={shownGroup.item.entry}
+          taken={takenNames(state, "group", keyOf(shownGroup))}
+          onClose={() => setDialog(null)}
+          onDone={(entry) => done("group", entry)}
         />
       )}
       <Ask

@@ -139,7 +139,7 @@ test("each mark of a device and each list of the form of a device has a text", (
 
 // The page and its tables name the parts of the screen with these keys.
 test("the page and the tables use the keys of the screen", () => {
-  const source = ["page.tsx", "tables.tsx", "device-form.tsx"]
+  const source = ["page.tsx", "tables.tsx", "device-form.tsx", "group-form.tsx"]
     .map((file) => readFileSync(new URL(`../../../features/devices/${file}`, import.meta.url), "utf8"))
     .join("\n")
   for (const key of [
@@ -180,20 +180,34 @@ test("the page and the tables use the keys of the screen", () => {
     "devices.form.notInFile",
     "devices.removeDevice",
     "devices.removeDeviceLine",
+    "devices.addGroup",
+    "devices.form.blocking",
+    "devices.form.blockingOff",
+    "devices.form.lists",
+    "devices.form.allLists",
+    "devices.form.namedLists",
+    "devices.form.noLists",
+    "devices.form.listsFailed",
+    "devices.form.blocked",
+    "devices.form.allowed",
+    "devices.form.namesHelp",
   ]) {
     assert.ok(source.includes(`"${key}"`), `the devices page does not use ${key}`)
   }
 })
 
 // The page keeps the draft of clients.toml, with the edits of a device, the
-// save bar and the review, and an address opens the query log with ?device=.
+// add of a group, the save bar and the review, and an address opens the
+// query log with ?device=.
 test("the page edits the devices through the draft of clients.toml, and links an address to its queries", () => {
   const read = (file: string) => readFileSync(new URL(`../../../features/devices/${file}`, import.meta.url), "utf8")
   const page = read("page.tsx")
   assert.match(page, /useListsEdit\(DEVICE_LISTS, "device", CLIENTS_LISTS\)/)
   for (const control of [
-    'edit.add("client"',
-    'edit.edit("client"',
+    "edit.add(list, entry)",
+    "edit.edit(list, form.key, entry)",
+    'done("client", entry)',
+    'done("group", entry)',
     'edit.remove("client"',
     'edit.undo("client"',
     "<SaveBar",

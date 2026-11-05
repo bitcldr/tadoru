@@ -227,6 +227,7 @@ test("groupRows takes the built-in policy of the read where the file holds no gr
     name: "default",
     key: null,
     mark: null,
+    refused: null,
     devices: 3,
     blocking: { key: "devices.blockingOn", values: {}, color: null },
     lists: { label: { key: "devices.allLists", values: {} }, ids: ["hagezi-pro", "oisd"] },
@@ -259,6 +260,7 @@ test("groupRows gives the policy of a group of the file, from the draft", () => 
     name: "kids",
     key: "d-4",
     mark: null,
+    refused: null,
     devices: 1,
     blocking: { key: "devices.blockingOn", values: {}, color: null },
     lists: { label: null, ids: ["hagezi-pro"] },
@@ -539,6 +541,20 @@ test("aboutRules is true only for a refusal of blocking.toml", () => {
   assert.equal(aboutRules({ file: "blocking.toml" }), true)
   assert.equal(aboutRules({ file: "/etc/tadoru/clients.toml" }), false)
   assert.equal(aboutRules({}), false)
+})
+
+test("a refusal group.kids.sources marks the group kids, and no other row", () => {
+  const draft = editEntry(DRAFT, "group", "d-4", { name: "kids", sources: ["nosuch"] })
+  const state = refusedAt(draft, "group.kids.sources")
+  assert.deepEqual(
+    groupRows(state, POLICY).map((row) => [row.name, row.refused?.detail ?? null]),
+    [
+      ["default", null],
+      ["kids", "bad subnet"],
+    ],
+  )
+  assert.ok(deviceRows(state, POLICY).every((row) => row.kind !== "named" || row.refused === null))
+  assert.equal(refusalAbove(state), null, "the row shows it, so it is not above")
 })
 
 test("undoAllowed is false while another device of the draft holds the name of the removed one", () => {
