@@ -13,11 +13,19 @@
 //! ones that the read followed. Where one fails, the answer is dropped and the next pass starts at
 //! once. The watermark moves to the last row of the snapshot and never further, so a row written
 //! after the snapshot waits for the next pass.
+//!
+//! A snapshot holds the write-ahead log, so the writer cancels the pass at a redaction, a purge or
+//! a fold of the writer, and at the stop. A cancel sets a flag that the thread reads before each
+//! statement and, through a progress handler, inside each one, and it interrupts the statement
+//! that runs. An interrupt alone is lost where no statement runs (plan pass FS-P-003). No other
+//! pass starts until the thread has ended, which proves that its snapshot is released.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
@@ -27,6 +35,25 @@ use super::{
     AGGREGATE_EVERY, HourFold, Privacy, Reading, StoreError, pending, read_hour, watermark_of,
     write_folds,
 };
+
+/// How often the progress handler of the thread reads the cancel: every this many steps of the
+/// machine of SQLite, a few microseconds of work.
+const CHECK_EVERY: i32 = 10_000;
+
+/// How long the stop of the writer waits for the thread of a pass to end after its cancel. The
+/// tests wait 1 s, so a test of a thread that ends later is short.
+#[cfg(not(test))]
+const STOP_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const STOP_WAIT: Duration = Duration::from_secs(1);
+
+/// Why the writer cancelled a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cancel {
+    Redaction,
+    Fold,
+    Stop,
+}
 
 /// The fold of the writer: the pass that runs on its own thread, and when the next one is due.
 #[derive(Debug)]
@@ -44,20 +71,37 @@ pub(super) struct Folding {
     /// What the last answer did, for the tests.
     #[cfg(test)]
     outcome: Option<&'static str>,
+    /// Whether a redaction or a fold cancels the pass, for the tests of the checks.
+    #[cfg(test)]
+    cancels: bool,
 }
 
 #[derive(Debug)]
 enum State {
     Idle,
     Reading(Running),
+    /// Cancelled, until its thread has ended.
+    Cancelling(Running),
 }
 
 /// A pass that runs on its own thread.
-#[derive(Debug)]
 struct Running {
     pass: Pass,
     answer: Receiver<Result<Option<Read>, StoreError>>,
     thread: JoinHandle<()>,
+    cancel: Arc<AtomicBool>,
+    /// The interrupt of the thread's connection, once the thread has opened it.
+    interrupt: Arc<Mutex<Option<rusqlite::InterruptHandle>>>,
+}
+
+impl std::fmt::Debug for Running {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Running")
+            .field("pass", &self.pass)
+            .field("cancel", &self.cancel)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the writer knew at the start of a pass.
@@ -103,24 +147,115 @@ impl Folding {
             more: true,
             #[cfg(test)]
             outcome: None,
+            #[cfg(test)]
+            cancels: true,
         }
     }
 
-    /// A redaction, a purge or a fold of the writer comes: no pass that started before it writes.
-    pub(super) const fn moved(&mut self) {
+    /// A redaction, a purge or a fold of the writer comes: no pass that started before it writes,
+    /// and the pass that runs is cancelled, so its snapshot does not keep in the log what a
+    /// redaction cleared. The redaction does not wait for its end; the scrub does (ADR-324).
+    pub(super) fn moved(&mut self, why: Cancel) {
         self.generation = self.generation.wrapping_add(1);
+        #[cfg(test)]
+        if !self.cancels {
+            return;
+        }
+        self.cancel(why);
     }
 
-    /// One turn of the writer: publish what a thread read, and start the pass that is due. Says
-    /// whether a publication wrote, so the prune measures the lists again.
+    /// [`Self::turn_if`] where a pass may start, for the tests.
+    #[cfg(test)]
     pub(super) fn turn(&mut self, connection: &Connection, privacy: &Privacy) -> bool {
+        self.turn_if(connection, privacy, true)
+    }
+
+    /// One turn of the writer: end a cancel whose thread has ended, publish what a thread read,
+    /// and start the pass that is due where `may_start`. Says whether a publication wrote, so the
+    /// prune measures the lists again.
+    ///
+    /// The writer passes false while a scrub is owed ([`super::scrub::Scrub::holds_the_fold`]): a
+    /// new snapshot would hold the log that the scrub must cut, for the whole pass (review
+    /// A-FS-001).
+    pub(super) fn turn_if(
+        &mut self,
+        connection: &Connection,
+        privacy: &Privacy,
+        may_start: bool,
+    ) -> bool {
+        self.release();
         let written = self.take_answer(connection, privacy);
-        if matches!(self.state, State::Idle)
+        if may_start
+            && matches!(self.state, State::Idle)
             && (self.more || self.last.elapsed() >= AGGREGATE_EVERY)
         {
             self.start(privacy);
         }
         written
+    }
+
+    /// Cancel the pass that reads, if one does. Its answer is never read. A pass that is already
+    /// cancelled keeps its thread, so the stop still waits for it (review R-FS-001).
+    fn cancel(&mut self, why: Cancel) {
+        let running = match std::mem::replace(&mut self.state, State::Idle) {
+            State::Reading(running) => running,
+            other => {
+                self.state = other;
+                return;
+            }
+        };
+        running.cancel.store(true, Ordering::Release);
+        if let Some(interrupt) = running
+            .interrupt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            interrupt.interrupt();
+        }
+        let held_ms = u64::try_from(running.pass.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::info!(held_ms, why = ?why, "cancelled a fold of the query log");
+        self.state = State::Cancelling(running);
+    }
+
+    /// End a cancel whose thread has ended: its snapshot is released then. The next pass starts at
+    /// once, as after a dropped answer.
+    fn release(&mut self) {
+        let State::Cancelling(running) = &self.state else {
+            return;
+        };
+        if !running.thread.is_finished() {
+            return;
+        }
+        let State::Cancelling(running) = std::mem::replace(&mut self.state, State::Idle) else {
+            return;
+        };
+        let _ = running.thread.join();
+        self.last = Instant::now();
+        self.more = true;
+    }
+
+    /// Cancel the pass that runs, or take the one that was cancelled, and wait [`STOP_WAIT`] at
+    /// most for its thread to end. A thread that has not ended by then is a warning: it holds a
+    /// read-only connection alone and writes nothing, and it can outlive the stop (review
+    /// R-FS-003).
+    pub(super) fn stop(&mut self) {
+        self.cancel(Cancel::Stop);
+        let State::Cancelling(running) = std::mem::replace(&mut self.state, State::Idle) else {
+            return;
+        };
+        let waited = Instant::now();
+        while !running.thread.is_finished() && waited.elapsed() < STOP_WAIT {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if running.thread.is_finished() {
+            let _ = running.thread.join();
+        } else {
+            tracing::warn!(
+                "the thread of a fold of the query log did not end at the stop; it holds a read \
+                 connection alone, and writes nothing"
+            );
+        }
     }
 
     fn take_answer(&mut self, connection: &Connection, privacy: &Privacy) -> bool {
@@ -251,6 +386,9 @@ impl Folding {
         let reading = privacy.reading();
         let (sender, answer) = std::sync::mpsc::channel();
         let path = self.path.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let interrupt = Arc::new(Mutex::new(None));
+        let (stops, interrupts) = (Arc::clone(&cancel), Arc::clone(&interrupt));
         #[cfg(test)]
         let points = held::take(&self.path);
         let thread = std::thread::Builder::new().name("query-log-fold".to_owned());
@@ -261,8 +399,8 @@ impl Folding {
         let spawned = thread.and_then(|thread| {
             thread.spawn(move || {
                 #[cfg(test)]
-                held::install(points);
-                let read = read_pass(&path, reading);
+                held::install(points, Arc::clone(&stops));
+                let read = read_pass(&path, reading, &stops, &interrupts);
                 #[cfg(test)]
                 held::finish(read.is_ok());
                 // A writer that stopped needs no answer.
@@ -279,13 +417,17 @@ impl Folding {
                     },
                     answer,
                     thread,
+                    cancel,
+                    interrupt,
                 });
             }
-            Err(error) => tracing::warn!(
-                %error,
-                "could not start the thread of the fold of the query log, so the next pass tries \
-                 again"
-            ),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "could not start the thread of the fold of the query log, so the next pass \
+                     tries again"
+                );
+            }
         }
     }
 
@@ -315,13 +457,48 @@ impl Folding {
     pub(super) const fn due_now(&mut self) {
         self.more = true;
     }
+
+    /// Whether a cancelled pass waits for its thread to end.
+    #[cfg(test)]
+    pub(super) const fn cancelling(&self) -> bool {
+        matches!(self.state, State::Cancelling(_))
+    }
+
+    /// A redaction and a fold of the writer cancel no pass, so a test can show what the checks of
+    /// the publication do alone.
+    #[cfg(test)]
+    pub(super) const fn keep_reading(&mut self) {
+        self.cancels = false;
+    }
+}
+
+impl Drop for Folding {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The error of a pass that the writer cancelled.
+fn cancelled(cancel: &AtomicBool) -> Result<(), StoreError> {
+    match cancel.load(Ordering::Acquire) {
+        true => Err(StoreError::failed(
+            "folding the query log on a snapshot",
+            &"the writer cancelled the pass",
+        )),
+        false => Ok(()),
+    }
 }
 
 /// Read one pass on a snapshot of its own connection. `None` where no hour waits.
 ///
 /// The thread opens the connection, so the writer does no work of the pass. The connection is
 /// closed before the answer goes, so an answer proves that the snapshot is released.
-fn read_pass(path: &Path, reading: Reading) -> Result<Option<Read>, StoreError> {
+fn read_pass(
+    path: &Path,
+    reading: Reading,
+    cancel: &Arc<AtomicBool>,
+    interrupt: &Mutex<Option<rusqlite::InterruptHandle>>,
+) -> Result<Option<Read>, StoreError> {
     let connection = Connection::open_with_flags(
         crate::open::resolved(path)?,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -332,12 +509,18 @@ fn read_pass(path: &Path, reading: Reading) -> Result<Option<Read>, StoreError> 
     connection
         .busy_timeout(crate::open::BUSY_TIMEOUT)
         .map_err(|error| StoreError::unopenable(path, &error))?;
+    // A statement that runs when the cancel comes ends within `CHECK_EVERY` steps.
+    let watching = Arc::clone(cancel);
+    connection.progress_handler(CHECK_EVERY, Some(move || watching.load(Ordering::Acquire)));
+    *interrupt.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(connection.get_interrupt_handle());
     #[cfg(test)]
     held::stop(Stop::Opened);
+    cancelled(cancel)?;
     connection
         .execute_batch("BEGIN")
         .map_err(|error| StoreError::failed("starting the read of a fold", &error))?;
-    let read = read_hours(&connection, reading);
+    let read = read_hours(&connection, reading, cancel);
     let _ = connection.execute_batch("COMMIT");
     drop(connection);
     #[cfg(test)]
@@ -347,7 +530,11 @@ fn read_pass(path: &Path, reading: Reading) -> Result<Option<Read>, StoreError> 
 
 /// The hours of the pass and the read of each, inside the read transaction: the first read takes
 /// the snapshot, and every read after it sees that state of the file.
-fn read_hours(connection: &Connection, reading: Reading) -> Result<Option<Read>, StoreError> {
+fn read_hours(
+    connection: &Connection,
+    reading: Reading,
+    cancel: &AtomicBool,
+) -> Result<Option<Read>, StoreError> {
     let watermark = watermark_of(connection)?;
     let (hours, newest, more) = pending(connection)?;
     #[cfg(test)]
@@ -362,7 +549,10 @@ fn read_hours(connection: &Connection, reading: Reading) -> Result<Option<Read>,
     );
     let folds = hours
         .iter()
-        .map(|&hour| read_hour(connection, hour, reading))
+        .map(|&hour| {
+            cancelled(cancel)?;
+            read_hour(connection, hour, reading)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(Read {
         watermark,

@@ -37,6 +37,11 @@ const CHUNK: u64 = SCRUB_PAGES;
 #[cfg(test)]
 pub(super) const CHUNK: u64 = 16;
 
+/// How long a scrub that is owed holds back the start of a fold on a snapshot of its own (ADR-325
+/// point 7). A read of a route that holds the log keeps the scrub owed, and the fold starts after
+/// this all the same.
+const HOLDS_THE_FOLD: Duration = Duration::from_secs(60);
+
 /// How long one pass of the writer spends on the scrub at most. A chunk that runs past it ends the
 /// pass, so on a slow disk a pass does one chunk, and the rows wait in the queue that long.
 const SCRUB_BUDGET: Duration = Duration::from_millis(100);
@@ -87,6 +92,8 @@ pub(super) enum Stepped {
 #[derive(Debug)]
 pub(super) struct Scrub {
     owed: bool,
+    /// Since when the scrub is owed.
+    owed_since: Instant,
     /// The pages of one chunk.
     chunk: u64,
     /// Whether this scrub has said that a reader holds it, so it says it once.
@@ -107,6 +114,7 @@ impl Scrub {
     pub(super) fn owed_in_chunks_of(chunk: u64) -> Self {
         Self {
             owed: true,
+            owed_since: Instant::now(),
             chunk,
             told_held: false,
             retry_at: None,
@@ -119,8 +127,16 @@ impl Scrub {
     /// The gauge goes to 1 here, before the redaction answers: a scrub that ended set it to 0, and
     /// the next pass comes after the answer (review R-SD2-002).
     pub(super) fn owe(&mut self) {
+        self.owed_since = Instant::now();
         self.owed = true;
         self.publish();
+    }
+
+    /// Whether the scrub keeps a fold from starting a snapshot: it is owed, it does not wait after
+    /// a failed step, and it has been owed for less than [`HOLDS_THE_FOLD`]. A snapshot taken now
+    /// would hold the log that the scrub must cut, for the whole pass (review A-FS-001).
+    pub(super) fn holds_the_fold(&self) -> bool {
+        self.owed && self.retry_at.is_none() && self.owed_since.elapsed() < HOLDS_THE_FOLD
     }
 
     /// Whether a scrub is owed.
