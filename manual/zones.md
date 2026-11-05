@@ -1070,6 +1070,34 @@ export, which holds every mark but no comment. A record that is turned off loses
 a record turned off has no time. `tadoru zone export` writes the mark of each record that has a
 time.
 
+## The time a record last changed
+
+`GET /api/zones/{id}/records` gives each record the time that it last changed on this server, as
+`modified_at`, in seconds since 1970. The time moves where a record is added, where its lifetime
+changes, and where it is turned off or on. A change of the data of a record is a removal and an
+add, so the record with the new data has a new time. A change of the case of a name keeps the
+time, and so does a refresh of the `;refreshed=` mark. The SOA takes a new time at each move of the
+serial.
+
+A change that the running server makes, such as an update or a change through the API, has the
+time at which the server made it. A hand edit has the time at which the running server took the
+edit in, which is later than the save of the file. A change of the records with the server stopped
+leaves the zone with no times in this release.
+
+Where the time is not known, the record has no `modified_at` at all, never `null` or 0. That holds
+for a record from before this release until it changes, for every record after a restore or a loss
+of `record_times.sqlite`, and for a zone where the server could not keep a time exact ([Change times
+of records that are not known](troubleshooting.md#change-times-of-records-that-are-not-known)). The
+server never shows a guess. Each machine keeps its own times, from the changes that it saw, so two
+servers can give two times for one record.
+
+The times are outside the version of the records and its `ETag`. Two reads of one version can give
+different times. A rollback or a hand edit that brings back the same records brings back the same
+version, with new times for the records that it put back. A failed write of the times, a failure of
+the server that stops the times, and a restart can take times away. So never keep a time by the
+version or the `ETag`: read the page again. A change through the API still takes the `ETag` as
+`If-Match`.
+
 ## A static stub zone
 
 A stub zone is a zone on other servers, such as an Active Directory domain. This server knows the

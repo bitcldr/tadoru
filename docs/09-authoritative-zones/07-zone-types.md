@@ -2860,7 +2860,7 @@ jumps gives the times of that clock.
         or a name that starts with it, in any case, as it refuses the names of the node, in its
         manifest or as an entry that the manifest does not list, so a crafted archive cannot put
         rows back after the delete.
-- [ ] The time a record last changed, task 6: `api`: `modified_at` on each `RecordLine` of
+- [x] The time a record last changed, task 6: `api`: `modified_at` on each `RecordLine` of
       `GET /api/zones/{id}/records`, from the `ZoneView` of the page: a time only where the records
       version of the point is the version of the zone in that view, and where the lifetime and the
       off flag of the row are those of the record. The route text says that the times are outside
@@ -2871,6 +2871,19 @@ jumps gives the times of that clock.
       time, a record with none and no field in the JSON, a point of another version, a row whose
       lifetime or off flag differs from the record, the time of a record after a change through the
       route, and a version and an entity tag that the times do not move.
+      - What it built, beyond the line. `KnownTimes::modified_at` (`config`) gives the time of a
+        record only where its row holds the lifetime and the off flag of the record. A page
+        computes the identity of its own lines alone, after the cut of the page, so a page of the
+        first thousand records of a large zone hashes no other record. An ANAME line is judged at
+        the lifetime of the set of its owner, as the writer stores it, so each line of an owner
+        with two lifetimes shows its time at the smallest. `ZoneView::with_times_for_tests`
+        publishes a map of another version or a row that drifted, for the tests of the route.
+        `manual/troubleshooting.md` says that the route gives the times, and `manual/zones.md`
+        says that a change with the server stopped leaves the zone with no times until task 4.
+        Two reads of one version can give two times, such as after a rollback that brings back
+        the same records, so the manual and the route text say that a client never keeps a time
+        by the version or the entity tag (review RT6-001). A test of ANAME lines from a hand edit
+        was added.
 - [ ] The time a record last changed, task 7 (needs 6): `tadoru`: `tadoru zone records` ends the
       line of each record with a time with the comment `; changed <time>` in UTC, and `--json`
       gives the field, with `manual/cli.md`. Tests: a line with a time, one without, and output that

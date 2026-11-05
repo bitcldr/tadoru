@@ -738,6 +738,13 @@ pub struct RecordLine {
     pub record: String,
     /// Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it.
     pub off: bool,
+    /// When the record last changed on this server, in seconds since 1970: added, given another
+    /// lifetime, turned off or turned on. A note for a person, outside the version and the entity
+    /// tag. Absent where the time is not known, such as for a record from before this build, after
+    /// a restore, or where the server could not keep the time exact. Each machine keeps its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = 1_793_534_400)]
+    pub modified_at: Option<u64>,
 }
 
 /// The records of a zone at its head, in pages.
@@ -755,9 +762,9 @@ pub struct RecordLine {
         (
             status = 200,
             body = RecordsPage,
-            description = "One page of the records the zone serves and the records it turns off, with every update applied. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`",
-            headers(("etag" = String, description = "The version of the records of this zone, opaque. Only a change of this zone moves it, and one version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match`")),
-            example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true}], "next": 2}),
+            description = "One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag",
+            headers(("etag" = String, description = "The version of the records of this zone, opaque. Only a change of this zone moves it, and one version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match`. It names the records, not the times of their changes")),
+            example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true, "modified_at": 1793534400}], "next": 2}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, or a page after the first names no version"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The page names a version that moved, so it cannot come from the same records as the page before"),
@@ -825,7 +832,15 @@ pub async fn records(
     }
     let lines = lines_of(zone);
     let next = (from.saturating_add(limit) < lines.len()).then(|| from + limit);
-    let records: Vec<RecordLine> = lines.into_iter().skip(from).take(limit).collect();
+    // The times come from the view of the version, so a page never takes a time from other
+    // records. They are outside the version and the entity tag (ADR-307 Decision 12).
+    let times = view.times_of(&id);
+    let records: Vec<RecordLine> = lines
+        .into_iter()
+        .skip(from)
+        .take(limit)
+        .map(|line| line.timed(times))
+        .collect();
     let page = RecordsPage {
         zone: id.as_str().to_owned(),
         version: version.clone(),
@@ -953,15 +968,55 @@ fn entity(version: &str, body: impl axum::response::IntoResponse) -> axum::respo
     ([(axum::http::header::ETAG, format!("\"{version}\""))], body).into_response()
 }
 
+/// One line of a page before its time: the line, and the record that the line is of.
+struct Line<'z> {
+    line: RecordLine,
+    of: LineOf<'z>,
+}
+
+/// The record of a line of a page, which names it among the times of the records.
+enum LineOf<'z> {
+    Record(&'z dns_proto::Record<'static>),
+    /// An ANAME line, by its owner and its target. It has the lifetime of the set of its owner.
+    Aname(&'z zone::AnameOwner, &'z dns_proto::Name<'static>),
+}
+
+impl Line<'_> {
+    /// The line with the time of its record in `times`, where `times` holds a row of the record
+    /// with its lifetime and its off flag (ADR-307 Decision 10).
+    fn timed(self, times: Option<&config::command::record_times::KnownTimes>) -> RecordLine {
+        let modified_at = times.and_then(|times| match self.of {
+            LineOf::Record(record) => {
+                times.modified_at(zone::RecordIdentity::of(record), record.ttl, self.line.off)
+            }
+            LineOf::Aname(owner, target) => times.modified_at(
+                zone::RecordIdentity::of_aname(owner.name(), target),
+                owner.ttl(),
+                false,
+            ),
+        });
+        RecordLine {
+            modified_at,
+            ..self.line
+        }
+    }
+}
+
 /// Every record of `zone`, served and turned off, its ANAME records included, in the order of a
-/// page: owner, type, then the text.
-fn lines_of(zone: &zone::Zone) -> Vec<RecordLine> {
-    let mut keyed: Vec<(String, String, RecordLine)> = Vec::new();
-    let line = |owner: &dns_proto::Name<'_>, rtype: String, record: String, off: bool| {
+/// page: owner, type, then the text. Each line has no time yet: a page reads the times of its own
+/// lines alone ([`Line::timed`]).
+fn lines_of(zone: &zone::Zone) -> Vec<Line<'_>> {
+    let mut keyed: Vec<(String, String, Line<'_>)> = Vec::new();
+    let line = |owner: &dns_proto::Name<'_>, rtype: String, record: String, off: bool, of| {
+        let line = RecordLine {
+            record,
+            off,
+            modified_at: None,
+        };
         (
             owner.to_string().to_ascii_lowercase(),
             rtype,
-            RecordLine { record, off },
+            Line { line, of },
         )
     };
     for record in zone.holds() {
@@ -970,6 +1025,7 @@ fn lines_of(zone: &zone::Zone) -> Vec<RecordLine> {
             record.rdata.record_type().to_string(),
             zone::Zone::master_line(record),
             false,
+            LineOf::Record(record),
         ));
     }
     for record in zone.turned_off() {
@@ -978,6 +1034,7 @@ fn lines_of(zone: &zone::Zone) -> Vec<RecordLine> {
             record.rdata.record_type().to_string(),
             zone::Zone::master_line(record),
             true,
+            LineOf::Record(record),
         ));
     }
     for owner in zone.anames() {
@@ -987,10 +1044,11 @@ fn lines_of(zone: &zone::Zone) -> Vec<RecordLine> {
                 String::from("ANAME"),
                 format!("{} {} IN ANAME {target}", owner.name(), owner.ttl()),
                 false,
+                LineOf::Aname(owner, target),
             ));
         }
     }
-    keyed.sort_by(|a, b| (&a.0, &a.1, &a.2.record).cmp(&(&b.0, &b.1, &b.2.record)));
+    keyed.sort_by(|a, b| (&a.0, &a.1, &a.2.line.record).cmp(&(&b.0, &b.1, &b.2.line.record)));
     keyed.into_iter().map(|(_, _, line)| line).collect()
 }
 

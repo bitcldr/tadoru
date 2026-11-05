@@ -713,6 +713,37 @@ impl ZoneView {
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn for_tests() {}
+
+    /// This view with `times` as the map of the times of zone `id`, or no map where `times` is
+    /// `None`, for the tests of a reader: a point of another version, or a row that drifted from
+    /// its record. The next writer builds the view again.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn with_times_for_tests(
+        &self,
+        id: &zone::ZoneId,
+        times: Option<super::record_times::KnownTimes>,
+    ) -> Self {
+        let mut all = self.times.clone();
+        match times {
+            Some(times) => all.insert(id.clone(), Arc::new(times)),
+            None => all.remove(id),
+        };
+        Self {
+            snapshot: Arc::clone(&self.snapshot),
+            zones: self.zones.clone(),
+            listed: self.listed.clone(),
+            built: None,
+            identity: self.identity,
+            heads: self.heads.clone(),
+            times: all,
+        }
+    }
+
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
+    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn with_times_for_tests() {}
 }
 
 /// A value behind a lock that counts each time a writer takes it to change it, so the applier
