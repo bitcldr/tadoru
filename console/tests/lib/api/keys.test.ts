@@ -53,7 +53,12 @@ const TABLE: [Change, Action[]][] = [
   ],
   [
     { kind: "settings", file: "clients" },
-    [invalidate(["settings", "clients"]), restart(["revisions", "list"]), invalidate(["revisions", "newest"])],
+    [
+      invalidate(["settings", "clients"]),
+      restart(["revisions", "list"]),
+      invalidate(["revisions", "newest"]),
+      invalidate(["blocking", "search"], false),
+    ],
   ],
   [
     { kind: "blocking-switch", state: { enabled: false } },
@@ -65,7 +70,10 @@ const TABLE: [Change, Action[]][] = [
     { kind: "settings-conflict", file: "node" },
     [invalidate(["settings", "node"]), invalidate(["revisions", "newest"])],
   ],
-  [{ kind: "blocklists" }, [invalidate(["blocking", "sources"]), invalidate(["health"])]],
+  [
+    { kind: "blocklists" },
+    [invalidate(["blocking", "sources"]), invalidate(["health"]), invalidate(["blocking", "search"], false)],
+  ],
   [{ kind: "cache-flush" }, [reset(["cache"], false)]],
   [{ kind: "log-clear" }, [reset(["queries"], false), invalidate(["stats"], false)]],
   [{ kind: "account" }, [invalidate(["accounts", "list"]), invalidate(["tokens"]), restart(["accounts", "history"])]],
