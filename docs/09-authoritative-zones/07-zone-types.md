@@ -1494,10 +1494,15 @@ The repair does not cross a checkpoint. That needs the zone at the point, which 
 an older generation gives, for a path that only a failed write takes. A zone that the start finds
 in no revision loses its rows.
 
-**A restore.** `tadoru restore` deletes `record_times.sqlite`, then `record_times.sqlite-wal` and
-`record_times.sqlite-shm`, first, under the mark `restore-unfinished`, before it replaces any file.
+**A restore.** `tadoru restore` deletes `record_times.sqlite`, then `record_times.sqlite-wal`,
+`record_times.sqlite-shm` and `record_times.sqlite-journal`, first, under the mark
+`restore-unfinished`, before it replaces any file. The `-journal` is not in ADR-307: the store is in
+WAL mode, and a switch of the journal mode that a crash cut short leaves one, which SQLite would
+replay into a store that opens beside it.
 A restore that a crash cut short deletes them again. A crash between the deletes leaves side files
 with no store, which the next start moves aside, as below. After the restore every time is unknown.
+The preview lists the names that stand, and a restore refuses an archive that names one of them, in
+any case, so no archive puts a time back.
 
 **A damaged store.** The start reads the whole store before it publishes any time:
 
@@ -2801,15 +2806,29 @@ jumps gives the times of that clock.
       pruned (rule 0 fails); a change of a setting alone with the write lost (rule 0 holds, the
       times stay); a refresh in the frames of a repair for a record with no row (no time); a cut, a
       remake, a lost journal; a full disk on the store; a zone in no revision.
-- [ ] The time a record last changed, task 5: `tadoru`: `tadoru restore` deletes
+- [x] The time a record last changed, task 5: `tadoru`: `tadoru restore` deletes
       `record_times.sqlite`, then its `-wal` and its `-shm`, first, under `restore-unfinished`, and
       `tadoru backup` does not copy them, with `manual/backup.md`. Tests: a restore leaves no row and
       no side file, a restore that a crash cut short deletes them at its next run.
+      - What it built, beyond the line. `state::backup::remove_record_times` deletes the store,
+        its `-wal`, its `-shm` and its `-journal`, in that order, through the pinned state root, passes over a name that is not there, and syncs the
+        directory. The restore runs it right after its mark, at each run, before the files, with a
+        stop of a test between the two (`after the mark`). The preview lists the names that stand
+        first under `this deletes`, in the order of the delete (`would_remove_record_times`), so
+        the cut of a long list never hides them. A name that stands as no file, such as a
+        directory, refuses the restore before the mark, and the preview names it
+        (`record_times_blockers`). A restore refuses an archive that names `record_times.sqlite`
+        or a name that starts with it, in any case, as it refuses the names of the node, in its
+        manifest or as an entry that the manifest does not list, so a crafted archive cannot put
+        rows back after the delete.
 - [ ] The time a record last changed, task 6: `api`: `modified_at` on each `RecordLine` of
       `GET /api/zones/{id}/records`, from the `ZoneView` of the page: a time only where the records
       version of the point is the version of the zone in that view, and where the lifetime and the
       off flag of the row are those of the record. The route text says that the times are outside
-      the entity tag. With `manual/api.md` regenerated and `manual/zones.md`. Tests: a record with a
+      the entity tag. With `manual/api.md` regenerated and `manual/zones.md`, and `manual/backup.md`
+      then says that each machine keeps its own times, from the changes that it saw, and that after
+      a restore every record shows no time until it changes again (task 5 left this out, because
+      no build showed a time yet). Tests: a record with a
       time, a record with none and no field in the JSON, a point of another version, a row whose
       lifetime or off flag differs from the record, the time of a record after a change through the
       route, and a version and an entity tag that the times do not move.

@@ -404,9 +404,10 @@ fn a_union_past_the_limit_refuses_before_the_mark_and_keeps_the_octets() {
 }
 
 /// The steps of a restore with `--yes`, in their order.
-const STEPS: [&str; 10] = [
+const STEPS: [&str; 11] = [
     "after the claim",
     "after the preflight",
+    "after the mark",
     "before the files",
     "after the era",
     "after the merge",

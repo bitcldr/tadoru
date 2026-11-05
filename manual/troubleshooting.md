@@ -2644,6 +2644,35 @@ A restore that runs as root over a state root that another user owns is refused 
 user N, and a restore that runs as root makes files that user cannot open`. Run it as the user of
 the server, with the server stopped, as in `sudo -u tadoru tadoru restore <archive> --yes`.
 
+### A restore and the times of records
+
+No archive carries the times of records. A restore deletes `record_times.sqlite`, then its `-wal`,
+its `-shm` and its `-journal`, as [Backup and restore](backup.md#what-is-in-the-archive-and-what-is-not)
+says. Three messages come from this.
+
+An archive with an entry under one of these names is refused before the mark, and nothing is
+replaced. The entry can be in the manifest or only in the archive:
+
+```
+tadoru: checking the archive: record_times.sqlite is the store of the times of records of a node, which no archive holds and a restore deletes, so this archive is not one to unpack
+```
+
+`tadoru backup` never writes such an entry, in any case. Another tool wrote the archive or changed
+it. Restore an archive that `tadoru backup` wrote.
+
+A name of these files that is no file, such as a directory, refuses the restore before the mark,
+and nothing is replaced. The preview names it under `this cannot delete`:
+
+```
+tadoru: the restore cannot delete ./data/state/record_times.sqlite-journal, because it is no file. A restore deletes the times of records and their side files, and removes no directory at their names. Remove it by hand, then run the same archive again
+```
+
+Remove what stands at that name, then run the same archive again.
+
+A delete that fails after the mark, such as for the permissions of the state root, stops the
+restore before it replaces a file. The message starts with `deleting the times of records:` and
+names the file. Fix the cause that it names, then run the same archive again.
+
 ## A state root an older build wrote
 
 A state root from an earlier build does not open. This project has no release, so such a
