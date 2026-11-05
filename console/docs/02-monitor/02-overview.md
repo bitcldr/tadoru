@@ -23,15 +23,15 @@ the range, and each read takes the ends of the range from the clock when it star
 (`features/overview/reads.ts`). So when one poll crosses the start of a UTC hour, a top list can
 cover a range one hour later than the hours. The next poll reads them all again and heals it.
 
-| Route                        | Role     | What the page does with the answer                                         |
-| ---------------------------- | -------- | -------------------------------------------------------------------------- |
-| `GET /api/health`            | Open     | Gives the problems of the status icon                                      |
-| `GET /api/stats/hourly`      | Any role | Gives the cards and the charts. `from` and `to` are epoch milliseconds     |
-| `GET /api/stats/latency`     | Any role | Gives the bands of Response time, where the OpenAPI document has the route |
-| `GET /api/stats/top`         | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)          |
-| `GET /api/stats/top-blocked` | Any role | Gives the top blocked names, where the OpenAPI document has the route      |
-| `GET /api/blocking/sources`  | Any role | Gives the card "Rules on lists", the sum of `serving.rules`                |
-| `GET /api/info`              | Any role | Gives the start of the server and the settings that wait for a restart     |
+| Route                        | Role     | What the page does with the answer                                          |
+| ---------------------------- | -------- | --------------------------------------------------------------------------- |
+| `GET /api/health`            | Open     | Gives the problems of the status icon                                       |
+| `GET /api/stats/hourly`      | Any role | Gives Query activity and the charts. `from` and `to` are epoch milliseconds |
+| `GET /api/stats/latency`     | Any role | Gives Response time, where the OpenAPI document has the route               |
+| `GET /api/stats/top`         | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)           |
+| `GET /api/stats/top-blocked` | Any role | Gives the top blocked names, where the OpenAPI document has the route       |
+| `GET /api/blocking/sources`  | Any role | Gives the card "Rules on lists", the sum of `serving.rules`                 |
+| `GET /api/info`              | Any role | Gives the start of the server and the settings that wait for a restart      |
 
 - `GET /api/health` answers `live`, `revision`, `listen` and `upstreams`, and the optional parts
   `last_failure`, `blocking`, `blocking_disabled`, `dnssec`, `clock`, `certificates`,
@@ -217,22 +217,35 @@ older server with no route, `info` stays `null`, and the popup shows no more tha
 ### The cards
 
 `overviewCards(hours)` in `features/overview/card-data.ts` gives the figures from the hourly read.
-`rulesCard(sources)` gives the current rule count from its own read. Three cards group the figures
-by meaning (ADR-060):
+`latencyCard(latency)` gives the response times from their own read, and `rulesCard(sources)`
+gives the current rule count from its own read. Three cards group the figures by meaning (ADR-060):
 
 - Query activity shows Queries, Blocked with its share, and Answered from cache as a share.
   Queries sums `queries`, Blocked sums `blocked`, and the cache share divides summed `cached` by summed `queries`.
-- Response time shows `p50_us`, `p95_us` and `p99_us` from the latest recorded hour.
-  Beside the title, "Latest hour, 14:00" names the start of that hour, which can be hours or days old.
-  p50 means half the answers finished within that time. p95 means 95 of 100, and p99 means 99 of 100.
-  Each label has a tip with its meaning.
-  A line under the figures names the slowest hour of the range, which has the highest `p95_us`,
-  and its p95: "Slowest hour in this range: 15:00, p95 1.8 s". Of two equal hours, the oldest is the slowest.
-  Where the latest hour is the slowest, the line says "The latest hour has the highest p95 in this range",
-  so the card names that hour and its p95 once. A range with one hour has nothing to compare, so it has no such line.
-  The time in the line is a span that does not wrap, so its date and its hour stay on one line where the line wraps.
-  The list of the three figures has the hour beside the title as its description (`aria-describedby`).
-  Ranges of 7 or 30 days include the date. These figures describe individual hours, not percentiles of the whole range.
+  Beside the title, "Last 24 hours", "Last 7 days" or "Last 30 days" names the range, as on
+  Response time, and the list of the figures has that line as its description (decision 185 of
+  the maintainer).
+- Response time shows p50, p95 and p99 of the whole range, from `GET /api/stats/latency`
+  (decisions 150 and 179 of the maintainer, ADR-063). Beside the title, "Last 24 hours", "Last 7 days" or
+  "Last 30 days" names the range. The list of the three figures has that line as its description
+  (`aria-describedby`). p50 means that half the answers took less than that time. p95 means 95 of
+  100, and p99 means 99 of 100. Each label has a tip with its meaning.
+  Each figure is the upper edge of its band after "<", such as "<1.8 ms" for the band from 1.33 ms
+  to 1.78 ms (`bandParts`). The edge is rounded up, so the sign stays true. It has one decimal
+  under 10 ms, whole milliseconds up to 1 s, one decimal up to 10 s and whole seconds after that.
+  The last band, 10 s and more, shows its lower edge after "≥": "≥10 s". Where `answers` is less than
+  `queries`, the server left hours out, and a note under the figures says so. Where `since` is later
+  than the first hour of the range, the note names it: "The times count from 14:00 on" (decision
+  161). Else the hours left out come later, such as an hour that a damaged file holds, and the note
+  says "Some hours of this range have no times." Where every question is counted, a later `since`
+  is only a quiet first hour, and the card has no note. The time in the note is a span that does
+  not wrap, and ranges of 7 or 30 days include the date. The card has no note of `counting`,
+  because every range ends now, so an hour is nearly always still being counted (review RC-002). A
+  range with no queries says "No queries in this range". A range with queries and no bands says
+  "No hour of this range has times".
+- A server without the route keeps the card in its place with "Arrives with a later Tadoru
+  release" (ADR-013). The page reads the times only where the OpenAPI document has the route, and
+  the card loads while the document loads (`latencyPanel`).
 - Blocklists shows Rules on lists, the sum of `serving.rules`, labeled "Current count".
   The count does not depend on the selected range. A 503 of the blocklists gives "No blocklists".
   The server names no problem type for that 503, so any 503 gives it.
@@ -242,37 +255,28 @@ and the link. The title is a heading at 600. A label is small gray text at 400, 
 row, so it sits right above its figure. The figure is large text at 600 in tabular figures, and
 it never breaks. A time shows its unit, "ms" or "s", smaller and gray beside
 the number (`durationParts` in `lib/format.ts`). A note is a small gray line under the figures: the
-share of Blocked, "Current count", and the slowest hour of Response time. A thin
+share of Blocked, "Current count", and the notes of Response time. A thin
 line separates the link from the rest. The empty line and the states of the read take the place
 of the labels, the figures and the notes.
 
-The line of the latest hour was above the three times. So their figures sat lower than the figures
-of the other two cards, and the maintainer asked on 2026-11-04 to put the figures on one line. The
-line then moved under the times, in the notes. There, the three figures did not say which hour
-they are of, and a change of the range did not change them. The line under them gave the highest
-hourly p95, which can be far above the p99 of the latest hour, and that read like a bug. So the
-maintainer asked on 2026-11-04 to name the latest hour above or beside the figures (decision 150).
+Until the server gave percentiles of a range, the card showed the times of the latest hour. The
+latest hour sat beside the title, and a line under the figures named the slowest hour of the range
+(decision 150). Each range that ends now has the same latest hour, so a change of the range did
+not change the figures. The maintainer then asked on 2026-11-05 for the times of the whole range,
+with the range beside the title (decision 179). The line of the slowest hour went too, because the
+chart under the cards shows each hour. Query activity covers the range too, so it names the range
+in the same place (decision 185). Blocklists shows a current count, which the range does not
+change, so it names no range. The form "<1.8 ms" of a band stays (decision 184).
 
-The latest hour now sits beside the title, in the row of the title, as the legend of a chart does
-(`aside` of `PanelSection`). The three cards share that row, so the figures of all three stay on one
-line. Where a long hour, such as "2026-10-19 06:00", does not fit beside the title, it wraps under
-the title, and the title row of all three cards gets taller together. The title itself does not
-break. A caption over the labels would need a row of its own in all three cards, and a caption
-under one figure would say that it names the hour of that figure only. The link row holds the
-action, not a fact.
+The range sits beside the title, in the row of the title, as the legend of a chart does (`aside` of
+`PanelSection`). The three cards share that row, so the figures of all three stay on one line. A
+caption over the labels would need a row of its own in all three cards.
 
-The card shows hours because the server gives percentiles of hours only. Percentiles of the whole
-range wait for the server: decision 150 plans a server task in `10-web-console/07-hourly-stats.md`
-of the server, which adds them from hourly histograms of the durations
-(`docs/99-reference/server-requests.md`). Until then, the figures stay those
-of the latest hour, and the line under them names the slowest hour of the range.
-
-The card does not use the bands yet. `latencyCard(read)` gives what the card will show from them
-(ADR-063): "empty" for a range with no queries, "none" for a range whose hours keep no bands,
-"waiting" for a server without the route, or the three bands with the note of the hours that the
-server left out. `bandParts(band, lang)` gives the upper edge of a band after "<", rounded up, in
-four signs at most, and the last band after "≥". `latencyPanel(view, panel)` gives the panel of the
-card from the view of the probe.
+The figures show one edge of the band and not both, such as "1.4-1.8 ms". At 1280 px with the
+sidebar open, and at 360 px, a column of the card is about 80 to 90 px wide. Two edges do not fit
+there on one line, and neither does a word, such as "under 1.8 ms". A figure of five signs, such as
+"<0.43", runs into the next figure at 1280 px, so a figure has four signs at most. The console
+already shows "<0.1 ms" for a time under 0.05 ms, so "<" has a meaning on the page.
 
 From 1280 px (`xl`), the three cards sit side by side, in the shares 6, 4 and 2 of the width.
 Query activity gets the most room, because two of its three figures are counts that can have
@@ -284,8 +288,8 @@ Under 1280 px, the cards are one column, and each has its own height.
 
 "Open query log" keeps the selected range. "Inspect slow queries" keeps the range and sorts by duration, highest first.
 The query log supports 24 hours, 7 days and 30 days. "Open blocklists" opens `/blocklists/`.
-The links stay available while the figures load or fail. Query activity and Response time share the hourly read.
-Blocklists keeps its own loading and error state, so a failed hourly read does not hide its count.
+The links stay available while the figures load or fail. Response time and Blocklists keep their
+own loading and error states, so a failed hourly read hides neither the times nor the count.
 
 Each card has its own loading and error state. The error state names the problem and has a
 small "Try again" button, which reads the whole page again (`PanelFailure` in
@@ -531,7 +535,7 @@ hours first:
 - Only the hours of the read of the list count, from its `from` to its `to`. A poll that crosses
   the start of an hour can read the hours one hour before the list, and that hour is not part of
   the list.
-- The time of `reachSince` is the hour of `names_since`, as the slowest card gives its hour: the
+- The time of `reachSince` is the hour of `names_since`, as the note of Response time gives its hour: the
   time of day in the range "24 hours", and the date too in a longer range (`hourTime`).
 - The time of `reachMissing` is the hour of `names_since` too. The lost hours come after it,
   and the server does not say which hours they are.
@@ -631,15 +635,18 @@ lists:
 | `overview.cards.openQueries`                   | Open query log                                                                                                                                       |
 | `overview.cards.slowQueries`                   | Inspect slow queries                                                                                                                                 |
 | `overview.cards.openBlocklists`                | Open blocklists                                                                                                                                      |
-| `overview.cards.latestHour`                    | Latest hour, {{time}}                                                                                                                                |
+| `overview.cards.last.24h`                      | Last 24 hours                                                                                                                                        |
+| `overview.cards.last.7d`                       | Last 7 days                                                                                                                                          |
+| `overview.cards.last.30d`                      | Last 30 days                                                                                                                                         |
 | `overview.cards.p50`                           | p50                                                                                                                                                  |
 | `overview.cards.p95`                           | p95                                                                                                                                                  |
 | `overview.cards.p99`                           | p99                                                                                                                                                  |
-| `overview.cards.p50Info`                       | Half the answers in this hour finished within this time.                                                                                             |
-| `overview.cards.p95Info`                       | 95 of 100 answers in this hour finished within this time.                                                                                            |
-| `overview.cards.p99Info`                       | 99 of 100 answers in this hour finished within this time.                                                                                            |
-| `overview.cards.slowestHour`                   | Slowest hour in this range: <time>{{time}}</time>, p95 {{duration}}                                                                                  |
-| `overview.cards.latestSlowest`                 | The latest hour has the highest p95 in this range                                                                                                    |
+| `overview.cards.p50Info`                       | Half the answers in this range took less than this time.                                                                                             |
+| `overview.cards.p95Info`                       | 95 of 100 answers in this range took less than this time.                                                                                            |
+| `overview.cards.p99Info`                       | 99 of 100 answers in this range took less than this time.                                                                                            |
+| `overview.cards.latencySince`                  | The times count from <time>{{time}}</time> on. Hours that an older Tadoru release counted have no times.                                             |
+| `overview.cards.latencyNone`                   | No hour of this range has times. An older Tadoru release counted its hours.                                                                          |
+| `overview.cards.latencySome`                   | Some hours of this range have no times.                                                                                                              |
 | `overview.chart.title`                         | Queries per hour, by answer                                                                                                                          |
 | `overview.chart.summary`                       | The most queries in one hour: {{queries, number}}, at {{time}}.                                                                                      |
 | `overview.chart.blockedSummary`                | The most blocked queries in one hour: {{blocked, number}}, at {{time}}.                                                                              |
@@ -789,6 +796,10 @@ lists:
 - [x] Read `GET /api/stats/latency` with the ends of the range, only where the OpenAPI document
       has the route, and give each band as a figure of four signs at most (`latencyCard`,
       `bandParts`, ADR-063).
+- [x] Show p50, p95 and p99 of the whole range in Response time, each as the edge of its band,
+      with the range beside the title and the note of the hours that the server left out. Remove
+      the latest hour and the line of the slowest hour (decision 179 of the maintainer). Name the
+      range beside the title of Query activity too (decision 185).
 
 ## Testing
 
@@ -852,18 +863,19 @@ lists:
   `donutSummary` gives the biggest part, the first of a tie, nothing for an empty donut, and "in
   all" only where every query has a part. `missingPhrase` gives no line for 0, and its count
   otherwise. Each swatch is a whole literal of the source.
-- `tests/features/overview/card-data.test.ts`: the sums of the cards, the rule count, and the
-  percentiles of the newest hour. `latencyCard` gives the three bands, a range with no queries is
-  empty, a range whose hours keep no bands has no figures, `since` gives its note only where hours
-  were left out and it is later than the first hour of the range, a `since` at the first hour
-  gives the general note, and `counting` gives no note. `latencyPanel` waits for a server without
-  the route, loads while the document loads, and keeps the last times after a failed read.
-  `bandParts` gives each upper edge rounded up after "<" in four signs at most, also for each of
-  the 41 edges of the server, the last band after "≥", and the numbers of the language. The slowest hour has its own time, the oldest of two equal hours
-  is the slowest, the line names no second hour where the newest hour is the slowest, and a range
-  of one hour has no line. `words.test.ts` holds from the source that the latest hour is beside the
-  title, before the figures, that it describes the list of the figures, that the line of the
-  slowest hour has both of its words, and that its time is a span that does not wrap.
+- `tests/features/overview/card-data.test.ts`: the sums of the cards and the rule count. The
+  response times are the three bands of the answer, a range with no queries is empty, a range
+  whose hours keep no bands has no figures, `since` shows only where hours were left out and it is
+  later than the first hour of the range, a `since` at the first hour gives the general note, and
+  `counting` gives no note. `latencyPanel` waits for a server without the route, loads while the
+  document loads, and keeps the last times after a failed read. `bandParts` gives each upper edge
+  rounded up after "<" in four signs at most, also for each of the 41 edges of the server, the last band after "≥", and the numbers of the
+  language.
+  `words.test.ts` holds from the source that the range is beside the title of Query activity and
+  of Response time, and not of Blocklists, before the figures,
+  that it describes the list of the figures, that no hour and no slowest hour is named, and that
+  the time of `since` is a span that does not wrap. `waiting.test.ts` holds that the times are read
+  only where the probe of the card is ready.
 - `tests/features/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
   point still meet the buckets of the server. It sets the old zone back at the end.
