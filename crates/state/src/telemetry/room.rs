@@ -1,6 +1,7 @@
 //! What migration 10 of the query log checks before it copies `queries`
-//! (`10-web-console/06-query-log.md`, "The identifier of a row"), and what migration 11 checks
-//! before it folds the names that builds since migration 10 wrote in mixed case.
+//! (`10-web-console/06-query-log.md`, "The identifier of a row"), what migration 11 checks
+//! before it folds the names that builds since migration 10 wrote in mixed case, and what
+//! migration 18 checks before it copies the types and the codes of the hours (ADR-329).
 //!
 //! The copy drops the old table, so an object that depends on it stops the step first. The copy
 //! needs about twice the table in free space, so too little stops it too. Either way the step does
@@ -28,6 +29,18 @@ pub(super) const FOLD: u32 = 11;
 
 /// The migration that builds `queries_by_duration`, the index of the sort by time taken.
 pub(super) const INDEX: u32 = 12;
+
+/// The migration that copies `stats_qtypes` and `stats_rcodes` into tables without a rowid
+/// (ADR-329, decision 168).
+pub(super) const TALLIES: u32 = 18;
+
+/// The trees of the two tables that migration 18 copies, as `dbstat` names them.
+const TALLY_TREES: [&str; 4] = [
+    "stats_qtypes",
+    "sqlite_autoindex_stats_qtypes_1",
+    "stats_rcodes",
+    "sqlite_autoindex_stats_rcodes_1",
+];
 
 /// The bytes that one entry of `queries_by_duration` can take in the file, at most. An entry holds
 /// three integers of up to 8 bytes each, a record header of 4 and a cell header of 2, and its
@@ -87,6 +100,12 @@ pub(super) fn prepare(
             String::from("the stop gave up on the open, so the index does not begin"),
         )),
         INDEX => index_room(connection, path),
+        TALLIES if cancelled() => Err(refused(
+            path,
+            TALLIES,
+            String::from("the stop gave up on the open, so the copy of the tallies does not begin"),
+        )),
+        TALLIES => tallies_room(connection, path),
         _ => return Ok(()),
     };
     match checked {
@@ -230,6 +249,48 @@ fn measured_free(connection: &Connection, path: &Path) -> Option<u64> {
             None
         }
     }
+}
+
+/// Refuse the copy of migration 18 where the file system of the database has less free space than
+/// it needs: twice the pages of the two tables and their indexes, and the margin, as for the copy of
+/// migration 10. The new tables and the write-ahead log of the step take that much at most before
+/// the old ones go. Tables with no row copy in milliseconds, and are not measured.
+fn tallies_room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+    let any: bool = connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM stats_qtypes) OR EXISTS (SELECT 1 FROM stats_rcodes)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| refused(path, TALLIES, format!("reading the tallies: {error}")))?;
+    if !any {
+        return Ok(());
+    }
+    let Some(free) = measured_free(connection, path) else {
+        return Ok(());
+    };
+    let bytes: i64 = connection
+        .query_row(
+            "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat
+              WHERE aggregate = 1 AND name IN (?1, ?2, ?3, ?4)",
+            TALLY_TREES,
+            |row| row.get(0),
+        )
+        .map_err(|error| refused(path, TALLIES, format!("measuring the tallies: {error}")))?;
+    let needed = needed_for(bytes.unsigned_abs());
+    tracing::info!(
+        needed,
+        free,
+        "the query log copies the types and the codes of its hours once, into tables without a rowid"
+    );
+    if needed > free {
+        return Err(StoreError::NoRoom {
+            path: path.to_path_buf(),
+            needed,
+            free,
+        });
+    }
+    Ok(())
 }
 
 /// Refuse the fold of migration 11 where the file system of the database has less free space

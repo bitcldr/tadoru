@@ -2377,6 +2377,7 @@ fn a_log_at_version_14_gains_the_counts_of_an_hour_with_no_room_to_spare() {
     let added: Vec<ColumnInfo> = columns(&raw(dir.path()), "stats_hourly")
         .into_iter()
         .skip(8)
+        .take(COUNTS_OF_15.len())
         .collect();
     assert_eq!(
         added
@@ -2579,7 +2580,12 @@ fn a_log_at_version_15_gains_the_lists_of_an_hour_with_no_room_to_spare() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(sql.trim_end().ends_with("STRICT"), "{sql}");
+        // Migration 18 moves the types and the codes to tables without a rowid.
+        let options = match table {
+            "stats_blocked" => "STRICT",
+            _ => "STRICT, WITHOUT ROWID",
+        };
+        assert!(sql.trim_end().ends_with(options), "{sql}");
     }
 }
 
@@ -2609,5 +2615,177 @@ fn a_crash_inside_the_lists_of_an_hour_leaves_version_15() {
     let connection = raw(dir.path());
     for (table, _) in LISTS_OF_16 {
         assert!(has_table(&connection, table), "{table}");
+    }
+}
+
+/// A file at version 17 with three questions in `HOUR` of 10, 200 and 20,000 µs, folded by that
+/// build: a bucket with its exact percentiles and no bands.
+fn at_seventeen_folded(state_root: &Path) {
+    let connection = open(
+        &state_root.join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..17],
+    )
+    .unwrap();
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO queries (id, at, client, qtype, rcode, answers, elapsed_us, source)
+                 VALUES (1, {HOUR} + 1, '192.0.2.1', 1, 0, 1, 10, 'forwarded'),
+                        (2, {HOUR} + 2, '192.0.2.2', 1, 0, 1, 200, 'forwarded'),
+                        (3, {HOUR} + 3, '192.0.2.3', 1, 0, 1, 20000, 'forwarded');
+             INSERT INTO stats_hourly
+                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
+                 VALUES ({HOUR}, 3, 0, 0, 0, 200, 20000, 20000);
+             INSERT INTO stats_watermark (id, folded_rowid) VALUES (1, 3);"
+        ))
+        .unwrap();
+}
+
+/// The blob of the bands of `hour`, as the file holds it.
+fn bands_blob(connection: &Connection, hour: i64) -> Option<Vec<u8>> {
+    connection
+        .query_row(
+            "SELECT bands FROM stats_hourly WHERE hour = ?1",
+            [hour],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// Migration 18 adds the bands of time to a log at version 17 with no type and no code, with no
+/// free space at all: one nullable blob, and tallies with no row to copy, so nothing is measured. The bucket that the older build folded keeps no
+/// bands, and its counts and its exact percentiles, while no new row lands in its hour. A row of
+/// that hour rebuilds it from its rows, bands too. Break: fold every hour of the file again at the
+/// upgrade, and the old bucket reads bands. A second: send version 18 to `index_room` in the
+/// prepare, and the open refuses with `NoRoom`.
+#[test]
+fn a_log_at_version_17_gains_the_bands_of_time_with_no_room_to_spare() {
+    let dir = tempfile::tempdir().unwrap();
+    at_seventeen_folded(dir.path());
+    assert!(!has_column(&raw(dir.path()), "stats_hourly", "bands"));
+    {
+        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        let telemetry = opened(dir.path());
+        assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+        let old = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .hourly(0, i64::MAX)
+            .unwrap();
+        assert_eq!(
+            (old[0].queries, old[0].p50_us, old[0].p95_us, old[0].p99_us),
+            (3, 200, 20_000, 20_000)
+        );
+        assert_eq!(bands_blob(&raw(dir.path()), HOUR), None);
+
+        telemetry.log.record(QueryRow {
+            elapsed_us: 5,
+            ..QueryRow::new(HOUR + 4, 1, 0, Source::Cache)
+        });
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+        let blob = bands_blob(&raw(dir.path()), HOUR).expect("the rebuilt hour has bands");
+        let mut counts = [0; bands::BANDS];
+        counts[0] = 2;
+        counts[bands::band_of(200)] = 1;
+        counts[bands::band_of(20_000)] = 1;
+        assert_eq!(
+            bands::Bands::decode(&blob),
+            Ok(bands::Bands::new(counts).unwrap())
+        );
+    }
+    let column = columns(&raw(dir.path()), "stats_hourly")
+        .into_iter()
+        .find(|column| column.0 == "bands")
+        .unwrap();
+    assert_eq!(
+        (column.1.as_str(), column.2, &column.3, column.4),
+        ("BLOB", false, &None, 0)
+    );
+}
+
+/// The types and the codes of a file at version 17, as `(table, hour, key, queries)`.
+fn tallies(connection: &Connection) -> Vec<(String, i64, i64, i64)> {
+    let mut found = Vec::new();
+    for (table, column) in [("stats_qtypes", "qtype"), ("stats_rcodes", "rcode")] {
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT hour, {column}, queries FROM {table} ORDER BY hour, {column}"
+            ))
+            .unwrap();
+        found.extend(
+            statement
+                .query_map([], |row| {
+                    Ok((table.to_owned(), row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .unwrap()
+                .map(Result::unwrap),
+        );
+    }
+    found
+}
+
+/// Migration 18 copies the types and the codes into tables without a rowid, every row with its
+/// count, and checks the room of the copy first, as migration 10 does: twice the pages of the two
+/// tables and their indexes, and the margin. With one byte less, the open refuses with `NoRoom`
+/// and the file stays at 17 with its rowid tables. The control is the same file with that room.
+/// Break: send version 18 to no check in the prepare, and the copy runs with no room at all. A
+/// second: leave a table out of the copy, and its rows are gone.
+#[test]
+fn a_log_at_version_17_copies_its_tallies_with_the_room_of_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    at_seventeen_folded(dir.path());
+    {
+        let connection = raw(dir.path());
+        for hour in 0..200 {
+            let at = HOUR + hour * HOUR_MS;
+            connection
+                .execute_batch(&format!(
+                    "INSERT INTO stats_qtypes (hour, qtype, queries)
+                         VALUES ({at}, 1, 9), ({at}, 28, 4), ({at}, -1, 1);
+                     INSERT INTO stats_rcodes (hour, rcode, queries)
+                         VALUES ({at}, 0, 12), ({at}, 3, 2);"
+                ))
+                .unwrap();
+        }
+    }
+    let before = tallies(&raw(dir.path()));
+    assert_eq!(before.len(), 1000);
+    let bytes: i64 = raw(dir.path())
+        .query_row(
+            "SELECT SUM(pgsize) FROM dbstat WHERE aggregate = 1 AND name IN
+                 ('stats_qtypes', 'sqlite_autoindex_stats_qtypes_1',
+                  'stats_rcodes', 'sqlite_autoindex_stats_rcodes_1')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let asked = bytes.unsigned_abs() * 2 + room::ROOM_MARGIN;
+    {
+        let _room = Room::report(dir.path(), Reported::Free(asked - 1)).unwrap();
+        let refused = TelemetryStore::open(dir.path(), Retention::default()).map(|_| ());
+        assert!(
+            matches!(refused, Err(StoreError::NoRoom { needed, .. }) if needed == asked),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 17);
+    assert_eq!(tallies(&raw(dir.path())), before);
+
+    let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    let connection = raw(dir.path());
+    assert_eq!(tallies(&connection), before);
+    for table in ["stats_qtypes", "stats_rcodes"] {
+        let sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(sql.trim_end().ends_with("STRICT, WITHOUT ROWID"), "{sql}");
+        assert!(!has_table(&connection, &format!("{table}_new")));
     }
 }

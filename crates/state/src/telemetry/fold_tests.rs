@@ -127,6 +127,7 @@ fn a_write_of_a_fold_puts_down_what_was_read() {
             p99_us: 30,
             devices: Some(devices),
             breakdown: Breakdown::default(),
+            bands: None,
         },
         names: names.then(|| Names {
             domains: vec![ranked("a.example.", 2, 1), ranked(OTHER, 1, 0)],
