@@ -44,6 +44,36 @@ export function addressForm(text: string): string {
   return ipv6Groups(lower)?.join(":") ?? lower
 }
 
+// Whether an address lies inside a subnet of its own family, such as 192.168.20.7 in
+// 192.168.20.0/24. A subnet with no prefix length, a length out of range, another family and a
+// text that is no address give false. The query log uses it to tell whether the own address of a
+// device picks it.
+export function inSubnet(address: string, subnet: string): boolean {
+  const [base = "", length = "", ...rest] = subnet.trim().split("/")
+  if (rest.length > 0 || !/^\d{1,3}$/.test(length) || !isAddress(address.trim()) || !isAddress(base)) return false
+  const bits = (text: string) => (text.includes(":") ? ipv6Bits(text) : ipv4Bits(text))
+  const wanted = bits(base)
+  const own = bits(address.trim())
+  const prefix = Number(length)
+  if (wanted === null || own === null || wanted.length !== own.length || prefix > wanted.length) return false
+  return own.slice(0, prefix) === wanted.slice(0, prefix)
+}
+
+function ipv4Bits(text: string): string | null {
+  const four = IPV4.exec(text)
+  return four
+    ? four
+        .slice(1)
+        .map((byte) => Number(byte).toString(2).padStart(8, "0"))
+        .join("")
+    : null
+}
+
+function ipv6Bits(text: string): string | null {
+  const groups = ipv6Groups(text.toLowerCase())
+  return groups ? groups.map((group) => Number.parseInt(group, 16).toString(2).padStart(16, "0")).join("") : null
+}
+
 const GROUP = /^[0-9a-f]{1,4}$/
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
 

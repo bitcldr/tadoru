@@ -258,8 +258,10 @@ The maintainer chose two links (decision 181):
 
 - The path of one answer on the query log gets "Search lists for this name"
   (`queries.path.searchLists`), beside "Show queries of this device". It fills `?name=`,
-  `?device=` with the address of the row, and `?type=`. A row whose name or address privacy hides
-  gets no link.
+  `?device=` with the address of the row, and `?type=`. A row of a device that its own address does
+  not pick, such as one that only its listening address picks, gets `?client=` and the name of the
+  device in place of `?device=`, because a search has no listener (decision 192). A row whose name
+  or address privacy hides gets no link.
 - The menu of each device row on the Devices page gets "Search lists for this device"
   (`devices.searchLists`), with `?client=` and the name of the device. The row "Every other
   device" gets a menu with that item alone, and `?client=default`.
@@ -415,7 +417,7 @@ this section only, through its second parameter.
 - [x] 3b. Build the table "Rules that cover the name", with the link of each row and its two
       lines on a phone. Add it to `manual/search-lists.md`. About 200 lines. Task 3 was about 600
       lines, so it is two steps.
-- [ ] Add the two links into the page (decision 181). `searchHref` of `lib/navigation.ts`, a pure
+- [x] Add the two links into the page (decision 181). `searchHref` of `lib/navigation.ts`, a pure
       helper of the core, builds each, so no feature imports this one. Update the words tables
       of `02-monitor/03-query-log.md` and `03-filter/03-devices.md`, and `manual/query-log.md`
       and `manual/devices.md`. About 150 lines. "The links into the page" above gives the design.
@@ -463,3 +465,5 @@ The maintainer decided these on 2026-11-05, each with the option that this desig
 3. The answer offers no "Allow this name" and no "Block this name" for now (decision 182). The
    "Where" cell of each rule links to the page that changes it, and the page stays read-only.
 4. The page keeps the name "Search lists" (decision 183).
+5. The link of the query log searches a device that its own address does not pick by its name
+   (decision 192).

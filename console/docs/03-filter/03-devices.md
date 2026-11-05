@@ -110,7 +110,8 @@ The design stays small, so a change after the review is cheap.
 
 - `deviceRows(draft, read)` in `features/devices/view.ts` gives the devices of the draft in the
   order of the file, each removed device at its place. The row "Every other device" comes last,
-  with the group `default`, because it is not one device. It has no menu.
+  with the group `default`, because it is not one device. Its menu holds "Search lists for this
+  device" alone (decision 181).
 - "Device": the name in the mono face. A changed row has a mark at its left edge, with the word
   "new", "changed" or "removed" for a screen reader, as on the Blocklists page.
 - "Group": the `group` of the entry, or `default` where the entry names none.
@@ -124,7 +125,9 @@ The design stays small, so a change after the review is cheap.
   no link, because the query log filters by one address. A new or changed entry has no link until
   the save, because the server does not use it yet. A removed entry keeps its links, because the
   server still uses it.
-- The menu of a row holds "Edit" and "Remove". "Remove" asks first: "Remove kids-tablet?", with
+- The menu of a row holds "Edit", "Search lists for this device" and "Remove". The search item
+  opens Search lists with `?client=` and the name of the device. A new or changed device gets it
+  after the save, because the server does not know it before. "Remove" asks first: "Remove kids-tablet?", with
   "After the save, the queries of this device show as Every other device.". The row then stays,
   struck out, with "Undo", until the save.
 - After a removal, the focus moves to the "Undo" of the row. After "Undo", it moves to the menu
@@ -348,7 +351,8 @@ draft in the order of the file. Each text is a `Phrase`.
   viewer, a second line says "An operator or an admin can name them on this page." The groups
   table still shows.
 - A viewer sees "Read again" and the two tables, with the links of the addresses, and no add
-  button, no menu and no save bar (ADR-007).
+  button and no save bar (ADR-007). The menu of a device holds "Search lists for this device"
+  alone, because the item writes nothing.
 
 ### Words on the screen
 
@@ -365,6 +369,7 @@ draft in the order of the file. Each text is a `Phrase`.
 | `devices.remove`             | Remove                                                                                                                        |
 | `devices.undo`               | Undo                                                                                                                          |
 | `devices.rowActions`         | Actions of {{name}}                                                                                                           |
+| `devices.searchLists`        | Search lists for this device                                                                                                  |
 | `devices.mark.new`           | new                                                                                                                           |
 | `devices.mark.changed`       | changed                                                                                                                       |
 | `devices.mark.removed`       | removed                                                                                                                       |

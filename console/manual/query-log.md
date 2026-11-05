@@ -184,6 +184,13 @@ To see all the queries of the same device, click "Show queries of this device". 
 and the device filter gets the address of the device. The time range stays the same. If a privacy
 setting hid the address, the panel does not show this button.
 
+To learn which list or rule blocks the name for this device now, click "Search lists for this
+name". [Search Lists](search-lists.md) opens, and searches the name, the address and the record
+type of the query. Some devices are picked only by the address of this server that the query came
+to. A search comes to no address of this server, so for such a device it searches the device by
+its name. The answer uses the rules of now, not the rules at the time of the query. If a
+privacy setting hid the name or the address, the panel does not show this button.
+
 ### Allow or block the name
 
 An operator or an admin sees one more button under the path. A viewer does not.

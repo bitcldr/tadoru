@@ -48,9 +48,9 @@ function MarkedName({ name, mark }: { name: string; mark: Mark | null }) {
 // take a line of their own under the row, after the words "Picked by". A
 // changed row has a mark at its left edge, and the row that a refusal names
 // shows the words of the server under it. `actions` gives the menu or the
-// "Undo" of a device, for an operator and an admin only. Every other device
-// has none.
-export function DeviceTable({ rows, actions }: { rows: DeviceRow[]; actions?: (row: Named) => ReactNode }) {
+// "Undo" of a device. An operator and an admin can change a device, and
+// every role can search the lists for it, Every other device too.
+export function DeviceTable({ rows, actions }: { rows: DeviceRow[]; actions?: (row: DeviceRow) => ReactNode }) {
   const { t } = useTranslation()
   const columns = useMemo(
     () =>
@@ -82,7 +82,7 @@ export function DeviceTable({ rows, actions }: { rows: DeviceRow[]; actions?: (r
               deviceHelper.display({
                 id: "actions",
                 header: "",
-                cell: ({ row }) => (row.original.kind === "named" ? actions(row.original) : null),
+                cell: ({ row }) => actions(row.original),
               }),
             ]
           : []),

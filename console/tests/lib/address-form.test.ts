@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { addressForm, isAddress } from "../../lib/address-form.ts"
+import { addressForm, inSubnet, isAddress } from "../../lib/address-form.ts"
 
 test("an IPv6 address takes eight groups in lower case, with no leading zeros", () => {
   assert.equal(addressForm("2001:db8::7"), "2001:db8:0:0:0:0:0:7")
@@ -69,4 +69,23 @@ test("isAddress refuses text that is not one address", () => {
   for (const text of cases) {
     assert.equal(isAddress(text), false, text)
   }
+})
+
+test("inSubnet takes an address inside the prefix of its family", () => {
+  assert.equal(inSubnet("192.168.20.7", "192.168.20.0/24"), true)
+  assert.equal(inSubnet("192.168.21.7", "192.168.20.0/24"), false)
+  assert.equal(inSubnet("10.1.2.3", "0.0.0.0/0"), true)
+  assert.equal(inSubnet("10.0.5.53", "10.0.5.53/32"), true)
+  assert.equal(inSubnet("2001:db8:20::9", "2001:db8:20::/64"), true)
+  assert.equal(inSubnet("2001:db8:21::9", "2001:db8:20::/64"), false)
+  assert.equal(inSubnet("2001:0DB8:0020::1", "2001:db8:20::/48"), true)
+})
+
+test("inSubnet refuses another family, a broken prefix and a text that is no address", () => {
+  assert.equal(inSubnet("192.168.20.7", "2001:db8::/32"), false)
+  assert.equal(inSubnet("2001:db8::1", "192.168.0.0/16"), false)
+  for (const subnet of ["192.168.20.0", "192.168.20.0/33", "192.168.20.0/x", "2001:db8::/129"]) {
+    assert.equal(inSubnet("192.168.20.7", subnet), false, subnet)
+  }
+  assert.equal(inSubnet("laptop", "192.168.20.0/24"), false)
 })

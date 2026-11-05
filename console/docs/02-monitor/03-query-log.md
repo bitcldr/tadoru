@@ -380,12 +380,18 @@ stops of the path run from top to bottom, on every screen. Each stop has its lab
 "Group and policy", "Decision" and "Answer". The maintainer asked for this on 2026-11-01, in
 place of a line of stops from left to right, under a bare line of the name, the type and the
 time. Names and addresses are in the mono face. Escape, the close button and a click outside the
-sheet close it. Under the path, "Show queries of this device" sets the device filter. The dot of
-the decision has the color of the result. The panel reads `GET /api/clients` at its first open.
+sheet close it. Under the path, "Show queries of this device" sets the device filter. "Search lists
+for this name" opens Search lists with the name, the device and the type of the row (decision 181).
+`searchTargetOf(row, devices)` in `features/query-log/search-link.ts` gives its address. A row of a
+device that its own address does not pick, such as one that only its listening address picks,
+searches the device by its name with `?client=`. Every other row searches with `?device=` and the
+address (decision 192). A row whose name or address privacy hides has no such link. The dot of the
+decision has the color of the result. The panel reads `GET /api/clients` at its first open.
 If that read fails, the next open of the panel reads again, until a read works. `Stop` and `Line`
 of `components/path/stops.tsx` draw the stops. `markValues` and `splitMarks` in
 `lib/path-line.ts` find the names and addresses in a text, for the mono face.
-`formatAgo(ms, now, lang)` in `lib/format.ts` gives how long ago, with `Intl.RelativeTimeFormat`. The sheet has a description for a screen reader: "The query for {{name}}, record type {{type}}".
+`formatAgo(ms, now, lang)` in `lib/format.ts` gives how long ago, with `Intl.RelativeTimeFormat`.
+The sheet has a description for a screen reader: "The query for {{name}}, record type {{type}}".
 Focus goes into the sheet when it opens, and back to the row when it
 closes.
 
@@ -540,6 +546,7 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.clear.stillClearing`       | The server still clears the rows. Reload in a minute.    |
 | `queries.path.title`                | Path of this answer                                      |
 | `queries.path.byDevice`             | Show queries of this device                              |
+| `queries.path.searchLists`          | Search lists for this name                               |
 | `queries.path.close`                | Close                                                    |
 | `queries.rule.allow`                | Allow this name                                          |
 | `queries.rule.block`                | Block this name                                          |
