@@ -10,6 +10,9 @@ use crate::zones::tests::{call, four_zones_state};
 
 mod behavior;
 mod guarded;
+// The times of the records need the hooks of `config` that a build with debug assertions holds
+// alone (`04-command-write-path.md`), so a release build of the tests leaves them out.
+#[cfg(debug_assertions)]
 mod times;
 
 /// A router of the record route alone, with the read of the records beside it.
