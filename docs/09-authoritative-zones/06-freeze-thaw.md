@@ -548,7 +548,17 @@ holds. So a stub with any trace of a journal takes no change of its settings, a 
 files that run included (review R-SN-001): a freeze state that is not free, a journal file in the
 state root, whatever it holds, a row of the ledger of a journal that names the zone, or a statement of
 its freeze state, read from its own table, so a statement whose command row is gone counts too
-(R-SN-002). A look that fails counts as a trace. The refusal says `this stub holds the journal of a
+(R-SN-002). History of a journal that the ledger holds with no row of `journals` that names a zone
+counts where it is tied to the stub, or tied to no zone and is no row from before migration 5
+(ADR-332 point 2, `ControlStore::unmatched_journals`): a statement that binds it, the zones of the
+commands of its places, the link of the journal that replaced it and the header of a
+journal file each tie it, the header before the rule of a legacy row (review SR-004). A journal
+with more than 64 places is read whole, so a place past them ties it too (SR-003, SR-R2-002). So a
+restore that keeps a journal with an older ledger, and a statement over that journal after it,
+refuse no other stub. The writer of a zone records the row of such a journal with its zone at its
+first write (`bound`, `ControlStore::record_found_journal`, decision 190), so the prune of the
+ledger and a restore onto another machine leave its history tied (review SR-A-001). One look serves every writer
+(`command/stub_trace.rs`). A look that fails counts as a trace. The refusal says `this stub holds the journal of a
 primary zone; delete the stub first, then make the zone again`, with what it found, and that a stub
 made again under the id holds the same journal: it takes its settings when it is made and no change
 of them after, until a deletion of the journal lands (decision 137, the task of

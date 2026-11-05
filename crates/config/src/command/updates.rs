@@ -4138,6 +4138,32 @@ impl ConfigManager {
                 .record_in_place(current)
                 .map_err(|error| failed(&error))?;
         }
+        // A journal that the ledger holds no row of, or a row from before migration 5 that names no
+        // zone, as a restore that keeps a journal and puts back an older ledger leaves one, takes
+        // its row with the zone of its header at this first write, once every check above passed.
+        // So the history that the writes leave stays tied to the zone after the prune of the
+        // ledger and a restore that carries no journal (decision 190, ADR-332 point 3).
+        if reading.header.zone == *id
+            && self
+                .control
+                .journal(journal_id)
+                .map_err(|error| failed(&error))?
+                .is_none_or(|row| row.zone.is_none())
+        {
+            let remake = matches!(
+                reading.header.replacement,
+                Some(zone::journal::Replacement::Remake { .. })
+            );
+            self.control
+                .record_found_journal(
+                    journal_id,
+                    id.as_str(),
+                    reading.header.base,
+                    reading.header.base_checksum,
+                    remake,
+                )
+                .map_err(|error| failed(&error))?;
+        }
         // What the triggers of a checkpoint count: the transactions past the point that the
         // replay of the zone starts from.
         let base = super::checkpoint::base_of(chain.as_ref(), marks, reading.header.base);

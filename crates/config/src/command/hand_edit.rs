@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use super::freeze::Held;
 use super::remake::Work;
+use super::stub_trace::stub_with_journal;
 use super::updates::ReadFor;
 use super::{CommandError, ConfigManager, Payload};
 use crate::error::ConfigError;
@@ -315,42 +316,6 @@ impl ConfigManager {
         let root = &self.roots.config.path;
         crate::zones::parts_in_set(root, files, id)
             .is_ok_and(|parts| crate::zones::reads_as_stub(root, id, &parts))
-    }
-
-    /// The first trace of a journal under the id `id`, or `None` where there is none: a freeze
-    /// state that is not free, a file in its place in the state root, whatever it holds, a row of
-    /// the ledger of a journal that names the zone, or a statement of its freeze state, read from
-    /// its own table. A look that fails is a trace, so the check fails safe (decision 14).
-    fn journal_trace(&self, id: &zone::ZoneId) -> Option<String> {
-        match self.files_held(id) {
-            Held::Free => {}
-            Held::Frozen(_) => return Some(String::from("a journal that ends in a freeze")),
-            Held::Unread(why) => return Some(format!("a journal that is not read yet: {why}")),
-            Held::Doubted(why) => return Some(format!("a freeze state in doubt: {why}")),
-        }
-        match std::fs::symlink_metadata(self.journal_path(id)) {
-            Ok(_) => return Some(String::from("a journal file in the state root")),
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Some(format!("a journal file that cannot be looked at: {error}"));
-            }
-            Err(_) => {}
-        }
-        match self.control.journals_of(id.as_str(), &[]) {
-            Ok(journals)
-                if journals
-                    .iter()
-                    .any(|journal| journal.row.zone.as_deref() == Some(id.as_str())) =>
-            {
-                return Some(String::from("a journal that the ledger records"));
-            }
-            Ok(_) => {}
-            Err(error) => return Some(format!("a ledger that cannot be read: {error}")),
-        }
-        match self.control.holds_freeze_statement(id.as_str()) {
-            Ok(true) => Some(String::from("a statement of its freeze state")),
-            Ok(false) => None,
-            Err(error) => Some(format!("a ledger that cannot be read: {error}")),
-        }
     }
 
     /// Refuse the command that makes zone `new` where a frozen zone of the running generation
@@ -944,18 +909,6 @@ fn unreplayed(id: &zone::ZoneId, what: &str, why: &str) -> String {
     format!(
         "zone {id} {what} before the replay of the start reads its journal ({why}). Try again once \
          the start has replayed the journals"
-    )
-}
-
-/// The words of the refusal of a change of the stub `id`, which holds `trace` of a journal of a
-/// primary zone under its id (decision 14). A thaw takes no stub, so the way out is its deletion,
-/// which keeps the journal, and the zone made again.
-fn stub_with_journal(id: &zone::ZoneId, trace: &str) -> String {
-    format!(
-        "zone {id}: this stub holds the journal of a primary zone; delete the stub first, then \
-         make the zone again (found: {trace}). A stub made again under this id holds the same \
-         journal, so it takes its settings when it is made and no change of them after, until that \
-         journal is deleted, which this build cannot do yet"
     )
 }
 

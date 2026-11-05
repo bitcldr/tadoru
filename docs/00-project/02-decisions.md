@@ -9655,3 +9655,43 @@ command that rewrites each state store with the server stopped" (plan pass RW-P-
     switch (a writer takes `RESERVED` and commits to the old file after the rename, RW-P-001); a
     comparison of the sets of rowids (two entries can swap their values, RW-P-003); going on after
     a refusal (the next store would run on a root whose cause is not known).
+
+## ADR-332: A stub zone that holds a trace of a journal of a primary takes no change but its deletion, from every writer (adds to ADR-072 and ADR-079)
+
+Decided 2026-11-05 by the maintainer (decisions 171 to 174 and 190), for the open line of
+`12-zone-replication/02-axfr.md` that took the rule of decisions 14, 130 and 137 past `PATCH`
+(review r-stb4, plan pass SR-P-001 to SR-P-009, review SR-001 to SR-005 and SR-A-001 to SR-A-011).
+
+- **Context:**
+  - A stub reads no journal, so a start replays nothing under its id, and nothing says what a
+    journal there holds: a freeze, or updates that a primary made again would replay. Decision 14
+    refused every change of the settings of a stub with any trace of such a journal, and decision
+    130 built it for `PATCH /api/zones/{id}` alone. A rollback and a restore still changed such a
+    stub, and a ledger damaged by hand could hide a trace.
+  - A journal can have history in the ledger with no row of `journals` that names its zone, by
+    supported writes: a restore that keeps a journal and puts back an older ledger, then a
+    statement of its freeze state or updates appended to it; and the rows of `journals` from before
+    migration 5, which name no zone. The prune of the ledger drops the places of updates and the
+    zones of their commands after 7 days, and a backup carries no journal, so a restore onto
+    another machine can leave such history with nothing that names its zone.
+- **Decision:**
+  1. A trace of a journal under the id of a stub is a freeze state that is not free, a file in the
+     place of its journal, a row of `journals` that names the zone, a statement of its freeze
+     state, or history that point 2 counts. A look that fails is a trace. One look serves every
+     writer.
+  2. History of a journal that the ledger holds with no row of `journals` that names a zone is tied
+     to a zone by a statement that binds it, by the zones of the commands of its places, by
+     the link of the journal that replaced it, or by the header of a journal file of the state
+     root, read before the rule of a legacy row. History tied to the zone of the stub is its
+     trace. History tied to another zone alone is none. History that nothing ties counts for every
+     stub, unless it is a row of `journals` from before migration 5, which counts for none: a known
+     gap, so that a machine restored from an old archive keeps its stubs.
+  3. The writer of a zone records the row of its journal, with the zone of its header, at its
+     first write to a journal that the ledger holds no row of, or whose row names no zone
+     (decision 190). No migration: a journal that takes no write keeps the history it has.
+- **Consequences:** `crates/state` reads the history of point 2 (`ControlStore::unmatched_journals`)
+  and records the row of point 3 (`ControlStore::record_found_journal`), and `crates/config` reads
+  every trace in one place (`command/stub_trace.rs`). The deletion of the journal of a deleted
+  zone, a parked task of `09-authoritative-zones/10-dynamic-updates-later.md`, must end each source
+  of point 1 for its journal, point 2 included. `manual/troubleshooting.md` says what the refusal
+  names.
