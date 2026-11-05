@@ -84,30 +84,34 @@ detail, and the link of the card is at the bottom, under a thin line. On a wide 
 cards sit side by side, and the large numbers of all three are on one line.
 
 "Query activity" shows "Queries", "Blocked" with its percent, and "Answered from cache" as a percent.
-The figures cover the selected time range. "Open query log" opens the queries for that range.
+The figures cover the selected time range, and a gray line beside the title names it, for example
+"Last 24 hours". "Open query log" opens the queries for that range.
 
-"Response time" shows three times of the latest recorded hour:
+"Response time" shows three times for all answers of the selected time range:
 
-- "p50": half the answers finished within this time.
-- "p95": 95 of 100 answers finished within this time.
-- "p99": 99 of 100 answers finished within this time.
+- "p50": half the answers took less than this time.
+- "p95": 95 of 100 answers took less than this time.
+- "p99": 99 of 100 answers took less than this time.
 
-Click a label to read its meaning. Beside the title, a gray line gives the start of that hour,
-for example "Latest hour, 14:00". A time under 0.05 ms shows "<0.1 ms". The hour can be some time ago, because the server keeps
-no hour without queries. Each time range ends now, so each range with queries has the same latest
-hour. A change of the time range then does not change the three times.
+Click a label to read its meaning. Beside the title, a gray line names the range, for example
+"Last 24 hours". A change of the time range changes the three times.
 
-A line under the three times names the slowest hour in the range, which is the hour with the
-highest p95, and gives its p95. For example: "Slowest hour in this range: 15:00, p95 1.8 s". This
-p95 can be higher than the p99 of the latest hour, because it is the p95 of another hour. Of two
-hours with the same p95, the line names the older one. If the latest hour is the slowest, the line
-says "The latest hour has the highest p95 in this range". A range with only one hour has no such
-line.
+The server counts each answer in a band of time, such as from 1.33 ms to 1.78 ms. So each time
+shows the upper end of its band after "<", rounded up, for example "<1.8 ms". The real time is
+under that value. A time of 10 seconds or more shows "≥10 s". The chart "Queries per hour, by answer" under the cards shows each hour.
 
-These values describe individual hours. They do not describe all queries of the range together.
-A later Tadoru release can give p50, p95 and p99 of the whole range.
-The ranges "7 days" and "30 days" include the date beside each hour.
-If the range has no queries, the card says "No queries in this range".
+Some hours can have no times, for example hours that an older Tadoru release counted. A gray
+line under the three times then says so. "The times count from 14:00 on." means that the hours
+before 14:00 have no times. The ranges "7 days" and "30 days" include the date. "Some hours of this
+range have no times." means that some later hours have no times.
+
+The newest hour of the range is still being counted, so the times can change at the next refresh.
+
+If the range has no queries, the card says "No queries in this range". If the range has queries
+but no hour has times, the card says "No hour of this range has times". This happens when an older
+Tadoru release counted all hours of the range. If the server is older than this console, the card
+says "Arrives with a later Tadoru release".
+
 "Inspect slow queries" opens the query log for the same range, with the longest answers first.
 
 "Blocklists" shows "Rules on lists" and "Current count". This count does not depend on the selected time range.

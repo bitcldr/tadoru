@@ -96,3 +96,16 @@ test("the top blocked names are read only where the probe of their panel is read
   assert.match(page, /useQuery\(\{\s*\.\.\.topBlockedQuery\(range\),\s*enabled: panelReady\(api, "topBlocked"\)/)
   assert.match(page, /<WaitingPanel title=\{t\("overview\.top\.blocked"\)\} panel="topBlocked">\s*<BlockedTable/)
 })
+
+// The card of response times sits in the grid of the cards, so it waits in its card, not in a
+// WaitingPanel. Its read waits for the probe, as the read of the top blocked names does.
+test("the response times are read only where the probe of their card is ready", () => {
+  const page = readFileSync(new URL("../../../features/overview/page.tsx", import.meta.url), "utf8")
+  assert.match(page, /useQuery\(\{\s*\.\.\.latencyQuery\(range\),\s*enabled: panelReady\(api, "latency"\)/)
+  assert.match(page, /latencyPanel\(\s*probeView\(api, PANEL_PROBES\.latency\),\s*panelOf\(/)
+  const cards = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
+  assert.match(
+    cards,
+    /card\.kind === "waiting"\) return <p className="text-muted-foreground text-sm">\{t\("overview\.waiting"\)\}<\/p>/,
+  )
+})

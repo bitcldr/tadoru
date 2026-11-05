@@ -96,9 +96,9 @@ test("the labels of the values use keys of the table", () => {
   const table = new Set(wordsTable(FEATURE).map(([key]) => key))
   for (const key of [
     "overview.cards.share",
-    "overview.cards.latestHour",
-    "overview.cards.slowestHour",
-    "overview.cards.latestSlowest",
+    "overview.cards.latencySince",
+    "overview.cards.latencyNone",
+    "overview.cards.latencySome",
     "overview.cards.p50Info",
     "overview.cards.p95Info",
     "overview.cards.p99Info",
@@ -108,50 +108,55 @@ test("the labels of the values use keys of the table", () => {
   }
 })
 
-// The three percentiles share the latest hour. The slowest hour of the range
-// keeps its own time, so the card does not imply a percentile for the whole
-// range (decision 150 of the maintainer). Where the latest hour is the
-// slowest, the line says so and names no second hour. A range of one hour
-// has no such line.
-test("the response time card names the latest hour and the slowest hour", () => {
+// The three percentiles are of the whole range, as the other cards are, so
+// the card names the range and no single hour (decision 179 of the
+// maintainer). The line of the slowest hour is gone: the chart shows each hour.
+test("the response time card names the range beside its title, and no hour", () => {
   const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
-  assert.match(source, /t\("overview\.cards\.latestHour", \{ time: times\.newest \}\)/)
-  assert.match(source, /line\.kind === "other" \? \(\s*<Trans\s+i18nKey="overview\.cards\.slowestHour"/)
-  assert.match(source, /values=\{\{ time: line\.time, duration: formatDuration\(slowest\.worst, lang\) \}\}/)
-  assert.match(source, /:\s*\(\s*t\("overview\.cards\.latestSlowest"\)\s*\)/)
-  assert.match(source, /\{line \? \(/)
-})
-
-// The figures say which hour they are of where the eye meets them first: in
-// the row of the title, above the three figures, and not only in a note
-// under them (the maintainer, 2026-11-04). The title row is shared by the
-// three cards, so the figures still share one line.
-test("the response time card names the latest hour above its three figures", () => {
-  const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
-  const aside = source.indexOf("aside={")
-  const latest = source.indexOf('"overview.cards.latestHour"')
-  const p50 = source.indexOf("microseconds={slowest.p50}")
+  const title = source.indexOf('t("overview.cards.responseTime")')
+  const aside = source.indexOf("aside={", title)
+  const range = source.indexOf("t(`overview.cards.last.${range}`)", title)
+  const p50 = source.indexOf("band={card.p50}")
   assert.ok(p50 > 0, "the card draws no p50")
-  assert.ok(aside > 0 && aside < latest, "the latest hour is not in the row of the title")
-  assert.ok(latest < p50, "the latest hour does not come before the figures")
+  assert.ok(aside > 0 && aside < range, "the range is not in the row of the title")
+  assert.ok(range < p50, "the range does not come before the figures")
+  assert.doesNotMatch(source, /slowest|latestHour|latencyCounting/i)
+  for (const each of ["24h", "7d", "30d"]) {
+    assert.equal(typeof english(`overview.cards.last.${each}`), "string", each)
+  }
 })
 
-// The line of the slowest hour wraps on a narrow card. Its time stays whole,
-// so a date such as 2026-11-04 and its hour never break at the hyphen or the
-// space: the time is a span that does not wrap. The words give it the tag.
-test("the time of the slowest hour stays whole where its line wraps", () => {
+// The note of the first hour with times wraps on a narrow card. Its time
+// stays whole, so a date such as 2026-11-04 and its hour never break at the
+// hyphen or the space: the time is a span that does not wrap.
+test("the time of the first hour with times stays whole where its note wraps", () => {
   const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
+  assert.match(source, /i18nKey="overview\.cards\.latencySince"/)
   assert.match(source, /components=\{\{ time: <span className="whitespace-nowrap" \/> \}\}/)
-  assert.match(String(english("overview.cards.slowestHour")), /<time>\{\{time\}\}<\/time>/)
+  assert.match(String(english("overview.cards.latencySince")), /<time>\{\{time\}\}<\/time>/)
 })
 
-// The hour sits in the row of the title, away from the figures, so a screen
-// reader that reads the list of figures hears their hour as its description.
-test("the list of response times has the latest hour as its description", () => {
+// The range sits in the row of the title, away from the figures, so a screen
+// reader that reads the list of figures hears their range as its description.
+test("the list of response times has the range as its description", () => {
   const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
-  assert.match(source, /const hourId = useId\(\)/)
-  assert.match(source, /<p id=\{hourId\}\s/)
-  assert.match(source, /<dl\s+aria-describedby=\{hourId\}\s/)
+  assert.match(source, /const rangeId = useId\(\)/)
+  assert.match(source, /<p id=\{rangeId\}\s/)
+  assert.match(source, /<dl\s+aria-describedby=\{rangeId\}\s/)
+})
+
+// Query activity covers the range too, so it names the range beside its
+// title, as Response time does. Blocklists shows a current count, which no
+// range changes, so it names none (decisions 184 and 185 of the maintainer).
+test("the query activity card names the range beside its title, and Blocklists names none", () => {
+  const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
+  assert.match(
+    source,
+    /title=\{t\("overview\.cards\.activity"\)\}\s*aside=\{(?:\s*\/\/[^\n]*)*\s*<p id=\{activityId\} className="text-muted-foreground text-sm">\s*\{t\(`overview\.cards\.last\.\$\{range\}`\)\}/,
+  )
+  assert.match(source, /const activityId = useId\(\)/)
+  assert.match(source, /<dl\s+aria-describedby=\{activityId\}\s/)
+  assert.match(source, /title=\{t\("overview\.cards\.blocklists"\)\}\s*panel=/)
 })
 
 // Side by side, the cards share the rows of the title, the labels, the

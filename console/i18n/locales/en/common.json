@@ -1113,15 +1113,20 @@
       "openQueries": "Open query log",
       "slowQueries": "Inspect slow queries",
       "openBlocklists": "Open blocklists",
-      "latestHour": "Latest hour, {{time}}",
+      "last": {
+        "24h": "Last 24 hours",
+        "7d": "Last 7 days",
+        "30d": "Last 30 days"
+      },
       "p50": "p50",
       "p95": "p95",
       "p99": "p99",
-      "p50Info": "Half the answers in this hour finished within this time.",
-      "p95Info": "95 of 100 answers in this hour finished within this time.",
-      "p99Info": "99 of 100 answers in this hour finished within this time.",
-      "slowestHour": "Slowest hour in this range: <time>{{time}}</time>, p95 {{duration}}",
-      "latestSlowest": "The latest hour has the highest p95 in this range"
+      "p50Info": "Half the answers in this range took less than this time.",
+      "p95Info": "95 of 100 answers in this range took less than this time.",
+      "p99Info": "99 of 100 answers in this range took less than this time.",
+      "latencySince": "The times count from <time>{{time}}</time> on. Hours that an older Tadoru release counted have no times.",
+      "latencyNone": "No hour of this range has times. An older Tadoru release counted its hours.",
+      "latencySome": "Some hours of this range have no times."
     },
     "chart": {
       "title": "Queries per hour, by answer",

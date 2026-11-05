@@ -20,7 +20,7 @@ import { healthQuery } from "@/lib/api/health"
 import { infoQuery } from "@/lib/api/info"
 import { probeView } from "@/lib/api/capabilities"
 import { keys } from "@/lib/api/keys"
-import { rulesCard } from "@/features/overview/card-data"
+import { latencyPanel, rulesCard } from "@/features/overview/card-data"
 import { deviceSeries } from "@/features/overview/device-series"
 import {
   howAnswered,
@@ -32,7 +32,14 @@ import {
 } from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
 import { blockedListNotes, listNotes } from "@/features/overview/names-reach"
-import { hourlyQuery, topBlockedQuery, type TopBlockedRead, topQuery, type TopRead } from "@/features/overview/reads"
+import {
+  hourlyQuery,
+  latencyQuery,
+  topBlockedQuery,
+  type TopBlockedRead,
+  topQuery,
+  type TopRead,
+} from "@/features/overview/reads"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
 import { hourlySeries } from "@/features/overview/series"
 import { PANEL_PROBES, panelReady } from "@/features/overview/waiting"
@@ -93,11 +100,16 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
     enabled: panelReady(api, "topBlocked"),
     select: blockedViewOf,
   })
+  const latencyRead = useQuery({
+    ...latencyQuery(range),
+    enabled: panelReady(api, "latency"),
+  })
   const polling = usePolling({
     keys: [
       keys.health,
       keys.info,
       keys.hourly(range),
+      keys.latency(range),
       keys.blockingSources,
       keys.top("names", range),
       keys.top("devices", range),
@@ -125,6 +137,10 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const series = panelOf({ data: points, error: hourly.error })
   const activeDevices = panelOf({ data: devicePoints, error: hourly.error })
   const rules = rulesCard(sources)
+  const latency = latencyPanel(
+    probeView(api, PANEL_PROBES.latency),
+    panelOf({ data: latencyRead.data, error: latencyRead.error }),
+  )
   const topNames = panelOf({ data: names.data?.rows, error: names.error })
   const topDevices = panelOf({ data: devices.data?.rows, error: devices.error })
   const topBlocked = panelOf({ data: blocked.data?.rows, error: blocked.error })
@@ -146,9 +162,12 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           the right. On a narrow screen, the poll bar goes under the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         {control}
-        <PollBar polling={polling} failure={pollFailure([health, hours, rules, topNames, topDevices, topBlocked])} />
+        <PollBar
+          polling={polling}
+          failure={pollFailure([health, hours, latency, rules, topNames, topDevices, topBlocked])}
+        />
       </div>
-      <Cards hours={hours} rules={rules} range={range} retry={retry} />
+      <Cards hours={hours} latency={latency} rules={rules} range={range} retry={retry} />
       <QueriesChart panel={series} range={range} retry={retry} />
       <WaitingPanel title={t("overview.devices")} panel="devicesPerHour">
         <DevicesChart panel={activeDevices} range={range} retry={retry} />
