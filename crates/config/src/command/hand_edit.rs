@@ -361,13 +361,13 @@ impl ConfigManager {
         self.kind_in(&record, id) == Running::Stub
     }
 
-    fn runs_as_stub(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
+    pub(super) fn runs_as_stub(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
         self.zone_files_in(parent, id)
             .is_ok_and(|held| self.reads_as_stub(&held, id))
     }
 
     /// Whether the files `files` hold zone `id` as a stub zone, read with every check of a stub.
-    fn reads_as_stub(&self, files: &FileSet, id: &zone::ZoneId) -> bool {
+    pub(super) fn reads_as_stub(&self, files: &FileSet, id: &zone::ZoneId) -> bool {
         let root = &self.roots.config.path;
         crate::zones::parts_in_set(root, files, id)
             .is_ok_and(|parts| crate::zones::reads_as_stub(root, id, &parts))
@@ -993,7 +993,7 @@ fn edited_paths<'a>(payload: &'a Payload, out: &mut Vec<&'a Path>) {
 /// The zone whose directory holds `path`, `zones/<id>/<file>`, or `None` for any other path.
 /// Each of the three parts is a name: `zones/<id>/..` names no file of a zone, so it reads no
 /// journal, and the check of the files refuses the path.
-fn zone_of(path: &Path) -> Option<zone::ZoneId> {
+pub(super) fn zone_of(path: &Path) -> Option<zone::ZoneId> {
     use std::path::Component::Normal;
     let mut parts = path.components();
     match (parts.next(), parts.next(), parts.next(), parts.next()) {

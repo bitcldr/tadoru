@@ -659,16 +659,17 @@ fn a_rollback_of_a_stub_with_no_journal_lands() {
     assert!(stub_of(&live).unwrap().enabled());
 }
 
-/// A restore over a stub keeps the check of a restore (decision 130): a stub over a frozen journal
-/// holds that journal, which refuses a restore until a thaw, as a frozen zone does. Once the stub
-/// is deleted, the journal is an orphan, which no thaw takes, and which the restore names with a
-/// warning. Break: a deletion of a stub that takes its journal with it.
+/// A restore over a stub over a frozen journal reads it as a stub, which no thaw takes
+/// (`HeldStub`, ADR-332 point 7), not as a frozen zone that a thaw takes (R-STB4-005). Once the
+/// stub is deleted, the journal is an orphan, which the restore names with a warning. Breaks: a
+/// frozen stub read as a held zone, whose refusal names a thaw; a deletion of a stub that takes
+/// its journal with it.
 #[test]
-fn a_restore_over_a_stub_keeps_the_check_of_a_restore() {
+fn a_restore_over_a_frozen_stub_reads_it_as_a_stub() {
     let (_dir, manager, _live) = frozen_stub();
     let held = manager.frozen_at_restore().unwrap();
     assert!(
-        matches!(held.as_slice(), [(id, crate::journal::FrozenAtRestore::Held(_))] if *id == example_test()),
+        matches!(held.as_slice(), [(id, crate::journal::FrozenAtRestore::HeldStub(_))] if *id == example_test()),
         "{held:?}"
     );
     submitted(&manager, "drop", delete("zone.toml"), 210).unwrap();

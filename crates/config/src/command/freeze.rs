@@ -655,25 +655,30 @@ impl ConfigManager {
         if journals.is_empty() {
             return Ok(Vec::new());
         }
-        let held = match self.generations.current().map_err(CommandError::Invalid)? {
-            Some(revision) => {
-                self.recorded_generation(revision)?
-                    .ok_or_else(|| {
-                        CommandError::Invalid(ConfigError::invalid(
-                            self.control.path(),
-                            "generation",
-                            format!("the running revision {revision} has no record to read"),
-                        ))
-                    })?
-                    .manifest
-            }
-            None => Vec::new(),
+        let record = match self.generations.current().map_err(CommandError::Invalid)? {
+            Some(revision) => Some(self.recorded_generation(revision)?.ok_or_else(|| {
+                CommandError::Invalid(ConfigError::invalid(
+                    self.control.path(),
+                    "generation",
+                    format!("the running revision {revision} has no record to read"),
+                ))
+            })?),
+            None => None,
         };
         let holds = |zone: &zone::ZoneId| {
             let meta = std::path::Path::new(crate::zones::DIR)
                 .join(zone.as_str())
                 .join(crate::zones::META);
-            held.iter().any(|entry| entry.path == meta)
+            record
+                .as_ref()
+                .is_some_and(|record| record.manifest.iter().any(|entry| entry.path == meta))
+        };
+        // The kind from the `zone.toml` alone, as the check of the stubs of a restore reads it, so
+        // a stub whose other files do not read is no zone that a thaw takes (review SR-R2-003).
+        let stub = |zone: &zone::ZoneId| {
+            record
+                .as_ref()
+                .is_some_and(|record| self.kind_in(record, zone) == super::hand_edit::Running::Stub)
         };
         journals
             .into_iter()
@@ -682,6 +687,9 @@ impl ConfigManager {
                     FrozenJournal::Damaged(freeze) => FrozenAtRestore::Damaged(freeze),
                     FrozenJournal::Whole(freeze) if !holds(&zone) => {
                         FrozenAtRestore::Orphan(freeze)
+                    }
+                    FrozenJournal::Whole(freeze) if stub(&zone) => {
+                        FrozenAtRestore::HeldStub(freeze)
                     }
                     FrozenJournal::Whole(freeze)
                         if self.thawed_by_waiting(&zone, freeze.sequence, freeze.serial)? =>

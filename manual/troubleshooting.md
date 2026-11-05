@@ -697,6 +697,19 @@ and a primary made over a journal that ends in a freeze is published frozen. Whe
 running revision cannot be read, the words say `nothing proves that this rollback leaves it`, and
 the way out is the same. A rollback that removes the stub, or leaves it as it is, goes through.
 
+`tadoru restore --yes` refuses a restore that changes such a stub, or makes it a primary, before it
+replaces anything: `zone <zone-id> is a stub zone that holds the journal of a primary zone`, with
+what it found, and `this restore changes it` or `this restore makes it a primary zone`. The dry run
+says `with --yes, this restore is refused` with the same words. A restore runs with the server
+stopped, so start the server, delete the stub with `tadoru zone delete <zone-id>` and stop the
+server, or with the server stopped roll back with `tadoru config rollback` to a revision that does
+not hold the stub. Then restore again. `this restore cannot tell which zones of the running revision
+are stub zones` refuses a first run whose running configuration does not read: make it read, or
+roll back to a revision whose record reads. A run again of a restore that did not finish gives
+these as warnings, and goes on. A stub over a journal that ends in a freeze gives the same refusal, and names no
+thaw, which takes no stub. A restore that removes the stub or holds it as it is goes on, with a
+warning where its journal ends in a freeze.
+
 While the server runs, `POST /api/zones/{id}/freeze` and `POST /api/zones/{id}/thaw` freeze and
 thaw a zone. A freeze of a frozen zone is a `409` with the type `/problems/zone-frozen`, and a thaw
 of a zone that is not frozen is a `409` with the type `/problems/zone-not-frozen`. Send an
