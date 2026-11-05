@@ -948,8 +948,26 @@ what it adds too.
 - [ ] A check of the room of a redaction before its `UPDATE`, with a refusal that names the
       figures, as the migrations have. The `UPDATE` can write about as much as the table, and `ON`
       adds the pages that it frees.
-- [ ] `auth.sqlite` and the other state stores zero what they delete: a deleted account or session
+- [x] `auth.sqlite` and the other state stores zero what they delete: a deleted account or session
       leaves its bytes in the free pages of the file, and a backup copies them (ADR-324 point 7).
+      - What it built (ADR-328, maintainer decision 144, plan pass AZ-P-001 to AZ-P-010).
+        `auth.sqlite` opens with `secure_delete = ON`, and each call that deletes a row or
+        replaces a verifier cuts the write-ahead log after its commit with a TRUNCATE checkpoint
+        that never waits. A reader or a failure makes the cut pending, with its reason:
+        `AuthStore::log_cut_pending`, the gauge `dns_auth_log_cut_pending`, one `WARN` line, and
+        a line of `tadoru accounts` and of `tadoru restore`. `journal_size_limit` keeps at most
+        1 MiB of the log after SQLite resets it. The server tries again at its start and every
+        minute (`tadoru/src/auth_log.rs`), wherever the cut is owed or the log holds frames, so it
+        also cuts what a `tadoru accounts` command or a killed process left. `control.sqlite`,
+        `serials.sqlite` and `record_times.sqlite` open with `FAST`. Each store names its setting
+        through `open_as`. `open` keeps the default of SQLite, and only a test build has it, for the
+        fixtures that write a file as an older build did.
+        There is no `VACUUM`: the unused space inside pages in use stays until the rewrite with the
+        server stopped (the task above), and the manual says so. The history keeps account names,
+        actor names and token identifiers by design.
+- [ ] Move the reads of accounts, sessions and tokens of the API off the workers of the runtime, so
+      that a cut of the log of auth.sqlite (ADR-328) or a slow disk holds no worker (Codex AZ-001,
+      decided by Zeus on 2026-11-04).
 - [x] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
       moves to a console release that has them (needs the release workflow).
       - Done on 2026-11-04: the pin `0.1.0-alpha.2` has the filters, the pages by `before` and

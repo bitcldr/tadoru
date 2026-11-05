@@ -2910,6 +2910,22 @@ After a redaction, and at each start, the server scrubs the files of the query l
 A redaction that fails changes no row, and says `could not clear a column` with its error. Its
 scrub still runs, and cuts the write-ahead log that it grew.
 
+## The write-ahead log of the accounts is not cut
+
+After a change that removes a verifier or a session, the server folds the change into
+`auth.sqlite` and empties `auth.sqlite-wal`, as [Accounts](accounts.md#what-a-removal-leaves-in-the-file)
+says. It retries at its start and every minute, wherever the log holds anything, a login too. While
+that step waits, `dns_auth_log_cut_pending` reads 1, and older copies of the rows that changed can
+stay in the two files. The change itself took.
+
+| The server log says                                                                 | What it means and what to do |
+| ----------------------------------------------------------------------------------- | ---------------------------- |
+| `the write-ahead log of auth.sqlite could not be cut, so it can keep older copies of the rows that changed` | Its `problem` says why. `another connection reads or writes the file` is a `tadoru accounts` command, a backup in its copy, or a `sqlite3` shell left open on `auth.sqlite`. Close a shell that you left open. `N bytes stay in the log` and any other `problem` is a failure, such as a full disk or a file that does not read: free space on the disk of the state root, or fix the permissions of the file. The server retries every minute, and the line `the write-ahead log of auth.sqlite is cut` follows a retry that ended |
+
+When its own step waits, `tadoru accounts` says so on standard error, and `tadoru restore` in its
+report. The line is `the write-ahead log of ... was not cut after this change (problem)`, with a
+`problem` from the table above. A running server retries every minute, and its next start retries too.
+
 ## The query log refuses a cursor
 
 `GET /api/queries` answers 400 with the type `/problems/bad-cursor` where `before` or `after` is

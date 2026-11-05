@@ -149,7 +149,8 @@ fn no_page_cites_a_decision() {
 /// Every metric name that a `telemetry.rs` of the workspace declares, sorted.
 ///
 /// A metric is a `pub const` whose value starts with `dns_`, which is how each crate names the
-/// metrics it records. The file is read as text, because six crates hold the names and none of
+/// metrics it records, in its `telemetry.rs`, and the store of the accounts in `auth.rs`. The file
+/// is read as text, because six crates hold the names and none of
 /// them depends on the others.
 fn metric_names() -> Vec<String> {
     let crates = manual()
@@ -157,11 +158,18 @@ fn metric_names() -> Vec<String> {
         .expect("the workspace root is one directory up")
         .join("crates");
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(&crates).expect("crates/ is there") {
-        let telemetry = entry
-            .expect("a directory entry")
-            .path()
-            .join("src/telemetry.rs");
+    // The telemetry module of each crate, and the store of the accounts, whose names live beside
+    // it (ADR-328).
+    let files = std::fs::read_dir(&crates)
+        .expect("crates/ is there")
+        .map(|entry| {
+            entry
+                .expect("a directory entry")
+                .path()
+                .join("src/telemetry.rs")
+        })
+        .chain([crates.join("state/src/auth.rs")]);
+    for telemetry in files {
         let Ok(text) = std::fs::read_to_string(&telemetry) else {
             continue;
         };

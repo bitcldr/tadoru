@@ -176,6 +176,43 @@ restore of the state root runs, and after a restore that stopped half-way, becau
 replace the accounts with those of its archive. It then reads and changes no account.
 [The command line](cli.md) has every subcommand and flag.
 
+## What a removal leaves in the file
+
+A removed account, a new password, a logout, a session that ran out and a revoked token remove
+rows from `auth.sqlite`. The verifier of a password lets somebody guess the password offline, so
+the server zeroes each copy of a removed row that it can reach. Three things hold, at three
+moments:
+
+- When the change answers, the row is gone, and nothing reads it again.
+- At the same moment, the space of the row and every page that the change freed hold zeros. A
+  backup after the change copies those zeros.
+- Then the server folds the change into the file and empties `auth.sqlite-wal`, so no older copy of
+  the page stays in the two files.
+
+A program that reads the file at that moment, such as a `tadoru accounts` command beside the
+server, can hold the last step. The change still answers. The server retries at its start and every
+minute. Until a retry ends it, `dns_auth_log_cut_pending` reads 1. When its own change waits for the
+step, `tadoru accounts` says so on standard error, and `tadoru restore` in its report, each with the
+reason. While a reader holds the file, the log grows only by the writes of the accounts, such as a
+login. At the next reset of the log after it, SQLite keeps at most 1 MiB of the log on the disk.
+
+The last step pauses the writes of the accounts. It copies the log into the file and syncs both,
+as SQLite does on its own every 1000 pages. A request that reads an account waits for it. The
+copy is what the log held since the last step, which is small unless a reader held the file for
+long.
+
+Some copies stay, by design or because only a rewrite of the file clears them:
+
+- The unused space inside a page that stays in use can keep a copy of a removed row. A rewrite of
+  the file with the server stopped clears it. That command is not built yet.
+- A file that an older build wrote keeps what its deletions left in its free pages.
+- An archive keeps what `auth.sqlite` held at the end of the backup's copy of it, as
+  [Backup and restore](backup.md#what-is-in-the-archive-and-what-is-not) says.
+- The history of the accounts keeps each account name, the name of each actor, each display name
+  that a change recorded, and the identifier of each token. A removal does not erase them, so
+  `GET /api/accounts/history` can still say who removed whom.
+- The blocks of the disk can keep old bytes after the file changes. That is outside the server.
+
 ## Locked out
 
 The last administrator who can log in is not demoted, not removed, and not left without a
