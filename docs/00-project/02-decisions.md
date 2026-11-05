@@ -8019,6 +8019,7 @@ damaged store, and the view after a failed write.
     nothing decides on it.
   - A cluster that needs one time on every node carries the time of a generation in its commands,
     in a later ADR.
+- **Superseded in part by ADR-331:** the sentence of point 12 on the times of one version.
 
 ## ADR-308: A history that a journal writer finds spent is a durable mark of the row of its apex, and a reset alone clears it (amends ADR-194 Decisions 1, 2 and 13)
 
@@ -9455,3 +9456,24 @@ Decided 2026-11-04 by the maintainer (decision 144), for the task of
     explicit key); `ON` for every store (each prune of the ledger would write each freed page once
     more, for data that is no secret); a cut that waits for readers (it holds the request path);
     one warning with no gauge (a log line is best effort, ADR-326).
+
+## ADR-331: The times of one version of a zone can change (corrects point 12 of ADR-307)
+
+Decided 2026-11-05 by the maintainer, from the review of task 6 of the record times
+(`09-authoritative-zones/07-zone-types.md`, Athena RT6-001).
+
+- **Context:** point 12 of ADR-307 says that for one version the times of `modified_at` change only
+  after a failed write, a repair or a restart. The version is a digest of the zone id, its files and
+  its head. A rollback, or a hand edit that undoes a change, puts back the same files, so the version
+  is the same again. But the change and its undo each wrote new rows, so the records of that version
+  now show the time of the undo, and a record with no row can gain a time. A failure of the writer
+  stops the times for the process too, which is not a failed write of one zone.
+- **Decision:**
+  1. The times of one version of a zone can differ between two reads. Causes are a rollback or a
+     hand edit that brings back the same records, a failed write, a failure of the writer, a repair
+     and a restart.
+  2. A client never caches a time by the version or by the entity tag. The tag stays the records
+     version, as point 12 of ADR-307 says, and the route still answers no `If-None-Match`.
+  3. The rest of point 12 stands.
+- **Consequences:** `manual/zones.md` and the text of `GET /api/zones/{id}/records` say so. No code
+  changes.
