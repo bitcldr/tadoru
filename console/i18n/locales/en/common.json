@@ -2500,6 +2500,7 @@
       "blocked": "Blocked",
       "answered": "Answered as usual"
     },
+    "answer": "The answer of the search",
     "aliasNote": "The search tests the rules for this name alone. If the answer holds an alias, the name that it leads to can still be blocked. The query log shows such a block.",
     "matches": {
       "title": "Rules that cover the name",
@@ -2534,7 +2535,6 @@
     },
     "busy": "Another search is running on the server. Try again in a moment.",
     "unavailable": "The server cannot search now.",
-    "noClient": "clients.toml has no device {{client}} now. Pick another device.",
-    "tryAgain": "Try again"
+    "noClient": "clients.toml has no device {{client}} now. Pick another device."
   }
 }

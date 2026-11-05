@@ -17,6 +17,22 @@ export function isSearchBusy(problem: Problem): boolean {
   return problem.status === 429 && problem.type === SEARCH_BUSY
 }
 
+// How the page shows a failed search. `refused`: a 400 that names a parameter, under the form.
+// `no-client`: clients.toml lost the device, under the field. `busy`: another search runs.
+// `unavailable`: nothing answers searches now. Any other problem shows as it comes.
+export type SearchFailure = "refused" | "no-client" | "busy" | "unavailable" | "other"
+
+const FAILURES: Readonly<Record<string, SearchFailure>> = {
+  "400 /problems/bad-request": "refused",
+  "404 /problems/no-client": "no-client",
+  [`429 ${SEARCH_BUSY}`]: "busy",
+  "503 /problems/search-unavailable": "unavailable",
+}
+
+export function searchFailure(problem: Problem): SearchFailure {
+  return FAILURES[`${problem.status} ${problem.type}`] ?? "other"
+}
+
 // The query of a search. Its key says whether the device is an address or a name, because the two
 // can hold the same text. A search that the page stopped still runs on the server, so the first
 // search-busy gets one more search after a second (busyRetryMs), the second that the server asks

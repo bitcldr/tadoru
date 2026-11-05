@@ -51,6 +51,10 @@ export const navigation = [
     items: [{ label: "nav.zones", path: "/zones/", children: ["/zones/$id/"] }],
   },
   {
+    label: "nav.tools",
+    items: [{ label: "nav.searchLists", path: "/tools/search-lists/" }],
+  },
+  {
     label: "nav.settings",
     items: [
       { label: "nav.dns", path: "/settings/dns/" },
@@ -186,4 +190,19 @@ export function topCrumbs(pathname: string, given: PageName | null): TopCrumb[] 
   const parent: TopCrumb = { kind: "parent", label: item.label, path: item.path }
   if (given === null || given.name === "" || !samePath(given.path, pathname)) return [group, parent]
   return [group, parent, { kind: "name", name: given.name }]
+}
+
+// The keys of the address of Search lists (docs/07-parity/04-tools.md): the name, an address as
+// `device` or a device of clients.toml as `client`, and the record type.
+export type SearchTarget = { name?: string; device?: string; client?: string; type?: string }
+
+// The link target of Search lists. A key with no text stays out of the address. The query log,
+// the Devices page and the page itself link with it, so no feature imports another.
+export function searchHref(target: SearchTarget) {
+  const search: SearchTarget = {}
+  for (const key of ["name", "device", "client", "type"] as const) {
+    const value = target[key]
+    if (value !== undefined && value !== "") search[key] = value
+  }
+  return { to: "/tools/search-lists/", search } as const
 }

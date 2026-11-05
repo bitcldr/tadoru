@@ -9,13 +9,14 @@ row of the panel. Use the sidebar to open a page, change the theme and log out.
 The top of the sidebar shows "Tadoru" and "辿る, to trace a path to its end". Tadoru (辿る) is
 Japanese for following a path to its end. Click it to open the overview.
 
-The pages are in four groups:
+The pages are in five groups:
 
 | Group    | Pages                                       |
 | -------- | ------------------------------------------- |
 | Monitor  | Overview, Query log, Cache                  |
 | Filter   | Blocklists, Rules, Devices                  |
 | Serve    | Zones                                       |
+| Tools    | Search lists                                |
 | Settings | DNS, This node, Blocking, Accounts, History |
 
 The sidebar marks the page that is open. Only an administrator sees Accounts.

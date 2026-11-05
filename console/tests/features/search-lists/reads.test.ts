@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import { QueryObserver } from "@tanstack/query-core"
 
-import { isSearchBusy, searchQuery } from "../../../features/search-lists/reads.ts"
+import { isSearchBusy, searchFailure, searchQuery } from "../../../features/search-lists/reads.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import type { SearchAnswer } from "../../../lib/api/search.ts"
 import { json, problem } from "../../helpers.ts"
@@ -97,4 +97,16 @@ test("isSearchBusy is true for the 429 of another search only", () => {
   assert.equal(isSearchBusy({ type: "/problems/too-many-in-flight", title: "", status: 429 }), false)
   assert.equal(isSearchBusy({ type: "/problems/search-busy", title: "", status: 503 }), false)
   assert.equal(isSearchBusy({ type: "/problems/search-unavailable", title: "", status: 503 }), false)
+})
+
+test("searchFailure names each refusal of the search by its status and its type", () => {
+  const failure = (status: number, type: string) => searchFailure({ type, title: "", status })
+  assert.equal(failure(400, "/problems/bad-request"), "refused")
+  assert.equal(failure(404, "/problems/no-client"), "no-client")
+  assert.equal(failure(429, "/problems/search-busy"), "busy")
+  assert.equal(failure(503, "/problems/search-unavailable"), "unavailable")
+  // The 429 of the guard, a 400 of the proxy header, and a problem of the console show as they come.
+  assert.equal(failure(429, "/problems/too-many-in-flight"), "other")
+  assert.equal(failure(400, "/problems/proxy-header"), "other")
+  assert.equal(failure(0, "console/network"), "other")
 })
