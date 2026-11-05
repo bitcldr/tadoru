@@ -355,6 +355,8 @@ draft in the order of the file. Each text is a `Phrase`.
 The keys of the read-only page stay, in "Words on the screen" below. The keys here change or are
 new. The task that builds each part adds its exact words to `common.json` and moves its rows to
 "Words on the screen", which `tests/features/devices/words.test.ts` holds to `common.json`.
+The edits of a device also need words that this table did not list: the menu of a row, the marks,
+the conflict line, the review and the link to the Rules page. They are in "Words on the screen".
 
 | Key                          | Text                                                                                                                          |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -392,8 +394,6 @@ new. The task that builds each part adds its exact words to `common.json` and mo
 | `devices.form.cname`         | Test the names inside an answer                                                                                               |
 | `devices.form.canary`        | Tell Firefox that this network filters DNS                                                                                    |
 | `devices.form.relay`         | Private Relay of Apple                                                                                                        |
-| `devices.removeDevice`       | Remove {{name}}?                                                                                                              |
-| `devices.removeDeviceLine`   | After the save, the queries of this device show as Every other device.                                                        |
 | `devices.removeGroup`        | Remove {{name}}?                                                                                                              |
 | `devices.removeGroupLine`    | After the save, the policy of this group is gone.                                                                             |
 | `devices.groupInUse`         | {{name}} still has {{count, number}} devices                                                                                  |
@@ -409,6 +409,12 @@ new. The task that builds each part adds its exact words to `common.json` and mo
 | `devices.title`              | Devices                                                                                                            |
 | `devices.intro`              | The names and groups of clients.toml. Edit that file on the server.                                                |
 | `devices.readAgain`          | Read again                                                                                                         |
+| `devices.remove`             | Remove                                                                                                             |
+| `devices.undo`               | Undo                                                                                                               |
+| `devices.rowActions`         | Actions of {{name}}                                                                                                |
+| `devices.mark.new`           | new                                                                                                                |
+| `devices.mark.changed`       | changed                                                                                                            |
+| `devices.mark.removed`       | removed                                                                                                            |
 | `devices.device`             | Device                                                                                                             |
 | `devices.group`              | Group                                                                                                              |
 | `devices.pickedBy`           | Picked by                                                                                                          |
@@ -451,6 +457,15 @@ new. The task that builds each part adds its exact words to `common.json` and mo
 | `devices.form.groupTaken`    | Another group has this name. Pick another name.                                                                    |
 | `devices.form.tooManyNames`  | A field holds {{most, number}} names at most. Remove some names.                                                   |
 | `devices.form.addressNeeded` | Give the answer an IPv4 address, an IPv6 address or both.                                                          |
+| `devices.removeDevice`       | Remove {{name}}?                                                                                                   |
+| `devices.removeDeviceLine`   | After the save, the queries of this device show as Every other device.                                             |
+| `devices.conflict`           | Another change of clients.toml came first, in revision {{revision}}.                                               |
+| `devices.keepMine`           | Keep your list                                                                                                     |
+| `devices.takeTheirs`         | Take the list of revision {{revision}}                                                                             |
+| `devices.pickFirst`          | Pick a list first above each table that shows a newer revision.                                                    |
+| `devices.reviewAbout`        | "Save changes" sends each list of clients.toml that changed to the server.                                         |
+| `devices.comments`           | Comments of the file stay in place. A removal can leave one above another entry. Comments in an entry are lost.    |
+| `devices.toRules`            | Open the Rules page                                                                                                |
 
 ### Decisions
 
@@ -499,13 +514,16 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
       "The addresses that pick each device, in `GET /api/clients`" of
       `docs/99-reference/server-requests.md`. Extend `tests/features/devices/words.test.ts`. About
       250 lines.
-- [ ] Give the devices their edits: "Add a device", the form of a device in the form drawer,
-      "Edit", "Remove" with its question and "Undo", the marks, the save bar, the review with the
-      check, the refusals and the merge after a 409. Show the new `devices.intro` and
-      `devices.unnamed`, which stop telling the user to edit `clients.toml` on the server. Test that a refusal `client[1].subnets` marks
-      the second device, and that a 409 with an unchanged list `group` gives no conflict. Update
-      `manual/devices.md` with the edits of a device, and the 409 and the refusals under "Errors".
-      About 400 lines.
+- [x] 5a. Give the devices the path of a save: "Remove" with its question and "Undo", the marks,
+      the save bar, the review with the check, the refusals and the merge after a 409. Test that a
+      refusal `client[1].subnets` marks the second device, and that a 409 with an unchanged list
+      `group` gives no conflict. Update `manual/devices.md` with the removal of a device and the
+      review, and the 409 and the refusals under "Errors". About 400 lines.
+- [ ] 5b. Give the devices "Add a device", the form of a device in the form drawer, and "Edit".
+      Show the new `devices.intro` and `devices.unnamed`, which stop telling the user to edit
+      `clients.toml` on the server, and `devices.unnamedViewer`. Update `manual/devices.md` with
+      the add and the edit of a device. About 300 lines. Task 5 was one line of about 700 lines,
+      so it is two steps.
 - [ ] Give the groups their edits: "Add a group", the form of a group with the lists of
       `GET /api/blocking`, "Edit", "Remove" with its two dialogs, the patterns that name the
       group, and "Use the built-in policy" on `default`. Test that a refusal `group.kids.sources`

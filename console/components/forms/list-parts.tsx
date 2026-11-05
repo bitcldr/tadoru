@@ -58,6 +58,9 @@ type ReviewProps = {
   groups: ChangeGroup[]
   // The line under the title: what "Save changes" sends.
   about: string
+  // The line about the comments of the file (ADR-040.3), that of
+  // blocking.toml where the page gives none.
+  comments?: string
   // The line that asks for a pick while a read of another list waits.
   pickFirst: string
   // The draft holds the tag of a read.
@@ -101,7 +104,7 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
 // While the save sends, nothing closes the drawer, and "Back" is off. The
 // review closes when the save works.
 export function ListsReview(props: ReviewProps) {
-  const { groups, about, pickFirst, ready, conflict, stale, saving, unknown, refusal, check } = props
+  const { groups, about, comments, pickFirst, ready, conflict, stale, saving, unknown, refusal, check } = props
   const { onOpen, onClose, onSave, finalFocus } = props
   const changes = groups.flatMap((group) => group.changes)
   const { t } = useTranslation()
@@ -178,7 +181,7 @@ export function ListsReview(props: ReviewProps) {
                 </ul>
               </section>
             ))}
-            <p className="text-muted-foreground text-sm">{t("settings.list.comments")}</p>
+            <p className="text-muted-foreground text-sm">{comments ?? t("settings.list.comments")}</p>
           </FormDrawerBody>
           <FormDrawerFooter {...reviewFooter(saving)}>
             <FormDrawerCancel word="back" />

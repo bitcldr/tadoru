@@ -5,6 +5,7 @@
 // `t`, so this file gives keys of common.json and no English.
 import { addressForm } from "../../lib/address-form.ts"
 import type { DevicePolicy } from "../../lib/api/devices.ts"
+import type { Problem } from "../../lib/api/problem.ts"
 import type { BlockingSettings } from "../../lib/api/settings.ts"
 import { textOf } from "../../lib/blocking/names.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
@@ -29,12 +30,14 @@ export const DEVICE_LISTS: readonly ListSpec[] = [
 export type Selector = { value: string; link: string | null }
 
 // A device of the draft, or the row of every other device. `arrivedOn`
-// holds the listening addresses of this server.
+// holds the listening addresses of this server. `refused` is the refusal of
+// the server that names the device, or null.
 export type DeviceRow =
   | {
       kind: "named"
       key: string
       mark: Mark | null
+      refused: Problem | null
       name: string
       group: string
       addresses: Selector[]
@@ -68,7 +71,9 @@ export type GroupRow = {
 // its place. The row of every other device comes last, with the group
 // `default`, because it is not one device. An address links to its queries
 // only where the read holds it for the device, and the row is not new or
-// changed, because the server does not use the draft before the save.
+// changed, because the server does not use the draft before the save. A
+// refusal that names the device by its place in the sent list marks its row
+// (ADR-040.6).
 export function deviceRows(state: ListsState, policy: DevicePolicy): DeviceRow[] {
   const rows: DeviceRow[] = rowsOf(state, "client").map((row) => {
     const name = textOf(row.entry.name)
@@ -77,6 +82,7 @@ export function deviceRows(state: ListsState, policy: DevicePolicy): DeviceRow[]
       kind: "named",
       key: row.key,
       mark: row.mark,
+      refused: state.refusal !== null && state.refusal.key === row.key ? state.refusal.problem : null,
       name,
       group: groupOf(row.entry),
       addresses: strings(row.entry.addresses).map((value) => ({ value, link: linkOf(value, read?.addresses ?? []) })),
@@ -239,6 +245,13 @@ export function devicesOf(state: ListsState, group: string): string[] {
 // gives no pattern.
 export function patternsNaming(blocking: BlockingSettings | null, group: string): string[] {
   return (blocking?.regex ?? []).filter((regex) => regex.groups?.includes(group) === true).map((regex) => regex.pattern)
+}
+
+// True where the refusal is about blocking.toml, such as a pattern that
+// names a group that the save removes. The page then links to the Rules
+// page.
+export function aboutRules(problem: Pick<Problem, "file">): boolean {
+  return problem.file?.split("/").pop() === "blocking.toml"
 }
 
 // The group of a device: the one that it names, or `default`.

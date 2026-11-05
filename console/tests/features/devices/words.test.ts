@@ -10,7 +10,7 @@ import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import { deviceInputs, deviceOf, groupInputs, groupOf } from "../../../features/devices/entries.ts"
 import { DEVICE_LISTS, deviceRows, groupRows } from "../../../features/devices/view.ts"
 import { keyMaker } from "../../../lib/drafts/list-changes.ts"
-import { initialLists, withListsRead } from "../../../lib/drafts/lists-draft.ts"
+import { addEntry, editEntry, initialLists, removeEntry, withListsRead } from "../../../lib/drafts/lists-draft.ts"
 import { listsOfRead } from "../../../lib/drafts/lists-read.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { english, wordsTable } from "../../helpers.ts"
@@ -109,6 +109,28 @@ test("each error of Done in the form of a device and of a group has a text", () 
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
 
+// tables.tsx builds these keys from a mark.
+test("each mark of a device has a text", () => {
+  const policy: DevicePolicy = {
+    clients: [],
+    file: {
+      client: [
+        { name: "a", addresses: ["192.168.1.1"] },
+        { name: "b", addresses: ["192.168.1.2"] },
+      ],
+    },
+    groups: [group({})],
+  }
+  const read = listsOfRead(DEVICE_LISTS, policy.file as Readonly<Record<string, unknown>>)
+  let draft = withListsRead(initialLists(DEVICE_LISTS, "clients"), read, undefined, keyMaker("d")).state
+  draft = editEntry(draft, "client", "d-1", { name: "a", addresses: ["192.168.1.9"] })
+  draft = removeEntry(draft, "client", "d-2")
+  draft = addEntry(draft, "client", { name: "c", subnets: ["10.0.0.0/8"] }, keyMaker("n"))
+  const marks = deviceRows(draft, policy).flatMap((row) => (row.kind === "named" && row.mark ? [row.mark] : []))
+  assert.deepEqual(marks, ["changed", "removed", "new"])
+  for (const mark of marks) assert.equal(typeof english(`devices.mark.${mark}`), "string", mark)
+})
+
 // The page and its tables name the parts of the screen with these keys.
 test("the page and the tables use the keys of the screen", () => {
   const source = ["page.tsx", "tables.tsx"]
@@ -130,20 +152,33 @@ test("the page and the tables use the keys of the screen", () => {
     "devices.groups.rules",
     "devices.groups.answer",
     "devices.also",
+    "devices.remove",
+    "devices.undo",
+    "devices.rowActions",
+    "devices.conflict",
+    "devices.keepMine",
+    "devices.takeTheirs",
+    "devices.pickFirst",
+    "devices.reviewAbout",
+    "devices.comments",
+    "devices.toRules",
+    "devices.removeDevice",
+    "devices.removeDeviceLine",
   ]) {
     assert.ok(source.includes(`"${key}"`), `the devices page does not use ${key}`)
   }
 })
 
-// The page keeps the draft of clients.toml, and an address opens the query
-// log with ?device=. No control edits yet.
-test("the page starts the draft of clients.toml, and links an address to its queries", () => {
+// The page keeps the draft of clients.toml, with the removal of a device, the
+// save bar and the review, and an address opens the query log with ?device=.
+test("the page edits the devices through the draft of clients.toml, and links an address to its queries", () => {
   const read = (file: string) => readFileSync(new URL(`../../../features/devices/${file}`, import.meta.url), "utf8")
   const page = read("page.tsx")
   assert.match(page, /useListsEdit\(DEVICE_LISTS, "device", CLIENTS_LISTS\)/)
-  for (const control of ["edit.add", "edit.edit", "edit.remove", "SaveBar"]) {
-    assert.ok(!page.includes(control), `the page has ${control}`)
+  for (const control of ['edit.remove("client"', 'edit.undo("client"', "<SaveBar", "<ListsReview"]) {
+    assert.ok(page.includes(control), `the page has no ${control}`)
   }
+  assert.ok(!page.includes("PUT"), "the page never sends the file as text (ADR-008)")
   assert.match(read("tables.tsx"), /logHref\(\{ range: "1h", device: address\.link \}\)/)
   assert.match(
     read("tables.tsx"),
