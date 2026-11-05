@@ -415,3 +415,278 @@ fn the_measure_of_the_lists() {
         "the count after the run is not what dbstat reads"
     );
 }
+
+/// What the rows of a phase of [`the_fold_on_a_snapshot_under_ingestion`] showed.
+#[derive(Debug, Default)]
+struct Ingested {
+    rows: u64,
+    /// The longest time with no new row committed, while rows came.
+    longest_gap: std::time::Duration,
+    /// The longest time from the record of a row to its commit, as the monitor saw it.
+    longest_wait_us: u64,
+    waits_us: Vec<u64>,
+    wal_peak: u64,
+}
+
+impl Ingested {
+    fn say(&mut self, phase: &str) {
+        self.waits_us.sort_unstable();
+        let p99 = self
+            .waits_us
+            .get(self.waits_us.len().saturating_mul(99) / 100)
+            .copied()
+            .unwrap_or(0);
+        println!(
+            "{phase}: {} rows committed, the longest gap {:?}, the longest wait of a row {} ms, \
+             p99 {} ms, the write-ahead log at most {} MiB",
+            self.rows,
+            self.longest_gap,
+            self.longest_wait_us / 1000,
+            p99 / 1000,
+            self.wal_peak / MIB
+        );
+    }
+}
+
+/// Watch the commits of the rows that `record` sends, every 10 ms, until `done`.
+fn watch_rows(
+    reader: &Connection,
+    path: &std::path::Path,
+    base: Instant,
+    last_id: &mut i64,
+    done: &dyn Fn() -> bool,
+) -> Ingested {
+    let mut seen = Ingested::default();
+    let mut last_new = Instant::now();
+    while !done() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let now_us = u64::try_from(base.elapsed().as_micros()).unwrap();
+        let rows: Vec<(i64, i64)> = reader
+            .prepare_cached("SELECT id, elapsed_us FROM queries WHERE id > ?1 ORDER BY id")
+            .unwrap()
+            .query_map([*last_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        if let Some(&(id, _)) = rows.last() {
+            seen.longest_gap = seen.longest_gap.max(last_new.elapsed());
+            last_new = Instant::now();
+            *last_id = id;
+        }
+        for (_, sent_us) in rows {
+            let wait = now_us.saturating_sub(u64::try_from(sent_us).unwrap());
+            seen.longest_wait_us = seen.longest_wait_us.max(wait);
+            seen.waits_us.push(wait);
+            seen.rows += 1;
+        }
+        seen.wal_peak = seen.wal_peak.max(wal_bytes(path));
+    }
+    seen
+}
+
+/// The fold of a busy hour on its own snapshot while rows come at `TADORU_RATE` a second (2000 by
+/// default): `TADORU_BUSY_ROWS` rows (1,000,000) in the current hour, 100,000 names, and the
+/// writer loop of a store. It says the longest gap of the commits, the longest wait of a row, the
+/// drops and the peak of the write-ahead log, while the thread reads and the writer publishes.
+/// Then the control: `fold_now` folds the same hour again on the writer, under the same rows.
+/// `cargo test --release -p state --lib -- --ignored the_fold_on_a_snapshot_under_ingestion
+/// --nocapture`
+#[test]
+#[ignore = "a measure, run by hand in release mode"]
+fn the_fold_on_a_snapshot_under_ingestion() {
+    let busy_rows = i64::try_from(number("TADORU_BUSY_ROWS", 1_000_000)).unwrap();
+    let rate = number("TADORU_RATE", 2000);
+    let dir = tempfile::tempdir().unwrap();
+    drop(TelemetryStore::open(dir.path(), Retention::default()).unwrap());
+    let path = dir.path().join(FILE);
+    let hour = now_millis() / HOUR_MS * HOUR_MS;
+    {
+        let connection = Connection::open(&path).unwrap();
+        insert_rows(&connection, hour, 1, busy_rows, 100_000, 1, 1000);
+        checkpoint(&connection);
+    }
+    let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+    let reader =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let watermark = || -> i64 {
+        reader
+            .query_row(
+                "SELECT COALESCE(MAX(folded_rowid), 0) FROM stats_watermark",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    let base = Instant::now();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let producer = {
+        let log = telemetry.log.clone();
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut sent = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                let due = u64::try_from(base.elapsed().as_millis()).unwrap() * rate / 1000;
+                while sent < due {
+                    log.record(QueryRow {
+                        name: Some(format!("r{sent}.example.")),
+                        elapsed_us: u64::try_from(base.elapsed().as_micros()).unwrap(),
+                        ..QueryRow::new(now_millis(), 1, 0, Source::Forwarded)
+                    });
+                    sent += 1;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            sent
+        })
+    };
+    // The rows come for a second before the switches are known, so the first pass starts under
+    // them. The rows of that second are not watched: they committed before the watch.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let mut last_id: i64 = reader
+        .query_row("SELECT MAX(id) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    let started = Instant::now();
+    telemetry.store.reload(Retention::default(), true, true);
+    let mut snapshot = watch_rows(&reader, &path, base, &mut last_id, &|| {
+        watermark() >= busy_rows && started.elapsed().as_secs() >= 2
+    });
+    println!(
+        "the fold of the busy hour on its snapshot: {:?} to the watermark {}",
+        started.elapsed(),
+        watermark()
+    );
+    snapshot.say("while the thread read and the writer published");
+    let lost = || -> i64 {
+        reader
+            .query_row("SELECT COALESCE(SUM(lost), 0) FROM drops", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    println!("{} rows recorded as dropped so far", lost());
+
+    let folding = {
+        let store = telemetry.store.clone();
+        let log = telemetry.log.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            store.fold_now(&log).unwrap();
+            started.elapsed()
+        })
+    };
+    let mut control = watch_rows(&reader, &path, base, &mut last_id, &|| {
+        folding.is_finished()
+    });
+    println!(
+        "the control, fold_now of the same hour on the writer: {:?}",
+        folding.join().unwrap()
+    );
+    control.say("while the writer folded");
+
+    stop.store(true, Ordering::Relaxed);
+    let sent = producer.join().unwrap();
+    let pending = telemetry.log.dropped();
+    drop(telemetry);
+    let (written, lost): (i64, i64) = reader
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM queries WHERE id > ?1),
+                    (SELECT COALESCE(SUM(lost), 0) FROM drops)",
+            [busy_rows],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    println!(
+        "{sent} rows sent at {rate} a second: {written} written, {lost} recorded as dropped, \
+         {pending} dropped and not yet recorded at the stop"
+    );
+}
+
+/// The publication of a pass of 24 hours of full lists, and of one hour, and the peak of the
+/// memory of the process while the thread reads the 24 hours. Each hour holds 1001 names, 1001
+/// blocked names and 1001 clients, each name of 253 bytes, the longest that DNS allows, so each
+/// list holds 1000 keys and `other`. Linux only: it reads `/proc/self/status`.
+/// `cargo test --release -p state --lib -- --ignored the_publication_of_a_full_pass --nocapture`
+#[test]
+#[ignore = "a measure, run by hand in release mode"]
+fn the_publication_of_a_full_pass() {
+    let long = |kind: char, hour: i64, at: i64| -> String {
+        let label = format!("{kind}{hour}-{at}.");
+        format!("{label}{}", "x".repeat(253 - label.len() - 9) + ".example.")
+    };
+    let hour_rows = |hour: i64| -> Vec<QueryRow> {
+        let start = HOUR + hour * HOUR_MS;
+        (0..1001)
+            .flat_map(|at| {
+                let client = std::net::IpAddr::from([10, 0, u8::try_from(at / 250).unwrap(), {
+                    u8::try_from(at % 250).unwrap()
+                }]);
+                [
+                    QueryRow {
+                        client: Some(client),
+                        name: Some(long('f', hour, at)),
+                        ..QueryRow::new(start + at, 1, 0, Source::Forwarded)
+                    },
+                    QueryRow {
+                        client: Some(client),
+                        name: Some(long('b', hour, at)),
+                        ..QueryRow::new(start + 2000 + at, 1, 0, Source::Blocked)
+                    },
+                ]
+            })
+            .collect()
+    };
+    let log = log();
+    for hour in 0..24 {
+        log.write(&hour_rows(hour));
+    }
+    checkpoint(&log.writer);
+    let status = |field: &str| -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix(field))
+            .and_then(|rest| rest.trim().trim_end_matches(" kB").parse::<u64>().ok())
+            .unwrap()
+            * 1024
+    };
+    // 5 sets the peak of the resident memory back to what is resident now.
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    let before = status("VmRSS:");
+
+    let publish = |folding: &mut super::folding::Folding| -> std::time::Duration {
+        loop {
+            let started = Instant::now();
+            folding.turn(&log.writer, &log.privacy);
+            if let Some(outcome) = folding.take_outcome() {
+                assert_eq!(outcome, "written");
+                return started.elapsed();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    let mut folding =
+        super::folding::Folding::new(&log.path, Arc::new(Limits::new(Retention::default())));
+    let took = publish(&mut folding);
+    let peak = status("VmHWM:");
+    let lists: i64 = log
+        .writer
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM stats_domains) + (SELECT COUNT(*) FROM stats_clients)
+                  + (SELECT COUNT(*) FROM stats_blocked)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    println!(
+        "the publication of 24 hours, {lists} rows of lists: {took:?}; the peak of the memory \
+         {} MiB over the {} MiB before the pass",
+        peak.saturating_sub(before) / MIB,
+        before / MIB
+    );
+
+    log.write(&hour_rows(0)[..1]);
+    folding.due_now();
+    let took = publish(&mut folding);
+    println!("the publication of one hour of full lists: {took:?}");
+}

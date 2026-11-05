@@ -2269,3 +2269,76 @@ What the figures say:
   is an estimate from the steps, not a measure (review A-SD-004).
 - At 16 GiB, the rate of 2 GiB gives a redaction of about 9 minutes and about 10 minutes of
   scrub work. That is an estimate from the two sizes, not a measure.
+
+## The fold of a busy hour on a snapshot of its own
+
+Measured 2026-11-04 in release mode, on the code of the commit that records it, on top of
+`fa0786b0`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory,
+local NVMe disk). The load average was 8 to 12 from other builds. The fold reads each pass on a
+thread of its own, and the writer writes what it read and then cuts the write-ahead log (ADR-325).
+The tests are in `crates/state/src/telemetry/measure_tests.rs`, and both are ignored.
+
+### A busy hour under rows that keep coming
+
+`cargo test --release -p state --lib -- --ignored the_fold_on_a_snapshot_under_ingestion
+--nocapture`. It writes 1,000,000 rows into the current hour, 100,000 names and 1000 clients
+(`TADORU_BUSY_ROWS`), and opens the writer loop of a store on them. A thread records 2000 rows a
+second (`TADORU_RATE`) for the whole test. The first pass starts a second later, when the switches
+are known. A reader watches the commits every 10 ms: the longest gap with no new row, the time from
+the record of each row to its commit, and the size of the write-ahead log. Then the control:
+`fold_now` folds the same hour again, on the writer, under the same rows.
+
+| What                                                   | Run 1       | Run 2       |
+| ------------------------------------------------------ | ----------- | ----------- |
+| The pass of the busy hour, to its watermark            | 10.2 s      | 10.8 s      |
+| The longest gap of the commits while the thread read   | 133 ms      | 142 ms      |
+| The longest wait of a row, and its 99th percentile     | 142, 135 ms | 143, 135 ms |
+| Rows dropped while the thread read                     | 0           | 0           |
+| The write-ahead log at most                            | 12 MiB      | 13 MiB      |
+| The control: `fold_now` of the same hour on the writer | 11.8 s      | 12.0 s      |
+| The longest gap of the commits while the writer folded | 11.6 s      | 11.9 s      |
+| Rows dropped while the writer folded                   | 19,466      | 19,840      |
+
+A gap of about 130 ms is the time that 2000 rows a second take to fill a batch of 256 rows. So the
+thread costs the writer nothing that the watch can see, and the publication of the hour, one
+transaction of its bucket and about 3,000 rows of lists, and the cut of the log after it, fit
+within one batch. On the writer, the same fold stops the commits for its whole length, and the
+queue of 4096 rows drops the rest. Two earlier runs, on the code before the cut after each answer,
+gave the same figures within 2 s and 10 ms.
+
+The write-ahead log grew by about 1.2 MiB a second under the snapshot, about 630 bytes a row at
+2000 rows a second, so a pass of this hour holds about 13 MiB. At the default `retention_mib` of
+512, the allowance of a pass is 32 MiB, so at 2000 rows a second a pass that reads for more than
+about 25 s is cancelled, and the next one waits five minutes. At R rows a second the log grows by
+630 x R bytes a second, so a pass may read for 32 MiB / (630 x R), 25 s x 2000 / R. The thread reads
+about 90,000 rows a second, so it reads an hour of N rows in N / 90,000 s, and the pass is
+cancelled where N x R is more than 32 MiB x 90,000 / 630, about 4.8 x 10^9. An hour holds N <=
+min(3600 x R, 2.7 million) rows: the rows of the hour, and at most what the file holds, about 2.7
+million rows at 512 MiB (2.6 million in 525 MiB in the measure of the live read above). The file
+fills within the hour above about 750 rows a second, so from there N is 2.7 million, and N x R
+passes the bound at about 1,800 rows a second. Below 750 rows a second, 3600 x R x R stays under it.
+That figure, about 1,800 rows a second, counts the log of the inserts alone. At such a rate the file
+is full, so each new row makes the prune remove an old one, and those deletes grow the log too:
+the rate where the passes stop is lower, down to about 900 where a delete writes as much log as an
+insert. Both are estimates from this measure, on this machine, and no cancel was measured. That is
+the limit that the manual names (decision 142).
+
+### The publication of a full pass, and its memory
+
+`cargo test --release -p state --lib -- --ignored the_publication_of_a_full_pass --nocapture`.
+It writes 24 hours, each with 1001 names, 1001 blocked names and 1001 clients, every name of 253
+bytes, so every list holds 1000 keys and `other`. One pass reads all 24 hours on its thread, and the
+writer publishes them: 72,072 rows of lists. The peak of the memory of the process is read from
+`/proc/self/status` after its reset.
+
+| What                                                         | Run 1           | Run 2           |
+| ------------------------------------------------------------ | --------------- | --------------- |
+| The turn of the writer that publishes the 24 hours           | 445 ms          | 432 ms          |
+| The turn of the writer that publishes one hour of the same   | 56 ms           | 53 ms           |
+| The peak of the memory over the memory before the pass       | 16 MiB (13 MiB) | 17 MiB (15 MiB) |
+
+The turn includes the cut of the log after the answer: the earlier runs, before that cut, took 14 to
+15 ms for one hour and 435 to 447 ms for 24 hours. The publication of 24 hours of full lists is the
+longest stop of the writer that the fold has left. A pass holds that many hours only when it
+catches up, after a restart or a cancel. The peak of 16 to 18 MiB holds what the pass read and the
+cache of the connection of the thread, inside the bound of 20 to 30 MB that the plan gave.

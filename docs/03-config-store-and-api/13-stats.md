@@ -63,7 +63,12 @@ default size"):
   not slow it.
 - The fold of an hour of 1,000,000 rows and 100,000 names takes 11 to 16 s in one transaction.
   An hour of 20,000 rows takes 0.15 s. The fold rebuilds an hour that has a new row from all its
-  rows, so a busy hour that is still current pays this again at each pass of five minutes.
+  rows, so a busy hour that is still current pays this again at each pass of five minutes. A thread
+  of its own reads it (ADR-325): under 2000 rows a second, the writer commits every 130 to 140 ms
+  as without a fold, and drops no row, where the same fold on the writer stops the commits for
+  about 12 s and drops 20,000 rows. The write of one hour and the cut of the log after it take about
+  55 ms, and of 24 hours of full lists about 0.44 s (`99-reference/benchmarks.md`, "The fold of a busy hour on a snapshot of its
+  own").
 - An hour of lists, with 1000 names, 1000 clients and 1000 blocked names, takes 217 to 307 KB
   of pages, by the length of the names. An hour of counts takes 175 bytes in a log with three record
   types and one code, and 2.5 KiB at most.

@@ -688,10 +688,35 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         known, the rows give way by age and not by size, and a failed measure lets them give way
         (decision 123). A writer that stops cancels the thread. A count that is too high is not
         found in a running server: the tests compare it with `dbstat` after every write.
-- [ ] A busy hour does not stop the writer at each pass (measure of 2026-11-04: 11 to 16 s for
+- [x] A busy hour does not stop the writer at each pass (measure of 2026-11-04: 11 to 16 s for
       1,000,000 rows, and the fold rebuilds a current hour from all its rows at each pass of five
       minutes). A reader must still see one bucket whole, and the percentiles stay exact. One way
       is to fold the hour in steps.
+      - What it built, beyond the line. Not steps: each step would still stop the writer, and a
+        bucket must be whole. Every pass of the writer loop runs on a thread of its own, with a
+        read-only connection that it opens (`telemetry/folding.rs`, ADR-325). In one read
+        transaction it reads the watermark, runs `pending` and reads each hour with `read_hour`.
+        The writer writes what it read in one transaction with `write_folds`, to the last row of
+        the snapshot. The write drops the answer where a redaction, a purge or a fold of the
+        writer came after the start, where the watermark moved, or where the switches changed,
+        and the next pass starts at once. The writer cancels the pass at a redaction, a purge or a
+        fold of its own, where the write-ahead log grew past a sixteenth of `retention_mib` (16 MiB
+        at least), after 10 minutes, and at the stop. The thread ends within one statement,
+        through a progress handler (the `hooks` feature of rusqlite), and no pass starts until it
+        has ended, and then the writer cuts the log. No pass starts while the scrub of a
+        redaction is owed. While a pass reads, the prune by size does not count the growth of the
+        log up to the allowance, so no row gives way to it (decision 141), nor to the log of its
+        own deletes past it. The log warns where the passes of one watermark are cancelled three times in a row.
+        A thread that cannot start is a warning, never a fold on the writer. Measured
+        under 2000 rows a second: the writer commits every 130 to 140 ms through a pass of
+        1,000,000 rows and drops no row, where the same fold on the writer stops it for about 12 s.
+        The write of 24 hours of full lists takes 0.44 s, and a pass of them peaks at 17 MiB.
+        `fold_now` and the fold inside a redaction of `client` still run on the writer.
+- [ ] A larger or adaptive allowance of the write-ahead log for a fold on its snapshot. At the
+      default `retention_mib` the allowance is 32 MiB, so a sustained rate above about 900 to
+      1,800 queries a second, an estimate from the measure, cancels the passes of a busy hour late
+      in the hour, and its counts wait until the rate falls. The maintainer kept the allowance for
+      now (decision 142).
 - [x] Each list of `GET /api/stats/top` says whether a later hour of its range had questions but
       holds no list, because `store_names` or `store_clients` was off then or a purge cleared it.
       `GET /api/stats/top-blocked` says this with `exact` (until decision 138 gave it
