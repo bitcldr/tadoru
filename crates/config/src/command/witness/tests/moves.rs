@@ -165,6 +165,28 @@ fn a_move_of_three_steps_times_its_soa_alone() {
     );
 }
 
+/// A generation that lifts the wait of a zone takes its zone before from the stopped stand-in that
+/// served during the wait, which holds none of its records: no record of it takes the time of
+/// that generation, and the zone is unrepaired until task 4 (review R-RT3-001). Break: diff the
+/// stand-in, and every record takes the time of the generation.
+#[test]
+fn a_generation_that_lifts_a_wait_times_no_record() {
+    let (_dir, manager, live) = waiting();
+    manager.start_record_times();
+    edit_lab(&manager, 5, 9, NOW + 200);
+    assert_eq!(
+        stop_in(&live, "lab-test"),
+        Some(None),
+        "control: the wait is lifted"
+    );
+    let lab = zone::ZoneId::new("lab-test").unwrap();
+    let rows = manager.times_known(&lab).flatten();
+    assert!(
+        rows.as_ref().is_none_or(|rows| rows.rows.is_empty()),
+        "{rows:?}"
+    );
+}
+
 /// The address of `ns.lab.test` as `live` serves it.
 fn lab_host(live: &Live) -> Option<String> {
     let name = dns_proto::Name::from_text("ns.lab.test").unwrap();
