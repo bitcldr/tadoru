@@ -12,6 +12,7 @@ import type { Translate } from "@/lib/feedback/problem-message"
 import { searchHref, type SearchTarget } from "@/lib/navigation"
 import { askOf, type FieldErrors } from "@/features/search-lists/ask"
 import { SearchForm } from "@/features/search-lists/form"
+import { Matches } from "@/features/search-lists/matches"
 import { SearchedPath } from "@/features/search-lists/path"
 import { searchFailure, searchQuery } from "@/features/search-lists/reads"
 
@@ -108,6 +109,9 @@ export function SearchLists() {
             <SearchedPath answer={query.data} ask={ask} />
           )}
         </section>
+      ) : null}
+      {shown && !query.isFetching && query.error === null && query.data !== undefined ? (
+        <Matches answer={query.data} />
       ) : null}
     </div>
   )

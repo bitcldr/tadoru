@@ -412,7 +412,7 @@ this section only, through its second parameter.
       `manual/search-lists.md`, add it to `manual/README.md`, and add the group to the table of
       `manual/the-console.md`. Remove the row of the search from `server-requests.md`. About 400
       lines.
-- [ ] 3b. Build the table "Rules that cover the name", with the link of each row and its two
+- [x] 3b. Build the table "Rules that cover the name", with the link of each row and its two
       lines on a phone. Add it to `manual/search-lists.md`. About 200 lines. Task 3 was about 600
       lines, so it is two steps.
 - [ ] Add the two links into the page (decision 181). `searchHref` of `lib/navigation.ts`, a pure
