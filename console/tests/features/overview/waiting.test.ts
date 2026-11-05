@@ -9,8 +9,15 @@ import { readFixture } from "../../helpers.ts"
 const fixture = readFixture()
 const panels = Object.keys(PANEL_PROBES) as PanelName[]
 
-test("the overview has the five waiting panels of the plan", () => {
-  assert.deepEqual(panels.toSorted(), ["answerParts", "devicesPerHour", "recordTypes", "topBlocked", "transports"])
+test("the overview has the six waiting panels of the plan", () => {
+  assert.deepEqual(panels.toSorted(), [
+    "answerParts",
+    "devicesPerHour",
+    "latency",
+    "recordTypes",
+    "topBlocked",
+    "transports",
+  ])
 })
 
 test("the probes look for the route and the fields of the plan", () => {
@@ -19,6 +26,7 @@ test("the probes look for the route and the fields of the plan", () => {
   assert.deepEqual(PANEL_PROBES.recordTypes, { kind: "field", schema: "Hour", field: "qtypes" })
   assert.deepEqual(PANEL_PROBES.transports, { kind: "field", schema: "Hour", field: "transports" })
   assert.deepEqual(PANEL_PROBES.answerParts, { kind: "field", schema: "Hour", field: "forwarded" })
+  assert.deepEqual(PANEL_PROBES.latency, { kind: "route", method: "GET", path: "/api/stats/latency" })
 })
 
 // The fixture has the route and the fields of every panel. A copy without
@@ -65,10 +73,10 @@ test("panelReady is true only for a document that has the probe of the panel", (
 
 // The overview keeps each panel a WaitingPanel. A panel that the console draws gives its content
 // as the children, which show only where the probe is ready. The parts of "How answered" keep the
-// line under the donut.
+// line under the donut. The card of response times waits in its own place in the cards.
 test("the overview keeps each panel a waiting panel, and draws only the panels it can", () => {
   const page = readFileSync(new URL("../../../features/overview/page.tsx", import.meta.url), "utf8")
-  for (const panel of panels.filter((name) => name !== "answerParts")) {
+  for (const panel of panels.filter((name) => name !== "answerParts" && name !== "latency")) {
     const self = new RegExp(`<WaitingPanel [^>]*panel="${panel}" />`)
     const parent = new RegExp(`<WaitingPanel [^>]*panel="${panel}">`)
     assert.match(page, DRAWN.includes(panel) ? parent : self, panel)

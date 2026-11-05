@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { readHourly, readTop, readTopBlocked } from "../../../lib/api/stats.ts"
+import { readHourly, readLatency, readTop, readTopBlocked } from "../../../lib/api/stats.ts"
 import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
 const FROM = 1789134000000
@@ -48,6 +48,38 @@ test("readHourly gives the problem of a 503", async () => {
   assert.ok(!result.ok)
   assert.equal(result.problem.status, 503)
   assert.equal(result.problem.detail, "the query log does not run")
+})
+
+const LATENCY = {
+  answers: 51234,
+  queries: 51300,
+  since: FROM,
+  counting: true,
+  p50: { from_us: 0, to_us: 100 },
+  p95: { from_us: 31600, to_us: 42200 },
+  p99: { from_us: 10000000 },
+}
+
+test("readLatency sends GET /api/stats/latency with from and to, and gives the bands", async () => {
+  const { calls, send } = stubFetch(() => json(LATENCY))
+  const result = await readLatency({ from: FROM, to: TO }, undefined, send)
+  assert.equal(calls[0]?.url, `/api/stats/latency?from=${FROM}&to=${TO}`)
+  assert.equal(calls[0]?.init.method, "GET")
+  assert.deepEqual(result, { ok: true, data: LATENCY, etag: undefined })
+})
+
+test("readLatency passes its signal to fetch", async () => {
+  const { nextCall, send } = heldFetch()
+  const controller = new AbortController()
+  void readLatency({ from: FROM, to: TO }, controller.signal, send)
+  assert.ok(followsSignal(await nextCall(), controller))
+})
+
+test("readLatency gives the problem of a 503", async () => {
+  const { send } = stubFetch(unavailable)
+  const result = await readLatency({ from: FROM, to: TO }, undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 503)
 })
 
 test("readTop sends names as domains, with from, to and limit, and gives the ranks, names_since and names_missing", async () => {

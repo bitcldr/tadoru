@@ -6,7 +6,7 @@
 import { type Probe, probeView } from "../../lib/api/capabilities.ts"
 import type { ApiState } from "../../lib/api/openapi.ts"
 
-export type PanelName = "topBlocked" | "devicesPerHour" | "recordTypes" | "transports" | "answerParts"
+export type PanelName = "topBlocked" | "devicesPerHour" | "recordTypes" | "transports" | "answerParts" | "latency"
 
 export const PANEL_PROBES: Readonly<Record<PanelName, Probe>> = {
   // Request D7: a top list of blocked names.
@@ -18,6 +18,8 @@ export const PANEL_PROBES: Readonly<Record<PanelName, Probe>> = {
   transports: { kind: "field", schema: "Hour", field: "transports" },
   // The split of "How answered" into authoritative, resolved and forwarded.
   answerParts: { kind: "field", schema: "Hour", field: "forwarded" },
+  // The response times of the whole range, for the card "Response time" (10.07 of the server).
+  latency: { kind: "route", method: "GET", path: "/api/stats/latency" },
 }
 
 // Whether the server can fill the panel. A page reads the route of a panel only then, because a

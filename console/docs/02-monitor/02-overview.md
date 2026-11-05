@@ -23,14 +23,15 @@ the range, and each read takes the ends of the range from the clock when it star
 (`features/overview/reads.ts`). So when one poll crosses the start of a UTC hour, a top list can
 cover a range one hour later than the hours. The next poll reads them all again and heals it.
 
-| Route                        | Role     | What the page does with the answer                                     |
-| ---------------------------- | -------- | ---------------------------------------------------------------------- |
-| `GET /api/health`            | Open     | Gives the problems of the status icon                                  |
-| `GET /api/stats/hourly`      | Any role | Gives the cards and the charts. `from` and `to` are epoch milliseconds |
-| `GET /api/stats/top`         | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)      |
-| `GET /api/stats/top-blocked` | Any role | Gives the top blocked names, where the OpenAPI document has the route  |
-| `GET /api/blocking/sources`  | Any role | Gives the card "Rules on lists", the sum of `serving.rules`            |
-| `GET /api/info`              | Any role | Gives the start of the server and the settings that wait for a restart |
+| Route                        | Role     | What the page does with the answer                                         |
+| ---------------------------- | -------- | -------------------------------------------------------------------------- |
+| `GET /api/health`            | Open     | Gives the problems of the status icon                                      |
+| `GET /api/stats/hourly`      | Any role | Gives the cards and the charts. `from` and `to` are epoch milliseconds     |
+| `GET /api/stats/latency`     | Any role | Gives the bands of Response time, where the OpenAPI document has the route |
+| `GET /api/stats/top`         | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)          |
+| `GET /api/stats/top-blocked` | Any role | Gives the top blocked names, where the OpenAPI document has the route      |
+| `GET /api/blocking/sources`  | Any role | Gives the card "Rules on lists", the sum of `serving.rules`                |
+| `GET /api/info`              | Any role | Gives the start of the server and the settings that wait for a restart     |
 
 - `GET /api/health` answers `live`, `revision`, `listen` and `upstreams`, and the optional parts
   `last_failure`, `blocking`, `blocking_disabled`, `dnssec`, `clock`, `certificates`,
@@ -47,6 +48,16 @@ cover a range one hour later than the hours. The next poll reads them all again 
   add up to `queries`. An hour that an older build counted has none of these fields. `devices` is
   also absent for an hour where no question names a client, and for an hour first counted with
   `store_clients` off.
+- `GET /api/stats/latency` answers `{ answers, queries, since, counting, p50, p95, p99 }` for the
+  same `from` and `to`. Each percentile is a band `{ from_us, to_us }`, the band of time that holds
+  it. `from_us` is inside the band, and `to_us` is outside it. The last band, 10 s and more, has no
+  `to_us`. The bands of the hours add up, so the percentiles are of the whole range. `answers`
+  counts the answers that the bands hold. It is less than `queries` where hours keep no bands, such
+  as hours that an older build counted. `since` is the start of the oldest hour with bands, and is
+  absent where no hour has them. The three bands are absent where `answers` is 0. `counting` is
+  `true` where an hour of the range is still being counted, as on `GET /api/stats/hourly`. Every
+  range of the overview ends now, so it is nearly always `true`, and the card does not use it. A
+  query log that does not run answers 503.
 - `GET /api/stats/top` answers `{ ranks, names_since, names_missing }` since contract 3
   (ADR-055). `ranks` is `[{ key, queries, blocked }]`, busiest first. One last row with the key
   `other` sums the rest. The page sends `limit=10`. `names_since` is the start of the oldest hour
@@ -75,12 +86,16 @@ encodes the rest.
   `lib/api/stats.ts`. `readTop` takes `list` as `names` or `devices`, and sends it as `domains`
   or `clients`. It gives the whole answer, `TopRanks`, so the cache keeps `names_since` too.
   `topQuery` adds the ends of the range that it asked for, as `TopRead`.
+- `readLatency({ from, to }, signal?, send?)` in `lib/api/stats.ts` gives the whole answer,
+  `Latency`. `latencyQuery(range)` reads it under `keys.latency(range)`, and adds the ends of the
+  range that it asked for, as `LatencyRead`. The card needs `from` to tell whether `since` is later
+  than the first hour of the range.
 - `readTopBlocked({ from, to, limit }, ...)` in `lib/api/stats.ts` gives the whole answer,
   `TopBlocked`. `topBlockedQuery` adds the ends of the range, as `TopBlockedRead`.
 - `readBlocklists(signal?, send?)` in `lib/api/blocklists.ts`.
 - `readInfo(signal?, send?)` in `lib/api/info.ts`.
 - The queries: `healthQuery`, `infoQuery` and `sourcesQuery` in `lib/api/`, because other pages
-  read those keys too. `hourlyQuery(range)`, `topQuery(list, range)` and
+  read those keys too. `hourlyQuery(range)`, `latencyQuery(range)`, `topQuery(list, range)` and
   `topBlockedQuery(range)` in `features/overview/reads.ts`, because they hold the rule of the
   range.
 
@@ -251,6 +266,13 @@ range wait for the server: decision 150 plans a server task in `10-web-console/0
 of the server, which adds them from hourly histograms of the durations
 (`docs/99-reference/server-requests.md`). Until then, the figures stay those
 of the latest hour, and the line under them names the slowest hour of the range.
+
+The card does not use the bands yet. `latencyCard(read)` gives what the card will show from them
+(ADR-063): "empty" for a range with no queries, "none" for a range whose hours keep no bands,
+"waiting" for a server without the route, or the three bands with the note of the hours that the
+server left out. `bandParts(band, lang)` gives the upper edge of a band after "<", rounded up, in
+four signs at most, and the last band after "≥". `latencyPanel(view, panel)` gives the panel of the
+card from the view of the probe.
 
 From 1280 px (`xl`), the three cards sit side by side, in the shares 6, 4 and 2 of the width.
 Query activity gets the most room, because two of its three figures are counts that can have
@@ -463,6 +485,7 @@ log uses it for its filters. The probes of the panels are data, in `features/ove
 | Record types            | `hasField("Hour", "qtypes")`                | D9      |
 | Transports              | `hasField("Hour", "transports")`            | none    |
 | Parts of How answered   | `hasField("Hour", "forwarded")`             | none    |
+| Response time           | `hasRoute("GET", "/api/stats/latency")`     | none    |
 
 The probes name the route and the fields of the server. A wrong name keeps a panel waiting, and a
 change of one line fixes it. A waiting panel keeps its title and place, and says "Arrives with a
@@ -763,6 +786,9 @@ lists:
 - [x] Name the latest hour beside the title of Response time, and the slowest hour of the range
       with its p95 under the figures, or say once that the latest hour has the highest p95,
       until the server gives percentiles of the whole range (decision 150 of the maintainer).
+- [x] Read `GET /api/stats/latency` with the ends of the range, only where the OpenAPI document
+      has the route, and give each band as a figure of four signs at most (`latencyCard`,
+      `bandParts`, ADR-063).
 
 ## Testing
 
@@ -783,7 +809,7 @@ lists:
   an icon of its own shape and color for each level, the popup that a resting pointer, a tap and
   a key open, its title and its width at 360 px, the problems and the start, the gray circle
   before the first read, the question mark of a failed read, and the icon beside the title.
-- `tests/features/overview/reads.test.ts`: the hours and a top list read the ends of the range at
+- `tests/features/overview/reads.test.ts`: the hours, the response times and a top list read the ends of the range at
   the time of the read, under a key of the range, and a failed read throws its problem.
 - `tests/features/overview/names-reach.test.ts`: a quiet night gives no note, a cut by the size
   bound and hours with `store_names` off give the hour where the list starts, a range with no
@@ -827,7 +853,13 @@ lists:
   all" only where every query has a part. `missingPhrase` gives no line for 0, and its count
   otherwise. Each swatch is a whole literal of the source.
 - `tests/features/overview/card-data.test.ts`: the sums of the cards, the rule count, and the
-  percentiles of the newest hour. The slowest hour has its own time, the oldest of two equal hours
+  percentiles of the newest hour. `latencyCard` gives the three bands, a range with no queries is
+  empty, a range whose hours keep no bands has no figures, `since` gives its note only where hours
+  were left out and it is later than the first hour of the range, a `since` at the first hour
+  gives the general note, and `counting` gives no note. `latencyPanel` waits for a server without
+  the route, loads while the document loads, and keeps the last times after a failed read.
+  `bandParts` gives each upper edge rounded up after "<" in four signs at most, also for each of
+  the 41 edges of the server, the last band after "≥", and the numbers of the language. The slowest hour has its own time, the oldest of two equal hours
   is the slowest, the line names no second hour where the newest hour is the slowest, and a range
   of one hour has no line. `words.test.ts` holds from the source that the latest hour is beside the
   title, before the figures, that it describes the list of the figures, that the line of the

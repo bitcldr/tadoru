@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { hourlyQuery, topBlockedQuery, topQuery } from "../../../features/overview/reads.ts"
+import { hourlyQuery, latencyQuery, topBlockedQuery, topQuery } from "../../../features/overview/reads.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { rangeOf } from "../../../lib/polling/overview-range.ts"
 import { json, stubFetch } from "../../helpers.ts"
@@ -60,6 +60,21 @@ test("the top blocked names read ten rows of the range, under a key of the range
   assert.equal(Number(sent.searchParams.get("from")), rangeOf("7d", to).from)
   assert.equal(sent.searchParams.get("limit"), "10")
   assert.deepEqual(read, { from: rangeOf("7d", to).from, to, ...answer })
+})
+
+// The times of the whole range, as the server gives them (decision 179 of the maintainer), with the
+// ends of the range, so the card can tell whether `since` is later than the first hour.
+test("the response times read the ends of the range at the time of the read, under a key of the range, with its ends", async () => {
+  const answer = { answers: 4, queries: 4, counting: true, since: 0, p50: { from_us: 0, to_us: 100 } }
+  const { calls, send } = stubFetch(() => json(answer))
+  const query = latencyQuery("30d", send)
+  assert.deepEqual(query.queryKey, ["stats", "latency", "30d"])
+  const read = await makeQueryClient().query(query)
+  const sent = new URL(calls[0]?.url ?? "", "http://console.invalid")
+  const to = Number(sent.searchParams.get("to"))
+  assert.equal(sent.pathname, "/api/stats/latency")
+  assert.equal(Number(sent.searchParams.get("from")), rangeOf("30d", to).from)
+  assert.deepEqual(read, { from: rangeOf("30d", to).from, to, ...answer })
 })
 
 test("a failed read of the hours throws its problem", async () => {

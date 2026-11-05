@@ -1732,6 +1732,8 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   Normal categories use gray, while crimson keeps its meaning for blocked or failed queries.
   Adjacent gray shades can be close, so legends, numbers, tips and separators remain necessary.
   The separation measurements of the old hue palette no longer apply.
+- **Superseded:** ADR-063 supersedes point 2 and the hour labels of the consequences. Response
+  time shows percentiles of the whole range as bands.
 
 ## ADR-061: The version is the last line of the sidebar, under the user menu (supersedes the place of the version in ADR-056)
 
@@ -1796,3 +1798,38 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     the removal names the pattern where `GET /api/blocking` answers.
   - Most refusals of a device name only the list or the member today. They show above the table
     until the server names the place (`server-requests.md`).
+
+## ADR-063: Response time shows percentiles of the whole range as bands (supersedes point 2 and the hour labels of ADR-060)
+
+- **Context:** ADR-060 showed p50, p95 and p99 of the latest recorded hour, because percentiles
+  of hours do not add up. On 2026-11-04 the maintainer asked to name that hour beside the title,
+  and the slowest hour of the range under the figures, until the server gives percentiles of a
+  range (decision 150). The server now has `GET /api/stats/latency`. Each hour keeps how many of
+  its answers took each of 42 bands of time, and the bands of a range add up. So the answer gives
+  the band that holds each percentile of the whole range. Every range of the overview ends now,
+  so each range had the same latest hour, and a change of the range did not change the figures.
+- **Decision:**
+  1. Response time shows p50, p95 and p99 of the whole selected range, from
+     `GET /api/stats/latency`. Beside the title, a gray line names the range, such as "Last 24
+     hours". The latest hour and the line of the slowest hour go, because the chart of queries
+     shows each hour (decision 179).
+  2. Each figure is the upper edge of its band after "<", rounded up so that the sign stays true,
+     such as "<1.8 ms" for the band from 1.33 ms to 1.78 ms. The last band, 10 s and more, shows
+     "≥10 s". A figure has four signs at most, so the three figures fit their columns at 1280 px
+     with the sidebar open and at 360 px (decision 184).
+  3. Where the server left hours out, a note says so. Where `since` is later than the first hour of
+     the range, the note names it: "The times count from 14:00 on" (decision 161). Else the note
+     names no hour. The card has no note of `counting`, because an hour of a range that ends now is
+     nearly always still being counted.
+  4. Query activity names its range beside its title in the same way. Blocklists shows a current
+     count, which the range does not change, and names no range (decision 185).
+  5. The page reads the times only where the OpenAPI document has the route. A server without it
+     keeps the card in its place with the waiting line (ADR-013).
+- **Why not both edges, such as "1.4-1.8 ms":** two edges do not fit a column of about 80 px, and
+  neither does a word, such as "under 1.8 ms". The page already shows "<0.1 ms" for a time under
+  0.05 ms. **Why not the middle of the band:** it can be above the real time, and a figure must
+  not claim more than the server knows.
+- **Consequences:** The figures change with the range, and they agree with the query log of the
+  same range. A figure can be up to about a third above the real time, and more where the
+  rounding to four signs adds to it, such as "<0.2 ms" for an edge of 0.133 ms. The exact
+  percentiles of each hour stay in `GET /api/stats/hourly`, and the console no longer shows them.

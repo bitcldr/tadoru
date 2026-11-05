@@ -356,6 +356,8 @@ family of its routes.
 | `GET /api/health`, `GET /api/info`                                          | `["health"]`, `["info"]`                                         | no               |
 | `GET /api/stats/hourly`, the top lists                                      | `["stats", "hourly", span]`, `["stats", "top", list, span]`      | no               |
 | The busiest devices that the query log offers                               | `["stats", "top", "devices", "log", range]`                      | no               |
+| `GET /api/stats/top-blocked`                                                | `["stats", "top-blocked", span]`                                 | no               |
+| `GET /api/stats/latency`                                                    | `["stats", "latency", span]`                                     | no               |
 | `GET /api/blocking/state`                                                   | `["blocking", "state"]`                                          | no               |
 | `GET /api/blocking/sources`                                                 | `["blocking", "sources"]`                                        | no               |
 | `GET /api/queries`                                                          | `["queries", filters]`                                           | no               |
