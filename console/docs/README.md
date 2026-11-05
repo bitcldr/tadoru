@@ -18,7 +18,7 @@ When a phase changes state, update this table. "Docs written" means that the fea
 | ------------- | ----------- | -------------------------------------------------------------------------------------------------- |
 | 01 foundation | in progress | The release workflow waits for a git remote, and the screenshots of 01-shell.md wait for a browser |
 | 02 monitor    | done        | Exit criteria met. The cache design waits                                                          |
-| 03 filter     | in progress | The edits of `blocking.toml` are done, ADR-040. The devices design is a draft                      |
+| 03 filter     | in progress | The edits of `blocking.toml` are done, ADR-040. The devices design is approved                     |
 | 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer                        |
 | 05 cluster    | not started | Waits for clustering in the server (its phase 14)                                                  |
 | 06 serve      | in progress | Zones and records done. Transfers and NOTIFY designed. DHCP and the rest wait                      |

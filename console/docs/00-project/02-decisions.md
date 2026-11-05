@@ -1749,3 +1749,50 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   the edge of the sidebar. The sidebar hides fully and has no state with icons only, so the line
   needs no rule of its own for that state. Before the answer, the line keeps its height, so the
   user menu does not move.
+
+## ADR-062: The devices page edits `clients.toml` through one draft of lists, and a group keeps its name (extends ADR-040.6 and ADR-043)
+
+- **Context:** The server now reads `clients.toml` with `GET /api/clients`, checks a change with
+  `POST /api/clients/check`, and changes the file with `PATCH /api/clients`. The file holds two
+  lists of tables, `[[client]]` and `[[group]]`. A `PATCH` takes a list whole, as for
+  `blocking.toml`. The read also has `file`, the two lists in the shape that `PATCH` takes back.
+  `PUT /api/clients` replaces the whole file with TOML text. A refusal of a group can name the
+  group by its name, such as `group.kids.sources`, and not by its place. On 2026-11-04, the
+  maintainer chose the five points of the design in `03-devices.md` (decisions 154 to 158).
+- **Decision:**
+  1. The devices page edits the devices and the groups in phase 03 (decision 154). Both lists of
+     `clients.toml`, `client` and `group`, go into one draft of lists (ADR-043). Each list has its
+     own base, conflict and pick, under one tag, one save and one review. The bases come from
+     `file` of the read.
+  2. The page never uses `PUT /api/clients`, nor the text that `GET /api/clients` answers with
+     `Accept: text/plain`, because the console edits configuration in forms with `PATCH` only
+     (ADR-008).
+  3. `useListsEdit` takes the file as a parameter: its query, its change, its check, the place of
+     its lists in the read, and its name for the refusals. The Blocklists and Rules pages pass
+     `blocking.toml` and do not change.
+  4. A group that devices of the draft are in cannot go. The dialog of its removal names those
+     devices and offers no removal (decision 155).
+  5. The name of a group does not change after its add, as the id of a source (ADR-040.5). A
+     rename is a new group, an edit of each device of the group, and a removal, in one save
+     (decision 156).
+  6. Each address of a device that the read holds links to the query log with `?device=`. A
+     subnet and a listening address have no link, because the query log filters by one address
+     (decision 157).
+  7. The form of a group edits its own blocked and allowed names in two text areas, one name on
+     each line (decision 158).
+  8. This point extends ADR-040.6. A refusal `group.<name>.<member>` of `clients.toml` marks the
+     group of that name in the sent list. The server writes the name, and a name is unique in the
+     list, so the console guesses nothing. A place, such as `client[1].subnets`, marks the entry at
+     that place, as ADR-040.6 says. Every other refusal shows above the devices table.
+- **Why not move the devices to `default` on the removal of their group:** the policy of those
+  devices then changes in silence. **Why not a rename that rewrites the devices:** a group then has
+  no stable name in the merge after a 409, and a pattern of `blocking.toml` that names the group
+  breaks. **Why not a link by the device name:** a name changes, and the query log of old queries
+  keeps the old name. **Why not a form for each name:** a group can hold 1000 names in each list.
+- **Consequences:**
+  - A save of `clients.toml` makes the next save of `blocking.toml` answer 409, and the merge
+    keeps the edits, as between the three screens of ADR-040.
+  - The server refuses a group that a pattern of `blocking.toml` still names. The question before
+    the removal names the pattern where `GET /api/blocking` answers.
+  - Most refusals of a device name only the list or the member today. They show above the table
+    until the server names the place (`server-requests.md`).

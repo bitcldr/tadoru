@@ -1,8 +1,5 @@
 # The Devices
 
-> This design is a draft for the review of the maintainer. The page map does not change until the
-> maintainer approves it.
-
 ## What
 
 The devices page shows each device that `clients.toml` names on the server, with its group and
@@ -459,7 +456,7 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
 - [x] Write `deviceRows`, `groupRows` and `isUnnamed`, with their tests.
 - [x] Build the page with "Read again", the two tables, and the loading, empty and error states.
       Write `manual/devices.md`.
-- [ ] Write ADR-062 from the decisions 154 to 158. The devices page edits both lists of
+- [x] Write ADR-062 from the decisions 154 to 158. The devices page edits both lists of
       `clients.toml` through one draft of lists, and never uses `PUT /api/clients`. A group keeps
       its name. A group with devices is not removed. A refusal `group.<name>.<member>` marks the
       group of that name (extends ADR-040.6). Update the line of this feature in
