@@ -340,7 +340,11 @@ Each hour also says how the questions were answered and how they came:
 
 An hour that an earlier release counted has none of these fields.
 
-The server folds the query log into the hourly counts every five minutes. The hour that holds now,
+The server folds the query log into the hourly counts every five minutes. The fold reads the log
+beside the writes, so a busy hour does not make the new rows wait. A redaction, a purge, or a
+change of `store_names` or `store_clients` while a fold reads drops that fold, and the next one
+starts at once, so the counts can wait longer than five minutes while these repeat. The log says
+when a fold starts and when it ends. The hour that holds now,
 and the hour before it in the minutes after it ended, come from the query log itself where the
 counts do not hold all of it yet. One count of those rows answers every read for 10 seconds, so
 the answer is at most 10 seconds behind the log, and the overview, which asks three routes at once,

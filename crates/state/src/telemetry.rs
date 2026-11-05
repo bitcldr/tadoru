@@ -40,6 +40,8 @@ mod filter;
 mod fold_tests;
 mod folding;
 #[cfg(test)]
+mod folding_tests;
+#[cfg(test)]
 mod hourly_tests;
 #[cfg(test)]
 mod lists_tests;
@@ -2268,7 +2270,7 @@ fn write_rows(
     // Due at once, so a restart catches up whatever the last run left, and a dashboard opened a
     // minute after a start has something to draw. A pass that stops at its bound is followed at
     // once, so a server catching up on a month of rows does not take days to do it.
-    let mut folding = folding::Folding::new();
+    let mut folding = folding::Folding::new(path);
     // Owed at the start, so a crash between a redaction and the end of its scrub, or a stop
     // while a reader held the log, is scrubbed now (ADR-324).
     let mut scrub = scrub::Scrub::owed_at_start();
@@ -2290,7 +2292,7 @@ fn write_rows(
                 // recorded ahead of it and would then keep the value.
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     write_and_clear(&connection, &mut batch, dropped, privacy, live);
-                    do_work(&connection, work, privacy, &mut scrub, path);
+                    do_work(&connection, work, privacy, &mut scrub, &mut folding, path);
                     pruning.lists_changed();
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
@@ -2323,9 +2325,8 @@ fn write_rows(
             pruning.run(&connection, retention, path);
         }
 
-        // The folding, on the writer thread because it writes. Every five minutes,
-        // so a dashboard is at most that far behind and the pass is cheap
-        // (`13-stats.md`).
+        // The folding: every five minutes, so a dashboard is at most that far behind. A thread
+        // of its own reads the pass on a snapshot, and the writer writes what it read (ADR-325).
         if folding.turn(&connection, privacy) {
             pruning.lists_changed();
         }
@@ -2350,6 +2351,7 @@ fn write_rows(
                 privacy,
                 live,
                 &mut scrub,
+                &mut folding,
                 path,
             );
             return;
@@ -2506,13 +2508,16 @@ fn write_and_clear(
 /// Do one piece of work that is not a row.
 ///
 /// A redaction runs under [`scrub::Redacting`], and owes a scrub whether it committed or not.
+/// Both move the generation of the fold, so no pass that a thread read before them writes.
 fn do_work(
     connection: &Connection,
     work: Work,
     privacy: &Privacy,
     scrub: &mut scrub::Scrub,
+    folding: &mut folding::Folding,
     path: &Path,
 ) {
+    folding.moved();
     let (column, purge, who, at, live, done) = match work {
         Work::Fold { done } => {
             let _ = done.send(aggregate(connection, privacy));
@@ -2729,6 +2734,7 @@ fn keep_counts(connection: &Connection, privacy: &Privacy) -> Result<(), StoreEr
 /// For the shutdown path. A bounded number of passes, because a sender that keeps
 /// sending must not be able to hold the process open: past that, what is left is
 /// counted as dropped, which is what the counter is for.
+#[allow(clippy::too_many_arguments)]
 fn drain(
     connection: &Connection,
     waiting: &std::sync::mpsc::Receiver<Work>,
@@ -2736,6 +2742,7 @@ fn drain(
     privacy: &Privacy,
     live: &Live,
     scrub: &mut scrub::Scrub,
+    folding: &mut folding::Folding,
     path: &Path,
 ) {
     for _ in 0..DRAIN_PASSES {
@@ -2757,7 +2764,7 @@ fn drain(
                 // busy".
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     write_and_clear(connection, &mut batch, dropped, privacy, live);
-                    do_work(connection, work, privacy, scrub, path);
+                    do_work(connection, work, privacy, scrub, folding, path);
                     empty = false;
                 }
                 Err(_) => break,
@@ -4837,6 +4844,7 @@ mod tests {
                 &Privacy::default(),
                 &Live::default(),
                 &mut scrub::Scrub::owed_at_start(),
+                &mut folding::Folding::new(&dir.path().join(FILE)),
                 &dir.path().join(FILE),
             );
         });
@@ -7300,6 +7308,9 @@ fn as_json(value: &impl serde::Serialize) -> Result<String, StoreError> {
 /// this server is for is thousands of rows. A histogram per bucket would make it
 /// incremental, and it would also make the percentiles approximate. Exactness first,
 /// and `13-stats.md` says which way to go if this ever hurts.
+///
+/// This runs on the writer, for [`TelemetryStore::fold_now`]. The passes of the writer loop read
+/// on a snapshot of their own thread, and the writer writes what they read (`folding.rs`, ADR-325).
 fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, StoreError> {
     // Not before a generation has said what may be written. The store opens before
     // the configuration is read, and a pass in that moment would build a top list of
@@ -8003,6 +8014,8 @@ fn read_hour(connection: &Connection, hour: i64, reading: Reading) -> Result<Hou
     if bucket.queries == 0 {
         return Ok(HourFold::Empty { hour });
     }
+    #[cfg(test)]
+    folding_tests::held::stop(folding_tests::held::Stop::InHour);
     let names = match reading.names {
         true => Some(Names {
             domains: top_of(connection, hour, Top::Domains, reading)?,
@@ -8136,6 +8149,8 @@ fn write_hour(
             ],
         )
         .map_err(|error| StoreError::failed("writing an hourly bucket", &error))?;
+    #[cfg(test)]
+    folding_tests::between_writes::run();
 
     // Each list counts the pages that it takes and gives back.
     if let Some(names) = &counted.names {

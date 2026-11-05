@@ -114,9 +114,15 @@ the watermark past a question of a later hour, where an update row was written l
 hour. Found by review.
 
 A pass rebuilds a day of hours at most, and a pass that reaches that bound is
-followed by another at once. The writer takes nothing off its queue while it folds.
-One transaction over a month of hours is a stall the query path pays for in dropped
-rows.
+followed by another at once. One transaction over a month of hours is a stall the query path pays
+for in dropped rows.
+
+A thread of its own reads each pass, on a read snapshot of its own connection, and the writer
+writes what it read in one transaction (ADR-325). So the writer goes on writing rows while the
+thread reads a busy hour, and stops only for the write. The watermark moves to the last row of the
+snapshot. A pass that a redaction, a purge, a fold of the writer or a change of the privacy
+switches overtakes is dropped, and the next pass starts at once. `fold_now` and the fold inside a
+redaction of `client` still run on the writer.
 
 ### The top lists are bounded per bucket
 
