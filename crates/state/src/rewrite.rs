@@ -41,6 +41,9 @@ use crate::error::StoreError;
 
 #[cfg(test)]
 mod aside_tests;
+mod check;
+#[cfg(test)]
+mod check_tests;
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
