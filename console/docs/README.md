@@ -14,15 +14,15 @@ One row per phase. The status values are `not started`, `docs written`, `in prog
 When a phase changes state, update this table. "Docs written" means that the feature files exist.
 "Done" means that the exit criteria in the `00-phase.md` of the phase are met.
 
-| Phase         | Status      | Notes                                                                         |
-| ------------- | ----------- | ----------------------------------------------------------------------------- |
-| 01 foundation | in progress | Next: the calls outside TanStack Query. The release workflow waits too        |
-| 02 monitor    | done        | Exit criteria met. The cache design waits                                     |
-| 03 filter     | in progress | The edits of `blocking.toml` are done, ADR-040. The devices design is a draft |
-| 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer   |
-| 05 cluster    | not started | Waits for clustering in the server (its phase 14)                             |
-| 06 serve      | in progress | Zones and records done. Transfers and NOTIFY designed. DHCP and the rest wait |
-| 07 parity     | not started | Functions of the reference server. Waits for phase 11 of the server           |
+| Phase         | Status      | Notes                                                                                              |
+| ------------- | ----------- | -------------------------------------------------------------------------------------------------- |
+| 01 foundation | in progress | The release workflow waits for a git remote, and the screenshots of 01-shell.md wait for a browser |
+| 02 monitor    | done        | Exit criteria met. The cache design waits                                                          |
+| 03 filter     | in progress | The edits of `blocking.toml` are done, ADR-040. The devices design is a draft                      |
+| 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer                        |
+| 05 cluster    | not started | Waits for clustering in the server (its phase 14)                                                  |
+| 06 serve      | in progress | Zones and records done. Transfers and NOTIFY designed. DHCP and the rest wait                      |
+| 07 parity     | not started | Functions of the reference server. Waits for phase 11 of the server                                |
 
 ## Map
 

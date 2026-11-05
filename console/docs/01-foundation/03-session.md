@@ -59,7 +59,10 @@ of an older session does not end a newer session.
 ### The route functions
 
 `readSession`, `logIn`, `setUp` and `logOut` are in `lib/api/session.ts`. Each one calls a function
-of the SDK through `call` of `02-api-client.md`.
+of the SDK through `call` of `02-api-client.md`. The pages run `logIn`, `setUp` and `logOut` as
+mutations: `logInChange`, `setUpChange` and `logOutChange` of the same file. A login and a setup
+go through `runSecret` of `lib/api/secret-change.ts`, which resets the mutation after each answer,
+so the page keeps no password after a refusal.
 
 - `readSession` sends `GET /api/session`. The session context calls it once on mount, and "Try
   again" calls it after a failed read. It first sets the state `reading`. An answer with an

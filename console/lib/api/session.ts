@@ -9,6 +9,7 @@ import type { Identity, Role } from "../session/store.ts"
 import { call, type Result } from "./client.ts"
 import * as sdk from "./gen/sdk.gen.ts"
 import { keys } from "./keys.ts"
+import { secretChange } from "./secret-change.ts"
 import {
   BAD_BODY_PROBLEM_TYPE,
   consoleProblem,
@@ -226,4 +227,20 @@ function toIdentity(answer: unknown): Result<Identity> {
     return { ok: false, problem: consoleProblem(UNKNOWN_ROLE_PROBLEM_TYPE, `the server named the role "${role}"`) }
   }
   return { ok: true, data: { id, user, role }, etag: undefined }
+}
+
+// The login, the setup and the log out as changes of the cache of queries (ADR-046). They fill or
+// clear the store, which stays the source of the identity and the forgery token. They mark no
+// answer: the end of a session drops the answers (end-session.ts). The variables of a login and a
+// setup hold a password, so those two leave the cache as they settle.
+export function logInChange(send?: typeof fetch) {
+  return secretChange({ mutationFn: (login: Gen.Login) => logIn(login, send) })
+}
+
+export function setUpChange(send?: typeof fetch) {
+  return secretChange({ mutationFn: (setup: Gen.Setup) => setUp(setup, send) })
+}
+
+export function logOutChange(send?: typeof fetch) {
+  return { mutationFn: () => logOut(send), gcTime: 0 }
 }

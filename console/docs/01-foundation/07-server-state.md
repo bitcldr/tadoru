@@ -447,10 +447,9 @@ of pages.
   the cache when it ends, and its variables keep no step or signal of a closed page. The
   changes of the accounts and the tokens give the `Result` of their route, or the outcome of
   `makeAccount`, and never throw either. The add of an account, a password set by an admin and
-  the add of a token, and the change of your own password, leave the cache as they settle
-  (`secret` of `features/accounts/reads.ts`,
-  with `gcTime: 0` behind it), because their variables hold a password or their answer holds the
-  secret of a token.
+  the add of a token, the change of your own password, a login and a setup leave the cache as
+  they settle (`secretChange` of `lib/api/secret-change.ts`, with `gcTime: 0` behind it), because
+  their variables hold a password or their answer holds the secret of a token.
 - Problem documents. A failed read throws its `Problem` into `query.error`. A failed change gives
   its `Problem` in its outcome, or throws it into `mutation.error`. `problemMessage` and
   `problemText` stay.
@@ -679,9 +678,18 @@ gives the new path of each file.
       `features/zones/use-remove-zone.ts`, onto `zoneQuery(id)`. `askRemoval` of
       `features/zones/reads.ts` reads it at each ask. A page that closes cancels the read, and a
       read that the cache cancels shows nothing too.
-- [ ] Move the login, `logIn` in `features/session/login-page.tsx`, onto a mutation.
-- [ ] Move the setup, `setUp` in `features/session/setup-page.tsx`, onto a mutation.
-- [ ] Move the log out, `logOut` in `components/shell/user-menu.tsx`, onto a mutation.
+- [x] Move the login, `logIn` in `features/session/login-page.tsx`, onto a mutation.
+      `logInChange` of `lib/api/session.ts` holds it. Its variables hold the password, so it
+      leaves the cache as it settles (`secretChange`, which moved from `features/accounts/reads.ts`
+      to `lib/api/secret-change.ts` for it). `runSecret` resets the observer of the page after each
+      answer, so a refused login keeps no password in it. The login still drops the answers before
+      its move.
+- [x] Move the setup, `setUp` in `features/session/setup-page.tsx`, onto a mutation.
+      `setUpChange` holds it, as `secretChange`, and the page sends it through `runSecret`. The
+      setup still moves before it drops the answers.
+- [x] Move the log out, `logOut` in `components/shell/user-menu.tsx`, onto a mutation.
+      `logOutChange` holds it, with `gcTime: 0`. A second log out while one runs still sends no
+      request, because `logOut` joins the one that runs.
 
 ## Testing
 
@@ -730,6 +738,14 @@ gives the new path of each file.
   and a failed read again shows its failure, not the files before. The History page opened from
   a settings form shows its own loading state, and a form opened from the History page reads
   only the newest page.
+- `tests/lib/api/session.test.ts`: a login runs as a mutation, fills the store, and leaves the
+  cache with its password. A refused login and a setup leave the cache too, and the setup leaves
+  the store empty. A log out runs as a mutation and clears the store.
+- `tests/lib/api/secret-change.test.ts`: after a refused login through `runSecret`, the observer
+  holds no variables, and without the reset it still holds the password. The type refuses a
+  secret change whose variables are a string.
+- `tests/components/session-calls.test.ts`: no file outside `lib/api/` imports `logIn`, `setUp`
+  or `logOut` as a value, and the check finds each way to write the import.
 - `tests/features/query-log/reads.test.ts`: the offered devices read the ten busiest devices of
   the range under their own key, and the top list of the overview keeps a second entry for the
   same range. The offer of "1h" stays while "24h" reads, a failed read of "24h" offers none, and

@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query"
 import { useLocation } from "@tanstack/react-router"
 import { RiLogoutBoxRLine, RiMore2Line, RiPaletteLine, RiUserLine } from "@remixicon/react"
 import { useState } from "react"
@@ -23,7 +24,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/c
 import { useTheme } from "@/contexts/theme"
 import { useLeaveGuard } from "@/contexts/unsaved"
 import { SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
-import { logOut } from "@/lib/api/session"
+import { logOutChange } from "@/lib/api/session"
 import { failed } from "@/lib/feedback/toast"
 import { ACCOUNT_PATH, isCurrentPage } from "@/lib/navigation"
 import { sessionEnd } from "@/lib/session/end"
@@ -50,6 +51,7 @@ export function UserMenu({ session }: { session: Session }) {
   // The time when the menu opened, so the end of the session shows with its
   // date when it falls on another day.
   const [openedAt, setOpenedAt] = useState<number | null>(null)
+  const { mutateAsync: logOut } = useMutation(logOutChange())
 
   // On success, the store is empty, and the dashboard layout opens the login
   // page. A refusal keeps the session and shows the problem. A logout that a

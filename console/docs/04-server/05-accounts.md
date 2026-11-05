@@ -235,8 +235,8 @@ script.
   `changeOwnPassword` in `features/accounts/password-change.ts` sends `setPassword` with `current`. After
   a 204, it ends the session of the console. After a 401, it reads the tokens once, as the next
   points say. The change is the mutation `ownPasswordChange` of `features/accounts/reads.ts`. It
-  leaves the cache as it settles, saved or refused (`secret`, with `gcTime: 0`), and the form
-  resets the mutation, so no password stays in the observer.
+  leaves the cache as it settles, saved or refused (`secretChange` of `lib/api/secret-change.ts`,
+  with `gcTime: 0`), and the form resets the mutation, so no password stays in the observer.
 - After each answer of the server, the form clears the three fields and resets the mutation, also
   where the send throws, so no password stays in the state of the form. The words of the server
   stay under their field. The check of the console keeps the fields. `ownPasswordStep` in

@@ -19,6 +19,7 @@ import {
 import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
+import { secretChange } from "../../lib/api/secret-change.ts"
 import { type Created, createToken, readTokens, revokeToken } from "../../lib/api/tokens.ts"
 import { makeAccount, type MakeOutcome } from "./make.ts"
 import { changeOwnPassword, type OwnPasswordOutcome } from "./password-change.ts"
@@ -76,31 +77,6 @@ function change<V, R>(kind: "account" | "token", run: (variables: V) => Promise<
   }
 }
 
-// The options of a change, of which only the run is needed.
-type Options<V, R> = Pick<ReturnType<typeof change<V, R>>, "mutationFn"> & Partial<ReturnType<typeof change<V, R>>>
-
-// A change whose variables hold a password, or whose answer holds the secret of a token. It never
-// waits in the cache: it leaves it as it settles, by the identity of its variables, so no timer
-// keeps the secret (gcTime 0 is the fallback). Its variables are an object of their own.
-function secret<V extends object, R>(options: Options<V, R>) {
-  return {
-    ...options,
-    gcTime: 0,
-    onSettled: (
-      _answer: R | undefined,
-      _error: unknown,
-      variables: V,
-      _apply: unknown,
-      { client }: MutationFunctionContext,
-    ) => {
-      const cache = client.getMutationCache()
-      for (const mutation of cache.findAll({ predicate: (found) => found.state.variables === variables })) {
-        cache.remove(mutation)
-      }
-    },
-  }
-}
-
 const ok = (answer: Result<unknown>) => answer.ok
 // A removal changed the lists where it worked, where the row was gone already (404), and where no
 // answer came, because the removal may have applied, as the rule of a rollback says. A refusal
@@ -123,7 +99,7 @@ export function makeChange(send?: typeof fetch) {
       ),
     (outcome: MakeOutcome) => outcome.kind !== "refused",
   )
-  return secret(options)
+  return secretChange(options)
 }
 
 export function editChange(send?: typeof fetch) {
@@ -141,7 +117,7 @@ export function passwordChange(send?: typeof fetch) {
     ({ id, password }: { id: string; password: string }) => setPassword(id, { password }, send),
     ok,
   )
-  return secret(options)
+  return secretChange(options)
 }
 
 // The change of your own password, with the current password (changeOwnPassword). A change that
@@ -149,7 +125,7 @@ export function passwordChange(send?: typeof fetch) {
 // setPassword sends it with ignoreUnauthorized, so a 401 for a wrong current password does not end
 // the session. The one read of the tokens after a 401 runs with the handler on.
 export function ownPasswordChange(send?: typeof fetch) {
-  return secret({
+  return secretChange({
     mutationFn: ({ id, password }: { id: string; password: NewPassword }): Promise<OwnPasswordOutcome> =>
       changeOwnPassword(
         id,
@@ -166,7 +142,7 @@ export function removeChange(send?: typeof fetch) {
 
 // The server shows the secret of a new token once.
 export function tokenAdd(send?: typeof fetch) {
-  return secret(change("token", ({ label }: { label: string | undefined }) => createToken(label, send), ok))
+  return secretChange(change("token", ({ label }: { label: string | undefined }) => createToken(label, send), ok))
 }
 
 // The secret of a new token, out of the mutation: the form keeps it in its own state alone. The

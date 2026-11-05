@@ -25,9 +25,13 @@ release of the console is a zip file that the server can embed.
       The route `zones/$id` of `app/router.tsx` throws the redirect of `zoneRedirect` of
       `lib/navigation.ts`. `tests/lib/navigation.test.ts` holds the target, that it is not sent on
       again, and that the route throws it. `tests/features/zones/header.test.ts` holds the link.
-- [ ] Every read and change of the server goes through TanStack Query, on a client that Hey API
+- [x] Every read and change of the server goes through TanStack Query, on a client that Hey API
       generates (ADR-046). The count of the new rows of the query log is the planned exception
-      (ADR-053).
+      (ADR-053). Each route function of `lib/api/` calls the generated client through `call`, and
+      each page reads through a query and changes through a mutation. The last task lines of
+      `07-server-state.md` moved the last reads and changes, with their tests.
+      `tests/components/session-calls.test.ts` refuses a value import of `logIn`, `setUp` or
+      `logOut` outside `lib/api/`.
 - [x] The code sits in a folder per feature, and the lint refuses an import from one feature into
       another, or from the core into a feature (ADR-048).
 
@@ -35,16 +39,9 @@ The release workflow and `pnpm release` exist, and a test makes sure that two ru
 zip file. The workflow did not run yet, because this repository has no git remote. So the last
 criterion stays open until the first tag runs it.
 
-Every route function calls the generated client through `call`, but some reads and changes do
-not go through TanStack Query yet. So the criterion of ADR-046 stays open. The reads are the
-setup state (`features/session/use-setup-view.ts`), the revisions of a settings form
-(`features/settings/use-settings-form.ts`), the difference of a rollback
-(`features/history/roll-back.tsx`), the devices that the query log offers
-(`features/query-log/filters.tsx`) and the zone before its removal
-(`features/zones/use-remove-zone.ts`). The changes are the login, the setup and the log out,
-which "The session" of `07-server-state.md` names as mutations. Its last task lines move them.
-One read stays outside a query function by design: the count of the new rows of the query log
-(ADR-053). The criterion holds with that exception once those task lines are done.
+The count of the new rows of the query log stays outside a query function by design (ADR-053).
+Its poll counts the rows after the newest page, and merges the count into the cache with
+`setQueryData`.
 
 ## Features
 
