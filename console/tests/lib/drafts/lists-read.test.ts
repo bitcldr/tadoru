@@ -7,6 +7,7 @@ import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { settingsQuery } from "../../../lib/api/settings.ts"
 import type { ListSpec } from "../../../lib/drafts/lists-draft.ts"
 import { dropListsRead, type Landing, landsRead, listsOfRead } from "../../../lib/drafts/lists-read.ts"
+import { CLIENTS_LISTS } from "../../../lib/drafts/lists-save.ts"
 import * as session from "../../../lib/session/store.ts"
 import { json } from "../../helpers.ts"
 
@@ -51,7 +52,7 @@ test("a read of blocking.toml that runs at a save or a pick drops its answer, an
 
   void observer.refetch()
   await pause()
-  dropListsRead(client)
+  dropListsRead(client, "blocking")
   await server.answer({ source: [B] }, '"42.1"')
   const dropped = observer.getCurrentResult()
   assert.deepEqual(dropped.data, first.data)
@@ -97,7 +98,7 @@ test("an answer in the cache at a save or a pick never lands, even before its ef
   land()
   void observer.refetch()
   await server.answer({ source: [B] }, '"42.1"')
-  landing.droppedAt = dropListsRead(client)
+  landing.droppedAt = dropListsRead(client, "blocking")
   assert.equal(land(), false)
   void observer.refetch()
   await server.answer({ source: [B] }, '"42.1"')
@@ -111,7 +112,7 @@ test("a read in flight at a save or a pick never lands", async () => {
   land()
   void observer.refetch()
   await pause()
-  landing.droppedAt = dropListsRead(client)
+  landing.droppedAt = dropListsRead(client, "blocking")
   await server.answer({ source: [B] }, '"42.1"')
   assert.equal(land(), false)
   stop()
@@ -155,8 +156,32 @@ test("dropListsRead with no read in flight changes nothing", async () => {
   const stop = observer.subscribe(() => undefined)
   await server.answer({ source: [A] }, '"41.1"')
   const before = observer.getCurrentResult()
-  assert.equal(dropListsRead(client), before.dataUpdatedAt)
+  assert.equal(dropListsRead(client, "blocking"), before.dataUpdatedAt)
   assert.equal(observer.getCurrentResult().dataUpdatedAt, before.dataUpdatedAt)
   assert.deepEqual(observer.getCurrentResult().data, before.data)
+  stop()
+})
+
+// The devices page drops the read of clients.toml, not that of blocking.toml.
+test("a read of clients.toml in flight at a save never lands, and droppedAt is the time of the clients key", async () => {
+  session.set(OPERATOR)
+  const client = makeQueryClient()
+  const server = heldServer()
+  const observer = new QueryObserver(client, CLIENTS_LISTS.query(server.send))
+  const stop = observer.subscribe(() => undefined)
+  const policy = (name: string) => ({ clients: [], groups: [], file: { client: [{ name }] } })
+  await server.answer(policy("laptop"), '"41.1"')
+  const first = observer.getCurrentResult()
+  const landing: Landing = { landed: first.dataUpdatedAt, droppedAt: 0, saving: false }
+
+  void observer.refetch()
+  await pause()
+  landing.droppedAt = dropListsRead(client, "clients")
+  assert.equal(landing.droppedAt, client.getQueryState(["settings", "clients"])?.dataUpdatedAt)
+  assert.equal(landing.droppedAt, first.dataUpdatedAt)
+  await server.answer(policy("kids-tablet"), '"42.1"')
+  const held = observer.getCurrentResult()
+  assert.equal(landsRead(landing, held), false)
+  assert.deepEqual(held.data, first.data)
   stop()
 })

@@ -289,7 +289,10 @@ read lands, as today. It shows no answer from the cache, and this holds for page
   in `features/settings/`, because it runs the rule of the addresses of `blocking.toml`.
   `tests/lib/api/settings.test.ts` opens a page again and finds no answer of the last visit.
 - The lists of the Blocklists and Rules pages (`hooks/use-lists-edit.ts`) watch
-  `settingsQuery("blocking")` too, and land each new answer with `withListsRead`. `landsRead` of
+  `settingsQuery("blocking")` too, and land each new answer with `withListsRead`. The devices page
+  uses the same hook on the query of `clients.toml`, whose lists are in `file` of the read. The page
+  gives the hook its file, `BLOCKING_LISTS` or `CLIENTS_LISTS` of `lib/drafts/lists-save.ts`
+  (ADR-062). `landsRead` of
   `lib/drafts/lists-read.ts` says which answer lands: only one that this page fetched, so a page
   opened right after another page never starts from the answer of that page; each answer once;
   none that the cache held at a save or a pick; and none while a save runs, which lands after the
@@ -298,9 +301,10 @@ read lands, as today. It shows no answer from the cache, and this holds for page
   runs. `tests/lib/drafts/lists-read.test.ts` holds the tests.
 - The save and the dry run of those lists are mutations, `listsSave` and `listsCheck` of
   `lib/drafts/lists-save.ts`, as the save of a settings form is. The step of the page puts the
-  outcome into the draft first. Then a saved save runs the actions of the row "Save of
-  `blocking.toml`" of "Changes": they mark the file, the rest of `["blocking"]` (the sources and the
-  switch) and the health stale, and read the history again. A 409 marks the file stale, so the
+  outcome into the draft first. Then a saved save runs the actions of its file in "Changes". For
+  `blocking.toml`, they mark the file, the rest of `["blocking"]` (the sources and the switch) and
+  the health stale, and read the history again. For `clients.toml`, they mark the file stale and
+  read the history again. A 409 marks the file stale, so the
   merge runs on the new read. `tests/lib/drafts/lists-save.test.ts` holds the tests.
 
 ### The end of a session

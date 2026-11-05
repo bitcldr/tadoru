@@ -5,7 +5,8 @@
 // its own base, its own conflict and its own pick. A save sends only the
 // lists that changed. The hook of a page keeps the state and runs the
 // effects. The sources of the Blocklists page are the case of one list, and
-// the Rules page has three. The design is in docs/03-filter/02-blocklists.md,
+// the Rules page has three. The devices page has the two lists of
+// clients.toml (ADR-062). The design is in docs/03-filter/02-blocklists.md,
 // under "Change the sources" (ADR-040, ADR-041, ADR-042).
 
 import type { Result } from "../api/client.ts"
@@ -67,8 +68,13 @@ export type ListRefusal = { problem: Problem; key: string | null }
 // The body of a save: each list that changed, whole (ADR-040).
 export type ListsBody = Record<string, Entry[]>
 
+// The file of the lists: blocking.toml or clients.toml.
+export type ListsFileName = "blocking" | "clients"
+
 export type ListsState = {
   specs: readonly ListSpec[]
+  // The file, for the refusals and the checks of the server.
+  file: ListsFileName
   lists: Readonly<Record<string, ListDraft>>
   // The first read came.
   loaded: boolean
@@ -95,9 +101,11 @@ export type ListsSave = { state: ListsState; body: ListsBody; key: string; etag:
 
 const EMPTY: ListDraft = { base: [], list: [], moved: [], added: [], theirs: null }
 
-export function initialLists(specs: readonly ListSpec[]): ListsState {
+// The file is fixed for the life of the draft, and the hook gives the same file to its query.
+export function initialLists(specs: readonly ListSpec[], file: ListsFileName): ListsState {
   return {
     specs,
+    file,
     lists: Object.fromEntries(specs.map((spec) => [spec.name, EMPTY])),
     loaded: false,
     etag: undefined,
@@ -327,9 +335,12 @@ export function listsCheckOf(
   check: ListsSave,
   result: Result<CheckedChange>,
 ): { check: CheckedState | null; key: string | null } {
-  const outcome = checkOutcome("blocking", result)
+  const { file } = check.state
+  // A field is a single setting of blocking.toml, and clients.toml has none.
+  const checked = checkOutcome("blocking", result)
+  const outcome = file === "clients" && checked?.kind === "refused" ? { ...checked, field: null } : checked
   if (outcome?.kind !== "refused" || result.ok) return { check: outcome, key: null }
-  return { check: outcome, key: entryOfProblem(result.problem, sentLists(check))?.key ?? null }
+  return { check: outcome, key: entryOfProblem(result.problem, sentLists(check), `${file}.toml`)?.key ?? null }
 }
 
 // The state after the review closed with no save. A refusal of the check
@@ -366,7 +377,7 @@ export function afterListsSave(
       return { state: { ...known, stale: true }, notices: [] }
     case "refused": {
       // A replay holds the first refusal in its detail, and names no place.
-      const entry = outcome.replay ? null : entryOfProblem(outcome.problem, sentLists(save))
+      const entry = outcome.replay ? null : entryOfProblem(outcome.problem, sentLists(save), `${state.file}.toml`)
       return {
         state: { ...known, refusal: { problem: outcome.problem, key: entry?.key ?? null } },
         notices: [],

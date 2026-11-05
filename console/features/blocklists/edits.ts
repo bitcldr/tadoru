@@ -27,7 +27,7 @@ export type JoinedRow = SourceRow & { origin: string; report: SourceReport | nul
 export const SOURCE: ListSpec = { name: "source", nameOf: (entry) => String(entry.id ?? ""), moves: true, id: "id" }
 
 export function initialSources(): ListsState {
-  return initialLists([SOURCE])
+  return initialLists([SOURCE], "blocking")
 }
 
 // Each row with the report of its id, or null where the server has none yet

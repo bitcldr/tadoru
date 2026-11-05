@@ -92,11 +92,14 @@ The design stays small, so a change after the review is cheap.
   of a group on `all`, and the policy of the built-in group `default`.
 - Each entry has a key of the console, set at the read or at the add, and never sent (ADR-040.3).
   The marks, the "Undo" of a removal and the review follow that key.
-- `useListsEdit` of `hooks/use-lists-edit.ts` runs the draft. Today it reads and writes
-  `blocking.toml` only. It takes the file as a parameter. The parameter holds the query, the
-  change, the check and the name of the file for the refusals. It also holds the place of the lists
-  in the read: `settings` for `blocking.toml`, and `settings.file` for `clients.toml`. The Blocklists and Rules pages pass `blocking.toml`
-  and do not change.
+- `useListsEdit` of `hooks/use-lists-edit.ts` runs the draft. It takes the file as a parameter,
+  `ListsFile` of `lib/drafts/lists-save.ts`. The parameter holds the name of the file, the query
+  with the tag, the change and the check. It also holds the place of the lists in the read:
+  `settings` for `blocking.toml`, and `settings.file` for `clients.toml`. `CLIENTS_LISTS` reads
+  with the query of `devicesQuery`, with no `select`, and saves with `changeDevices` and
+  `checkDevices` of `lib/api/devices.ts`. The Blocklists and Rules pages pass `BLOCKING_LISTS`, and
+  do not change otherwise. The draft keeps the name of the file in its state, for the refusals and
+  the check.
 - The lists keep the order of the file. A new entry goes at the end. An entry has no move, because
   the order of `[[client]]` and of `[[group]]` changes no answer, and the review searches no move
   (ADR-041).
@@ -461,7 +464,7 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
       its name. A group with devices is not removed. A refusal `group.<name>.<member>` marks the
       group of that name (extends ADR-040.6). Update the line of this feature in
       `docs/03-filter/00-phase.md`.
-- [ ] Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` with `pnpm api:types`, against
+- [x] Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` with `pnpm api:types`, against
       the server `main` that writes `clients.toml`. Write `changeDevices` and `checkDevices` in
       `lib/api/devices.ts`, with tests in `tests/lib/api/devices.test.ts`. Give
       `listsSave` and `listsCheck` of `lib/drafts/lists-save.ts`, and `useListsEdit` of

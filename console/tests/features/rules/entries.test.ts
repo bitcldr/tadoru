@@ -191,7 +191,7 @@ function refusedAt(key: string | null): ListsState {
     allow: [{ name: "cdn.example.org" }],
   }
   const state = withListsRead(
-    initialLists(RULE_LISTS),
+    initialLists(RULE_LISTS, "blocking"),
     read,
     '"7.0123456789abcdef0123456789abcdef"',
     keyMaker("k"),
