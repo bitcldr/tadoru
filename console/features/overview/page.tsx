@@ -16,11 +16,13 @@ import { useApi } from "@/contexts/api"
 import { RangeControl } from "@/components/polling/range-control"
 import { usePolling } from "@/hooks/use-polling"
 import { sourcesQuery } from "@/lib/api/blocklists"
+import { devicesQuery } from "@/lib/api/devices"
 import { healthQuery } from "@/lib/api/health"
 import { infoQuery } from "@/lib/api/info"
 import { probeView } from "@/lib/api/capabilities"
 import { keys } from "@/lib/api/keys"
 import { latencyPanel, rulesCard } from "@/features/overview/card-data"
+import { deviceNames } from "@/features/overview/device-names"
 import { deviceSeries } from "@/features/overview/device-series"
 import {
   howAnswered,
@@ -86,7 +88,10 @@ const blockedViewOf = (read: TopBlockedRead) => ({ rows: blockedRows(read.names)
 // Each query fills its own panel, so a failed route fails only its panel.
 // The rows of the top lists come from `select`, so they change only with a
 // new answer. The top blocked names wait for the route of their panel, and a
-// poll does not read a query that waits.
+// poll does not read a query that waits. The devices of clients.toml name
+// the addresses of the top devices once their read arrives. Their read has no
+// panel, so a failure fails no panel. A failed first read leaves the
+// addresses, and a later failed read keeps the names of the last read.
 function OverviewPanels({ range, control }: { range: OverviewRange; control: React.ReactNode }) {
   const healthRead = useQuery(healthQuery())
   const info = useQuery(infoQuery())
@@ -94,6 +99,8 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const sources = useQuery(sourcesQuery())
   const names = useQuery({ ...topQuery("names", range), select: viewOf })
   const devices = useQuery({ ...topQuery("devices", range), select: viewOf })
+  const policy = useQuery(devicesQuery()).data
+  const named = useMemo(() => (policy ? deviceNames(policy) : null), [policy])
   const api = useApi()
   const blocked = useQuery({
     ...topBlockedQuery(range),
@@ -114,6 +121,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
       keys.top("names", range),
       keys.top("devices", range),
       keys.topBlocked(range),
+      keys.settings("clients"),
     ],
   })
 
@@ -191,6 +199,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
         <TopTable
           title={t("overview.top.devices")}
           list="devices"
+          deviceNames={named}
           panel={topDevices}
           notes={listNotes(devices.data?.read, hoursData?.hours, range)}
           range={range}

@@ -6,6 +6,7 @@ The overview is the first screen. A status icon beside the title says whether th
 healthy, and its popup names each problem. Three grouped cards give the query counts, response times and current blocklist rules. A chart
 shows the queries per hour by how each was answered, and a chart under it shows the active devices
 per hour. Three top lists show the busiest names, the most blocked names and the busiest devices.
+A device that `clients.toml` names shows its name over its address.
 Three donuts show how the queries were answered, their record types and their transports. Panels
 that wait for the server keep their place and say so (ADR-013). The page polls with
 `01-polling.md`.
@@ -32,6 +33,7 @@ cover a range one hour later than the hours. The next poll reads them all again 
 | `GET /api/stats/top-blocked` | Any role | Gives the top blocked names, where the OpenAPI document has the route       |
 | `GET /api/blocking/sources`  | Any role | Gives the card "Rules on lists", the sum of `serving.rules`                 |
 | `GET /api/info`              | Any role | Gives the start of the server and the settings that wait for a restart      |
+| `GET /api/clients`           | Any role | Gives the names of the top devices, from `addresses` and `subnets`          |
 
 - `GET /api/health` answers `live`, `revision`, `listen` and `upstreams`, and the optional parts
   `last_failure`, `blocking`, `blocking_disabled`, `dnssec`, `clock`, `certificates`,
@@ -376,6 +378,7 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   its own loading and error state. A list with no rows says "No queries in this range", or its
   note where it has one.
 - A list that lost names has a gray note under its rows, as "How far back a list reaches" says.
+- A device that `clients.toml` names shows its name, as "The names of the top devices" says.
 - The top blocked names sit between the two other lists. `blockedRows(names)` in
   `lib/top-rows.ts` leaves out the `other` row. The table has two columns: the name, and its
   blocked queries, 8rem wide so that "Blocked queries" fits on one line. A list with no row says "No blocked queries in this range", or its note where it
@@ -445,6 +448,49 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 - The legend has the title of the panel as its name. A line for a screen reader gives the queries
   of the hole and the biggest part with its percent (`donutSummary`).
 - A donut draws only in the browser, after its data arrives, as the chart does.
+
+### The names of the top devices
+
+The server counts the addresses that asked, so `GET /api/stats/top?kind=clients` gives an
+address in each `key`. The maintainer asked on 2026-11-05 that the list name the devices of
+`clients.toml` (decision 193). The console names each address from `GET /api/clients`, with the
+names of today.
+
+- `deviceNames(policy)` in `features/overview/device-names.ts` gives the name of the device that
+  picks an address, or `null`. It copies the order of the server, `Clients::of_address` of its
+  `core` crate, and of "Which entry wins" in its `manual/clients.md`. An `addresses` entry that is
+  the address wins first. Then the narrowest `subnets` entry that holds the address wins. The place
+  of an entry in the file changes nothing.
+- An address matches by its bits, so two forms of one IPv6 address give one device. An address of
+  one family never matches an entry of the other. A `subnets` entry with no prefix, which the server
+  gives for a subnet of one address, holds that address only.
+- An `arrived_on` entry names the address of this server that a query came to. A top list does not
+  keep that address, so a device that only `arrived_on` picks keeps its address in the list. So
+  does an address that no entry picks.
+- The list names an address by `addresses` and `subnets` alone. The server names a query by more:
+  a client subnet that a sender in `ecs_trust` claims, and the client that a trusted proxy names.
+  So behind such a sender, or behind a proxy whose client no device picks, the name of a row can
+  differ from the name that the query log gives each query.
+- A named row shows the name, and the address under it in the muted gray, both in the mono face.
+  The full width of the column is too narrow for both on one line, even on a wide screen, so the
+  address takes a second line. Each line is cut on its own, so a long name never hides the address.
+  The `title` of the cell gives both. A row with no name shows its address alone, as before.
+- Each row of the top devices is 40 px high, the most that the design system allows: 2 px of
+  padding over and under, the name on a line of 20 px, and the address at 13 px on a line of
+  16 px. A row with the address alone has the same height. So the rows line up, and the list does
+  not grow when the names arrive. The other two lists keep their rows of one line.
+- The link of a row still filters the query log by the address, because the query log reads
+  `device` as an address.
+- The read of the devices is the query of `devicesQuery()` in `lib/api/devices.ts`, which the
+  devices page reads too. The list shows its addresses at once, and the names when the read
+  arrives. Each poll reads the devices again, so a change of `clients.toml` shows at the next poll.
+  The read has no panel, so a failure fails no panel and no poll bar. A failed first read leaves
+  the addresses. A later failed read keeps the names of the last read, because the query keeps its
+  data after a failed read.
+- A row names the device that picks the address today. A device added after the queries of the
+  range names them too, and a device whose entry changed names only its addresses of today. A
+  renamed device shows its new name for the whole range, and the addresses of a removed device show
+  alone. The query log keeps the name that each query had.
 
 ### The donuts of record types and transports
 
@@ -800,6 +846,10 @@ lists:
       with the range beside the title and the note of the hours that the server left out. Remove
       the latest hour and the line of the slowest hour (decision 179 of the maintainer). Name the
       range beside the title of Query activity too (decision 185).
+- [x] Name each address of the top devices by the device of `clients.toml` whose `addresses` or
+      `subnets` pick it, from `GET /api/clients`, in the order of the server (`deviceNames`,
+      decision 193 of the maintainer). Show the address under the name, and keep the link by the
+      address.
 
 ## Testing
 
@@ -822,6 +872,11 @@ lists:
   before the first read, the question mark of a failed read, and the icon beside the title.
 - `tests/features/overview/reads.test.ts`: the hours, the response times and a top list read the ends of the range at
   the time of the read, under a key of the range, and a failed read throws its problem.
+- `tests/features/overview/device-names.test.ts`: an exact address, a subnet, an exact address
+  before a subnet that holds it, the longest prefix in either order of the devices, a subnet of one
+  address, two forms of one IPv6 address, a prefix that ends inside a group or a byte, one family
+  against the other, a device of `arrived_on` alone, a key that is no address, and an entry that is
+  no address.
 - `tests/features/overview/names-reach.test.ts`: a quiet night gives no note, a cut by the size
   bound and hours with `store_names` off give the hour where the list starts, a range with no
   `names_since` gives `reachNone`, and an hour outside the read of the list does not count.
