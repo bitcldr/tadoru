@@ -2,17 +2,20 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { NavLink } from "@/components/nav/link"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { type DeviceRow, type GroupRow } from "@/features/devices/view"
 import { formatCount } from "@/lib/format"
+import { logHref } from "@/lib/polling/log-filters"
 
 const features = tableFeatures({})
 const deviceHelper = createColumnHelper<typeof features, DeviceRow>()
 const groupHelper = createColumnHelper<typeof features, GroupRow>()
 
-// The devices that clients.toml names, in the order of the server, and
-// "Every other device" last. The table has two short columns, so it keeps
-// its shape on a phone.
+// The devices of the draft, in the order of the file, and "Every other
+// device" last. A wide screen shows the values that pick a device in a third
+// column. On a phone, the two short columns keep their shape, and the values
+// take a line of their own under the row, after the words "Picked by".
 export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
   const { t } = useTranslation()
   const columns = useMemo(
@@ -35,10 +38,22 @@ export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
           header: t("devices.group"),
           cell: ({ row }) => <span className="font-mono break-all">{row.original.group}</span>,
         }),
+        deviceHelper.display({
+          id: "pickedBy",
+          header: t("devices.pickedBy"),
+          cell: ({ row }) => <Selectors device={row.original} />,
+        }),
       ]),
     [t],
   )
-  const table = useTable({ features, columns, data: rows })
+  // The key of the draft names the row, so a row keeps its place in React
+  // when a device above it goes.
+  const table = useTable({
+    features,
+    columns,
+    data: rows,
+    getRowId: (device) => (device.kind === "named" ? device.key : "every-other"),
+  })
   return (
     <div className="rounded-lg border">
       <table className="w-full text-sm" aria-label={t("devices.title")}>
@@ -46,25 +61,103 @@ export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id} className="h-10 border-b">
               {group.headers.map((header) => (
-                <th key={header.id} scope="col" className="w-1/2 px-3 font-normal whitespace-nowrap">
+                <th
+                  key={header.id}
+                  scope="col"
+                  className={`px-3 font-normal whitespace-nowrap ${DEVICE_CLASS[header.column.id] ?? ""}`}
+                >
                   <table.FlexRender header={header} />
                 </th>
               ))}
             </tr>
           ))}
         </thead>
-        <tbody>
-          {table.getRowModel().rows.map((row) => (
-            <tr key={row.id} className="border-b align-top last:border-b-0">
-              {row.getAllCells().map((cell) => (
-                <td key={cell.id} className="px-3 py-2.5">
-                  <table.FlexRender cell={cell} />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
+        {table.getRowModel().rows.map((row) => {
+          const device = row.original
+          const picked = device.kind === "named" && pickedCount(device) > 0
+          return (
+            <tbody key={row.id} className="border-b last:border-b-0">
+              <tr className="align-top">
+                {row.getAllCells().map((cell) => (
+                  <td
+                    key={cell.id}
+                    className={`px-3 pt-2.5 ${picked ? "pb-2.5 max-md:pb-1" : "pb-2.5"} ${DEVICE_CLASS[cell.column.id] ?? ""}`}
+                  >
+                    <table.FlexRender cell={cell} />
+                  </td>
+                ))}
+              </tr>
+              {picked ? (
+                <tr className="md:hidden">
+                  <td colSpan={2} className="px-3 pb-2.5">
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+                      <span className="text-muted-foreground">{t("devices.pickedBy")}</span>
+                      <Selectors device={device} />
+                    </div>
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          )
+        })}
       </table>
+    </div>
+  )
+}
+
+// The class of the header and of the cells of each column of the devices
+// table. The column "Picked by" shows only on a wide screen.
+const DEVICE_CLASS: Readonly<Record<string, string>> = {
+  device: "md:w-1/4 max-md:w-1/2",
+  group: "md:w-1/6",
+  pickedBy: "max-md:hidden",
+}
+
+function pickedCount(device: Extract<DeviceRow, { kind: "named" }>): number {
+  return device.addresses.length + device.subnets.length + device.arrivedOn.length
+}
+
+// The addresses and the subnets of a device in the order of the entry, then
+// its listening addresses after the words "Arrived on". An address that the
+// server uses for the device opens its queries on the query log (decision
+// 157). A subnet and a listening address are no link, because the query log
+// filters by one address.
+function Selectors({ device }: { device: DeviceRow }) {
+  const { t } = useTranslation()
+  if (device.kind !== "named") return null
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+      {device.addresses.map((address, index) =>
+        address.link === null ? (
+          <span key={`a${index}`} className="font-mono break-all">
+            {address.value}
+          </span>
+        ) : (
+          <NavLink
+            key={`a${index}`}
+            {...logHref({ range: "1h", device: address.link })}
+            aria-label={t("devices.queriesOf", { address: address.value })}
+            className="focus-visible:outline-ring rounded-sm font-mono break-all underline underline-offset-4 focus-visible:outline-2"
+          >
+            {address.value}
+          </NavLink>
+        ),
+      )}
+      {device.subnets.map((subnet, index) => (
+        <span key={`s${index}`} className="font-mono break-all">
+          {subnet}
+        </span>
+      ))}
+      {device.arrivedOn.length > 0 ? (
+        <span className="flex flex-wrap gap-x-3 gap-y-0.5">
+          <span className="text-muted-foreground">{t("devices.arrivedOn")}</span>
+          {device.arrivedOn.map((address, index) => (
+            <span key={`l${index}`} className="font-mono break-all">
+              {address}
+            </span>
+          ))}
+        </span>
+      ) : null}
     </div>
   )
 }

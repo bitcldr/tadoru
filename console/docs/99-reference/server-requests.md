@@ -16,7 +16,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | Paging of the account history: the page uses it, and waits for the release | E14     | The Accounts page                     |
 | Reads and writes of `clients.toml`                                         | C1, C11 | The devices page                      |
 | A field that says a pass runs, in `GET /api/blocking/sources` (ADR-044)    | none    | Refresh all after a 202               |
-| The addresses that pick each device, in `GET /api/clients`                 | none    | A link from a device to the query log |
 | Query log filters by name, type, response and group                        | D4      | The query log                         |
 | Sort of the query log by time taken (10.06 sort)                           | none    | The query log                         |
 | The servers that recursion asked, in each row of the query log             | none    | The path of one answer                |
@@ -109,11 +108,6 @@ The server had no route that refreshes every source of a blocklist in one reques
 all" sent one refresh after the other, and a pass of the timer of the server could stop the run
 with a 409 (ADR-021). The server then added `POST /api/blocking/refresh`, and ADR-044 superseded
 ADR-021.
-
-`GET /api/clients` gives the name and the group of each device, but not the addresses that pick
-it. The query log filters by address. So the devices page cannot link a device to its queries.
-If the answer holds the addresses, each row of the devices page can open the query log for that
-device.
 
 The blocklists page and the devices page are read-only. The server has no form read or write of
 `blocking.toml` (C1) or of `clients.toml` (C11). So the console cannot add a source or a rule, and

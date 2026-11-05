@@ -115,7 +115,8 @@ The design stays small, so a change after the review is cheap.
   "new", "changed" or "removed" for a screen reader, as on the Blocklists page.
 - "Group": the `group` of the entry, or `default` where the entry names none.
 - "Picked by": each address and each subnet in the mono face, in the order of the entry, then each
-  listening address after the words "Arrived on". On a narrow screen the values wrap.
+  listening address after the words "Arrived on". The values wrap. On a narrow screen the column
+  goes, and the values take a line of their own under the row, after the words "Picked by".
 - Each address that the read holds for the device is a link to the query log with `?device=` and
   that address, in the form of the read. Two texts are one address where `addressForm` of
   `lib/address-form.ts` gives them one form, such as `2001:0DB8::7` and `2001:db8::7`. Its label
@@ -357,15 +358,7 @@ new. The task that builds each part adds its exact words to `common.json` and mo
 
 | Key                          | Text                                                                                                                          |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `devices.title`              | Devices                                                                                                                       |
 | `devices.intro`              | The devices that the server names, and the policy of each group.                                                              |
-| `devices.readAgain`          | Read again                                                                                                                    |
-| `devices.device`             | Device                                                                                                                        |
-| `devices.group`              | Group                                                                                                                         |
-| `devices.pickedBy`           | Picked by                                                                                                                     |
-| `devices.arrivedOn`          | Arrived on                                                                                                                    |
-| `devices.queriesOf`          | Show the queries of {{address}}                                                                                               |
-| `devices.everyOther`         | Every other device                                                                                                            |
 | `devices.unnamed`            | No devices are named yet.                                                                                                     |
 | `devices.unnamedViewer`      | An operator or an admin can name them on this page.                                                                           |
 | `devices.addDevice`          | Add a device                                                                                                                  |
@@ -418,6 +411,9 @@ new. The task that builds each part adds its exact words to `common.json` and mo
 | `devices.readAgain`          | Read again                                                                                                         |
 | `devices.device`             | Device                                                                                                             |
 | `devices.group`              | Group                                                                                                              |
+| `devices.pickedBy`           | Picked by                                                                                                          |
+| `devices.arrivedOn`          | Arrived on                                                                                                         |
+| `devices.queriesOf`          | Show the queries of {{address}}                                                                                    |
 | `devices.everyOther`         | Every other device                                                                                                 |
 | `devices.unnamed`            | No devices are named yet. Name them in clients.toml on the server.                                                 |
 | `devices.groupsTable`        | Groups                                                                                                             |
@@ -497,15 +493,16 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
       the draft, and the first two the read too. Add `devicesOf` and `patternsNaming` there for
       the questions of a removal. The page makes a draft of each read. Tests in
       `tests/features/devices/view.test.ts`.
-- [ ] Show the selectors: the column "Picked by", the words "Arrived on", the links of the
-      addresses to the query log, and the new `devices.intro` and `devices.unnamed`. The page
-      starts the draft with no edit control yet. Update `manual/devices.md`: the addresses show,
-      and an address opens its queries. Remove the row "The addresses that pick each device, in
-      `GET /api/clients`" of `docs/99-reference/server-requests.md`. Extend
-      `tests/features/devices/words.test.ts`. About 250 lines.
+- [x] Show the selectors: the column "Picked by", the words "Arrived on" and the links of the
+      addresses to the query log. The page starts the draft with no edit control yet. Update
+      `manual/devices.md`: the addresses show, and an address opens its queries. Remove the row
+      "The addresses that pick each device, in `GET /api/clients`" of
+      `docs/99-reference/server-requests.md`. Extend `tests/features/devices/words.test.ts`. About
+      250 lines.
 - [ ] Give the devices their edits: "Add a device", the form of a device in the form drawer,
       "Edit", "Remove" with its question and "Undo", the marks, the save bar, the review with the
-      check, the refusals and the merge after a 409. Test that a refusal `client[1].subnets` marks
+      check, the refusals and the merge after a 409. Show the new `devices.intro` and
+      `devices.unnamed`, which stop telling the user to edit `clients.toml` on the server. Test that a refusal `client[1].subnets` marks
       the second device, and that a 409 with an unchanged list `group` gives no conflict. Update
       `manual/devices.md` with the edits of a device, and the 409 and the refusals under "Errors".
       About 400 lines.
