@@ -9262,3 +9262,108 @@ This replaces that point. The rest of ADR-326 stands.
     the queue of the log (standard output and standard error can have two readers, the thread of
     the log can be what panicked, and an event from the hook can come back into the subscriber or
     a lock that it holds).
+
+## ADR-325: The fold reads its hours on a snapshot of its own thread, and the writer writes what it read (amends `13-stats.md` "Aggregation is a job, not a trigger")
+
+Decided 2026-11-04 by the maintainer (item 26 a to c, decisions 141 and 142), with the task "A busy
+hour does not stop the writer at each pass" of `10-web-console/07-hourly-stats.md` (plan pass
+FS-P-001 to FS-P-006).
+
+- **Context:**
+  - A pass of the fold rebuilds each hour that has a new row from all its rows, on the writer
+    thread, in one transaction. An hour of 1,000,000 rows took 11 to 16 s, and a busy hour that is
+    still current paid it again at each pass of five minutes. The writer takes no row off its queue
+    meanwhile, and the queue of 4096 rows drops rows after a few seconds of a busy log
+    (`99-reference/benchmarks.md`).
+  - The look for the hours that wait, `pending`, groups every row past the watermark before its
+    limit. After a restart with a backlog, it is a long read too (FS-P-001).
+  - The rules of the fold stand: a reader sees one bucket whole, with its lists, its tallies and
+    the watermark; the percentiles, the devices and the lists are exact; the watermark never
+    passes a row whose hour was not rebuilt from a state that holds it; nothing written puts back
+    what a redaction cleared or a switch turned off; the writer is the only writer; a pass is
+    idempotent.
+- **Decision:**
+  1. Every pass of the writer loop, every five minutes or at once after a pass that stopped at its
+     bound, runs on a thread of its own, with a read-only connection that the thread opens. In one
+     read transaction, the thread reads the watermark, looks for the hours that wait, and reads
+     each hour. It writes nothing. Every pass with rows goes to the thread, a small one too. No
+     estimate from the ids decides, because the ids say nothing of the rows of an hour (FS-P-002).
+  2. The writer then writes what the thread read in one transaction, the publication: the
+     buckets, the lists, the tallies, the change of the count of the pages of the lists (ADR-323)
+     and the watermark. The lists count their pages in the layout of the writer's file at that
+     moment. The watermark moves to the last row of the snapshot and never to a later one, so a
+     row written after the snapshot waits for the next pass.
+  3. The publication writes nothing where one of three checks fails: a redaction, a purge or a
+     fold of the writer came after the start of the pass, whatever its answer; the watermark in the
+     file is not the one of the snapshot; or the switches `store_names` and `store_clients` are not
+     the ones that the read followed. The switches are read inside the write transaction, so a
+     reload after that read comes after the publication. The answer is dropped, and the next pass
+     starts at once.
+  4. One pass runs at a time. A thread that cannot start is a warning, and the next pass tries
+     again at its interval. The writer never runs the pass itself in its place.
+  5. The log says when a pass starts, with the watermark and the hours, and when it ends: the
+     hours, the ids that it covered, the time that it took, and whether it was written or dropped,
+     and why. A publication that fails is a warning, and the next pass tries again at the interval.
+  6. These still run on the writer: the publication, `fold_now`, the fold of the rows that wait
+     inside a redaction of `client`, and the prune.
+  7. The writer cancels the pass that reads at a redaction, a purge or a fold of the writer, before
+     it runs, so the snapshot does not keep in the log what a redaction clears. A cancel sets a
+     flag and interrupts the statement that runs. The thread reads the flag after its open, before
+     each hour, and every 10,000 steps of SQLite inside each statement, through the progress
+     handler of the `hooks` feature of rusqlite: an interrupt with no statement running is lost
+     (FS-P-003). No pass starts until the thread of the cancelled one has ended, which proves that
+     it closed its read transaction and its connection. A second cancel keeps that thread, so
+     the stop still waits for it. The redaction does not wait for that end. No pass starts while
+     its scrub is owed, for a minute at most, so the scrub ends before a new snapshot holds the log
+     (ADR-324); the minute keeps a read of a route that holds the log from stopping the fold. A
+     writer that stops cancels the pass and waits up to 5 seconds for its thread. A thread that
+     has not ended by then, where its file or its scheduler is slow, is a warning: it holds a
+     read-only connection alone and writes nothing, and it can outlive the stop.
+  8. A snapshot holds the write-ahead log, and the prune by size counts the log (FS-P-004). The
+     writer cancels a pass whose log grew past an allowance since its start, a sixteenth of
+     `retention_mib` and 16 MiB at least, or that read for 10 minutes. The growth counts every
+     holder of the log, a measure of the lists too (ADR-323), and cancels the pass alone. It is
+     counted from the smallest size of the log seen in the pass, and checked before each prune. A
+     pass that has answered is not cancelled. Once the thread ends, after a cancel or an answer,
+     the writer cuts the log at once. After a cancel for the log or the time, the next pass waits
+     its interval. A fold of the writer, `fold_now`, counts as the pass that is due. While a pass holds the log, no page moves for a cut of the lists either, as
+     for the prune of the rows (ADR-324).
+  9. While a pass holds its snapshot, the prune by size does not count the growth of the log since
+     the start of the pass, up to the allowance (decision 141). The file can then pass
+     `retention_mib` by the allowance, and no row gives way to the log that the pass holds. The
+     deletes of the prune grow that log too, so a prune that counted it removed rows for its own
+     deletes, up to 20,000 a pass, while the snapshot held. Past the allowance, the writer cancels
+     the pass before the prune; a prune that still finds growth past the allowance counts only the
+     excess that it found at its start, never the log of its own deletes, and a pass that is
+     cancelled and still ends counts none of its log. So the rows that give way are at most the
+     excess, and the file comes back under its size when the log is cut.
+  10. The log says why a pass was cancelled, with the growth and the time. It warns once where the
+      passes of one watermark are cancelled for the log or the time three times in a row, and once
+      where rows wait and no pass was written for 30 minutes. It says when a pass is written again.
+      The rate where the allowance stops the passes of a busy hour stays as it is (decision 142).
+      At the default `retention_mib` it is an estimate from the measure on one machine, not a
+      measured cancel. With the log of the inserts alone, it is about 1,800 queries a second,
+      sustained. At that rate the file fills within the hour, so the prune removes old rows as new
+      ones come, and its deletes grow the log too: the rate is lower, down to about 900 where a
+      delete writes as much log as an insert (`99-reference/benchmarks.md`).
+- **Consequences:**
+  - The writer stops for the publication alone, one transaction of up to 24 hours of lists. A
+    bucket is as old as the last publication. Redactions that repeat drop the passes, and delay
+    the buckets with no bound, and so does a log that reaches its allowance at each pass: at the
+    default size, a sustained rate of more than about 900 to 1,800 queries a second, by the
+    estimate of point 10. A larger or an adaptive allowance is an open task.
+  - A thread holds its read snapshot for the length of its read, so it holds the write-ahead log,
+    as the read of a route does. The scrub of a redaction (ADR-324) waits for its end, which the
+    cancel brings within one statement. While it reads, the file can be over `retention_mib` by
+    the allowance.
+  - A pass holds what it read in memory until its publication: 24 hours of 3,053 rows of lists at
+    most.
+  - Rejected: the steps of a fold on the writer (each step is a stall, and a bucket must be
+    whole); an exact state kept per hour as the rows come (a second fold, which a redaction must
+    clear too); histograms per bucket (the percentiles are not exact); an index alone (the read is
+    still every row of the hour); a bound on a pass by its ids, with the small passes on the writer
+    (FS-P-002); a fold on the writer where the thread cannot start (it brings the stall back); an
+    interrupt from the writer at each turn in place of the progress handler (a statement that
+    starts between two turns runs to its end); holding the prune while a pass reads (the file then
+    passes `retention_mib` with no bound); the prune as before under a snapshot (it removes rows for
+    the log that its own deletes write).
