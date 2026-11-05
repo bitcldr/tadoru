@@ -2554,11 +2554,11 @@ finishes it.
 
 ### An account command beside a restore
 
-`tadoru accounts` refuses while a restore runs, and after a restore that stopped half-way. The
-command reads and changes no account then:
+`tadoru accounts` refuses while a restore or a `tadoru rewrite` of `auth.sqlite` runs, and after a
+restore that stopped half-way. The command reads and changes no account then:
 
 ```
-tadoru accounts: a restore of this state root holds ./data/state/auth.gate, and it can replace ./data/state/auth.sqlite, so this command neither read nor changed an account. Run it again when the restore has finished
+tadoru accounts: a restore or a rewrite of this state root holds ./data/state/auth.gate, and it can replace ./data/state/auth.sqlite, so this command neither read nor changed an account. Run it again when it has finished
 ```
 
 ```
@@ -2956,6 +2956,70 @@ stay in the two files. The change itself took.
 When its own step waits, `tadoru accounts` says so on standard error, and `tadoru restore` in its
 report. The line is `the write-ahead log of ... was not cut after this change (problem)`, with a
 `problem` from the table above. A running server retries every minute, and its next start retries too.
+
+## `tadoru rewrite` refuses
+
+`tadoru rewrite` needs the server stopped, as [The command line](cli.md#tadoru-rewrite) says.
+While the server or another command holds the state root, it says what `restore` says in
+[The command line refuses](#the-command-line-refuses), and rewrites nothing. A refusal of a store
+names the file, says why, and ends with one of these:
+
+| The refusal ends with                          | What it means |
+| ---------------------------------------------- | ------------- |
+| `It is not replaced, and it is unchanged`      | It refused before it held the file. No byte of the file changed |
+| `It is not replaced, and it holds the same rows` | It refused while it held the file. The file is the old one, with every row. It folded the write-ahead log into the file and put the file in rollback-journal mode, and the next open of the server sets write-ahead logging again |
+| `It was replaced, and a power cut can still bring back the old file` | The new file is in place, and the flush of the directory failed. The old file holds the same rows. Run the rewrite again |
+| `The rename ran, and its name could not be read after it` | The copy was renamed over the file, and the read of the name after it failed, so the rewrite does not know which file the name points at. Run the rewrite again: it reads the file again, and a store that it rewrote is rewritten once more |
+| `Its name now points at a file that this rewrite did not check` | Something renamed a file into the state root between the check of the copy and its rename. Only the user of the server, or root, can do that. Stop, find what wrote the state root, and restore the store from an archive |
+
+After the refusal, three lines list the stores that it rewrote, the one that refused, and the
+stores that it did not reach. Run it again once the cause is gone. A second run rewrites every
+store again, which costs only time.
+
+| The refusal says                                             | What to do |
+| ------------------------------------------------------------ | ---------- |
+| `a restore of this state root started and did not finish`    | Finish the restore first, as [A restore that did not finish](#a-restore-that-did-not-finish) says |
+| `an account command is using ... The rewrite waits for it to finish` | Not a refusal. The rewrite of `auth.sqlite` waits for a `tadoru accounts` command that runs, then goes on |
+| `something else has it open, such as the sqlite3 shell or another program` | A program that is not the server holds the file, such as a `sqlite3` shell. Close it, and run the rewrite again |
+| `it would not leave write-ahead logging`                     | The same: something else holds the file. Close it |
+| `it is a link, and the rewrite follows none`, `is not a regular file`, `is a link or no directory` | Put the file, or the state root, back as a plain file or a plain directory. The rewrite follows no link |
+| `it belongs to user N, and this runs as user M`              | Run it as the user of the server, as in `sudo -u tadoru tadoru rewrite` |
+| `a start of the server did not finish with it, and left serials.sqlite.new` (or `serials.sqlite.aside`, or `record_times.sqlite.new`) | Start the server once, so it finishes, stop it, and run the rewrite again |
+| `it is at schema version N, and this build writes M`         | Start the server once, so it brings the store up, stop it, and run the rewrite again. The start serves, so the query log can take new rows meanwhile |
+| `it is at schema version N, which a later build wrote`       | A later build wrote the file. Run the rewrite of that build, or restore an archive of this one |
+| `it is not a database of this server`                        | The file under the name of the store is another database, or one that a prerelease build wrote. Move it away; the server makes the store again where it can |
+| `needs about N free in ... to be rewritten, and M is free. Nothing was rewritten`, or `the rewrite needs about N free in ...` | The figures are estimates. Free space on the file system of the state root, or leave that store out with `--only` and rewrite the others |
+| `the copy did not pass its check (...), so it is deleted`    | The copy differs from the store, or does not read whole. The store is the old one, with every row. Run the rewrite again. If it refuses again, run `sqlite3 FILE "PRAGMA integrity_check"` on the store, and keep the output for a report |
+| `... was replaced while the rewrite ran`, `... came while the rewrite ran`, `is no longer the directory that the rewrite opened` | Something wrote the state root while the rewrite ran. Find what it was, stop it, and run the rewrite again |
+| `flushing the copy`, `renaming the copy`, `copying it`, with an error of the system | The disk refused a write. The store is the old one. Fix the disk or its room, and run the rewrite again |
+| `flushing the state root after the rename`                   | The new file is in place, and the flush of the directory failed. Run the rewrite again |
+| `flushing the state root after the fold of the store`        | The store is the old one, with every row, and nothing was renamed. Fix the disk, and run the rewrite again |
+| `flushing the state root after deleting the copies`          | The copies that a rewrite left are deleted, and the delete may not outlive a power cut. No store was touched. Fix the disk, and run the rewrite again |
+| `... belongs to user N, and a rewrite that runs as root makes files that user cannot open` | The rewrite ran as root over a state root of another user, and made and deleted nothing. Run it as that user, as in `sudo -u tadoru tadoru rewrite` |
+| `it was replaced since the rewrite looked at it`, `it was replaced while the rewrite took it`, `it was replaced while the rewrite ran, so the copy does not take its name` | Something put another file at the name of the store while the rewrite ran, and the rewrite left that file where it is. Find what wrote the state root, stop it, and run the rewrite again |
+| `its write-ahead log is still there after the fold`, `the journal of the copy is still there`, `the copy holds no count of the pages of the lists` | SQLite did not do what the rewrite asked of it. The store is the old one. Run the rewrite again, and keep the output for a report if it refuses again |
+| `opening it`, `setting up the connection`, `taking the file`, `asking for auto-vacuum`, `opening the copy`, `preparing the copy`, `closing the copy`, `making`, `narrowing` or `reading` a copy, `deleting` a file, `reading the free space of the state root`, with an error of SQLite or of the system | The disk or the file refused. Where it ends with `it is unchanged`, nothing was written; otherwise the store is the old one, with every row. Fix the cause the error names, and run the rewrite again |
+| `it was replaced while the rewrite ran, and the file that replaced it is back at its name` | Another program put a file at the name of the store while the rewrite put its copy in place. That file is back, with its rows, and the copy is deleted. Find what wrote the state root, stop it, and run the rewrite again |
+| `putting that file back failed`                              | The same, and the file of the other program is still aside, under the name that the refusal gives. Run the rewrite again, which puts it back first |
+| `... is there, which an earlier rewrite moved aside and which is neither its old file nor a copy that nobody wrote since` | A file under an aside name that the rewrite cannot place, or a copy that may hold changes beside the file that it replaced. Look at both with `sqlite3`: keep the one with the rows that you need under the name of the store, delete the other, and run the rewrite again |
+| `... is there already, which this rewrite did not make, so the copy does not take that name` | Another program made a file under the aside name while the rewrite ran. The store is the old one, and that file stays. Find the program, stop it, look at the file, and run the rewrite again |
+| `the copy that took its name since may hold changes, so both are kept` | Another program put a file at the name of the store, and the copy, which took the name, was written since. Both files stay: the copy under the name of the store, and the other under the aside name that the refusal gives. Keep the one with the rows that you need, delete the other |
+| `exchanging the copy with the store`, with `Invalid argument` | The file system of the state root cannot exchange two names, which the rewrite needs. The store is the old one. Put the state root on a local file system such as ext4, xfs or btrfs |
+| `the lock that this took is not the one in the state root that the rewrite opened` | A directory above the state root moved while the rewrite took its lock. Put it back, and run the rewrite again |
+| `is no UTF-8 path, which SQLite takes`                       | The path of the state root holds bytes that are not UTF-8. Move the state root to a path that is |
+
+A start that stops with `a rewrite that stopped left a store unresolved, so the server opens no
+store` names the files: a rewrite stopped while it put its copy in place, and the start cannot prove
+which file holds the rows. Look at both with `sqlite3`, keep the one with the rows that you need
+under the name of the store, delete the other, and start the server again. The command trusts its
+own process and the folders of the state root: keep other programs out of them while it runs.
+
+A line `deleted a copy that an earlier rewrite left, auth.sqlite.rewrite`, or the line `deleted a
+copy that a rewrite left when it stopped` in the log of a start, is not an error. Neither is `put
+back the file that another process wrote while an earlier rewrite published its copy`: the file of
+that program is back at its name. A rewrite that
+stopped left that copy, and nothing reads it. A copy of `auth.sqlite` holds the verifiers of the
+accounts, so it goes as soon as it is found.
 
 ## The query log refuses a cursor
 

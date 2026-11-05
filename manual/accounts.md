@@ -204,7 +204,8 @@ long.
 Some copies stay, by design or because only a rewrite of the file clears them:
 
 - The unused space inside a page that stays in use can keep a copy of a removed row. A rewrite of
-  the file with the server stopped clears it. That command is not built yet.
+  the file with the server stopped clears it: `tadoru rewrite --only auth`, as
+  [The command line](cli.md#tadoru-rewrite) says.
 - A file that an older build wrote keeps what its deletions left in its free pages.
 - An archive keeps what `auth.sqlite` held at the end of the backup's copy of it, as
   [Backup and restore](backup.md#what-is-in-the-archive-and-what-is-not) says.

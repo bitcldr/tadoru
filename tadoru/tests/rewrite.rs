@@ -1,0 +1,545 @@
+//! `tadoru rewrite`, the built binary: a stopped root is
+//! rewritten and the server starts on it, a running server keeps it out, the mark of a restore and
+//! a start that did not finish refuse it, `--only` names its stores, and an account command holds
+//! the rewrite of `auth.sqlite` alone.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
+
+mod common;
+
+use std::io::{BufRead as _, Read as _};
+use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
+
+/// `tadoru rewrite` on `dir` with `args`, run to its end.
+fn rewrite(dir: &Path, args: &[&str]) -> Output {
+    Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(dir.join("run"))
+        .arg("rewrite")
+        .args(args)
+        .output()
+        .expect("the binary runs")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// A state root under `dir` with `auth.sqlite`, `control.sqlite` and `telemetry.sqlite`, made
+/// by their own opens, as a stopped server leaves them.
+fn stores(dir: &Path) -> std::path::PathBuf {
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    drop(state::AuthStore::open(&state).unwrap());
+    drop(state::ControlStore::open(&state).unwrap());
+    drop(state::TelemetryStore::open(&state, state::Retention::default()).unwrap());
+    state
+}
+
+/// The inode of each store under `state` that is there, by its name.
+fn inodes(state: &Path) -> Vec<(String, Option<u64>)> {
+    state::rewrite::Store::ALL
+        .iter()
+        .map(|store| {
+            let inode = std::fs::metadata(state.join(store.file()))
+                .ok()
+                .map(|metadata| metadata.ino());
+            (store.file().to_owned(), inode)
+        })
+        .collect()
+}
+
+/// A server on `dir` that listens on `port` alone, and the steps of its start as it logs them.
+fn started(dir: &Path, port: u16) -> (Child, Receiver<String>) {
+    let config = dir.join("config");
+    let runtime = dir.join("run");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::write(
+        config.join("node.toml"),
+        format!("listen = [\"127.0.0.1:{port}\"]\nmetrics_listen = \"\"\nlog_format = \"json\"\n"),
+    )
+    .unwrap();
+    let mut process = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(&runtime)
+        .env("TADORU_LOG", "warn,tadoru::start=debug")
+        .env_remove("TADORU_LOG_FORMAT")
+        .env_remove("RUST_LOG")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the server starts");
+    let stdout = process.stdout.take().unwrap();
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else {
+                return;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            let said = value["step"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| {
+                    value["fields"]["file"]
+                        .as_str()
+                        .map(|file| format!("deleted {file}"))
+                })
+                .or_else(|| value["file"].as_str().map(|file| format!("deleted {file}")));
+            if let Some(said) = said
+                && sent.send(said).is_err()
+            {
+                return;
+            }
+        }
+    });
+    (process, received)
+}
+
+/// What `steps` gives within a minute, until `last`.
+fn steps_until(steps: &Receiver<String>, last: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    while let Ok(step) = steps.recv_timeout(Duration::from_secs(60)) {
+        let done = step == last;
+        seen.push(step);
+        if done {
+            break;
+        }
+    }
+    seen
+}
+
+/// K1, K2, R17. A root that a start made: a rewrite beside the running server is refused and
+/// changes no store; once it is stopped, the rewrite rewrites each store, and the next start
+/// deletes the copies that a rewrite left and serves. Breaks: no claim (the rewrite runs beside the
+/// server); no sweep at the start (the copies stay).
+#[cfg(debug_assertions)]
+#[test]
+fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = common::port();
+    let state = dir.path().join("state");
+    let (mut first, steps) = started(dir.path(), port);
+    let seen = steps_until(&steps, "timer");
+    assert_eq!(seen.last().map(String::as_str), Some("timer"), "{seen:?}");
+
+    let before = inodes(&state);
+    let refused = rewrite(dir.path(), &[]);
+    assert!(!refused.status.success());
+    let said = text(&refused.stderr);
+    assert!(
+        said.contains("this needs the state root to itself"),
+        "{said}"
+    );
+    assert_eq!(inodes(&state), before);
+    let _ = first.kill();
+    let _ = first.wait();
+
+    let done = rewrite(dir.path(), &[]);
+    let out = text(&done.stdout);
+    assert!(done.status.success(), "{out}{}", text(&done.stderr));
+    for file in ["auth.sqlite", "control.sqlite", "telemetry.sqlite"] {
+        assert!(out.contains(&format!("rewrote {file}: ")), "{out}");
+    }
+    assert!(out.contains("Start the server"), "{out}");
+    for (file, inode) in inodes(&state) {
+        let was = before.iter().find(|(name, _)| *name == file).unwrap().1;
+        if was.is_some() {
+            assert_ne!(inode, was, "{file} was not replaced");
+        }
+    }
+
+    for name in ["auth.sqlite.rewrite", "telemetry.sqlite.rewrite-journal"] {
+        std::fs::write(state.join(name), b"a copy that a rewrite left").unwrap();
+    }
+    let (mut second, steps) = started(dir.path(), port);
+    let seen = steps_until(&steps, "timer");
+    let _ = second.kill();
+    let _ = second.wait();
+    assert_eq!(seen.last().map(String::as_str), Some("timer"), "{seen:?}");
+    for name in ["auth.sqlite.rewrite", "telemetry.sqlite.rewrite-journal"] {
+        assert!(!state.join(name).exists(), "{name}");
+    }
+}
+
+/// K4. The mark of a restore that did not finish refuses the rewrite, and no store changes.
+/// Break: no check of the mark.
+#[test]
+fn the_mark_of_a_restore_refuses_the_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    std::fs::write(state::backup::unfinished_path(&state), b"a restore\n").unwrap();
+    let before = inodes(&state);
+    let refused = rewrite(dir.path(), &[]);
+    assert!(!refused.status.success());
+    let said = text(&refused.stderr);
+    assert!(
+        said.contains("a restore of this state root started and did not finish"),
+        "{said}"
+    );
+    assert_eq!(inodes(&state), before);
+}
+
+/// K5. `--only` rewrites the stores it names and leaves the others, and it repeats. Break: every
+/// store rewritten whatever `--only` says.
+#[test]
+fn only_names_its_stores() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    let before = inodes(&state);
+    let done = rewrite(dir.path(), &["--only", "telemetry", "--only", "auth"]);
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    let after = inodes(&state);
+    for ((file, was), (_, now)) in before.iter().zip(&after) {
+        match file.as_str() {
+            "telemetry.sqlite" | "auth.sqlite" => assert_ne!(was, now, "{file}"),
+            _ => assert_eq!(was, now, "{file}"),
+        }
+    }
+    let out = text(&done.stdout);
+    assert!(!out.contains("control.sqlite"), "{out}");
+}
+
+/// K6. The first store that refuses stops the run, and the lists say what it rewrote and what it
+/// did not reach. A start that did not finish with `record_times.sqlite` refuses at the look,
+/// before any write, and `serials.sqlite`, which is not there, is not listed as not reached; a store
+/// of a later build refuses at its rewrite, after the stores before it. Breaks: the run goes on
+/// after a refusal; a store that is not there listed as not reached.
+#[test]
+fn a_refusal_lists_what_was_rewritten_and_what_was_not_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    std::fs::write(state.join(state::record_times::NEW_FILE), b"").unwrap();
+    let before = inodes(&state);
+    let refused = rewrite(dir.path(), &[]);
+    assert!(!refused.status.success());
+    let said = text(&refused.stderr);
+    assert!(
+        said.contains("a start of the server did not finish with it"),
+        "{said}"
+    );
+    assert!(
+        said.contains("rewrote: none\nrefused: record_times.sqlite\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("not reached: auth.sqlite, control.sqlite, telemetry.sqlite."),
+        "{said}"
+    );
+    // `serials.sqlite` is not there, and the run said so: it is not a store left to reach
+    // (RW-A-004).
+    assert!(text(&refused.stdout).contains("no serials.sqlite, nothing to rewrite"));
+    assert_eq!(inodes(&state), before);
+    std::fs::remove_file(state.join(state::record_times::NEW_FILE)).unwrap();
+
+    rusqlite::Connection::open(state.join(state::control::FILE))
+        .unwrap()
+        .execute_batch("INSERT INTO schema_version (version) VALUES (999)")
+        .unwrap();
+    let refused = rewrite(dir.path(), &[]);
+    assert!(!refused.status.success());
+    let said = text(&refused.stderr);
+    assert!(said.contains("which a later build wrote"), "{said}");
+    assert!(
+        said.contains("It is not replaced, and it holds the same rows"),
+        "{said}"
+    );
+    assert!(
+        said.contains("rewrote: auth.sqlite\nrefused: control.sqlite\n"),
+        "{said}"
+    );
+    assert!(said.contains("not reached: telemetry.sqlite"), "{said}");
+    let after = inodes(&state);
+    assert_ne!(after[0], before[0], "auth.sqlite was rewritten");
+    assert_eq!(after[1], before[1], "control.sqlite stays");
+    assert_eq!(after[4], before[4], "telemetry.sqlite was not reached");
+}
+
+/// K3. An account command that holds the lock of the accounts holds the rewrite of `auth.sqlite`,
+/// which says so and goes on once the command ends. A rewrite without `auth` does not wait.
+/// Breaks: no lock of the accounts; the lock taken for every `--only`.
+#[test]
+fn an_account_command_holds_the_rewrite_of_auth_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    let held = match state::auth_lock::AuthLock::share_now(&state).unwrap() {
+        state::auth_lock::Shared::Held(held) => held,
+        state::auth_lock::Shared::Busy => panic!("the lock is free"),
+    };
+
+    let alone = rewrite(dir.path(), &["--only", "telemetry"]);
+    assert!(alone.status.success(), "{}", text(&alone.stderr));
+
+    let mut waiting = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir.path())
+        .arg("--runtime-dir")
+        .arg(dir.path().join("run"))
+        .args(["rewrite", "--only", "auth"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = std::io::BufReader::new(waiting.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(
+        line.contains("The rewrite waits for it to finish"),
+        "{line}"
+    );
+    assert!(
+        waiting.try_wait().unwrap().is_none(),
+        "the rewrite did not wait"
+    );
+    drop(held);
+    let status = waiting.wait().unwrap();
+    let mut out = String::new();
+    waiting
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert!(status.success(), "{out}");
+    assert!(out.contains("rewrote auth.sqlite: "), "{out}");
+}
+
+/// A root that is not there is no refusal, and the rewrite makes nothing.
+#[test]
+fn a_root_that_is_not_there_is_left_unmade() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("run")).unwrap();
+    let done = rewrite(dir.path(), &[]);
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    assert!(text(&done.stdout).contains("there is nothing to rewrite"));
+    assert!(!dir.path().join("state").exists());
+}
+
+/// RW-A-005. The copies that a rewrite left go before the look, whether their store is there or
+/// not: the run says so for each, the store with a copy is rewritten, and the store with none is
+/// said to be absent. Break: the sweep after the look, or only for a store that is there.
+#[test]
+fn the_copies_go_before_the_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    std::fs::write(state.join("auth.sqlite.rewrite"), b"a copy").unwrap();
+    std::fs::write(state.join("serials.sqlite.rewrite"), b"a copy").unwrap();
+    let done = rewrite(dir.path(), &[]);
+    let out = text(&done.stdout);
+    assert!(done.status.success(), "{out}{}", text(&done.stderr));
+    for name in ["auth.sqlite.rewrite", "serials.sqlite.rewrite"] {
+        let line = format!("deleted a copy that an earlier rewrite left, {name}");
+        assert!(out.contains(&line), "{out}");
+        assert!(!state.join(name).exists(), "{name}");
+    }
+    let deleted = out.find("deleted a copy").unwrap();
+    assert!(
+        deleted < out.find("auth.sqlite: main file").unwrap(),
+        "{out}"
+    );
+    assert!(
+        out.contains("no serials.sqlite, nothing to rewrite"),
+        "{out}"
+    );
+    assert!(out.contains("rewrote auth.sqlite: "), "{out}");
+}
+
+/// RW-003. Run as root over a state root of the user of the server, the rewrite refuses before
+/// any lock or sweep: no `owner.sqlite` is made, and the copy that a rewrite left stays. The test
+/// gives the binary the user 0 through `TADORU_TEST_REWRITE_EUID`, which a build without debug
+/// assertions does not read. Break: the claim or the sweep before the check of the owner.
+#[cfg(debug_assertions)]
+#[test]
+fn root_over_the_root_of_another_user_makes_no_file() {
+    if rustix::process::geteuid().as_raw() == 0 {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    let _ = std::fs::remove_file(state.join(state::owner::FILE));
+    std::fs::write(state.join("auth.sqlite.rewrite"), b"a copy").unwrap();
+    let refused = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir.path())
+        .arg("--runtime-dir")
+        .arg(dir.path().join("run"))
+        .arg("rewrite")
+        .env("TADORU_TEST_REWRITE_EUID", "0")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let said = text(&refused.stderr);
+    assert!(said.contains("belongs to user"), "{said}");
+    assert!(!state.join(state::owner::FILE).exists());
+    assert!(state.join("auth.sqlite.rewrite").exists());
+}
+
+/// RW-A-001. An account command that finds the gate of the accounts held says that a restore or a
+/// rewrite holds it, since a rewrite of `auth.sqlite` holds it the same way. Break: the words of a
+/// restore alone.
+#[test]
+fn an_account_command_beside_a_rewrite_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    let held = state::auth_lock::AuthLock::take_waiting(&state, || {}).unwrap();
+    let refused = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir.path())
+        .arg("--runtime-dir")
+        .arg(dir.path().join("run"))
+        .args(["accounts", "list"])
+        .output()
+        .unwrap();
+    drop(held);
+    assert!(!refused.status.success());
+    let said = text(&refused.stderr);
+    assert!(
+        said.contains("a restore or a rewrite of this state root holds"),
+        "{said}"
+    );
+}
+
+/// The device and the inode of the file at `path`.
+fn identity(path: &Path) -> (u64, u64) {
+    let metadata = std::fs::symlink_metadata(path).unwrap();
+    (metadata.dev(), metadata.ino())
+}
+
+/// A start of the binary on `dir`, run to its end, with `fault` as the step of a rewrite that
+/// fails where it is given. Its standard error.
+fn start_once(dir: &Path, fault: Option<&str>) -> (bool, String) {
+    let mut command = Command::new(BINARY);
+    command
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(dir.join("run"))
+        .env_remove("TADORU_LOG")
+        .env_remove("TADORU_LOG_FORMAT")
+        .env_remove("RUST_LOG")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    if let Some(fault) = fault {
+        command.env("TADORU_TEST_REWRITE_FAULT", fault);
+    }
+    let mut process = command.spawn().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = process.try_wait().unwrap() {
+            break Some(status);
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = process.kill();
+            let _ = process.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut stderr = String::new();
+    if let Some(mut pipe) = process.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    (status.is_some_and(|status| status.success()), stderr)
+}
+
+/// RW-R3-001. A file aside that the sweep keeps stops the start before any store opens:
+/// `auth.sqlite` keeps its bytes, and the start writes no log of it. Break: the start logs the file
+/// and goes on (it opens the store).
+#[cfg(debug_assertions)]
+#[test]
+fn a_file_aside_that_the_sweep_keeps_stops_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    let auth = state.join(state::auth::FILE);
+    let before = std::fs::read(&auth).unwrap();
+    let stranger = format!("auth.sqlite.rewrite-aside-1-2-3-{}", "0".repeat(64));
+    std::fs::write(state.join(&stranger), b"rows of somebody").unwrap();
+    let (started, said) = start_once(dir.path(), None);
+    assert!(!started, "{said}");
+    assert!(said.contains("left a store unresolved"), "{said}");
+    assert_eq!(std::fs::read(&auth).unwrap(), before);
+    assert!(!state.join("auth.sqlite-wal").exists(), "the store opened");
+    assert!(state.join(&stranger).exists());
+}
+
+/// RW-R3-001. A put back that fails at the start stops it before any store opens: the published
+/// copy keeps its bytes, and the file of the other process stays aside. Break: the start says the
+/// failure and goes on.
+#[cfg(debug_assertions)]
+#[test]
+fn a_put_back_that_fails_at_the_start_stops_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    let auth = state.join(state::auth::FILE);
+    let theirs = state.join("theirs");
+    std::fs::rename(&auth, &theirs).unwrap();
+    rusqlite::Connection::open(&theirs)
+        .unwrap()
+        .execute("VACUUM INTO ?1", [auth.to_str().unwrap()])
+        .unwrap();
+    let source = (identity(&auth).0, identity(&auth).1 + 1_000_000);
+    let aside = state::rewrite::aside_name_for_tests("auth.sqlite", source, identity(&auth), &auth)
+        .unwrap();
+    std::fs::rename(&theirs, state.join(&aside)).unwrap();
+    let before = std::fs::read(&auth).unwrap();
+    let (started, said) = start_once(dir.path(), Some("PutBack"));
+    assert!(!started, "{said}");
+    assert!(said.contains("could not sort out"), "{said}");
+    assert_eq!(std::fs::read(&auth).unwrap(), before);
+    assert!(!state.join("auth.sqlite-wal").exists(), "the store opened");
+    assert!(state.join(&aside).exists());
+}
+
+/// RW-R4-001. A sweep that cannot run stops the start too: an unresolved publication of
+/// `auth.sqlite` and a lock of the accounts that does not open, here a directory under the name
+/// `auth.lock`. The start refuses before any store opens, and both databases keep their bytes.
+/// Break: the start logs the failed sweep and goes on.
+#[cfg(debug_assertions)]
+#[test]
+fn a_sweep_that_cannot_take_the_lock_of_the_accounts_stops_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    let auth = state.join(state::auth::FILE);
+    let theirs = state.join("theirs");
+    std::fs::rename(&auth, &theirs).unwrap();
+    rusqlite::Connection::open(&theirs)
+        .unwrap()
+        .execute("VACUUM INTO ?1", [auth.to_str().unwrap()])
+        .unwrap();
+    let source = (identity(&auth).0, identity(&auth).1 + 1_000_000);
+    let aside = state::rewrite::aside_name_for_tests("auth.sqlite", source, identity(&auth), &auth)
+        .unwrap();
+    std::fs::rename(&theirs, state.join(&aside)).unwrap();
+    let _ = std::fs::remove_file(state.join(state::auth_lock::FILE));
+    std::fs::create_dir(state.join(state::auth_lock::FILE)).unwrap();
+    let before = (
+        std::fs::read(&auth).unwrap(),
+        std::fs::read(state.join(&aside)).unwrap(),
+    );
+    let (started, said) = start_once(dir.path(), None);
+    assert!(!started, "{said}");
+    assert!(said.contains("the sweep did not run"), "{said}");
+    assert_eq!(
+        (
+            std::fs::read(&auth).unwrap(),
+            std::fs::read(state.join(&aside)).unwrap()
+        ),
+        before
+    );
+    assert!(!state.join("auth.sqlite-wal").exists(), "the store opened");
+}
