@@ -15,7 +15,7 @@ ADR-086 puts it here. "Console ADR-NNN" names an entry of the
 - [x] A build with the `console` feature serves the pinned console on `console_listen` over TLS.
       Each page loads with no violation of the content security policy, and the browser calls the
       API on the origin of the page.
-- [ ] A build without the feature holds no console file. An empty `console_listen` binds no port.
+- [x] A build without the feature holds no console file. An empty `console_listen` binds no port.
 - [x] `api_listen` serves the API over TLS to a script on another host, with an API token.
 - [ ] A reload of a page keeps the session. An open route says whether setup is still needed.
       Before a login, the console calls no route that needs a session, except the read of the

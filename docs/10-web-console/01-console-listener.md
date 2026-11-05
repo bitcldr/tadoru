@@ -1629,7 +1629,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       - Done on 2026-11-04. The maintainer runs the server with the feature and the pin
         `0.1.0-alpha.1` on a host of the home network, as its fallback DNS server, built again on
         each push. They checked each point of this line, in Firefox and in Chrome.
-- [ ] A test starts the server with empty `console_listen` and `api_listen` lists and holds that
+- [x] A test starts the server with empty `console_listen` and `api_listen` lists and holds that
       no port of the console or the API is bound, and a test holds that a build without the
       `console` feature carries no console file. Exit criterion 2 needs them (the control with the
       feature needs the CI job of the image-build task, 01-console-listener.md:1617).
@@ -1638,6 +1638,10 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
         `api_listen` address binds that port too. A second test searches the binary for each
         hashed asset name and the tag of each file of the pin (the first 16 hex digits of its
         digest), and a build without the feature holds none.
+      - The control with the feature ran on 2026-11-04 on the development machine, with the pin
+        `0.1.0-alpha.1` from `scripts/fetch-console.sh`: `cargo test -p tadoru --features console
+        --test doors_off` passed both tests at 7e736656. The CI job of the image-build task makes
+        it run on each push.
       - Open: the arms for a build with the feature (the control of the second test, and the
         `console_listen` address in the first) are written and were not run, because the pinned
         release cannot be fetched on this machine. They need
