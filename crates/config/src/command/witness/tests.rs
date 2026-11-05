@@ -972,6 +972,7 @@ fn a_remake_that_fails_names_what_it_moved() {
 
 #[cfg(debug_assertions)]
 mod commands;
+mod cost;
 mod crashes;
 // The dry run reaches the seams of a crashed command, which build with debug assertions.
 #[cfg(debug_assertions)]
