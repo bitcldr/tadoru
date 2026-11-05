@@ -30,6 +30,7 @@ import {
 } from "@/features/rules/edits"
 import { emptyPhrase, RULE_LISTS, RULE_TABS, ruleTab, totalsOf } from "@/features/rules/view"
 import { nextShown, type Shown } from "@/lib/form-close"
+import { BLOCKING_LISTS } from "@/lib/drafts/lists-save"
 import { canWrite } from "@/lib/session/store"
 import { historyHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
@@ -56,7 +57,7 @@ export function Rules() {
   const navigate = useNavigate()
   const session = useSession()
   const writer = session !== null && canWrite(session.identity.role)
-  const edit = useListsEdit(RULE_LISTS, "rule")
+  const edit = useListsEdit(RULE_LISTS, "rule", BLOCKING_LISTS)
   const openTab = useOpenTab()
   const { state } = edit
   // The dialog of a name: its list, and the key of its row or "new".

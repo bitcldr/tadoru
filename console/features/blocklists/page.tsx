@@ -25,6 +25,7 @@ import { canWrite } from "@/lib/session/store"
 import { historyHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, refusalAbove, rowsOf } from "@/lib/drafts/lists-draft"
+import { BLOCKING_LISTS } from "@/lib/drafts/lists-save"
 
 const SOURCES = [SOURCE]
 
@@ -50,7 +51,7 @@ export function Blocklists() {
   const query = useQuery(sourcesQuery())
   const reading = query.isFetching
   const readAgain = () => void query.refetch()
-  const edit = useListsEdit(SOURCES, "source")
+  const edit = useListsEdit(SOURCES, "source", BLOCKING_LISTS)
   // The form of a source, or null.
   const [dialog, setDialog] = useState<Opened | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)

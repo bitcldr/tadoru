@@ -11,7 +11,7 @@ import { settingsQuery } from "@/lib/api/settings"
 import type { Pending } from "@/lib/drafts/draft"
 import type { Entry } from "@/lib/drafts/list-changes"
 import type { ListsBody } from "@/lib/drafts/lists-draft"
-import { listsSave } from "@/lib/drafts/lists-save"
+import { BLOCKING_LISTS, listsSave } from "@/lib/drafts/lists-save"
 import { notify } from "@/lib/feedback/toast"
 import type { Phrase } from "@/lib/phrase"
 import { slidOutStep } from "@/features/query-log/path-view"
@@ -77,7 +77,7 @@ export function RuleButton({
   }, [back])
   const pending = useRef<Pending<ListsBody> | null>(null)
   const query = useQuery({ ...settingsQuery("blocking"), enabled: openedAt !== null })
-  const saver = useMutation(listsSave())
+  const saver = useMutation(listsSave(BLOCKING_LISTS))
   const read = ruleRead(query, floor)
   const { list } = action
   const busy = saver.isPending || read.kind === "waiting"

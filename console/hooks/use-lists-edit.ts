@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next"
 
 import { useUnsaved } from "@/contexts/unsaved"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { settingsQuery } from "@/lib/api/settings"
 import { notify, type ToastAction } from "@/lib/feedback/toast"
 import { type Check, checkSignal } from "@/lib/drafts/check"
 import type { Entry } from "@/lib/drafts/list-changes"
@@ -30,26 +29,27 @@ import {
   withListsRead,
 } from "@/lib/drafts/lists-draft"
 import { dropListsRead, type Landing, landsRead, listsOfRead } from "@/lib/drafts/lists-read"
-import { listsCheck, listsSave } from "@/lib/drafts/lists-save"
+import { type ListsFile, listsCheck, listsSave } from "@/lib/drafts/lists-save"
 import type { SaveOutcome } from "@/lib/drafts/save"
 import { panelOf } from "@/lib/polling/panel"
 
-// The draft of lists of tables of blocking.toml and its save (ADR-040), such
-// as the sources or the names of the Rules page. `specs` is the same for the
-// whole life of the page. The rules are the pure functions of
+// The draft of lists of tables of a file and its save (ADR-040, ADR-062), such
+// as the sources or the names of the Rules page in blocking.toml, or the
+// devices and the groups of clients.toml. `specs` and `file` are the same for
+// the whole life of the page. The rules are the pure functions of
 // lib/drafts/lists-draft.ts. This hook keeps their state, watches the query
-// of blocking.toml, and runs their effects: the toasts, the save and the dry
-// run as mutations. A saved save marks blocking.toml, the sources and the
-// rest of ["blocking"] stale (listsSave), so the page reads them again. A
-// read that started before a save or a pick drops its answer, so an old read
-// never swaps the tag and the base under a shown answer (ADR-036.9).
-export function useListsEdit(specs: readonly ListSpec[], keys: string) {
+// of the file, and runs their effects: the toasts, the save and the dry run
+// as mutations. A saved save marks the file and what depends on it stale
+// (listsSave), so the page reads them again. A read that started before a
+// save or a pick drops its answer, so an old read never swaps the tag and the
+// base under a shown answer (ADR-036.9).
+export function useListsEdit(specs: readonly ListSpec[], keys: string, file: ListsFile) {
   const { t } = useTranslation()
   const alive = useUnmountSignal()
-  const [state, setState] = useState<ListsState>(() => initialLists(specs))
-  const saver = useMutation(listsSave())
+  const [state, setState] = useState<ListsState>(() => initialLists(specs, file.file))
+  const saver = useMutation(listsSave(file))
   const { mutateAsync: sendSave } = saver
-  const { mutateAsync: sendCheck } = useMutation(listsCheck())
+  const { mutateAsync: sendCheck } = useMutation(listsCheck(file))
   const saving = saver.isPending
   // The dry run of the open review, and the key of the entry that a refusal
   // names. Null where the review is closed or the server has no dry run.
@@ -75,7 +75,7 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string) {
 
   const again = useRef<() => void>(() => undefined)
   const end = useRef<() => void>(() => undefined)
-  const query = useQuery(settingsQuery("blocking"))
+  const query = useQuery(file.query())
   const reading = query.isFetching
   const { refetch } = query
   const readAgain = useCallback(() => void refetch(), [refetch])
@@ -97,12 +97,12 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string) {
     if (read === undefined || !landsRead({ ...landing.current, saving }, result)) return
     landing.current = { ...landing.current, landed: updatedAt }
     const now = latest.current
-    const after = withListsRead(now, listsOfRead(now.specs, read.settings), read.etag, next)
+    const after = withListsRead(now, listsOfRead(now.specs, file.lists(read.settings)), read.etag, next)
     put(after.state)
     notify(after.notices, t)
     if (checkAfterRead(reviewing.current, after.state)) again.current()
     else if (reviewing.current) end.current()
-  }, [read, updatedAt, fresh, saving, next, put, t])
+  }, [read, updatedAt, fresh, saving, next, put, t, file])
   const count = changeCount(state)
   useUnsaved(count)
 
@@ -161,7 +161,7 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string) {
       endCheck()
       return false
     }
-    landing.current = { ...landing.current, droppedAt: dropListsRead(client) }
+    landing.current = { ...landing.current, droppedAt: dropListsRead(client, file.file) }
     put(start.state)
     endCheck()
     let done = false
@@ -198,7 +198,7 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string) {
     undo: (list: string, key: string) => change((current) => undoRemove(current, list, key)),
     move: (list: string, key: string, step: -1 | 1) => change((current) => moveEntry(current, list, key, step)),
     pick: (list: string, choice: "mine" | "theirs") => {
-      landing.current = { ...landing.current, droppedAt: dropListsRead(client) }
+      landing.current = { ...landing.current, droppedAt: dropListsRead(client, file.file) }
       change((current) => pickList(current, list, choice, next))
     },
     discard: () => change(discardLists),

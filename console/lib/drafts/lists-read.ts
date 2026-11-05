@@ -1,11 +1,12 @@
-// The read of blocking.toml under a draft of lists, on the query of the file (07-server-state.md).
-// The hook of the Blocklists and Rules pages watches settingsQuery("blocking"), and lands each new
-// answer on the draft with withListsRead of lists-draft.ts.
+// The read of a file of lists under a draft of lists, on the query of the file (07-server-state.md).
+// The hook of the Blocklists and Rules pages watches the query of blocking.toml, and the devices page
+// that of clients.toml. The hook lands each new answer on the draft with withListsRead of
+// lists-draft.ts.
 import type { QueryClient } from "@tanstack/query-core"
 
 import { keys } from "../api/keys.ts"
 import type { Entry } from "./list-changes.ts"
-import type { ListSpec } from "./lists-draft.ts"
+import type { ListsFileName, ListSpec } from "./lists-draft.ts"
 
 // The lists of the specs in the settings of a read. A list that the file does not hold is empty.
 export function listsOfRead(
@@ -39,8 +40,8 @@ export function landsRead({ landed, droppedAt, saving }: Landing, result: ReadRe
 // data before it. The hook keeps the dataUpdatedAt that this gives as `droppedAt`, so an answer
 // that the cache already held never lands either. A save that reads again starts a new read after
 // this.
-export function dropListsRead(client: QueryClient): number {
-  const key = keys.settings("blocking")
+export function dropListsRead(client: QueryClient, file: ListsFileName): number {
+  const key = keys.settings(file)
   void client.cancelQueries({ queryKey: key })
   return client.getQueryState(key)?.dataUpdatedAt ?? 0
 }

@@ -50,7 +50,7 @@ test("each key that the helpers give has a text", () => {
     hasText(emptyPhrase(tab.id, ""))
   }
   hasText(emptyPhrase("block", "ads"))
-  for (const total of totalsOf(initialLists(RULE_LISTS))) hasText(total)
+  for (const total of totalsOf(initialLists(RULE_LISTS, "blocking"))) hasText(total)
   for (const action of ["block", "allow"]) {
     for (const invert of [false, true]) {
       for (const mode of [undefined, ...MODES]) {

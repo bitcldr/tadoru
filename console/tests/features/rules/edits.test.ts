@@ -31,7 +31,7 @@ const READ = {
 
 // Keys: block k-1 and k-2, allow k-3, regex k-4.
 function read(): ListsState {
-  return withListsRead(initialLists(RULE_LISTS), READ, TAG, keyMaker("k")).state
+  return withListsRead(initialLists(RULE_LISTS, "blocking"), READ, TAG, keyMaker("k")).state
 }
 
 test("the names that a dialog cannot take hold the removed names of its list, and leave out the one that it edits", () => {

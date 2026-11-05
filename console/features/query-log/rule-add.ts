@@ -143,7 +143,7 @@ export function startRuleAdd(
   random?: Random,
 ): ListsSave | null {
   const next = keyMaker("name")
-  const state = withListsRead(initialLists(SPECS), listsOfRead(SPECS, read.settings), read.etag, next).state
+  const state = withListsRead(initialLists(SPECS, "blocking"), listsOfRead(SPECS, read.settings), read.etag, next).state
   return startListsSave({ ...addEntry(state, list, entry, next), pending }, random)
 }
 

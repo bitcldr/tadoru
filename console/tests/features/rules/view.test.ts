@@ -35,7 +35,7 @@ test("the tabs follow the lists, and ?tab= gives a tab or the first one", () => 
 
 test("the totals count the entries of the draft of each list", () => {
   const read = { block: [{ name: "a.example" }, { name: "b.example" }], allow: [{ name: "c.example" }], regex: [] }
-  const state = withListsRead(initialLists(RULE_LISTS), read, '"7.0123"', keyMaker("k")).state
+  const state = withListsRead(initialLists(RULE_LISTS, "blocking"), read, '"7.0123"', keyMaker("k")).state
   assert.deepEqual(totalsOf(state), [
     { key: "rules.totalBlock", values: { count: 2 } },
     { key: "rules.totalAllow", values: { count: 1 } },

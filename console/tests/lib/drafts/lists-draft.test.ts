@@ -40,7 +40,12 @@ const B = { id: "b", url: "https://b.example/l", path: null }
 const C = { id: "c", path: "lists/c.txt", url: null }
 const random = (bytes: Uint8Array<ArrayBuffer>) => bytes.fill(7)
 
-function read(entries = [A, B, C], etag = TAG, state = initialLists([SOURCE]), next = keyMaker("k")): ListsState {
+function read(
+  entries = [A, B, C],
+  etag = TAG,
+  state = initialLists([SOURCE], "blocking"),
+  next = keyMaker("k"),
+): ListsState {
   return withListsRead(state, { source: entries }, etag, next).state
 }
 
@@ -500,7 +505,12 @@ const X = { name: "x.example" }
 const Y = { name: "y.example" }
 const Z = { name: "z.example" }
 
-function readTwo(block = [X, Y], allow = [Z], etag = TAG, state = initialLists([BLOCK, ALLOW])): ListsState {
+function readTwo(
+  block = [X, Y],
+  allow = [Z],
+  etag = TAG,
+  state = initialLists([BLOCK, ALLOW], "blocking"),
+): ListsState {
   return withListsRead(state, { block, allow }, etag, keyMaker("k")).state
 }
 
