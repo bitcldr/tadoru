@@ -1305,8 +1305,9 @@ witness. Each refusal names its way out.
 ## Change times of records that are not known
 
 The server keeps the time that each record of a zone last changed in `record_times.sqlite` in the
-state root. A later release shows it on the records page and in `tadoru zone records`. Where it
-cannot keep a time exact, it keeps none, and the log says so once for the zone:
+state root. `GET /api/zones/{id}/records` gives it as `modified_at` ([Local zones](zones.md)), and
+a later release prints it in `tadoru zone records`. Where the server cannot keep a time exact, it
+keeps none, and the log says so once for the zone:
 
 ```
 WARN zone=home cause="..." the change times of the records of the zone are not known from now on, so its records show none. The zone answers as before

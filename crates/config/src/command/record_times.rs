@@ -76,6 +76,22 @@ pub struct KnownTimes {
     pub rows: Arc<HashMap<[u8; 32], Timed>>,
 }
 
+impl KnownTimes {
+    /// The time of the last change of the record `identity`, with lifetime `ttl` and off where
+    /// `off` says so, in seconds since 1970. `None` where it has no row, or where its row holds
+    /// another lifetime or another off flag, so a row that drifted from its record gives no time
+    /// (ADR-307 Decision 10).
+    pub fn modified_at(
+        &self,
+        identity: zone::RecordIdentity,
+        ttl: dns_proto::Ttl,
+        off: bool,
+    ) -> Option<u64> {
+        let timed = self.rows.get(&identity.octets())?;
+        (timed.ttl() == ttl.seconds() && timed.off() == off).then_some(timed.at())
+    }
+}
+
 /// What this process knows of the times of one zone.
 #[derive(Debug, Clone)]
 pub(super) enum Known {
