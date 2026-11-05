@@ -151,7 +151,9 @@ The design stays small, so a change after the review is cheap.
   - A pick of a device puts `?client=` in the address. A typed text that `isAddress` takes puts
     `?device=`. A typed text that equals the name of a device of the list puts `?client=` too.
   - An empty field gives "Type an address, or pick a device.". Any other text gives "Type an IPv4
-    or IPv6 address, or pick a device from the list.". Neither sends a request.
+    or IPv6 address, or pick a device from the list.". Neither sends a request. An IPv4 address
+    in the compatible IPv6 form, such as `::192.0.2.1`, gets the second error too, because the
+    server refuses it. `::ffff:192.0.2.1` passes, and the server reads it as IPv4.
   - The help says that an address picks the device as a query from it does. A device that only
     its listening address picks needs a pick by its name, because a search has no listener.
   - While `GET /api/clients` reads, the list is empty and the field takes an address. If the read
@@ -167,12 +169,17 @@ The design stays small, so a change after the review is cheap.
 - `searchLists(ask, signal?, send?)` in `lib/api/search.ts` calls `search` through `call`. `ask` is
   `{ name, device }` or `{ name, client }`, with an optional `type`. It sends `client` or
   `client_name` by the kind of `ask`, so the type of `ask` cannot hold both.
-- `searchQuery(ask)` in the same file is the query, under
-  `["blocking", "search", name, device or client, type]`. The defaults of `07-server-state.md`
-  hold: no read on focus, and `gcTime` 0, so a page that opens again searches again.
-- After the first 429 of a search, the query waits one second and searches once more, as the
-  cache page does (`busyRetryMs`). The server asks for that second in `Retry-After`. A second 429
-  shows.
+- `searchQuery(ask)` in `features/search-lists/reads.ts` is the query, as `cacheQuery` is for the
+  cache page. Its key is `["blocking", "search", name, "address" or "name", device or client,
+type]` (`keys.blockingSearch`). The word "address" or "name" keeps an address and a device of
+  the same text apart. The defaults of `07-server-state.md` hold: no read on focus, and `gcTime`
+  0, so a page that opens again searches again.
+- After the first 429 `search-busy`, the query waits one second and searches once more, as the
+  cache page does (`busyRetryMs`). The server asks for that second in `Retry-After`. A second one
+  shows. A 429 of the credential limit has another type, so it shows at once, with no second
+  search. `isSearchBusy(problem)` in the same file tells the page which 429 it has.
+- A change of the blocking switch, and a switch that fails, mark every search stale, because the
+  `policy` of a search follows the switch.
 - The page does not poll (ADR-009). The server runs one search at a time. So a poll of one user
   gets in the way of the search of another user.
 
@@ -237,7 +244,7 @@ The design stays small, so a change after the review is cheap.
 - A 400: the words of the server under the form, in `crimson`, with the form as it was.
 - A 404 `no-client`: under "Device", "clients.toml has no device kids-tablet now. Pick another
   device.". The page reads `GET /api/clients` again, so the list loses that device.
-- A 429 after the second try: "Another search is running on the server. Try again in a moment.",
+- A 429 `search-busy` after the second try: "Another search is running on the server. Try again in a moment.",
   with "Try again".
 - A 503 `search-unavailable`: "The server cannot search now.", the words of the server, and "Try
   again". Any other problem shows through `Failure`, with the words of the server and "Try
@@ -262,7 +269,10 @@ The maintainer chose two links (decision 181):
 ### The code
 
 - `features/search-lists/ask.ts`: `searchParams`, and `askOf(fields, devices)`, which checks the
-  three fields and gives the `ask`, or the error of each field.
+  three fields and gives the `ask`, or the error of each field. `fields` has the keys of the
+  address: the typed text of the device field is `device`, and a pick is `client`. A pick goes as
+  it is, also where the list does not hold it, so the server can answer `no-client`.
+- `features/search-lists/reads.ts`: `searchQuery` and `isSearchBusy`.
 - `features/search-lists/answer.ts`: `stopsOf(answer, ask)` gives the two facts and the four stops as
   phrases. `matchRows(answer)` gives the rows of the table, with their words and their links. Each
   string of the schema has a word for an unknown value.
@@ -316,6 +326,7 @@ The maintainer chose two links (decision 181):
 | `search.decision.allowed`     | The rules allow this name                                                                                                                                       |
 | `search.decision.unlisted`    | No rule covers this name                                                                                                                                        |
 | `search.decision.notRun`      | Blocking does not run for this query now, so this decision waits until it does.                                                                                 |
+| `search.decision.other`       | {{decision}}                                                                                                                                                    |
 | `search.rule`                 | Rule {{rule}}                                                                                                                                                   |
 | `search.list`                 | List {{list}}                                                                                                                                                   |
 | `search.origin.source`        | A rule on a list                                                                                                                                                |
@@ -384,8 +395,9 @@ this section only, through its second parameter.
       from `features/cache/view.ts` to `lib/busy-retry.ts`. The tests move with them, and the two
       pages do not change. A `refactor` commit. Task 1 was about 250 lines of moves, so it is two
       commits.
-- [ ] Write `lib/api/search.ts` with `searchLists` and `searchQuery`, and the pure rules of
-      `features/search-lists/ask.ts` and `features/search-lists/answer.ts`. Add the words of the
+- [x] Write `lib/api/search.ts` with `searchLists`, `searchQuery` in
+      `features/search-lists/reads.ts`, and the pure rules of `features/search-lists/ask.ts` and
+      `features/search-lists/answer.ts`. Add the words of the
       table to `i18n/locales/en/common.json`, with the words test. About 350 lines.
 - [ ] Build the page: the route in `app/router.tsx`, the group Tools with Search lists in
       `lib/navigation.ts`, its icon in `components/nav/page-icons.ts`, and the row in the sidebar
@@ -403,17 +415,20 @@ this section only, through its second parameter.
 - `tests/lib/dns-name.test.ts`, `tests/lib/address-form.test.ts` and `tests/lib/busy-retry.test.ts`:
   the tests that move, with no change of what they hold.
 - `tests/lib/api/search.test.ts`: an `ask` by address sends `client` and no `client_name`. An `ask`
-  by name sends `client_name` and no `client`. An absent type sends no `qtype`. The first 429
-  searches once more after one second, and a second 429 gives the problem.
+  by name sends `client_name` and no `client`. An absent type sends no `qtype`.
+- `tests/features/search-lists/reads.test.ts`: the key holds "address" or "name". The first 429
+  `search-busy` searches once more after one second, and a second one gives the problem. A 429 of
+  the guard gives the problem with no second search.
 - `tests/features/search-lists/ask.test.ts`: `searchParams` keeps `device` over `client`, and drops
   every other key. `askOf` gets these names: an empty name, a broken name, and a Unicode name that
   becomes its A-label. It gets these devices: an empty field, an IPv4 address, an IPv6 address,
-  the name of a device of the list, `default`, and a text that is neither.
+  an IPv4 address written as IPv6 and in the compatible form, the name of a device of the list,
+  `default`, and a text that is neither.
 - `tests/features/search-lists/answer.test.ts`: the stops of each `policy` with each `decision`.
   The stop of the decision is red only for `applied` and `blocked`. It is green only for `applied`
   and `allowed`. It adds the line `notRun` for every other `policy`. The device line of a pick by
   address, by name and of `default`. The rows of `matches` for each `origin`, with their links. A
-  match with no rule. An unknown `policy`, `effect`, `action` and `origin`.
+  match with no rule. An unknown `policy`, `decision`, `effect`, `action` and `origin`.
 - `tests/features/search-lists/words.test.ts`: holds `common.json` to the table above, with the
   checks of the other words tests.
 - `tests/lib/navigation.test.ts`: the group Tools and its page against the sidebar table.

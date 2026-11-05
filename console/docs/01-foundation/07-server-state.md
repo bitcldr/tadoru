@@ -360,6 +360,7 @@ family of its routes.
 | `GET /api/stats/latency`                                                    | `["stats", "latency", span]`                                     | no               |
 | `GET /api/blocking/state`                                                   | `["blocking", "state"]`                                          | no               |
 | `GET /api/blocking/sources`                                                 | `["blocking", "sources"]`                                        | no               |
+| `GET /api/blocking/search`                                                  | `["blocking", "search", name, by, device, type]`                 | no               |
 | `GET /api/queries`                                                          | `["queries", filters]`                                           | no               |
 | `GET /api/cache/...`                                                        | `["cache", name]`, its pages under it                            | no               |
 | `GET /api/server`, `/api/node`, `/api/clients`, the read of `blocking.toml` | `["settings", file]`                                             | yes              |
@@ -409,8 +410,8 @@ whether the key matches exactly or as a prefix:
 | Save of a settings file that gets 409               | invalidate `["settings", file]` exact, so the merge runs on the new read, and invalidate `["revisions", "newest"]`                                                                          |
 | Rollback                                            | reset each family of pages, restart each family that restarts, invalidate every other key except `["openapi"]` and `["session"]`                                                            |
 | Rollback refused, stale or failed                   | restart `["revisions", "list"]`, invalidate `["revisions", "newest"]`. A rollback with no known outcome counts as one that applied                                                          |
-| Blocking switch                                     | set `["blocking", "state"]` from the answer                                                                                                                                                 |
-| Blocking switch that fails                          | invalidate `["blocking", "state"]` exact, because the change stopped the read in flight                                                                                                     |
+| Blocking switch                                     | set `["blocking", "state"]` from the answer, invalidate `["blocking", "search"]` prefix                                                                                                     |
+| Blocking switch that fails                          | invalidate `["blocking", "state"]` exact, because the change stopped the read in flight, and invalidate `["blocking", "search"]` prefix                                                     |
 | Refresh, accept, "Refresh all" of blocklists        | invalidate `["blocking", "sources"]` exact, invalidate `["health"]`                                                                                                                         |
 | Flush of the cache                                  | reset `["cache"]` prefix                                                                                                                                                                    |
 | Clear of the query log                              | reset `["queries"]` prefix, invalidate `["stats"]` prefix                                                                                                                                   |

@@ -104,8 +104,8 @@ path of each file that moved.
 | `lib/`                | Shared pure helpers: formats, words, feedback, polling, the session store, drafts and saves                             | `lib/` only                                            |
 
 The features are `accounts`, `blocklists`, `cache`, `devices`, `history`, `overview`,
-`query-log`, `rules`, `session`, `settings` and `zones`. Every folder outside `app/` and
-`features/` is the core. These rules hold the layers:
+`query-log`, `rules`, `search-lists`, `session`, `settings` and `zones`. Every folder outside
+`app/` and `features/` is the core. These rules hold the layers:
 
 - A feature never imports another feature. A part that two features need moves to the core first.
   Example: the draft and the save of a configuration file, in `lib/drafts/`, which the settings

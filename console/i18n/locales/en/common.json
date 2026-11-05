@@ -69,6 +69,7 @@
     "monitor": "Monitor",
     "filter": "Filter",
     "serve": "Serve",
+    "tools": "Tools",
     "settings": "Settings",
     "overview": "Overview",
     "queries": "Query log",
@@ -77,6 +78,7 @@
     "rules": "Rules",
     "devices": "Devices",
     "zones": "Zones",
+    "searchLists": "Search lists",
     "dns": "DNS",
     "node": "This node",
     "blocking": "Blocking",
@@ -2428,5 +2430,111 @@
         "addressNone": "an address, with none set"
       }
     }
+  },
+  "search": {
+    "title": "Search lists",
+    "intro": "Which rule blocks or allows a name for a device, as the server tests it now.",
+    "name": "Name",
+    "nameHelp": "A name such as ads.example.com.",
+    "nameMissing": "Type a name.",
+    "nameInvalid": "This is not a DNS name. Type a name such as ads.example.com.",
+    "device": "Device",
+    "devicePlaceholder": "An address, or a device by name",
+    "deviceHelp": "An address picks the device as a query from it does. Pick a device by its name where only its listening address picks it.",
+    "deviceMissing": "Type an address, or pick a device.",
+    "deviceInvalid": "Type an IPv4 or IPv6 address, or pick a device from the list.",
+    "devices": {
+      "label": "Devices of clients.toml",
+      "none": "No device matches.",
+      "open": "Show the devices",
+      "unread": "The devices did not load. You can still type an address."
+    },
+    "everyOther": "Every other device",
+    "type": "Type",
+    "typeHelp": "A record type, such as A, AAAA or HTTPS, or its number. Empty means A. A pattern can apply to some types only.",
+    "submit": "Search",
+    "before": "Type a name and pick a device, then click Search.",
+    "picked": {
+      "address": "{{client}}, picked by the address {{address}}",
+      "name": "{{client}}",
+      "otherAddress": "Every other device, for the address {{address}}",
+      "other": "Every other device"
+    },
+    "stop": {
+      "device": "Device",
+      "group": "Group and policy",
+      "decision": "Decision",
+      "answer": "What a query gets now"
+    },
+    "bypass": {
+      "listed": "The address is on the bypass list.",
+      "not-listed": "The address is not on the bypass list.",
+      "not-tested": "A search by name does not test the bypass list."
+    },
+    "policy": {
+      "applied": "Group {{group}}. Blocking runs",
+      "bypassed": "Group {{group}}. The device skips blocking",
+      "disabled": "Group {{group}}. Blocking is off for now",
+      "group-off": "Group {{group}}. The group blocks nothing",
+      "other": "Group {{group}}. Policy {{policy}}"
+    },
+    "decision": {
+      "blocked": "The rules block this name",
+      "allowed": "The rules allow this name",
+      "unlisted": "No rule covers this name",
+      "notRun": "Blocking does not run for this query now, so this decision waits until it does.",
+      "other": "{{decision}}"
+    },
+    "rule": "Rule {{rule}}",
+    "list": "List {{list}}",
+    "origin": {
+      "source": "A rule on a list",
+      "baseline": "A name on the Rules page",
+      "group": "An own rule of the group",
+      "regex": "A pattern on the Rules page",
+      "canary": "The Firefox canary name",
+      "private-relay": "A Private Relay name",
+      "other": "Origin {{origin}}"
+    },
+    "outcome": {
+      "blocked": "Blocked",
+      "answered": "Answered as usual"
+    },
+    "aliasNote": "The search tests the rules for this name alone. If the answer holds an alias, the name that it leads to can still be blocked. The query log shows such a block.",
+    "matches": {
+      "title": "Rules that cover the name",
+      "intro": "Only the lists that group {{group}} uses are searched.",
+      "empty": "No rule on the lists of group {{group}} covers this name.",
+      "effect": "Effect",
+      "action": "Action",
+      "rule": "Rule",
+      "where": "Where",
+      "decides": "decides"
+    },
+    "effect": {
+      "decides": "Decides",
+      "cancelled": "Cancelled by an allow on its own list",
+      "cancels": "Cancels a block on its own list",
+      "unused": "Changes nothing",
+      "other": "{{effect}}"
+    },
+    "action": {
+      "block": "Block",
+      "allow": "Allow",
+      "other": "{{action}}"
+    },
+    "where": {
+      "list": "List {{list}}",
+      "baselineBlock": "Blocked names",
+      "baselineAllow": "Allowed names",
+      "regex": "Patterns",
+      "group": "Own rules of group {{group}}",
+      "builtIn": "A built-in name",
+      "other": "{{origin}}"
+    },
+    "busy": "Another search is running on the server. Try again in a moment.",
+    "unavailable": "The server cannot search now.",
+    "noClient": "clients.toml has no device {{client}} now. Pick another device.",
+    "tryAgain": "Try again"
   }
 }
