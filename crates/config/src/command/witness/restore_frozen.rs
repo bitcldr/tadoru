@@ -90,6 +90,107 @@ impl std::fmt::Display for FrozenPastRestore {
     }
 }
 
+/// Where the zone of a frozen journal stands in the running revision, for the way out of a refusal
+/// (ADR-332 point 9, plan pass SR-P-003): a thaw, a cut, a remake and a statement of a freeze
+/// state take a primary zone of the running revision alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunningKind {
+    Primary,
+    Stub,
+    Absent,
+}
+
+impl FrozenPastRestore {
+    /// The zone of the journal.
+    pub fn zone(&self) -> &zone::ZoneId {
+        match self {
+            Self::PastReach { zone, .. } | Self::Unread { zone, .. } => zone,
+        }
+    }
+
+    /// The words of the refusal, with a way out that the running kind of its zone allows, as
+    /// `manager` reads it. A primary of the running revision, or a running revision that does not
+    /// say, keeps the words of [`std::fmt::Display`]. A stub, or no zone at the id, takes no
+    /// command of a journal, so the words name a restore of another archive, or a primary made at
+    /// the id first, with the server running, which takes the journal back. They promise no more
+    /// than that: the restore run again then names the way out of a primary (review SR-A-005).
+    pub fn line_for(&self, manager: Option<&ConfigManager>) -> String {
+        let kind = manager.and_then(|manager| manager.running_kind(self.zone()));
+        let (what, first) = match kind {
+            Some(RunningKind::Stub) => (
+                "runs here as a stub zone",
+                "start the server, delete the stub, and make",
+            ),
+            Some(RunningKind::Absent) => {
+                ("is not a zone of this server", "start the server and make")
+            }
+            Some(RunningKind::Primary) | None => return self.to_string(),
+        };
+        let zone = self.zone();
+        let instead = |commands: &str| {
+            format!(
+                "Zone {zone} {what}, so no {commands} takes its journal here. Restore an archive \
+                 that does not hold zone {zone}, or {first} zone {zone} here as a primary zone, \
+                 which takes its journal back. Then stop the server and restore again: the refusal \
+                 then names the way out of a zone of this server"
+            )
+        };
+        match self {
+            Self::PastReach {
+                apex,
+                head,
+                serial,
+                damaged,
+                ..
+            } => {
+                let before = match damaged {
+                    true => ", before a damaged frame,",
+                    false => "",
+                };
+                let way = match damaged {
+                    true => instead("cut, statement or thaw"),
+                    false => instead("thaw"),
+                };
+                format!(
+                    "zone {zone} is frozen at serial {head} by its journal here{before} and the \
+                     serial witness holds serial {serial} for {apex} after this restore, too far \
+                     past it for a thaw to move past it in one step. {way}"
+                )
+            }
+            Self::Unread { apex, why, .. } => format!(
+                "the journal of zone {zone} here does not say whether the zone is frozen ({why}), \
+                 so this restore cannot hold it to the serial that the serial witness holds for \
+                 {apex} after it. {}",
+                instead("cut, remake or statement")
+            ),
+        }
+    }
+}
+
+impl ConfigManager {
+    /// Where zone `id` stands in the running revision: a primary, a stub, or no zone, where no
+    /// revision runs too. `None` where the record of the running revision does not read.
+    pub fn running_kind(&self, id: &zone::ZoneId) -> Option<RunningKind> {
+        let Some(revision) = self.generations.current().ok()? else {
+            return Some(RunningKind::Absent);
+        };
+        let record = self.recorded_generation(revision).ok()??;
+        let meta = Path::new(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::zones::META);
+        if !record.manifest.iter().any(|entry| entry.path == meta) {
+            return Some(RunningKind::Absent);
+        }
+        // From its `zone.toml` alone, so a stub whose other files do not read is still one; a
+        // `zone.toml` that does not read says nothing, and the words of a primary stay.
+        match self.kind_in(&record, id) {
+            super::super::hand_edit::Running::Stub => Some(RunningKind::Stub),
+            super::super::hand_edit::Running::Primary => Some(RunningKind::Primary),
+            super::super::hand_edit::Running::Unread(_) => None,
+        }
+    }
+}
+
 /// Each journal under `state_root` that refuses the restore whose revision is `restored` and whose
 /// rows `preflight` gives: a journal of a zone of the operator in `restored`, by its id, whose apex
 /// in `restored` has a row after the restore, and that ends in a freeze whose head that row leaves

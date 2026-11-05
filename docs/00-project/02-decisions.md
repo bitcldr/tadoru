@@ -9718,6 +9718,12 @@ Decided 2026-11-05 by the maintainer (decisions 171 to 174 and 190), for the ope
      refusals of point 7 warnings (decision 173). The first run judged them before its mark, or a
      build without them ran it, and the server does not start under the mark, so a refusal there
      would leave no way forward.
+  9. The refusals of the serial witness at a restore name a way out that the running kind of their
+     zone allows. A thaw, a cut, a remake and a statement take a primary zone of the running
+     revision alone, so for a stub, or an id that holds no zone, the words name a restore of an
+     archive that does not hold the zone, or a primary made at the id first with the server
+     running, which takes the journal back, after which a run again names the way out of a
+     primary.
 - **Consequences:** `crates/state` reads the history of point 2 (`ControlStore::unmatched_journals`)
   and records the row of point 3 (`ControlStore::record_found_journal`), and `crates/config` reads
   every trace in one place (`command/stub_trace.rs`). The deletion of the journal of a deleted

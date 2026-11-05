@@ -606,6 +606,16 @@ a time; a first run that still cannot judge them is refused (review SR-001, SR-0
 finds the mark of the same archive turns these refusals into warnings (ADR-332 point 8), so a stop
 after the mark never leaves a restore that cannot finish.
 
+The refusals of the serial witness at a restore (`FrozenPastRestore`) name a way out that the
+running kind of their zone allows (`FrozenPastRestore::line_for`, `ConfigManager::running_kind`,
+SR-P-003). A thaw, a cut, a remake and a statement take a primary zone of the running revision
+alone, so for a zone that runs as a stub, or that the running revision does not hold, the words
+name a restore of an archive that does not hold the zone, or a primary made at the id first with
+the server running, which takes the journal back, after the deletion of the stub. They promise no
+more: the restore run again names the way out of a primary (review SR-A-005). The kind comes from
+the `zone.toml` alone. Where it or the record of the running revision does not read, or no manager
+opens, the words of a primary stay.
+
 A restore carries no journal, so a zone frozen on the machine stays frozen over it: the projection
 of the adopted revision would leave its files in the configuration root while the revision serves
 the files of the archive, and a zone that the archive lacks would come back frozen, with no files in

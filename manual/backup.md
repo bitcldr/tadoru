@@ -206,7 +206,11 @@ A frozen journal that no thaw of the running configuration takes stays over the 
 a journal of a zone that the running configuration does not hold, a journal with a damaged frame
 after the freeze, or a thaw that waits for the next start. The restore holds each such journal to
 the serial witness after it. Where the serial that the witness holds for the apex of its zone lies
-too far past the freeze for a thaw to pass it in one step, the restore is refused with the way out:
+too far past the freeze for a thaw to pass it in one step, the restore is refused with the way out
+that the zone allows here, because a thaw, a cut and a statement take a primary zone of the running
+configuration alone. For a zone that is not here, or that runs as a stub, the way out is an archive
+that does not hold it, or a primary made at its id first with the server running, after which the
+restore run again names the way out of a primary. For a primary zone, the way out is
 the thaw, or for a damaged journal the cut, the statement of the freeze, a start and the thaw. So is
 a journal that does not say whether its zone is frozen, such as one that does not read, until a cut
 or a remake and `tadoru zone journal settle-freeze`. Each refusal names the zone, and comes before

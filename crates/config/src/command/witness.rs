@@ -55,7 +55,7 @@ pub use restore::{
     WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored,
     restore_holds_witness, restore_judgments, restore_settle_line,
 };
-pub use restore_frozen::{FrozenPastRestore, frozen_past_restore};
+pub use restore_frozen::{FrozenPastRestore, RunningKind, frozen_past_restore};
 pub use serial_move::MoveOutcome;
 pub(super) use thaw::{ThawCause, ThawJudged};
 pub(super) use writer::{Written, log_moved};

@@ -65,9 +65,10 @@ pub use command::{
     witness_list,
 };
 pub use command::{
-    FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind,
-    WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored,
-    frozen_past_restore, restore_holds_witness, restore_judgments, restore_settle_line,
+    FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,
+    WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,
+    WitnessRestored, frozen_past_restore, restore_holds_witness, restore_judgments,
+    restore_settle_line,
 };
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::{WitnessCommandStop, stop_next_witness_command_for_tests};

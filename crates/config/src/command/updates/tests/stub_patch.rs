@@ -975,3 +975,63 @@ fn the_first_write_to_a_journal_with_no_row_ties_its_history_to_its_zone() {
     };
     submitted(&manager, "off", off, 140).unwrap_or_else(|error| panic!("{error}"));
 }
+
+/// The words of a refusal of the witness at a restore name a way out that the running kind of its
+/// zone allows (SR-P-003, ADR-332 point 9): a primary keeps the thaw, a stub names its deletion
+/// and a primary made at the id, and an id that holds no zone names the primary made there. No
+/// way out of a stub or of no zone names a command of a journal first. Break: the words of a
+/// primary for every kind.
+#[test]
+fn a_refusal_of_the_witness_names_a_way_out_for_the_kind_that_runs() {
+    let (_dir, manager, _live) = empty();
+    generation(&manager, "stub", create("zone.toml", LEARNED), 100);
+    let refusal = |zone: &str, damaged: bool| crate::FrozenPastRestore::PastReach {
+        zone: zone::ZoneId::new(zone).unwrap(),
+        apex: String::from("example.test."),
+        head: 1,
+        serial: 1 << 31,
+        damaged,
+    };
+    for damaged in [false, true] {
+        let stub = refusal("example-test", damaged).line_for(Some(&manager));
+        assert!(
+            stub.contains("Zone example-test runs here as a stub zone"),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("start the server, delete the stub, and make zone example-test here as a primary zone"),
+            "{stub}"
+        );
+        assert!(
+            stub.starts_with("zone example-test is frozen at serial 1 by its journal here"),
+            "{stub}"
+        );
+        let absent = refusal("other-test", damaged).line_for(Some(&manager));
+        assert!(
+            absent.contains("Zone other-test is not a zone of this server"),
+            "{absent}"
+        );
+        assert!(!absent.contains("Thaw the zone first"), "{absent}");
+        let unknown = refusal("other-test", damaged).line_for(None);
+        assert_eq!(unknown, refusal("other-test", damaged).to_string());
+    }
+    let unread = crate::FrozenPastRestore::Unread {
+        zone: zone::ZoneId::new("example-test").unwrap(),
+        apex: String::from("example.test."),
+        why: String::from("it does not read"),
+    }
+    .line_for(Some(&manager));
+    assert!(
+        unread.contains("so no cut, remake or statement takes its journal here"),
+        "{unread}"
+    );
+
+    let (_dir, manager, _live) = empty();
+    let primary = Payload::Batch(vec![
+        create("zone.toml", ZONE_META),
+        create("records.zone", ZONE_RECORDS),
+    ]);
+    generation(&manager, "primary", primary, 100);
+    let words = refusal("example-test", false);
+    assert_eq!(words.line_for(Some(&manager)), words.to_string());
+}
