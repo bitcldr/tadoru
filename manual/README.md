@@ -25,6 +25,7 @@ neither one pretends to be the other.
 | [The query log](query-log.md)                   | Reading the query log, privacy and retention                    |
 | [Logs and metrics](observability.md)            | Read the log, choose what it holds, and every metric            |
 | [Backup and restore](backup.md)                 | Backup, restore, and what a restore replaces                    |
+| [The databases](databases.md)                   | What each SQLite file holds, its tables, and what a backup does |
 | [Measure how fast it answers](benchmarks.md)    | Measure how fast your own hardware answers                      |
 | [When something is refused](troubleshooting.md) | What a refusal means, and what to do                            |
 | [Supported RFCs](rfcs.md)                       | Every RFC that the server follows, and how much of it           |

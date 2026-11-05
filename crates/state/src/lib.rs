@@ -27,6 +27,8 @@ mod flock;
 /// that. Found by review.
 mod open;
 pub mod owner;
+#[cfg(test)]
+mod page_tests;
 pub mod prune_lock;
 pub mod record_times;
 pub mod telemetry;
