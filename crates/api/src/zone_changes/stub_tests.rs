@@ -7,7 +7,7 @@
 use axum::http::StatusCode;
 use tadoru_core::Role;
 
-use super::tests::{files_of, patch};
+use super::tests::{files_of, patch, send};
 use crate::zones::tests::{call, four_zones_as};
 
 /// A learned stub, `zone.toml` alone.
@@ -429,4 +429,77 @@ async fn a_patch_of_a_stub_that_holds_a_journal_is_refused() {
         held.join(config::journal::FILE).exists(),
         "the journal stays"
     );
+}
+
+/// A rollback that changes a stub over a journal of a primary zone, here back to the revision
+/// before its `PATCH`, is `422 /problems/invalid-configuration` with the words of ADR-332 and the
+/// file and setting of a refused configuration, and runs nothing new; the same request with a key
+/// sent again is `409 /problems/already-refused`. Controls: a rollback over the frozen primary
+/// keeps `409 /problems/zone-frozen`; with no journal, the same rollback lands. A viewer gets 403.
+/// Break: the rule of a stub left out of the rollback, which answers 200.
+#[tokio::test]
+async fn a_rollback_over_a_stub_that_holds_a_journal_is_refused() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    let (zones, _) = seen(&manager);
+    with_stubs(&manager);
+    let (status, _, answer) = call(&router, patch("corp-stub", r#"{"enabled": false}"#, &[])).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let before = revision_of(&answer) - 1;
+    let held = manager.roots().state.path.join("zones/corp-stub");
+    std::fs::create_dir_all(&held).unwrap();
+    std::fs::write(held.join(config::journal::FILE), b"not a journal").unwrap();
+    let files = files_of(&manager, "corp-stub");
+    let (revision, _) = seen(&manager);
+    let rollback = |headers: &[(&str, &str)]| {
+        send(
+            "POST",
+            &format!("/api/revisions/{before}/rollback"),
+            headers,
+            "",
+        )
+    };
+    let (status, _, answer) = call(&router, rollback(&[("idempotency-key", "back-1")])).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(
+        problem["type"], "/problems/invalid-configuration",
+        "{answer}"
+    );
+    let detail = problem["detail"].as_str().unwrap();
+    assert!(
+        detail.contains(
+            "this stub holds the journal of a primary zone, and this rollback changes it"
+        ),
+        "{answer}"
+    );
+    assert!(
+        problem["file"].as_str().unwrap().contains("corp-stub"),
+        "{answer}"
+    );
+    assert!(problem["setting"].is_string(), "{answer}");
+    assert_eq!(seen(&manager).0, revision);
+    assert_eq!(files_of(&manager, "corp-stub"), files);
+    assert!(!stub(&manager, "corp-stub").enabled());
+    let (status, _, answer) = call(&router, rollback(&[("idempotency-key", "back-1")])).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert!(answer.contains("/problems/already-refused"), "{answer}");
+
+    // The frozen primary of the fixture: a rollback to before it keeps the 409 of a freeze.
+    let to = zones - 1;
+    let (status, _, answer) = call(
+        &router,
+        send("POST", &format!("/api/revisions/{to}/rollback"), &[], ""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert!(answer.contains("/problems/zone-frozen"), "{answer}");
+
+    std::fs::remove_file(held.join(config::journal::FILE)).unwrap();
+    let (status, _, answer) = call(&router, rollback(&[])).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(stub(&manager, "corp-stub").enabled());
+
+    let (_dir, router, _manager) = four_zones_as(Role::Viewer);
+    let (status, _, _) = call(&router, rollback(&[])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

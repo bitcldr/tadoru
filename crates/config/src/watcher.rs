@@ -57,6 +57,13 @@ pub const START_ATTEMPTS: u32 = 5;
 
 /// How many differing paths a refusal names in the log.
 ///
+/// The line of a stub zone over a journal that ends in a freeze whose files wait before the start
+/// reads the journals: a stub takes no thaw, so the words name the start.
+pub(crate) const STUB_WAITS: &str = "the zone is a stub zone over a journal that ends in a freeze, \
+                                     and its files wait for the start to read the journals. A stub \
+                                     takes no hand edit after it either: change it with PATCH, or \
+                                     delete it and make it again";
+
 /// A config root can hold ten thousand files, and this goes in one line.
 const DIFFERING_SHOWN: usize = 10;
 
@@ -247,6 +254,14 @@ impl Reconciler {
                 continue;
             }
             match held {
+                // A stub takes no thaw: its files wait for the start, and a stub takes no hand edit
+                // after it either (ADR-332, review SR-A-004).
+                Held::Frozen(frozen) if self.manager.runs_as_stub_now(zone) => tracing::info!(
+                    %zone,
+                    serial = frozen.serial,
+                    "{}",
+                    STUB_WAITS
+                ),
                 Held::Frozen(frozen) => tracing::info!(
                     %zone,
                     serial = frozen.serial,

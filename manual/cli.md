@@ -307,6 +307,14 @@ the audit row for a change outlives its files. `GET /api/revisions` lists the hi
 `GET /api/revisions/N/difference` says what a rollback to revision N changes, and a rollback to a
 revision whose content is gone is refused with the name of the missing directory.
 
+A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a
+primary, is refused with `this stub holds the journal of a primary zone, and this rollback changes
+it`, whether or not that journal ends in a freeze. A rollback that removes the stub, or leaves it as
+it is, goes through. Delete the stub with `tadoru zone delete` while the server runs, or, with the
+server stopped, roll back first to a revision that does not hold the stub. Then roll back: the
+rollback makes the zone again. Before the start has read the journals, a rollback that makes a zone over a journal
+that ends in a freeze is refused as for a frozen zone, so wait for the start, then roll back.
+
 While the server runs, each run of `rollback` sends one random `Idempotency-Key` of its own, and no
 message shows it. The command sends the same rollback again, with the same key, where the answer is
 lost, where the server answers `503`, except `503 stopping`, and where it answers `500`. It tries

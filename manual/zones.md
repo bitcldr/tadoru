@@ -1005,7 +1005,8 @@ zone turned off, and `tadoru zone list` shows it with `off` and the reason.
 With the server running, `tadoru zone disable home-arpa` sets `enabled = false` for you, as one
 revision, and `tadoru zone enable home-arpa` turns the zone on again. Both turn a stub zone off
 and on too, as `PATCH /api/zones/{id}` with `{"enabled": false}` or `{"enabled": true}` does. An edit
-of a stub's files by hand is refused while the stub runs. [The command line](cli.md) has both commands.
+of a stub's files by hand is refused while the stub runs, and the refusal names the ways a stub
+changes. [The command line](cli.md) has both commands.
 
 ## Turning a record off
 
@@ -1149,7 +1150,9 @@ as a cut in the file does.
 and off. `records`, `export`, `import`, `change`, `create`, `checkpoint`, `freeze`, `thaw`, `journal`
 and `witness` act on primary zones alone. `records`, and `export` with the server running, answer that the id is a stub
 zone, which holds no records. With the server stopped, `export` answers that the revision holds no
-zone of that id. `PATCH /api/zones/{id}` changes the other settings of a stub. A refusal of `create` says that the id can name a stub zone. [When something is refused](troubleshooting.md) has the messages.
+zone of that id. `PATCH /api/zones/{id}` changes the other settings of a stub. A stub that holds the journal of a
+primary zone takes no change from a `PATCH`, a hand edit, a rollback or a restore, and only its
+deletion: delete it, then make the zone again, roll back or restore. A refusal of `create` says that the id can name a stub zone. [When something is refused](troubleshooting.md) has the messages.
 
 ## A stub zone that learns its servers
 

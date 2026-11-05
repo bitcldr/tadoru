@@ -5631,6 +5631,7 @@ pub(super) mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     mod outline;
     mod stub_patch;
+    mod stub_rollback;
 
     use super::super::checkpoint::{
         CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,

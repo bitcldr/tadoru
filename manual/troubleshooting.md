@@ -677,6 +677,26 @@ hand waits for the start to read the journal, as for any zone over a frozen jour
 journal ends in a freeze, a primary made again at the id is published frozen: write its files in the
 configuration root, and run `tadoru zone thaw <zone-id>`.
 
+An edit of a stub's `zone.toml` or `records.zone` by hand is refused while the stub runs, before
+the start reads the journals and after. A stub with no journal under its id says `is a stub zone,
+and a stub takes no edit of its files by hand`, with the ways a stub changes: `PATCH
+/api/zones/{id}`, `tadoru zone enable` and `tadoru zone disable`, or its deletion and a new make. A
+stub that holds the journal of a primary says `this stub holds the journal of a primary zone` as
+above. The file stays in the configuration root as you wrote it, and the server keeps the stub that
+runs. Put the file back, or delete the stub and make it again. Before the start has read the
+journals, an edit of a stub over a journal that ends in a freeze waits, and the log says `the zone
+is a stub zone over a journal that ends in a freeze, and its files wait for the start to read the
+journals`. After the start, the edit is refused as above.
+
+A rollback that changes such a stub, or turns it into a primary, is refused with 422 and the words
+`this stub holds the journal of a primary zone, and this rollback changes it`, a stub over a journal
+that ends in a freeze too. Delete the stub first, with `tadoru zone delete` while the server runs, or
+with the server stopped by a rollback to a revision that does not hold it, then roll back: the
+rollback makes the zone again,
+and a primary made over a journal that ends in a freeze is published frozen. Where the record of the
+running revision cannot be read, the words say `nothing proves that this rollback leaves it`, and
+the way out is the same. A rollback that removes the stub, or leaves it as it is, goes through.
+
 While the server runs, `POST /api/zones/{id}/freeze` and `POST /api/zones/{id}/thaw` freeze and
 thaw a zone. A freeze of a frozen zone is a `409` with the type `/problems/zone-frozen`, and a thaw
 of a zone that is not frozen is a `409` with the type `/problems/zone-not-frozen`. Send an

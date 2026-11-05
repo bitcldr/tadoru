@@ -473,7 +473,7 @@ fn a_change_of_a_stub_that_does_not_build_meets_the_traces_first() {
 
 /// When a stub over a frozen journal meets its change and its deletion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum When {
+pub(super) enum When {
     /// In the process that made it.
     InProcess,
     /// In a new process, before the replay of its start, where the freeze is read from the file.
@@ -546,30 +546,16 @@ fn a_frozen_stub_deleted_and_made_again_is_published_frozen() {
     }
 }
 
-/// A hand edit of a stub's files keeps the refusal that it had before (decision 130). A static
-/// stub with no trace of a journal refuses an edit of its `zone.toml`, an edit of its
-/// `records.zone`, a batch that mixes a `Set` with a whole file, and the turn into a primary in one
-/// command, each as a running revision that does not read as a zone with records, and writes
-/// nothing. Each set of files reads, so the check of the revision lets each one through to that
-/// refusal. Control: the `Set` alone of the same stub lands. Break: the pass of a change of
-/// settings taken for any change of a stub, which lands each hand edit.
-#[test]
-fn a_hand_edit_of_a_stub_keeps_its_refusal() {
-    let (dir, manager, live) = empty();
-    generation(
-        &manager,
-        "static",
-        Payload::Batch(vec![
-            create("zone.toml", STATIC_STUB),
-            create("records.zone", SERVERS),
-        ]),
-        100,
-    );
+/// The words of the refusal of a hand edit of a stub with no trace of a journal.
+pub(super) const HAND_WORDS: &str = "is a stub zone, and a stub takes no edit of its files by hand";
+
+/// The hand edits of a static stub: a new `zone.toml`, a new `records.zone`, a batch that mixes a
+/// `Set` with a whole file, and the turn into a primary in one command.
+fn hand_edits() -> Vec<Payload> {
     let more = format!(
         "{SERVERS}example.test. 300 IN NS ns2.example.test.\nns2.example.test. 300 IN A 192.0.2.10\n"
     );
-    let file = dir.path().join("config/zones/example-test/zone.toml");
-    let edits = [
+    vec![
         replace("zone.toml", &format!("{STATIC_STUB}enabled = false\n")),
         replace("records.zone", &more),
         Payload::Batch(vec![
@@ -580,49 +566,91 @@ fn a_hand_edit_of_a_stub_keeps_its_refusal() {
             replace("zone.toml", ZONE_META),
             replace("records.zone", ZONE_RECORDS),
         ]),
-    ];
-    for (step, edit) in (0..).zip(edits) {
-        let text = std::fs::read(&file).unwrap();
-        let answer = submitted(&manager, &format!("edit-{step}"), edit, 110 + step);
-        let Err(refused) = &answer else {
-            panic!("{step}: {answer:?}");
-        };
-        assert!(
-            refused
-                .to_string()
-                .contains("of the running revision does not read"),
-            "{step}: {refused}"
-        );
-        assert_eq!(running(&manager), 1, "{step}");
-        assert_eq!(std::fs::read(&file).unwrap(), text, "{step}");
-    }
-    assert!(stub_of(&live).unwrap().enabled());
-    submitted(&manager, "patch", set("enabled", "false"), 120).unwrap();
-    assert!(!stub_of(&live).unwrap().enabled());
+    ]
 }
 
-/// A rollback over a stub keeps the check of a rollback, which this change does not reach
-/// (decision 130): a rollback has no edited path, so the branch of a stub never meets it. Here the
-/// rollback turns a stub over a frozen journal into the primary that froze it, and lands as it did
-/// before, with the freeze in force: the primary is published frozen, and an update is refused as
-/// frozen. Control: a rollback of a stub with no journal to its earlier settings lands.
+/// A hand edit of a stub's files is refused, and writes nothing (decision 130, ADR-332 point 4):
+/// with no trace of a journal, with the ways a stub changes; with a trace, with the words of
+/// decision 14. Each set of files reads, so only the rule of a stub refuses it. Control: the `Set`
+/// alone of the same stub lands. Breaks: the pass of a change of settings taken for any change of
+/// a stub, which lands each hand edit; the refusal of a stub left to the check of a zone with
+/// records, which gives the words of a revision that does not read.
 #[test]
-fn a_rollback_over_a_stub_keeps_the_check_of_a_rollback() {
-    let (_dir, manager, live) = frozen_stub();
-    submitted(&manager, "back-to-3", Payload::Rollback { to: 3 }, 200).unwrap();
-    assert!(stub_of(&live).is_none());
-    let frozen = live
-        .load()
-        .zones
-        .iter()
-        .find(|zone| zone.id().as_str() == "example-test")
-        .and_then(zone::Zone::frozen);
-    assert!(frozen.is_some(), "published frozen");
-    let refused = manager
-        .submit_update(command("u2", add("b", 8)), 210)
-        .unwrap_err();
-    assert!(matches!(refused, UpdateFailed::Frozen { .. }), "{refused}");
+fn a_hand_edit_of_a_stub_keeps_its_refusal() {
+    for trace in [None, Some(Trace::File), Some(Trace::Stray)] {
+        let (dir, manager, live) = empty();
+        generation(
+            &manager,
+            "static",
+            Payload::Batch(vec![
+                create("zone.toml", STATIC_STUB),
+                create("records.zone", SERVERS),
+            ]),
+            100,
+        );
+        if let Some(trace) = trace {
+            leave(trace, &dir, &manager);
+        }
+        let file = dir.path().join("config/zones/example-test/zone.toml");
+        for (step, edit) in (0..).zip(hand_edits()) {
+            let text = std::fs::read(&file).unwrap();
+            let answer = submitted(&manager, &format!("edit-{step}"), edit, 110 + step);
+            let Err(CommandError::Invalid(refused)) = &answer else {
+                panic!("{trace:?} {step}: {answer:?}");
+            };
+            let words = refused.to_string();
+            let expected = match trace {
+                None => HAND_WORDS,
+                Some(_) => STUB_WORDS,
+            };
+            assert!(words.contains(expected), "{trace:?} {step}: {words}");
+            assert!(!words.contains("thaw"), "{trace:?} {step}: {words}");
+            assert_eq!(running(&manager), 1, "{trace:?} {step}");
+            assert_eq!(std::fs::read(&file).unwrap(), text, "{trace:?} {step}");
+        }
+        assert!(stub_of(&live).unwrap().enabled());
+        let patched = submitted(&manager, "patch", set("enabled", "false"), 120);
+        assert_eq!(patched.is_ok(), trace.is_none(), "{trace:?}: {patched:?}");
+    }
+}
 
+/// A hand edit of a stub over a frozen journal gets the words of decision 14 in the process, before
+/// the replay of a start, where the freeze is read from the file, and after it, where the process
+/// holds no freeze of a stub: the same refusal each time, with no thaw, which takes no stub.
+/// Break: the rule of a stub after the freeze state, which names the thaw before the replay.
+#[test]
+fn a_hand_edit_of_a_frozen_stub_names_no_thaw() {
+    for when in [When::InProcess, When::BeforeReplay, When::AfterReplay] {
+        let (dir, manager, _live) = frozen_stub();
+        let edit = |manager: &ConfigManager| {
+            let edited = replace("zone.toml", &format!("{LEARNED}enabled = false\n"));
+            let answer = submitted(manager, "edit", edited, 300);
+            let Err(CommandError::Invalid(refused)) = &answer else {
+                panic!("{when:?}: {answer:?}");
+            };
+            let words = refused.to_string();
+            assert!(words.contains(STUB_WORDS), "{when:?}: {words}");
+            assert!(!words.contains("thaw"), "{when:?}: {words}");
+        };
+        match when {
+            When::InProcess => edit(&manager),
+            When::BeforeReplay => {
+                drop(manager);
+                restarted_with(&dir, edit);
+            }
+            When::AfterReplay => {
+                drop(manager);
+                let (manager, _live, _replayed) = restarted(&dir);
+                edit(&manager);
+            }
+        }
+    }
+}
+
+/// A rollback of a stub with no trace of a journal to its earlier settings lands (ADR-332 point 4).
+/// The rollback over a stub with a trace is in `stub_rollback.rs`.
+#[test]
+fn a_rollback_of_a_stub_with_no_journal_lands() {
     let (_dir, manager, live) = empty();
     generation(&manager, "stub", create("zone.toml", LEARNED), 100);
     submitted(&manager, "off", set("enabled", "false"), 110).unwrap();
