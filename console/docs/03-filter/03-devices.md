@@ -341,10 +341,11 @@ draft in the order of the file. Each text is a `Phrase`.
 - A viewer sees "Read again" and the two tables, with the links of the addresses, and no add
   button, no menu and no save bar (ADR-007).
 
-### Words on the screen
+### Words that the edit adds
 
-The keys of the read-only page stay. The keys below change or are new. The tasks that build
-each part add its exact words to `common.json` and to this table.
+The keys of the read-only page stay, in "Words on the screen" below. The keys here change or are
+new. The task that builds each part adds its exact words to `common.json` and moves its rows to
+"Words on the screen", which `tests/features/devices/words.test.ts` holds to `common.json`.
 
 | Key                          | Text                                                                                                                          |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -400,6 +401,44 @@ each part add its exact words to `common.json` and to this table.
 | `devices.patternNames`       | A pattern of the Rules page names {{name}}. The server refuses the save until the pattern stops naming it.                    |
 | `devices.builtIn`            | Use the built-in policy for default?                                                                                          |
 | `devices.builtInLine`        | After the save, the group default uses every list and the answer of blocking.toml.                                            |
+
+### Words on the screen
+
+| Key                       | Text                                                                |
+| ------------------------- | ------------------------------------------------------------------- |
+| `devices.title`           | Devices                                                             |
+| `devices.intro`           | The names and groups of clients.toml. Edit that file on the server. |
+| `devices.readAgain`       | Read again                                                          |
+| `devices.device`          | Device                                                              |
+| `devices.group`           | Group                                                               |
+| `devices.everyOther`      | Every other device                                                  |
+| `devices.unnamed`         | No devices are named yet. Name them in clients.toml on the server.  |
+| `devices.groupsTable`     | Groups                                                              |
+| `devices.groups.devices`  | Devices                                                             |
+| `devices.groups.blocking` | Blocking                                                            |
+| `devices.groups.lists`    | Lists                                                               |
+| `devices.groups.rules`    | Own rules                                                           |
+| `devices.groups.answer`   | Answer                                                              |
+| `devices.blockingOn`      | On                                                                  |
+| `devices.blockingOff`     | Off                                                                 |
+| `devices.allLists`        | All lists                                                           |
+| `devices.noLists`         | No lists                                                            |
+| `devices.ownRules`        | {{blocks, number}} blocked, {{allows, number}} allowed              |
+| `devices.noRules`         | None                                                                |
+| `devices.mode.default`    | Default                                                             |
+| `devices.mode.zero`       | Zero address                                                        |
+| `devices.mode.nodata`     | No data                                                             |
+| `devices.mode.nxdomain`   | NXDOMAIN                                                            |
+| `devices.mode.address`    | Address                                                             |
+| `devices.mode.other`      | {{mode}}                                                            |
+| `devices.also`            | Also:                                                               |
+| `devices.part.cnameOn`    | Tests the names inside an answer.                                   |
+| `devices.part.cnameOff`   | Does not test the names inside an answer.                           |
+| `devices.part.canaryOn`   | Tells Firefox that this network filters DNS.                        |
+| `devices.part.canaryOff`  | Does not tell Firefox that this network filters DNS.                |
+| `devices.part.relayBlock` | Blocks Private Relay.                                               |
+| `devices.part.relayAllow` | Allows Private Relay.                                               |
+| `devices.part.relayOther` | Private Relay: {{value}}                                            |
 
 ### Decisions
 
