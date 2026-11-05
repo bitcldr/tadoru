@@ -1,63 +1,20 @@
-// The rules of the cache page: the A-label of a name, the labels of the
-// breadcrumb, the keys of an entry, and the question and the toast of a
-// flush. The design is in docs/02-monitor/04-cache.md. The component calls
-// `t`, so this file gives keys of common.json and no English.
+// The rules of the cache page: a name that the server wrote, the labels of
+// the breadcrumb, the keys of an entry, and the question and the toast of a
+// flush. The A-label of a typed name is toAsciiName of lib/dns-name.ts. The
+// design is in docs/02-monitor/04-cache.md. The component calls `t`, so this
+// file gives keys of common.json and no English.
 import type { CacheView, EntryKind, FlushCounts, FlushTarget, ValidationState } from "../../lib/api/cache.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
+import { type AsciiName, MAX_NAME, ROOT, toAsciiName } from "../../lib/dns-name.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-
-export type AsciiName = { ok: true; name: string } | { ok: false; error: Phrase }
 
 // One link of the breadcrumb: the label to show, and the name it opens.
 export type Crumb = { label: string; name: string }
 
 export type ValidationWord = Phrase & { color: "pine" | "crimson" | null }
 
-// The name of the root of DNS. The page opens it when no name is given.
-export const ROOT = "."
-
-const INVALID: AsciiName = { ok: false, error: { key: "cache.nameInvalid", values: {} } }
-
-// Characters that make the URL API cut the host or decode it, such as a
-// path, a port, a user or a percent sign. A name with one is refused.
-const CUTS_THE_HOST = /[\s/?#@:\\[\]%]/
-
-// A last label that the URL API reads as a part of an IPv4 address: digits
-// only, or "0x" and hex digits.
-const NUMBER_LABEL = /^(\d+|0x[0-9a-f]*)$/i
-
-// The longest label and the longest name of DNS (RFC 1035), in octets. The
-// longest name holds no trailing dot here.
-const MAX_LABEL = 63
-const MAX_NAME = 253
-
-// The name that the user typed, as the ASCII name that the server takes. A
-// Unicode label becomes its A-label with the URL API. The root and a
-// trailing dot stay. A last label of digits only is refused, because the URL
-// API reads the host as an IPv4 address and can change it.
-export function toAsciiName(text: string): AsciiName {
-  const typed = text.trim()
-  if (typed === ROOT) {
-    return { ok: true, name: ROOT }
-  }
-  const dotted = typed.endsWith(".")
-  const bare = dotted ? typed.slice(0, -1) : typed
-  if (bare === "" || CUTS_THE_HOST.test(bare) || NUMBER_LABEL.test(bare.split(".").at(-1) ?? "")) {
-    return INVALID
-  }
-  let host: string
-  try {
-    host = new URL(`http://${bare}`).hostname
-  } catch {
-    return INVALID
-  }
-  const labels = host.split(".")
-  if (host.length > MAX_NAME || labels.some((label) => label === "" || label.length > MAX_LABEL)) {
-    return INVALID
-  }
-  return { ok: true, name: dotted ? `${host}.` : host }
-}
+const INVALID: AsciiName = { ok: false }
 
 // Printable ASCII with no space: the bytes of a name in the presentation
 // form that the server writes.
@@ -211,19 +168,4 @@ export function alertProblem(query: {
   isRefetching: boolean
 }): Problem | null {
   return query.isFetchNextPageError || query.isRefetching ? null : query.error
-}
-
-// The server refuses a second browse or flush while one runs, with a 429.
-export function isBusy(problem: Problem): boolean {
-  return problem.status === 429
-}
-
-// How long the page waits after the first 429 of a read.
-const BUSY_RETRY_MS = 1000
-
-// A browse that the page stopped still runs on the server, so the next
-// browse can get a 429. After the first 429 of a read, the page waits
-// BUSY_RETRY_MS and reads once more. A second 429 shows.
-export function busyRetryMs(problem: Problem, tries: number): number | null {
-  return isBusy(problem) && tries === 0 ? BUSY_RETRY_MS : null
 }

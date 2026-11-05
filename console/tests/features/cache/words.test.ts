@@ -7,7 +7,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { CacheView } from "../../../lib/api/cache.ts"
-import { entryWhat, flushQuestion, flushSummary, toAsciiName, validationOf } from "../../../features/cache/view.ts"
+import { entryWhat, flushQuestion, flushSummary, validationOf } from "../../../features/cache/view.ts"
 import { labeledParts, splitRecord } from "../../../lib/record-line.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
@@ -53,9 +53,8 @@ test("each key that the helpers give has a text", () => {
     ...flushSummary({ answers: 1, tailored: 1, delegations: 1, links: 1, spans: 1 }),
   ]
   phrases.push({ key: "cache.flushed", values: {} }, { key: "cache.flushedNone", values: {} })
-  const invalid = toAsciiName("")
-  assert.ok(!invalid.ok)
-  phrases.push(invalid.error)
+  // toAsciiName of lib/dns-name.ts gives no words, so the page gives its own for a refused name.
+  phrases.push({ key: "cache.nameInvalid", values: {} })
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }

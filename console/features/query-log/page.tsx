@@ -16,7 +16,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { usePolling } from "@/hooks/use-polling"
 import type { Problem } from "@/lib/api/problem"
 import { pollFailure } from "@/lib/polling/panel"
-import { isAddress } from "@/features/query-log/address"
+import { isAddress } from "@/lib/address-form"
 import {
   type LogFilters,
   logHref,

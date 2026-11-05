@@ -7,7 +7,8 @@ import { browseCache, type CacheFlushed, type CacheView, flushCache, type FlushT
 import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import type { Problem } from "../../lib/api/problem.ts"
-import { busyRetryMs, isBusy, viewOf } from "./view.ts"
+import { busyRetryMs, isBusy } from "../../lib/busy-retry.ts"
+import { viewOf } from "./view.ts"
 
 // The view of a name, with the pages of "Below this name" under its key. The first page has no
 // `after`, and each next page reads after the `more` of the page before. A browse that the page

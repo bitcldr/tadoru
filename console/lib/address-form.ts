@@ -1,6 +1,38 @@
-// One form for each IP address, so two texts of the same address compare
-// equal. The devices page uses it to find the address of the read that an
-// address of clients.toml names (docs/03-filter/03-devices.md).
+// The check of an IP address, and one form for each IP address. The query
+// log and the search of the lists check an address with isAddress before a
+// read. The devices page uses addressForm to find the address of the read
+// that an address of clients.toml names (docs/03-filter/03-devices.md).
+
+const IPV4_TEXT = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
+
+// Each part of an IPv6 address is one to four hex digits. One `::` stands for
+// one or more parts of zero. The last two parts can be an IPv4 address, only
+// at the end of the text, so never before the `::`.
+function isIpv6(text: string): boolean {
+  const halves = text.split("::")
+  if (halves.length > 2) {
+    return false
+  }
+  const parts = halves.flatMap((half) => (half === "" ? [] : half.split(":")))
+  const last = halves.at(-1) === "" ? -1 : parts.length - 1
+  let count = 0
+  for (const [index, part] of parts.entries()) {
+    if (index === last && IPV4_TEXT.test(part)) {
+      count += 2
+    } else if (/^[\da-f]{1,4}$/i.test(part)) {
+      count += 1
+    } else {
+      return false
+    }
+  }
+  return halves.length === 2 ? count < 8 : count === 8
+}
+
+// Whether `text` is one IPv4 or IPv6 address, which the server takes as
+// `client`. A zone, a port, a prefix and a space are not part of an address.
+export function isAddress(text: string): boolean {
+  return IPV4_TEXT.test(text) || (text.includes(":") && isIpv6(text))
+}
 
 // The form of an IPv6 address is its eight groups in lower case, with no
 // leading zeros and no `::`, and an IPv4 address inside it as two groups. An
