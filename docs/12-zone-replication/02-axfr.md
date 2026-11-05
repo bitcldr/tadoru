@@ -1466,16 +1466,50 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         kind of stub, the keys of a stub and of a primary, the guards, a stub with a journal, the
         race of a stub made a primary). The race tests of a zone turned into a stub see the change
         land or meet the 422 of a key of a primary.
-- [ ] `config`: a hand edit of a stub's files, a rollback and a restore that touch a stub keep the
-      checks they had before `PATCH` took a stub (decision 130). A hand edit of a stub's `zone.toml`
-      or `records.zone` is refused as a running revision that does not read as a zone with records,
-      so the files of a stub change only through `PATCH` or a deletion and a new make. A deletion
-      of a stub's files by hand waits before the replay where its journal ends in a freeze
-      (R-SN-003). A rollback or a restore can change a stub
-      over the journal of a primary without the rule of decision 14 (r-stb4 R-STB4-001, R-STB4-002),
-      and the refusal of a restore over a stub with a frozen journal names a thaw, which takes no
-      stub (R-STB4-005). Decide the rule for these paths, then build it with the traces of a damaged
-      ledger (R-STB4-003, R-STB4-004).
+- [x] `config`, `state` and `tadoru`: a hand edit, a rollback and a restore of a stub zone that holds
+      a trace of a journal of a primary meet the rule of decision 14, as `PATCH` does, and a damaged
+      ledger leaves no trace unseen (r-stb4 R-STB4-001 to R-STB4-005, plan pass SR-P-001 to
+      SR-P-009, review SR-001 to SR-005 and SR-A-001 to SR-A-011, decisions 171 to 174 and 190,
+      ADR-332).
+      - What it built. One look at the trace for every writer (`command/stub_trace.rs`), with a
+        fifth source: history of a journal that the ledger holds with no row of `journals`
+        (`ControlStore::unmatched_journals`), tied to a zone by a statement that binds it, by the
+        zones of the commands of its last 64 places, by the link of the journal that replaced it,
+        or by the header of a journal file, read before the rule of a legacy row. History tied to
+        the stub is a trace, history tied to another zone is none, a journal with more places than
+        the look reads counts for every stub, and history that nothing ties counts for every stub,
+        unless it is a row from before migration 5 (the known gap of ADR-332 point 2). The writer
+        of a zone records the row of such a journal with its zone at its first write (decision
+        190). The look takes under 1 ms on a debug build over 100,000 places.
+      - The kind of a zone is read from its `zone.toml` alone, so a stub whose other files do not
+        read is still one, and a `zone.toml` that does not read counts as one where a trace stands.
+        A hand edit of a stub is refused before its freeze state is read and names no thaw; before
+        the replay, the line of the reconciler names the start. A rollback that changes such a
+        stub, or turns it into a primary, is refused with 422, over a frozen journal too; one that
+        drops it or leaves it lands. A blind rollback reads the zones of its running directory one
+        at a time. A rollback staged by an older build and finished at the start is the accepted
+        limit of ADR-332 point 6.
+      - `tadoru restore` judges the stubs of the running revision before its mark and before the
+        preflight of the serial witness (`ConfigManager::stubs_at_restore`): a change of such a
+        stub refuses it, with both ways to delete the stub, and a drop or an equal stub goes on. A
+        first run that cannot judge them is refused. A stub over a frozen journal is
+        `FrozenAtRestore::HeldStub`, a warning. A run that finds the mark of the same archive makes
+        the refusals warnings. The refusals of the witness name a way out for the running kind of
+        their zone (`FrozenPastRestore::line_for`).
+      - Tests: `state` `control/journal_history.rs`; `config` `updates/tests/stub_patch.rs`,
+        `stub_rollback.rs` and the property test `stub_property.rs`, whose model of its own checks
+        the content of each revision; `api` `zone_changes/stub_tests.rs`; `tadoru`
+        `cli/tests/restore_stub.rs` and `restore_frozen.rs`.
+- [ ] `tadoru`: the Orphan, Damaged and Waiting warnings of a restore say that the start serves the
+      zone frozen, or stops it, where the restored revision holds the id as a stub, which reads no
+      journal. Their words for a restored stub say that the journal stays (review SR-A-010).
+- [ ] `config`: before the replay of a start, a rollback that makes a zone over a journal that ends
+      in a freeze meets the freeze and names a thaw of a zone that does not run. After the replay
+      it lands and is published frozen. Decide whether it passes before the replay too, as a
+      command that makes the zone does (review SR-A-010).
+- [ ] `tadoru`: the dry run of a restore says nothing of the stub zones of the running revision
+      where it has no settled scratch copy of the ledger, while `--yes` checks them. It names each
+      running stub with a journal file from the files there (review SR-A-010).
 - [x] `api`: `GET /api/zones/{id}` answers the rules of `[[transfer.allow]]` of the zone, `null`
       where it takes those of `[zones]`, and an empty list where it is closed (decided on
       2026-11-01).

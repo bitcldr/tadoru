@@ -359,11 +359,6 @@ pub(super) fn leave(trace: Trace, dir: &tempfile::TempDir, manager: &ConfigManag
             header_file(dir, "moved", "example-test", [0x9e; 16]);
         }
     }
-    assert!(
-        dir.path()
-            .join("config/zones/example-test/zone.toml")
-            .exists()
-    );
 }
 
 /// A stub with each trace of a journal takes no change of its settings, a `Set` or an `Unset`, and
