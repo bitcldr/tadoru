@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 
@@ -7,7 +7,8 @@ import { NavLink } from "@/components/nav/link"
 import { type FieldSpec, SessionForm } from "@/features/session/form"
 import { useSetupView } from "@/features/session/use-setup-view"
 import { leaveSession } from "@/lib/api/end-session"
-import { setUp } from "@/lib/api/session"
+import { runSecret } from "@/lib/api/secret-change"
+import { setUpChange } from "@/lib/api/session"
 import { saved } from "@/lib/feedback/toast"
 import { LOGIN_PATH } from "@/lib/navigation"
 
@@ -58,11 +59,14 @@ function SetupForm() {
   const { t } = useTranslation()
   const client = useQueryClient()
   const navigate = useNavigate()
+  const { mutateAsync: setUp, reset } = useMutation(setUpChange())
   return (
     <SessionForm
       fields={FIELDS}
       submit="setup.submit"
-      send={(value) => setUp({ token: value("token"), user: value("user"), password: value("password") })}
+      send={(value) =>
+        runSecret(setUp, reset, { token: value("token"), user: value("user"), password: value("password") })
+      }
       onDone={() => {
         saved(t("setup.done"))
         // The move comes first, so the setup page reads nothing more (07-server-state.md, "The end

@@ -1,12 +1,23 @@
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
+import { MutationObserver } from "@tanstack/query-core"
+
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { readHealth } from "../../../lib/api/health.ts"
 import { keys } from "../../../lib/api/keys.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { BAD_BODY_PROBLEM_TYPE, SUPERSEDED_PROBLEM_TYPE, UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { logIn, logOut, readSession, setUp, stopSessionCalls } from "../../../lib/api/session.ts"
+import {
+  logIn,
+  logInChange,
+  logOut,
+  logOutChange,
+  readSession,
+  setUp,
+  setUpChange,
+  stopSessionCalls,
+} from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
 import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
 
@@ -551,4 +562,48 @@ test("logOut takes a 403 that refuses the forgery token as done, with the reason
   const result = await logOut((async () => forgeryRefusal()) as typeof fetch)
   assert.deepEqual(result, { ok: true, data: undefined, etag: undefined })
   assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+})
+
+// The login, the setup and the log out run as mutations of the cache of queries. Their variables
+// hold a password, so a login and a setup leave the cache as they settle, saved or refused.
+const PASSWORD = "a long enough passphrase"
+
+test("a login runs as a mutation, fills the store, and leaves the cache with its password", async () => {
+  const client = makeQueryClient()
+  const { calls, send } = stubFetch(() => json({ ...ADMIN, csrf: "token-1" }))
+  const login = new MutationObserver(client, logInChange(send))
+  const answer = await login.mutate({ user: "alice", password: PASSWORD })
+  assert.deepEqual(answer, { ok: true, data: ADMIN, etag: undefined })
+  assert.equal(calls[0]?.init.method, "POST")
+  assert.deepEqual(session.state(), { kind: "active", session: { identity: ADMIN, csrf: "token-1" } })
+  assert.equal(client.getMutationCache().getAll().length, 0)
+})
+
+test("a refused login and a setup leave the cache with their passwords too", async () => {
+  const client = makeQueryClient()
+  const refused = stubFetch(() => problem(401, "Unauthorized", "wrong password"))
+  const answer = await new MutationObserver(client, logInChange(refused.send)).mutate({ user: "alice", password: "x" })
+  assert.equal(answer.ok, false)
+  assert.equal(session.get(), null)
+  assert.equal(client.getMutationCache().getAll().length, 0)
+  const made = stubFetch(() => json(ADMIN))
+  const setup = new MutationObserver(client, setUpChange(made.send))
+  assert.deepEqual(await setup.mutate({ token: "aa11.bb22", user: "alice", password: PASSWORD }), {
+    ok: true,
+    data: ADMIN,
+    etag: undefined,
+  })
+  assert.equal(made.calls[0]?.url, "/api/setup")
+  assert.equal(session.get(), null)
+  assert.equal(client.getMutationCache().getAll().length, 0)
+})
+
+test("a log out runs as a mutation, and clears the store", async () => {
+  const client = makeQueryClient()
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => new Response(null, { status: 204 }))
+  const answer = await new MutationObserver(client, logOutChange(send)).mutate()
+  assert.equal(answer.ok, true)
+  assert.equal(calls[0]?.init.method, "DELETE")
+  assert.equal(session.get(), null)
 })

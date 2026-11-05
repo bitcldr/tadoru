@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 
@@ -7,7 +7,8 @@ import { type FieldSpec, SessionForm } from "@/features/session/form"
 import { buttonVariants } from "@/components/ui/button"
 import { useSetupView } from "@/features/session/use-setup-view"
 import { forgetAnswers } from "@/lib/api/end-session"
-import { logIn } from "@/lib/api/session"
+import { runSecret } from "@/lib/api/secret-change"
+import { logInChange } from "@/lib/api/session"
 import { SETUP_PATH } from "@/lib/navigation"
 import { nextPath } from "@/features/session/next-path"
 import { cn } from "@/lib/utils"
@@ -51,11 +52,12 @@ function LoginForm() {
   const client = useQueryClient()
   const navigate = useNavigate()
   const next = useSearch({ from: "/auth/login" }).next
+  const { mutateAsync: logIn, reset } = useMutation(logInChange())
   return (
     <SessionForm
       fields={FIELDS}
       submit="login.submit"
-      send={(value) => logIn({ user: value("user"), password: value("password") })}
+      send={(value) => runSecret(logIn, reset, { user: value("user"), password: value("password") })}
       onDone={() => {
         // No answer of the last session reaches the next one.
         forgetAnswers(client)
