@@ -9477,3 +9477,75 @@ Decided 2026-11-05 by the maintainer, from the review of task 6 of the record ti
   3. The rest of point 12 stands.
 - **Consequences:** `manual/zones.md` and the text of `GET /api/zones/{id}/records` say so. No code
   changes.
+
+## ADR-329: Each hourly bucket counts its answers in 42 bands of time, so a range of hours has its percentiles within a band (amends `13-stats.md` "Aggregation is a job, not a trigger" and "Latency is percentiles, not an average")
+
+Decided 2026-11-04 and 2026-11-05 by the maintainer (decisions 150, 151 and 159 to 164), with the
+task of the percentiles of a range of `10-web-console/07-hourly-stats.md` (plan pass RP-P-001 to
+RP-P-007). It keeps ADR-320 as it is.
+
+- **Context:**
+  - Each bucket keeps the exact 50th, 95th and 99th percentiles of its hour. Exact percentiles do
+    not add, so no figure of a range of hours can come from them. The Response time card of the
+    console gives the newest hour alone for that reason.
+  - `13-stats.md` chose exact percentiles over a histogram per bucket, because a histogram gives
+    approximate figures. That choice was about the hour, and it stands for the hour.
+  - The rows of a range are gone after 30 days, or sooner by size, so a read of the rows cannot
+    give the figures of a range either.
+  - ADR-320 holds the counts of a day to 60 KiB, `Retention::COUNTS_PER_DAY`, and the configuration
+    refuses bounds where the counts would take more than a quarter of `retention_mib`. The worst
+    hour was an estimate. Measured on the path that the current hour takes, keys that join and
+    leave across the passes and counts that grow, the types and the codes in their rowid tables
+    took the counts of an hour to 2,842 bytes, over the 2,560 of the budget, before any band
+    (`99-reference/benchmarks.md`, "The counts of the worst hour").
+- **Decision:**
+  1. Each bucket also counts its questions in 42 bands of time: under 100 µs, eight bands a decade
+     up to 10 s, and 10 s or more. The lower edge of a band is inside it, and its upper edge is
+     not. The questions are those of the exact percentiles.
+  2. The bands are one blob a bucket, `stats_hourly.bands` of migration 18: a version byte, then an
+     unsigned LEB128 count for each band, with the zeros at the end left out. The decoder takes only
+     what the encoder writes, and a blob it refuses is no bands. An hour of 2^31 questions or more
+     keeps none, so a blob holds 176 bytes at most. An hour with a negative time, which only a
+     damaged file holds, keeps none either: its exact percentiles answer the size of that time.
+  3. The fold counts the bands in one walk of the times of the hour, in the snapshot that counts
+     it, and writes them in the upsert of the bucket, in the publication of ADR-325. No backfill: a bucket of an older build gets
+     bands only when a new row lands in its hour.
+  4. Migration 18 copies `stats_qtypes` and `stats_rcodes` into tables without a rowid, with the
+     room check of the copy of migration 10, so the counts of an hour stay within the budget of
+     ADR-320 with their bands: 1,478 bytes in the worst case (decision 168). The fold rewrites them
+     in place too (decision 164). A test that `cargo test` runs measures the worst hour on the
+     bundled SQLite, on the path of the current hour, and fails past `COUNTS_PER_DAY / 24`.
+  5. A read of a range adds the bands of its hours and answers, for each of the three shares, the
+     band of the nearest rank of `13-stats.md`. The exact percentile of the same answers is inside
+     that band. `GET /api/stats/latency` gives the three, over any range of hours, with the count of
+     the answers that they cover and the oldest hour with bands. The exact percentiles of each hour
+     stay in `GET /api/stats/hourly`.
+- **Why:**
+  - An hour keeps its exact figures, and a range gets figures that are exact to a band, over the
+    whole history of the buckets.
+  - A blob of about 40 bytes in a typical hour fits the budget. One column a band did not: 42
+    columns took 2,542 bytes an hour in the worst case, written once.
+  - The bands are part of the row of the bucket, so the fold, the prune and the clear of an hour of
+    updates handle them with it, and nothing of a redaction or a purge reaches them.
+  - A route of its own leaves the answer of `GET /api/stats/hourly` as it is, so the contract stays
+    at 3 (ADR-020), and its bound of 744 hours does not bound the figures of a range.
+- **Consequences:**
+  - The hours from before the migration are left out of the figures of a range, and so is any hour
+    whose blob does not read. The answer says how many questions it counts and from which hour,
+    and covered hours can have gaps.
+  - The figures have the width of a band: two finite edges differ by at most 34 %. An answer under
+    100 µs has no figure finer than "under 0.1 ms", and one of 10 s or more none finer than "10 s
+    or more".
+  - The fold reads the times of each hour once more: the fold of an hour of 1,000,000 rows took
+    12.1 s, against 11.6 s before, and one live count of two hours of 30,000 rows 0.31 s, against
+    0.29 s. One sum below each edge in the statement that counts the hour took them to 15.1 s and
+    0.38 s, and was dropped.
+  - The counts of an hour have 1,082 bytes of margin left in the worst case. A new count of an hour
+    passes the test of point 4 first.
+  - The upgrade copies the types and the codes of every hour once, and needs free space of twice
+    their pages; with less, the query log does not open, as for the copy of migration 10.
+  - Rejected: one column a band (past the budget); a table of the bands (about 350 bytes an hour);
+    fewer bands (decision 151 asks for about 40); a raise of `COUNTS_PER_DAY` (a `server.toml` at
+    its edge would no longer be read, and the maintainer kept the budget); a rewrite in place alone
+    in rowid tables (2,842 bytes on the path of the current hour); a field of `GET /api/stats/hourly`
+    (it answers a list, and a change of it breaks every reader).
