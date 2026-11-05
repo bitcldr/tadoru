@@ -40,6 +40,8 @@ use rustix::fs::{AtFlags, Mode, OFlags};
 use crate::error::StoreError;
 
 #[cfg(test)]
+mod aside_tests;
+#[cfg(test)]
 mod fixture;
 #[cfg(test)]
 pub(crate) mod hooks;
@@ -462,6 +464,228 @@ impl std::fmt::Display for Swept {
     }
 }
 
+/// The prefix of the name under which the publication of `file` holds a file aside (see `hold`).
+/// The name ends with the device and the inode of the held store, the inode of the copy and the
+/// digest of the copy as it was checked, so a sweep after a crash tells the old file, the copy and
+/// a file of another process apart, and finds a copy that somebody wrote since (RW-R3-002).
+fn aside_prefix(file: &str) -> String {
+    format!("{file}{COPY_SUFFIX}-aside-")
+}
+
+/// The name under which the publication of `file` holds a file aside.
+fn aside_name(file: &str, source: (u64, u64), copy: (u64, u64), digest: &str) -> String {
+    format!(
+        "{}{}-{}-{}-{digest}",
+        aside_prefix(file),
+        source.0,
+        source.1,
+        copy.1
+    )
+}
+
+/// [`aside_name`], with the digest of the file at `copy_path`, for the tests of the start of the
+/// binary, which make the files that a publication that stopped leaves. Only a test build has it.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub fn aside_name_for_tests(
+    file: &str,
+    source: (u64, u64),
+    copy: (u64, u64),
+    copy_path: &Path,
+) -> std::io::Result<String> {
+    let digest = blake3::hash(&std::fs::read(copy_path)?)
+        .to_hex()
+        .to_string();
+    Ok(aside_name(file, source, copy, &digest))
+}
+
+/// What an aside name holds.
+struct Aside {
+    /// The device and the inode of the held store.
+    source: (u64, u64),
+    /// The device and the inode of the copy.
+    copy: (u64, u64),
+    /// The digest of the copy as it was checked.
+    digest: String,
+}
+
+/// What an aside name of `file` holds: the held store, the copy on its device, and the digest of
+/// the copy.
+fn aside_identities(file: &str, name: &str) -> Option<Aside> {
+    let rest = name.strip_prefix(&aside_prefix(file))?;
+    let mut parts = rest.split('-');
+    let mut number = || parts.next().and_then(|part| part.parse::<u64>().ok());
+    let (Some(dev), Some(source), Some(copy)) = (number(), number(), number()) else {
+        return None;
+    };
+    let digest = parts.next()?;
+    if parts.next().is_some()
+        || digest.len() != 64
+        || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(Aside {
+        source: (dev, source),
+        copy: (dev, copy),
+        digest: digest.to_owned(),
+    })
+}
+
+/// The digest of the whole file that `file` holds open: BLAKE3, in hexadecimal.
+fn digest_of(file: &OwnedFd) -> Result<String, String> {
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut offset = 0u64;
+    loop {
+        let read = rustix::io::pread(file, &mut buffer[..], offset)
+            .map_err(|error| format!("reading the copy: {}", std::io::Error::from(error)))?;
+        if read == 0 {
+            return Ok(hasher.finalize().to_hex().to_string());
+        }
+        hasher.update(&buffer[..read]);
+        offset += read as u64;
+    }
+}
+
+/// The copy at `name`, held with an exclusive lock of SQLite, where it is still the copy that the
+/// rewrite checked: in rollback-journal mode, with no journal or log beside it, and of the digest
+/// `digest`. `None` where any of that does not hold, or another connection has it: the copy may
+/// hold changes that somebody committed since, so it must not be discarded (RW-R3-002).
+fn untouched(
+    root: &Root,
+    name: &str,
+    digest: &str,
+) -> Result<Option<rusqlite::Connection>, String> {
+    for side in ["-wal", "-journal"] {
+        if root.stat(&format!("{name}{side}"))?.is_some() {
+            return Ok(None);
+        }
+    }
+    let opened = rustix::fs::openat(
+        &root.handle,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| format!("{name}: {}", std::io::Error::from(error)))?;
+    let mut header = [0u8; 20];
+    if rustix::io::pread(&opened, &mut header[..], 0).map_err(|error| error.to_string())? < 20
+        || header[18] != 1
+        || header[19] != 1
+    {
+        return Ok(None);
+    }
+    let connection = rusqlite::Connection::open_with_flags(
+        root.sqlite_path(name)?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|error| format!("opening {name}: {error}"))?;
+    let locked = connection
+        .execute_batch("PRAGMA main.locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")
+        .and_then(|()| connection.busy_timeout(std::time::Duration::ZERO));
+    if locked.is_err() {
+        return Ok(None);
+    }
+    // The name still names the file whose digest is read, under the lock.
+    let same = root.identity_at(name)?
+        == Some(identity_of(
+            &rustix::fs::fstat(&opened).map_err(|error| error.to_string())?,
+        ));
+    match same && digest_of(&opened)? == digest {
+        true => Ok(Some(connection)),
+        false => Ok(None),
+    }
+}
+
+/// The names in the root that start with the aside prefix of `file`.
+fn aside_names(root: &Root, file: &str) -> Result<Vec<String>, String> {
+    let prefix = aside_prefix(file);
+    let listing = rustix::fs::Dir::read_from(&root.handle)
+        .map_err(|error| format!("listing the state root: {}", std::io::Error::from(error)))?;
+    let mut names = Vec::new();
+    for entry in listing {
+        let entry = entry
+            .map_err(|error| format!("listing the state root: {}", std::io::Error::from(error)))?;
+        let name = entry.file_name().to_bytes();
+        if name.starts_with(prefix.as_bytes()) {
+            names.push(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+impl Root {
+    /// Whether the root holds a file that a publication of `file` held aside.
+    pub(crate) fn holds_aside(&self, file: &str) -> Result<bool, StoreError> {
+        aside_names(self, file)
+            .map(|names| !names.is_empty())
+            .map_err(|problem| StoreError::Failed {
+                operation: "listing the state root",
+                problem,
+            })
+    }
+}
+
+/// Sort out one file that the publication of `file` held aside, under `name`.
+fn sort_out(root: &Root, file: &str, name: String) -> Result<Swept, String> {
+    let Some(Aside {
+        source,
+        copy,
+        digest,
+    }) = aside_identities(file, &name)
+    else {
+        return Ok(Swept::Kept(name));
+    };
+    let held = root.identity_at(&name)?;
+    if held == Some(source) {
+        // The old file of the store: the copy took its name.
+        root.unlink(&name)?;
+        return Ok(Swept::Deleted(name));
+    }
+    if held == Some(copy) {
+        // The copy, before the exchange or after a put back: it goes only where nobody wrote it,
+        // since it may have had the name of the store for a moment.
+        let Some(lock) = untouched(root, &name, &digest)? else {
+            return Ok(Swept::Kept(name));
+        };
+        root.unlink(&name)?;
+        drop(lock);
+        return Ok(Swept::Deleted(name));
+    }
+    if root.identity_at(file)? != Some(copy) {
+        return Ok(Swept::Kept(name));
+    }
+    // A file of another process beside the published copy. It goes back only where the copy holds
+    // nothing that anybody committed since, and the copy stays locked until it is deleted.
+    for side in ["-wal", "-journal"] {
+        if root.stat(&format!("{name}{side}"))?.is_some() {
+            return Ok(Swept::Kept(name));
+        }
+    }
+    let Some(lock) = untouched(root, file, &digest)? else {
+        return Ok(Swept::Kept(name));
+    };
+    fault(Fault::PutBack)
+        .and_then(|()| {
+            rustix::fs::renameat_with(
+                &root.handle,
+                name.as_str(),
+                &root.handle,
+                file,
+                rustix::fs::RenameFlags::EXCHANGE,
+            )
+        })
+        .map_err(|error| format!("putting back {file}: {}", std::io::Error::from(error)))?;
+    if root.identity_at(&name)? == Some(copy) {
+        root.unlink(&name)?;
+    }
+    drop(lock);
+    Ok(Swept::PutBack(name))
+}
+
 /// Delete what a rewrite of `file` that stopped left: the copy and its side files, each a link as
 /// a link, and a file that its publication held aside. A copy of `auth.sqlite` holds verifiers, so
 /// this runs whether the store is there or not (RW-P-005).
@@ -481,6 +705,18 @@ pub(crate) fn sweep_copies(root: &Root, file: &'static str) -> Result<Vec<Swept>
             Ok(false) => {}
             Err(problem) => swept.push(Swept::Failed(name, problem)),
         }
+    }
+    match aside_names(root, file) {
+        Ok(names) => {
+            for name in names {
+                let shown = name.clone();
+                swept.push(
+                    sort_out(root, file, name)
+                        .unwrap_or_else(|problem| Swept::Unresolved(shown, problem)),
+                );
+            }
+        }
+        Err(problem) => swept.push(Swept::Unresolved(String::from(file), problem)),
     }
     if swept
         .iter()
@@ -504,6 +740,14 @@ pub(crate) fn look_at(root: &Root, spec: &Spec) -> Result<Option<Look>, StoreErr
                  server once, stop it, and run this again"
             )));
         }
+    }
+    if let Some(name) = aside_names(root, file).map_err(unchanged)?.first() {
+        return Err(unchanged(format!(
+            "{name} is there, which an earlier rewrite moved aside and which is neither its old \
+             file nor a copy that nobody wrote since. Look at it and at {file}: keep the one \
+             that holds the rows you need under the name {file}, delete the other, and run this \
+             again"
+        )));
     }
     let Some(stat) = root.stat(file).map_err(unchanged)? else {
         return Ok(None);
