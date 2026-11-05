@@ -8,14 +8,15 @@ of that device and the rules of the group. To open the page, click "Devices" in 
 The page reads the devices at two times: on open, and after a click on "Read again". It does not
 read again by itself.
 
-An `operator` and an `admin` can remove a device on this page. You cannot add or change a device or
-a group on this page yet. To do that, edit `clients.toml` on the server, then click "Read again".
+An `operator` and an `admin` can add, change and remove a device on this page. You cannot change a
+group on this page yet. To change a group, edit `clients.toml` on the server, then click "Read
+again".
 
 ## The header
 
-Under the title "Devices", one line says: "The names and groups of clients.toml. Edit that file on
-the server." On the right is "Read again". Click it to read the devices again, for example after
-you changed `clients.toml`.
+Under the title "Devices", one line says: "The devices that the server names, and the policy of
+each group." On the right is "Read again". Click it to read the devices again, for example after
+somebody changed `clients.toml`. An `operator` and an `admin` also see "Add a device".
 
 ## The devices table
 
@@ -79,10 +80,30 @@ Only an `operator` and an `admin` can change the devices. A change stays on the 
 it, so you can make several changes and save them together. A `viewer` sees the same tables, with
 no menu and no bar of changes.
 
-- The menu of a row, the button with three dots, holds "Remove". "Remove" asks first: "Remove
-  kids-tablet?". After the save, the queries of this device show as "Every other device". A
-  removed device stays in the table, struck out, with "Undo", until you save. Click "Undo" to keep
-  the device.
+- "Add a device": opens a panel for a new device at the right side of the page, beside the tables.
+  On a phone, it rises from the bottom. Click "Done", and the device goes to the end of the table.
+  - "Name": lower case letters, digits and hyphens, 40 characters at most. The query log shows
+    this name. Each device has its own name, and `default` is the name of every other device.
+  - "Group": the group of the device. `default` is first. A group that `clients.toml` does not
+    hold shows with "(not in this file)". The server then refuses the save.
+  - "Addresses" and "Subnets": one value on each line, such as `192.168.1.20` or
+    `192.168.20.0/24`. The panel takes out the spaces at the ends and the empty lines. The server
+    checks each value when you save.
+  - "Listening addresses of this server", under its own heading: a query that arrives on one of
+    these addresses of this server is from this device. Use it to name a network rather than a
+    machine. The heading opens by itself when the device has such an address.
+  - A device needs at least one address, subnet or listening address, and 64 at most in the three
+    fields together. If a field is wrong, "Done" shows the error under it.
+- The menu of a row, the button with three dots, holds "Edit" and "Remove".
+  - "Edit" opens the same panel. A new name shows on new queries only. The query log keeps the old
+    name on the old queries.
+  - "Remove" asks first: "Remove kids-tablet?". After the save, the queries of this device show as
+    "Every other device". A removed device stays in the table, struck out, with "Undo", until you
+    save. Click "Undo" to keep the device. "Undo" does not show while another device has the same name.
+- "Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
+  swipe close it too. If you changed the form, the panel does not close at once. "Cancel" turns red
+  and says "Discard changes", and a line beside it says "Click again to close without your
+  changes.". Click it again, or press Escape again, to close the panel and drop what you typed.
 - A changed row has a line at its left edge, and a word next to its name: "new", "changed" or
   "removed".
 
@@ -92,7 +113,7 @@ At the bottom of the page, a bar counts your changes, with "Discard" and "Review
 
 1. Click "Review and save". The review opens in a panel at the right side of the page, beside the
    tables. On a phone, it rises from the bottom. It lists each change under "Devices" or "Groups",
-   such as "Remove old-laptop". Click "Back" to close the panel: your changes stay on the page.
+   such as "Add kids-tablet" or "Remove old-laptop". Click "Back" to close the panel: your changes stay on the page.
 2. As the review opens, the server checks your changes, and a line above the list gives its
    answer. The check never stops you from saving.
 3. Read the line about comments. The comment lines of `clients.toml` stay at their place in the
@@ -113,10 +134,10 @@ first. Under it, each part has its title before it, for example "Blocking On".
 
 ## When there is nothing to show
 
-"No devices are named yet. Name them in clients.toml on the server.": `clients.toml` names no
-device. The page shows this line in place of the devices table. The groups table still shows,
-because the group `default` applies to every device. After you edit `clients.toml` on the server,
-click "Read again".
+"No devices are named yet.": `clients.toml` names no device. The page shows this line in place of
+the devices table. The groups table still shows, because the group `default` applies to every
+device. An `operator` and an `admin` click "Add a device". A `viewer` sees "An operator or an
+admin can name them on this page."
 
 ## Errors
 
