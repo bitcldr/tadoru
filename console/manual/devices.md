@@ -1,8 +1,5 @@
 # The Devices
 
-> This page is a first draft. The maintainer has not yet approved the design of the devices page,
-> so the page and this text can change.
-
 The devices page shows each device that `clients.toml` names on the server, the addresses that
 pick each device, and the group of each device. It also shows each group and what the group
 blocks. Did the query log show a blocked query from a device? Then use this page to find the group
@@ -11,9 +8,8 @@ of that device and the rules of the group. To open the page, click "Devices" in 
 The page reads the devices at two times: on open, and after a click on "Read again". It does not
 read again by itself.
 
-The page only shows the devices and the groups. You cannot add, change or remove a device or a
-group on this page yet. To change a device or a group, edit `clients.toml` on the server, then
-click "Read again".
+An `operator` and an `admin` can remove a device on this page. You cannot add or change a device or
+a group on this page yet. To do that, edit `clients.toml` on the server, then click "Read again".
 
 ## The header
 
@@ -77,6 +73,38 @@ only the settings that the group sets. A setting that the group does not set com
   Private Relay of Apple, which sends its queries past this server. "Private Relay:" with another
   word is a value that this console does not know.
 
+## Change the devices
+
+Only an `operator` and an `admin` can change the devices. A change stays on the page until you save
+it, so you can make several changes and save them together. A `viewer` sees the same tables, with
+no menu and no bar of changes.
+
+- The menu of a row, the button with three dots, holds "Remove". "Remove" asks first: "Remove
+  kids-tablet?". After the save, the queries of this device show as "Every other device". A
+  removed device stays in the table, struck out, with "Undo", until you save. Click "Undo" to keep
+  the device.
+- A changed row has a line at its left edge, and a word next to its name: "new", "changed" or
+  "removed".
+
+### Save the changes
+
+At the bottom of the page, a bar counts your changes, with "Discard" and "Review and save".
+
+1. Click "Review and save". The review opens in a panel at the right side of the page, beside the
+   tables. On a phone, it rises from the bottom. It lists each change under "Devices" or "Groups",
+   such as "Remove old-laptop". Click "Back" to close the panel: your changes stay on the page.
+2. As the review opens, the server checks your changes, and a line above the list gives its
+   answer. The check never stops you from saving.
+3. Read the line about comments. The comment lines of `clients.toml` stay at their place in the
+   file. After a removal, a comment can sit above another entry. The comment lines inside an entry
+   are lost.
+4. Click "Save changes". The panel stays open until the server answers. A message says "Changes
+   saved as revision 42", with "Show in History". The page then reads the devices again.
+
+If the server gives no answer, the review says so. Click "Save changes" again: the same changes
+cannot apply twice. "Errors" below says what the page shows when the server refuses the change, or
+when another change came first.
+
 ## On a phone
 
 On a narrow screen, the devices table shows "Picked by" on its own line under the name of each
@@ -98,3 +126,15 @@ on the screen and shows the error above the tables.
 
 - The console cannot reach the server: check that the server runs and that your network works.
 - Your session ended: the console opens the login page. Log in again.
+- The server refuses the change: the review stays open and shows the words of the server. When
+  the words name one device, they also show under its row after you click "Back", with a red line
+  at its left edge. Words that name no device show above the devices table, with the file and the
+  setting that the server names, under "File" and "Setting". Most refusals of a device name no
+  device today, and the words of the server then name it. When the file is `blocking.toml`, a link
+  under the words says "Open the Rules page". Your next change clears the words.
+- Another change of the configuration came first: the page reads `clients.toml` again and keeps
+  your changes, and the review says "Another change came first.". If the other change also changed
+  the devices, a line above the devices table asks you to pick: "Keep your list" or "Take the list
+  of revision 43". The groups have their own line. Until you pick, the table shows the devices as
+  you last read them, and "Review and save" waits.
+- The change is too large for the server: the words of the server show above the devices table.

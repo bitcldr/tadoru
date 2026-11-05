@@ -4,6 +4,7 @@ import { test } from "node:test"
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import type { BlockingSettings } from "../../../lib/api/settings.ts"
 import {
+  aboutRules,
   DEVICE_LISTS,
   deviceRows,
   devicesOf,
@@ -14,10 +15,16 @@ import {
 import { keyMaker } from "../../../lib/drafts/list-changes.ts"
 import {
   addEntry,
+  afterListsSave,
+  draftOf as listOf,
   editEntry,
+  entryChanges,
   initialLists,
   type ListsState,
+  refusalAbove,
   removeEntry,
+  startListsSave,
+  waitingLists,
   withListsRead,
 } from "../../../lib/drafts/lists-draft.ts"
 import { listsOfRead } from "../../../lib/drafts/lists-read.ts"
@@ -429,4 +436,65 @@ test("patternsNaming gives the patterns of blocking.toml that name the group, an
   assert.deepEqual(patternsNaming(blocking, "iot"), [])
   assert.deepEqual(patternsNaming({} as BlockingSettings, "kids"), [])
   assert.deepEqual(patternsNaming(null, "kids"), [])
+})
+
+const random = (bytes: Uint8Array<ArrayBuffer>) => bytes.fill(7)
+
+// The draft after a save of the edits that the server refused with the
+// problem, at the place of `setting` of clients.toml.
+function refusedAt(draft: ListsState, setting: string, file = "/etc/tadoru/clients.toml"): ListsState {
+  const start = startListsSave(draft, random)
+  assert.ok(start)
+  const problem = { type: "about:blank", title: "Refused", status: 422, detail: "bad subnet", setting, file }
+  return afterListsSave(start.state, start, { kind: "refused", problem, replay: false }).state
+}
+
+test("a refusal client[1].subnets marks the second device, and no other row", () => {
+  const draft = editEntry(DRAFT, "client", "d-2", { name: "laptop", group: null, subnets: ["192.168.20.0/33"] })
+  const rows = deviceRows(refusedAt(draft, "client[1].subnets"), POLICY)
+  assert.deepEqual(
+    rows.map((row) => (row.kind === "named" ? [row.name, row.refused?.detail ?? null] : [row.kind])),
+    [["kids-tablet", null], ["laptop", "bad subnet"], ["iot", null], ["every-other"]],
+  )
+  assert.equal(refusalAbove(refusedAt(draft, "client[1].subnets")), null, "the row shows it, so it is not above")
+})
+
+test("a refusal of a member alone, or of blocking.toml, marks no device and shows above", () => {
+  const draft = editEntry(DRAFT, "client", "d-2", { name: "laptop", group: "nosuch" })
+  for (const state of [refusedAt(draft, "group"), refusedAt(draft, "regex[0].groups", "/etc/tadoru/blocking.toml")]) {
+    assert.ok(deviceRows(state, POLICY).every((row) => row.kind !== "named" || row.refused === null))
+    assert.ok(refusalAbove(state))
+  }
+})
+
+test("a 409 with an unchanged list group gives no conflict, and the edits of the devices stay", () => {
+  const draft = editEntry(DRAFT, "client", "d-2", { name: "laptop", group: "kids", addresses: ["2001:DB8::7"] })
+  const start = startListsSave(draft, random)
+  assert.ok(start)
+  assert.deepEqual(Object.keys(start.body), ["client"], "the save sends only the list that changed")
+  const problem = { type: "https://tadoru.dev/problems/stale-revision", title: "Stale", status: 409 }
+  const stale = afterListsSave(start.state, start, { kind: "conflict", problem }).state
+  // Another tab changed the groups. The list group has no edit, so it takes the new read.
+  const file = POLICY.file
+  const groups = [...(file.group ?? []), { name: "guests", sources: "all" }]
+  const read = listsOfRead(DEVICE_LISTS, { ...file, group: groups } as Readonly<Record<string, unknown>>)
+  const after = withListsRead(stale, read, '"8.0123"', keyMaker("again"))
+  assert.equal(after.conflict, false)
+  assert.deepEqual(waitingLists(after.state), [])
+  assert.equal(after.state.etag, '"8.0123"')
+  assert.deepEqual(
+    listOf(after.state, "group").list.map((item) => item.entry.name),
+    ["kids", "guests"],
+  )
+  assert.deepEqual(
+    entryChanges(after.state, "client").map((change) => [change.kind, change.name]),
+    [["change", "laptop"]],
+  )
+})
+
+test("aboutRules is true only for a refusal of blocking.toml", () => {
+  assert.equal(aboutRules({ file: "/etc/tadoru/blocking.toml" }), true)
+  assert.equal(aboutRules({ file: "blocking.toml" }), true)
+  assert.equal(aboutRules({ file: "/etc/tadoru/clients.toml" }), false)
+  assert.equal(aboutRules({}), false)
 })

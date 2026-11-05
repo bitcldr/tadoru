@@ -1,22 +1,56 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useMemo } from "react"
+import { type ReactNode, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { type DeviceRow, type GroupRow } from "@/features/devices/view"
+import { problemText } from "@/lib/feedback/problem-message"
 import { formatCount } from "@/lib/format"
+import type { Mark } from "@/lib/drafts/lists-draft"
 import { logHref } from "@/lib/polling/log-filters"
 
 const features = tableFeatures({})
 const deviceHelper = createColumnHelper<typeof features, DeviceRow>()
 const groupHelper = createColumnHelper<typeof features, GroupRow>()
 
+// The class of the mark at the left edge of a changed row (ADR-040). A
+// refusal of the server takes the error mark.
+const MARK_CLASS: Readonly<Record<Mark, string>> = {
+  new: "border-l-primary",
+  changed: "border-l-primary",
+  moved: "border-l-primary",
+  removed: "border-l-muted-foreground",
+}
+
+function markClass(mark: Mark | null, refused: boolean): string {
+  if (refused) return "border-l-crimson"
+  return mark ? MARK_CLASS[mark] : "border-l-transparent"
+}
+
+// The name of an entry, struck out where the draft removed it, and the word
+// of its mark after it.
+function MarkedName({ name, mark }: { name: string; mark: Mark | null }) {
+  const { t } = useTranslation()
+  return (
+    <span className="flex flex-wrap items-baseline gap-x-2">
+      <span className={`font-mono break-all ${mark === "removed" ? "text-muted-foreground line-through" : ""}`}>
+        {name}
+      </span>
+      {mark ? <span className="text-muted-foreground text-xs">{t(`devices.mark.${mark}`)}</span> : null}
+    </span>
+  )
+}
+
 // The devices of the draft, in the order of the file, and "Every other
 // device" last. A wide screen shows the values that pick a device in a third
 // column. On a phone, the two short columns keep their shape, and the values
-// take a line of their own under the row, after the words "Picked by".
-export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
+// take a line of their own under the row, after the words "Picked by". A
+// changed row has a mark at its left edge, and the row that a refusal names
+// shows the words of the server under it. `actions` gives the menu or the
+// "Undo" of a device, for an operator and an admin only. Every other device
+// has none.
+export function DeviceTable({ rows, actions }: { rows: DeviceRow[]; actions?: (row: Named) => ReactNode }) {
   const { t } = useTranslation()
   const columns = useMemo(
     () =>
@@ -27,7 +61,7 @@ export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
           cell: ({ row }) => {
             const device = row.original
             return device.kind === "named" ? (
-              <span className="font-mono break-all">{device.name}</span>
+              <MarkedName name={device.name} mark={device.mark} />
             ) : (
               <span className="text-muted-foreground">{t("devices.everyOther")}</span>
             )
@@ -43,8 +77,17 @@ export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
           header: t("devices.pickedBy"),
           cell: ({ row }) => <Selectors device={row.original} />,
         }),
+        ...(actions
+          ? [
+              deviceHelper.display({
+                id: "actions",
+                header: "",
+                cell: ({ row }) => (row.original.kind === "named" ? actions(row.original) : null),
+              }),
+            ]
+          : []),
       ]),
-    [t],
+    [t, actions],
   )
   // The key of the draft names the row, so a row keeps its place in React
   // when a device above it goes.
@@ -75,13 +118,15 @@ export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
         {table.getRowModel().rows.map((row) => {
           const device = row.original
           const picked = device.kind === "named" && pickedCount(device) > 0
+          const refused = device.kind === "named" ? device.refused : null
+          const mark = device.kind === "named" ? device.mark : null
           return (
-            <tbody key={row.id} className="border-b last:border-b-0">
+            <tbody key={row.id} className={`border-b border-l-2 last:border-b-0 ${markClass(mark, refused !== null)}`}>
               <tr className="align-top">
                 {row.getAllCells().map((cell) => (
                   <td
                     key={cell.id}
-                    className={`px-3 pt-2.5 ${picked ? "pb-2.5 max-md:pb-1" : "pb-2.5"} ${DEVICE_CLASS[cell.column.id] ?? ""}`}
+                    className={`${cell.column.id === "actions" ? "px-2 py-1.5" : `px-3 pt-2.5 ${picked ? "pb-2.5 max-md:pb-1" : "pb-2.5"}`} ${DEVICE_CLASS[cell.column.id] ?? ""}`}
                   >
                     <table.FlexRender cell={cell} />
                   </td>
@@ -89,11 +134,18 @@ export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
               </tr>
               {picked ? (
                 <tr className="md:hidden">
-                  <td colSpan={2} className="px-3 pb-2.5">
+                  <td colSpan={columns.length} className="px-3 pb-2.5">
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5">
                       <span className="text-muted-foreground">{t("devices.pickedBy")}</span>
                       <Selectors device={device} />
                     </div>
+                  </td>
+                </tr>
+              ) : null}
+              {refused ? (
+                <tr>
+                  <td colSpan={columns.length} className="px-3 pb-2.5">
+                    <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p>
                   </td>
                 </tr>
               ) : null}
@@ -111,9 +163,12 @@ const DEVICE_CLASS: Readonly<Record<string, string>> = {
   device: "md:w-1/4 max-md:w-1/2",
   group: "md:w-1/6",
   pickedBy: "max-md:hidden",
+  actions: "w-0 text-right whitespace-nowrap",
 }
 
-function pickedCount(device: Extract<DeviceRow, { kind: "named" }>): number {
+type Named = Extract<DeviceRow, { kind: "named" }>
+
+function pickedCount(device: Named): number {
   return device.addresses.length + device.subnets.length + device.arrivedOn.length
 }
 
