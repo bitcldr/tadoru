@@ -3,7 +3,8 @@
 ## Goal
 
 The user sees each blocklist and each device, and acts on what the server allows today. An
-operator changes the blocklists, the rules and the settings of `blocking.toml`.
+operator changes the blocklists, the rules and the settings of `blocking.toml`, and the devices and
+the groups of `clients.toml`.
 
 ## Exit criteria
 
@@ -12,6 +13,8 @@ operator changes the blocklists, the rules and the settings of `blocking.toml`.
 - [x] The devices page shows each device, its name and its group.
 - [x] An operator changes the blocklists, the rules and the settings of `blocking.toml`, after a
       review, and sees a conflict.
+- [x] An operator adds, edits and removes devices and groups on the devices page, through a review,
+      and the server writes `clients.toml`.
 
 ## Features
 

@@ -350,33 +350,6 @@ draft in the order of the file. Each text is a `Phrase`.
 - A viewer sees "Read again" and the two tables, with the links of the addresses, and no add
   button, no menu and no save bar (ADR-007).
 
-### Words that the edit adds
-
-The keys of the read-only page stay, in "Words on the screen" below. The keys here change or are
-new. The task that builds each part adds its exact words to `common.json` and moves its rows to
-"Words on the screen", which `tests/features/devices/words.test.ts` holds to `common.json`.
-The edits of a device also need words that this table did not list: the menu of a row, the marks,
-the conflict line, the review and the link to the Rules page. They are in "Words on the screen". The
-intro and the empty state take their new words, in "Words on the screen", with "Add a device".
-
-| Key                       | Text                                                                                                       |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `devices.useBuiltIn`      | Use the built-in policy                                                                                    |
-| `devices.form.answer`     | Answer to a blocked name                                                                                   |
-| `devices.form.answerFile` | The answer of blocking.toml                                                                                |
-| `devices.form.more`       | More of the answer                                                                                         |
-| `devices.form.asFile`     | As blocking.toml says                                                                                      |
-| `devices.form.cname`      | Test the names inside an answer                                                                            |
-| `devices.form.canary`     | Tell Firefox that this network filters DNS                                                                 |
-| `devices.form.relay`      | Private Relay of Apple                                                                                     |
-| `devices.removeGroup`     | Remove {{name}}?                                                                                           |
-| `devices.removeGroupLine` | After the save, the policy of this group is gone.                                                          |
-| `devices.groupInUse`      | {{name}} still has {{count, number}} devices                                                               |
-| `devices.groupInUseLine`  | Move {{devices}} to another group first. The server refuses a device whose group is gone.                  |
-| `devices.patternNames`    | A pattern of the Rules page names {{name}}. The server refuses the save until the pattern stops naming it. |
-| `devices.builtIn`         | Use the built-in policy for default?                                                                       |
-| `devices.builtInLine`     | After the save, the group default uses every list and the answer of blocking.toml.                         |
-
 ### Words on the screen
 
 | Key                          | Text                                                                                                                          |
@@ -386,6 +359,7 @@ intro and the empty state take their new words, in "Words on the screen", with "
 | `devices.readAgain`          | Read again                                                                                                                    |
 | `devices.addDevice`          | Add a device                                                                                                                  |
 | `devices.addGroup`           | Add a group                                                                                                                   |
+| `devices.useBuiltIn`         | Use the built-in policy                                                                                                       |
 | `devices.editTitle`          | Edit {{name}}                                                                                                                 |
 | `devices.edit`               | Edit                                                                                                                          |
 | `devices.remove`             | Remove                                                                                                                        |
@@ -420,6 +394,10 @@ intro and the empty state take their new words, in "Words on the screen", with "
 | `devices.mode.nxdomain`      | NXDOMAIN                                                                                                                      |
 | `devices.mode.address`       | Address                                                                                                                       |
 | `devices.mode.other`         | {{mode}}                                                                                                                      |
+| `devices.answer.zero`        | Zero address, the address 0.0.0.0 or ::                                                                                       |
+| `devices.answer.nodata`      | No data, the name has no address of that type                                                                                 |
+| `devices.answer.nxdomain`    | NXDOMAIN, the name does not exist                                                                                             |
+| `devices.answer.address`     | Address, the addresses below                                                                                                  |
 | `devices.also`               | Also:                                                                                                                         |
 | `devices.part.cnameOn`       | Tests the names inside an answer.                                                                                             |
 | `devices.part.cnameOff`      | Does not test the names inside an answer.                                                                                     |
@@ -448,6 +426,19 @@ intro and the empty state take their new words, in "Words on the screen", with "
 | `devices.form.blocked`       | Blocked names                                                                                                                 |
 | `devices.form.allowed`       | Allowed names                                                                                                                 |
 | `devices.form.namesHelp`     | One name on each line. A name covers the names under it.                                                                      |
+| `devices.form.answer`        | Answer to a blocked name                                                                                                      |
+| `devices.form.answerFile`    | The answer of blocking.toml                                                                                                   |
+| `devices.form.block_v4`      | IPv4 address                                                                                                                  |
+| `devices.form.block_v6`      | IPv6 address                                                                                                                  |
+| `devices.form.more`          | More of the answer                                                                                                            |
+| `devices.form.asFile`        | As blocking.toml says                                                                                                         |
+| `devices.form.cname`         | Test the names inside an answer                                                                                               |
+| `devices.form.canary`        | Tell Firefox that this network filters DNS                                                                                    |
+| `devices.form.relay`         | Private Relay of Apple                                                                                                        |
+| `devices.form.choice.yes`    | Yes                                                                                                                           |
+| `devices.form.choice.no`     | No                                                                                                                            |
+| `devices.form.choice.block`  | Block                                                                                                                         |
+| `devices.form.choice.allow`  | Allow                                                                                                                         |
 | `devices.form.nameRule`      | Use lower case letters, digits and hyphens, 40 characters at most.                                                            |
 | `devices.form.nameDefault`   | The name default is for every other device. Pick another name.                                                                |
 | `devices.form.nameTaken`     | Another device has this name. Pick another name.                                                                              |
@@ -459,6 +450,13 @@ intro and the empty state take their new words, in "Words on the screen", with "
 | `devices.form.addressNeeded` | Give the answer an IPv4 address, an IPv6 address or both.                                                                     |
 | `devices.removeDevice`       | Remove {{name}}?                                                                                                              |
 | `devices.removeDeviceLine`   | After the save, the queries of this device show as Every other device.                                                        |
+| `devices.removeGroup`        | Remove {{name}}?                                                                                                              |
+| `devices.removeGroupLine`    | After the save, the policy of this group is gone.                                                                             |
+| `devices.groupInUse`         | {{name}} still has {{count, number}} devices                                                                                  |
+| `devices.groupInUseLine`     | Move {{devices}} to another group first. The server refuses a device whose group is gone.                                     |
+| `devices.patternNames`       | A pattern of the Rules page names {{name}}. The server refuses the save until the pattern stops naming it.                    |
+| `devices.builtIn`            | Use the built-in policy for default?                                                                                          |
+| `devices.builtInLine`        | After the save, the group default uses every list and the answer of blocking.toml.                                            |
 | `devices.conflict`           | Another change of clients.toml came first, in revision {{revision}}.                                                          |
 | `devices.keepMine`           | Keep your list                                                                                                                |
 | `devices.takeTheirs`         | Take the list of revision {{revision}}                                                                                        |
@@ -529,7 +527,7 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
       rows of the groups table their marks and their refusals. Test that a refusal
       `group.kids.sources` marks the group `kids`. Update `manual/devices.md` with the add of a
       group. About 400 lines.
-- [ ] 6b. Give the form of a group "Answer to a blocked name", its two addresses and "More of the
+- [x] 6b. Give the form of a group "Answer to a blocked name", its two addresses and "More of the
       answer". Give the groups "Edit", "Remove" with its two dialogs, the patterns that name the
       group, and "Use the built-in policy" on `default`. Test that a removal of a group with a
       device does not go into the draft. Test that the form of `default` with no change adds no

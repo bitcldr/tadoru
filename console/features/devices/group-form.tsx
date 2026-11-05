@@ -10,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
@@ -18,8 +19,10 @@ import {
   groupEdited,
   groupInputs,
   groupOf,
+  MODES,
   sourceChoices,
   toggleSource,
+  withMode,
 } from "@/features/devices/entries"
 import { settingsQuery } from "@/lib/api/settings"
 import type { Entry } from "@/lib/drafts/list-changes"
@@ -35,6 +38,8 @@ type GroupFormProps = {
   // The names of the other groups of the draft.
   taken: readonly string[]
   onClose: () => void
+  // Where the focus goes as the drawer closes, such as the menu of the row.
+  finalFocus?: () => HTMLElement | boolean | null
   // `edited` is false where the inputs equal those that the form opened with.
   onDone: (entry: Entry, edited: boolean) => void
 }
@@ -44,10 +49,9 @@ type GroupFormProps = {
 // change after its add (decision 156), so only a new group has an input for
 // it. The ids of the lists come from GET /api/blocking as the form opens.
 // The own names of the group are two text areas, one name on each line
-// (decision 158). An entry keeps the parts of its answer as the read gave
-// them. The design is in docs/03-filter/03-devices.md, under "The
+// (decision 158). The design is in docs/03-filter/03-devices.md, under "The
 // form of a group".
-export function GroupForm({ open, onClose, ...rest }: GroupFormProps) {
+export function GroupForm({ open, onClose, finalFocus, ...rest }: GroupFormProps) {
   const { t } = useTranslation()
   const { entry } = rest
   return (
@@ -59,11 +63,20 @@ export function GroupForm({ open, onClose, ...rest }: GroupFormProps) {
         </span>
       }
       onClose={onClose}
+      finalFocus={finalFocus}
     >
       <GroupFields {...rest} />
     </FormDrawer>
   )
 }
+
+// The choices of each part of "More of the answer", after "As blocking.toml
+// says".
+const MORE = [
+  { key: "cname_blocking", label: "devices.form.cname", choices: ["yes", "no"] },
+  { key: "canary", label: "devices.form.canary", choices: ["yes", "no"] },
+  { key: "private_relay", label: "devices.form.relay", choices: ["block", "allow"] },
+] as const
 
 function GroupFields({ entry, taken, onDone }: Omit<GroupFormProps, "open" | "onClose">) {
   const { t } = useTranslation()
@@ -117,6 +130,22 @@ function GroupFields({ entry, taken, onDone }: Omit<GroupFormProps, "open" | "on
       />
     </Row>
   )
+  const address = (key: "block_v4" | "block_v6") => (
+    <Row id={`${id}-${key}`} label={t(`devices.form.${key}`)} error={say(errors[key])}>
+      <Input
+        id={`${id}-${key}`}
+        className="font-mono"
+        spellCheck={false}
+        aria-invalid={errors[key] ? true : undefined}
+        aria-describedby={errors[key] ? `${id}-${key}-error` : undefined}
+        value={inputs[key]}
+        onChange={(event) => set(key, event.target.value)}
+      />
+    </Row>
+  )
+  // The words of a later server stay as one more choice, by their own name.
+  const known = (value: string, words: readonly string[]) => value === "" || words.includes(value)
+
   return (
     <form ref={form} onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody>
@@ -190,6 +219,55 @@ function GroupFields({ entry, taken, onDone }: Omit<GroupFormProps, "open" | "on
         </FieldSet>
         {names("block", t("devices.form.blocked"))}
         {names("allow", t("devices.form.allowed"))}
+        <Row id={`${id}-mode`} label={t("devices.form.answer")}>
+          <NativeSelect
+            id={`${id}-mode`}
+            value={inputs.mode}
+            onChange={(event) => setInputs((old) => withMode(old, event.target.value))}
+          >
+            <NativeSelectOption value="">{t("devices.form.answerFile")}</NativeSelectOption>
+            {MODES.map((mode) => (
+              <NativeSelectOption key={mode} value={mode}>
+                {t(`devices.answer.${mode}`)}
+              </NativeSelectOption>
+            ))}
+            {known(inputs.mode, MODES) ? null : (
+              <NativeSelectOption value={inputs.mode}>{inputs.mode}</NativeSelectOption>
+            )}
+          </NativeSelect>
+        </Row>
+        {inputs.mode === "address" ? (
+          <div className="flex flex-col gap-2">
+            {address("block_v4")}
+            {address("block_v6")}
+          </div>
+        ) : null}
+        <details className="flex flex-col gap-4 text-sm" open={MORE.some((part) => opened[part.key] !== "")}>
+          <summary className="focus-visible:ring-ring/50 w-fit cursor-pointer rounded-sm outline-none focus-visible:ring-[3px]">
+            {t("devices.form.more")}
+          </summary>
+          <div className="flex flex-col gap-4 pt-3">
+            {MORE.map((part) => (
+              <Row key={part.key} id={`${id}-${part.key}`} label={t(part.label)}>
+                <NativeSelect
+                  id={`${id}-${part.key}`}
+                  value={inputs[part.key]}
+                  onChange={(event) => set(part.key, event.target.value)}
+                >
+                  <NativeSelectOption value="">{t("devices.form.asFile")}</NativeSelectOption>
+                  {part.choices.map((choice) => (
+                    <NativeSelectOption key={choice} value={choice}>
+                      {t(`devices.form.choice.${choice}`)}
+                    </NativeSelectOption>
+                  ))}
+                  {known(inputs[part.key], part.choices) ? null : (
+                    <NativeSelectOption value={inputs[part.key]}>{inputs[part.key]}</NativeSelectOption>
+                  )}
+                </NativeSelect>
+              </Row>
+            ))}
+          </div>
+        </details>
       </FormDrawerBody>
       <FormDrawerFooter edited={groupEdited(opened, inputs)}>
         <FormDrawerCancel />

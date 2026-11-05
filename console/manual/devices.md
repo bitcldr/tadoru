@@ -8,9 +8,8 @@ of that device and the rules of the group. To open the page, click "Devices" in 
 The page reads the devices at two times: on open, and after a click on "Read again". It does not
 read again by itself.
 
-An `operator` and an `admin` can add, change and remove a device on this page, and add a group. You
-cannot change or remove a group on this page yet. To do that, edit `clients.toml` on the server,
-then click "Read again".
+An `operator` and an `admin` can add, change and remove the devices and the groups on this page. A
+change goes to `clients.toml` on the server when you save it.
 
 ## The header
 
@@ -100,7 +99,8 @@ no menu and no bar of changes.
     name on the old queries.
   - "Remove" asks first: "Remove kids-tablet?". After the save, the queries of this device show as
     "Every other device". A removed device stays in the table, struck out, with "Undo", until you
-    save. Click "Undo" to keep the device. "Undo" does not show while another device has the same name.
+    save. Click "Undo" to keep the device. "Undo" does not show while another device has the same
+    name, or while the group of the device is removed.
 - "Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
   swipe close it too. If you changed the form, the panel does not close at once. "Cancel" turns red
   and says "Discard changes", and a line beside it says "Click again to close without your
@@ -108,12 +108,12 @@ no menu and no bar of changes.
 - A changed row has a line at its left edge, and a word next to its name: "new", "changed" or
   "removed".
 
-## Add a group
+## Change the groups
 
-Only an `operator` and an `admin` can add a group. "Add a group" opens a panel for a new group at
-the right side of the page. On a phone, it rises from the bottom. Click "Done", and the group goes
-to the end of the groups table. Then pick the group in the panel of a device. Save the group and
-the devices in one save, or save the group first.
+Only an `operator` and an `admin` can change the groups. "Add a group" opens a panel for a new group
+at the right side of the page. On a phone, it rises from the bottom. Click "Done", and the group
+goes to the end of the groups table. Then pick the group in the panel of a device. Save the group
+and the devices in one save, or save the group first.
 
 - "Name": lower case letters, digits and hyphens, 40 characters at most. Each group has its own
   name, and the group `default` is always there. The name of a group does not change after its
@@ -127,6 +127,32 @@ the devices in one save, or save the group first.
 - "Blocked names" and "Allowed names": the names that this group blocks or allows, one name on
   each line, 1000 at most in each field. A name covers the names under it, so `example.com` also
   covers `www.example.com`.
+- "Answer to a blocked name": "The answer of blocking.toml", or one answer of the group, such as
+  "NXDOMAIN, the name does not exist". "Address, the addresses below" shows the fields "IPv4
+  address" and "IPv6 address". Give one of them or both. The panel keeps the addresses when you
+  pick another answer, but only "Address" saves them.
+- "More of the answer", under its own heading: three settings that `blocking.toml` decides unless
+  the group sets them. "Test the names inside an answer", "Tell Firefox that this network filters
+  DNS" and "Private Relay of Apple". Each one offers "As blocking.toml says".
+
+The menu of a group, the button with three dots, holds "Edit" and "Remove".
+
+- "Edit" opens the same panel, with no field for the name. To rename a group, add a new group, move
+  each device of the old group to it, and remove the old group, all in one save.
+- "Remove" on a group that devices are in does not remove it. A dialog says, for example, "kids
+  still has 2 devices", and names them. Move them to another group first, because the server
+  refuses a device whose group is gone.
+- "Remove" on a group with no device asks first: "Remove kids?". If a pattern of the Rules page
+  names the group, the question names the pattern too. The server then refuses the save until the
+  pattern stops naming the group. A removed group stays in the table, struck out, with "Undo",
+  until you save. The panel of a device no longer offers it. "Undo" does not show while a new group
+  has the same name.
+
+The group `default` cannot go, because it holds every device that `clients.toml` does not name. Its
+menu holds "Edit". Until you change it, `default` uses the built-in policy: every list, blocking on,
+and the answer of `blocking.toml`. "Done" adds a group `default` to `clients.toml` only when you
+changed a field. When the file holds a group `default`, the menu also holds "Use the built-in
+policy". It asks first, and after the save, `default` uses the built-in policy again.
 
 A new or changed group has a line at its left edge, and the word "new" or "changed" next to its
 name. When the server refuses a group by its name, such as `group.kids.sources`, its words show
