@@ -752,6 +752,15 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
       `01-console-listener.md` moves to a console release that has them (needs the release
       workflow).
       - Done on 2026-11-04: the pin `0.1.0-alpha.2` fills the five panels of the overview.
+- [ ] The p50, p95 and p99 of a whole range of hours, for the Response time card of the console
+      (the maintainer, 2026-11-04, decisions 150 and 151). The card now gives the figures of the
+      newest hour alone, because percentiles of hours do not add. Each hourly row keeps a count of
+      the answers in each bucket of time, about 40 buckets on a log scale from 0.1 ms to 10 s, in
+      a migration of the stats store. A read of a range adds the buckets and gives each figure
+      within one bucket, over the whole history of the hours. The answer of
+      `GET /api/stats/hourly`, or a field beside it, carries the three figures, and the plan names
+      the hours before the migration, which have no buckets. A high-risk task: it changes the
+      store, so a plan pass comes first. `manual/api.md` and `manual/query-log.md`.
 
 ## Testing
 
