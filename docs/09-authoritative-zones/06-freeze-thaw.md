@@ -703,10 +703,30 @@ update between the two.
       for a damaged tail after its freeze has a way back. Test: freeze, a damaged tail, a
       restart that stops the zone, a cut at the freeze, a restart that finds the zone frozen,
       then a thaw (review HE2-003).
-- [ ] The refusal of a freeze of a zone whose journal is missing, while it serves its files, names
+- [x] The refusal of a freeze of a zone whose journal is missing, while it serves its files, names
       `tadoru zone journal remake`, which refuses such a zone (`remake.rs`): name the first update,
       which makes the journal again, and then the freeze (C-004 of the review of task 15 of
       `12-zone-replication/01-serial-witness.md`).
+      - What it built. `OneReplay::at_files` holds a typed reason, `AtFilesReason`, in place of
+        its text, and the refusal of a freeze names the way out of each (`at_files_refusal`,
+        review A-FW2-001 and A-FW2-002, which found one way named for two reasons each):
+        - a journal that is missing and not lost: make one update of the zone first, a change of
+          its records through `POST /api/zones/{id}/records` or an RFC 2136 update that its update
+          policy allows, which makes its journal again as a remake, then freeze the zone;
+        - a journal that is missing where the revision lists the zone as unmarked and it has no
+          anchor, and a journal that the ledger does not say was made while the revision was
+          served: `tadoru zone journal remake`, since no update makes the journal again there and
+          the checkpoint refuses a zone with no journal;
+        - a listed zone with its journal: `tadoru zone checkpoint`, as before;
+        - a ledger that does not read: freeze again once `control.sqlite` reads;
+        - a journal that ends in a freeze that stands, whatever the reason: `tadoru zone thaw`,
+          then the freeze, since the checkpoint and the remake refuse a frozen journal (review
+          R-FW-001, older than this change).
+        The text of each reason is the one it had. Tests: the words of each reason, the way out
+        with an update, with a change of records, and with a remake for both remake reasons, a
+        remake that refuses a zone whose journal the next update makes again, a checkpoint that
+        refuses a listed zone with no journal, and a frozen listed zone and a frozen journal not
+        made while served, each through its thaw to a freeze that lands.
 - [ ] A typed witness of each freeze and thaw, so that no cut, remake or restore drops a freeze
       that the journal no longer shows. A table of `control.sqlite` holds each freeze and thaw place
       per zone journal: the zone, the journal id, the sequence, the serial and the kind. The freeze

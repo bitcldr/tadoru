@@ -293,19 +293,7 @@ impl ConfigManager {
             return Err(refused(
                 self,
                 zone,
-                &if record.unmarked.iter().any(|listed| listed == zone.as_str()) {
-                    format!(
-                        "it serves its files, because {reason}. A freeze would bind its journal \
-                         to files that may lack its updates, so a checkpoint by hand comes first: \
-                         `tadoru zone checkpoint {zone}`"
-                    )
-                } else {
-                    format!(
-                        "it serves its files, because {reason}. A freeze would bind its journal \
-                         to files that may lack its updates. `tadoru zone journal remake {zone}` \
-                         makes its journal again from its files, and drops the updates past them"
-                    )
-                },
+                &at_files_refusal(zone, reason, reading.frozen()),
             ));
         }
         if let Some(frozen) = reading.frozen() {
@@ -722,6 +710,56 @@ impl Drop for ClosedQueue<'_> {
 const UPDATES_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// The refusal of a freeze of `zone`, naming its `zone.toml` in the config root.
+/// The refusal of a freeze of `zone`, which serves its files for `reason`: a freeze would bind its
+/// journal to files that may lack its updates. Each reason names the way that works for it (review
+/// C-004 of task 15 of `12-zone-replication/01-serial-witness.md`, A-FW2-001 and A-FW2-002):
+///
+/// - a journal that is missing and not lost (ADR-079): the first update makes it again, as a
+///   remake, and a remake refuses the zone, which serves its files;
+/// - a journal that is missing where the zone has no anchor, and a journal that the ledger does not
+///   say was made while the revision was served: no update makes it again, and a remake does;
+/// - a zone that the revision lists as unmarked, with its journal: a checkpoint by hand;
+/// - a ledger that does not read: nothing until it reads again.
+///
+/// Where the journal ends in a freeze that stands, `frozen`, the thaw comes first, whatever the
+/// reason: the checkpoint and the remake refuse a frozen journal, and after the thaw the freeze
+/// lands (review R-FW-001). A journal that is missing holds no freeze.
+fn at_files_refusal(
+    zone: &zone::ZoneId,
+    reason: super::updates::AtFilesReason,
+    frozen: Option<Frozen>,
+) -> String {
+    use super::updates::AtFilesReason;
+    let way = match (reason, frozen) {
+        (_, Some(frozen)) => format!(
+            "Its journal ends in the freeze at serial {}, which stands, so thaw the zone first: \
+             `tadoru zone thaw {zone}`. Then freeze the zone again",
+            frozen.serial
+        ),
+        (reason, None) => match reason {
+            AtFilesReason::JournalMissing => format!(
+                "Make one update of the zone first, a change of its records through POST \
+             /api/zones/{zone}/records or an RFC 2136 update that its update policy allows, which \
+             makes its journal again. Then freeze the zone"
+            ),
+            AtFilesReason::MissingUnmarked | AtFilesReason::NotMadeWhileServed => format!(
+                "`tadoru zone journal remake {zone}` makes its journal again from its files, and drops \
+             the updates past them. Then freeze the zone"
+            ),
+            AtFilesReason::Unmarked => {
+                format!("A checkpoint by hand comes first: `tadoru zone checkpoint {zone}`")
+            }
+            AtFilesReason::LedgerUnread => {
+                "Freeze the zone again once control.sqlite reads".to_string()
+            }
+        },
+    };
+    format!(
+        "it serves its files, because {reason}. A freeze would bind its journal to files that may \
+         lack its updates. {way}"
+    )
+}
+
 fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> CommandError {
     CommandError::Invalid(ConfigError::invalid(
         &manager
@@ -1120,4 +1158,74 @@ fn apex_of(bytes: &[u8]) -> Option<dns_proto::Name<'static>> {
     let text = std::str::from_utf8(bytes).ok()?;
     let raw: crate::raw::Zone = toml::from_str(text).ok()?;
     dns_proto::Name::from_text(raw.name.as_deref()?)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::super::updates::AtFilesReason;
+    use super::*;
+
+    /// Each reason that a zone serves its files names its own way out, after the reason itself.
+    /// The update for a journal that the next update makes again, the remake where no update
+    /// does, the checkpoint for a listed zone with its journal, and nothing until the ledger
+    /// reads (A-FW2-001, A-FW2-002). Break: name one way for two reasons.
+    #[test]
+    fn each_reason_at_the_files_names_its_way_out() {
+        let zone = zone::ZoneId::new("example-test").unwrap();
+        let ways = [
+            (
+                AtFilesReason::JournalMissing,
+                "POST /api/zones/example-test/records",
+            ),
+            (
+                AtFilesReason::MissingUnmarked,
+                "`tadoru zone journal remake example-test`",
+            ),
+            (
+                AtFilesReason::NotMadeWhileServed,
+                "`tadoru zone journal remake example-test`",
+            ),
+            (
+                AtFilesReason::Unmarked,
+                "`tadoru zone checkpoint example-test`",
+            ),
+            (AtFilesReason::LedgerUnread, "once control.sqlite reads"),
+        ];
+        let named = [
+            "/records",
+            "journal remake",
+            "zone checkpoint",
+            "control.sqlite reads",
+        ];
+        for (reason, way) in ways {
+            let refusal = at_files_refusal(&zone, reason, None);
+            assert!(
+                refusal.starts_with(&format!("it serves its files, because {reason}. ")),
+                "{refusal}"
+            );
+            assert!(refusal.contains(way), "{reason:?}: {refusal}");
+            let others = named
+                .iter()
+                .filter(|other| refusal.contains(*other))
+                .count();
+            assert_eq!(others, 1, "{reason:?} names one way: {refusal}");
+            // A freeze that stands names the thaw first, and no other way (R-FW-001).
+            let frozen = Frozen {
+                sequence: 3,
+                serial: 7,
+                since: 100,
+            };
+            let refusal = at_files_refusal(&zone, reason, Some(frozen));
+            assert!(
+                refusal.contains("ends in the freeze at serial 7")
+                    && refusal.contains("`tadoru zone thaw example-test`"),
+                "{reason:?}: {refusal}"
+            );
+            assert!(
+                named.iter().all(|other| !refusal.contains(*other)),
+                "{reason:?}: {refusal}"
+            );
+        }
+    }
 }

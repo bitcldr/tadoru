@@ -852,7 +852,13 @@ the serial of the zone. The zone then answers as before, but it takes no update 
 until its thaw. A zone with no journal gets one that holds the freeze alone. A second run on a
 frozen zone writes nothing and says so. The command refuses a zone that the server stops, whose last
 update did not settle, that the configuration does not hold, or that its configuration turns off. It
-refuses a zone that serves its files, because nothing says which updates its files hold. It also
+refuses a zone that serves its files, because nothing says which updates its files hold, and the
+refusal names the way out for its reason. Where the reason is `the journal is missing, and the next
+update makes it again`, make one update of the zone first: a change of its records through
+`POST /api/zones/{id}/records`, or an RFC 2136 update that its update policy allows. A zone that
+`$INCLUDE` splits over more than one file takes no change through the records route, so only the
+RFC 2136 update works there. The update makes the journal again, and then the freeze works.
+[Troubleshooting](troubleshooting.md) lists the other reasons. It also
 refuses while a command waits that the next start settles. While the server runs, the command goes
 to it over the socket, and the server first waits for the updates of the zone that it already took,
 at most for the deadline of a query, so they apply before the freeze. There a second run on a

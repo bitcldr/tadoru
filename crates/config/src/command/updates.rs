@@ -2120,7 +2120,7 @@ impl ConfigManager {
                     if let Some(reason) = one.at_files {
                         tracing::warn!(
                             zone = %id,
-                            reason,
+                            reason = %reason,
                             "the zone serves its files, for the reason given"
                         );
                         replayed.at_files.push((id.clone(), reason.to_string()));
@@ -3258,9 +3258,7 @@ impl ConfigManager {
                     return Err(Stop::Failed(format!("the journal is lost: {reason}")));
                 }
                 if file == Some(FileReading::Missing) {
-                    return Ok(OneReplay::at_files(
-                        "the ledger cannot be read, so nothing says whether the zone had a journal",
-                    ));
+                    return Ok(OneReplay::at_files(AtFilesReason::LedgerUnread));
                 }
                 // A header cut short is moved aside only where the ledger can say that its journal
                 // is not in place (ADR-079).
@@ -3343,8 +3341,7 @@ impl ConfigManager {
                     cut: (reader == ReadFor::Start).then_some("a header cut short, moved aside"),
                     repair: (reader == ReadFor::Generation)
                         .then_some("moves aside a journal header cut short"),
-                    at_files: (marks.is_some() || listed)
-                        .then_some("the journal is missing, and the next update makes it again"),
+                    at_files: (marks.is_some() || listed).then_some(AtFilesReason::JournalMissing),
                     gone: marks.is_some() || listed,
                     ..OneReplay::default()
                 });
@@ -3371,14 +3368,10 @@ impl ConfigManager {
             // lost. A journal never in place took no append, and the next update of a zone that is
             // neither marked nor listed makes a first journal.
             if chain.is_some() && (current_in_place || marks.is_some() || listed) {
-                return Ok(OneReplay::gone(
-                    "the journal is missing, and the next update makes it again",
-                ));
+                return Ok(OneReplay::gone(AtFilesReason::JournalMissing));
             }
             if listed {
-                return Ok(OneReplay::gone(
-                    "the journal is missing, and the revision lists the zone as unmarked",
-                ));
+                return Ok(OneReplay::gone(AtFilesReason::MissingUnmarked));
             }
             // A zone that nothing places against a journal, whose journal the ledger records in
             // place all the same, had one: a zone made again over the journal of its id, which
@@ -3431,10 +3424,7 @@ impl ConfigManager {
             return Ok(OneReplay {
                 frozen,
                 journal: Some(reading.header.id.octets()),
-                ..OneReplay::at_files(
-                    "the revision lists the zone as unmarked, so nothing says which transactions \
-                     its files hold",
-                )
+                ..OneReplay::at_files(AtFilesReason::Unmarked)
             });
         }
         // The start opens the journal for its appends. The check of a generation opens it as the
@@ -3558,11 +3548,7 @@ impl ConfigManager {
                     return Ok(OneReplay {
                         frozen,
                         journal: Some(journal_id),
-                        ..OneReplay::at_files(
-                            "the ledger does not say that the journal was made while this \
-                             revision was served, so nothing says which transactions its files \
-                             hold",
-                        )
+                        ..OneReplay::at_files(AtFilesReason::NotMadeWhileServed)
                     });
                 }
                 Err(error) => {
@@ -5156,6 +5142,50 @@ impl<'a> ZoneRecord<'a> {
     }
 }
 
+/// Why a zone serves its files and takes no update, where nothing places its files against its
+/// journal (ADR-078), as the reading found it. A refusal that names a way out matches on it, so
+/// each reason gets the way that works for it (review A-FW2-001). Its text is the reason that the
+/// state of the zone and each refusal give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AtFilesReason {
+    /// The journal file is missing, and `control.sqlite` cannot be read, so nothing says whether
+    /// the zone had one. Nothing changes until the ledger reads again.
+    LedgerUnread,
+    /// The journal is missing and not lost (ADR-079): the zone has an anchor, or the revision marks
+    /// or lists it. The next update makes the journal again, as a remake.
+    JournalMissing,
+    /// The journal is missing, the revision lists the zone as unmarked, and the zone has no anchor.
+    MissingUnmarked,
+    /// The revision lists the zone as unmarked, so nothing says which transactions its files hold.
+    /// A checkpoint by hand binds the journal to them.
+    Unmarked,
+    /// The ledger does not say that the journal was made while this revision was served. The zone
+    /// takes no update until a start replays the journal, and a remake makes it again.
+    NotMadeWhileServed,
+}
+
+impl core::fmt::Display for AtFilesReason {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::LedgerUnread => {
+                "the ledger cannot be read, so nothing says whether the zone had a journal"
+            }
+            Self::JournalMissing => "the journal is missing, and the next update makes it again",
+            Self::MissingUnmarked => {
+                "the journal is missing, and the revision lists the zone as unmarked"
+            }
+            Self::Unmarked => {
+                "the revision lists the zone as unmarked, so nothing says which transactions its \
+                 files hold"
+            }
+            Self::NotMadeWhileServed => {
+                "the ledger does not say that the journal was made while this revision was \
+                 served, so nothing says which transactions its files hold"
+            }
+        })
+    }
+}
+
 /// The journal of one zone replayed onto it.
 #[derive(Default)]
 pub(super) struct OneReplay {
@@ -5172,7 +5202,7 @@ pub(super) struct OneReplay {
     repair: Option<&'static str>,
     /// Why the zone serves its files and takes no update, where nothing places its files against
     /// the journal (ADR-078).
-    pub(super) at_files: Option<&'static str>,
+    pub(super) at_files: Option<AtFilesReason>,
     /// The freeze that stands, where the journal ends in one (`06-freeze-thaw.md`).
     frozen: Option<zone::journal::Frozen>,
     /// The header of a file whose base a prune raised above the ledger, which the start records
@@ -5213,7 +5243,7 @@ impl OneReplay {
     }
 
     /// A zone that serves its files, for `reason`.
-    fn at_files(reason: &'static str) -> Self {
+    fn at_files(reason: AtFilesReason) -> Self {
         Self {
             at_files: Some(reason),
             ..Self::default()
@@ -5221,7 +5251,7 @@ impl OneReplay {
     }
 
     /// [`OneReplay::at_files`] for a journal that is gone, which the zone had.
-    fn gone(reason: &'static str) -> Self {
+    fn gone(reason: AtFilesReason) -> Self {
         Self {
             gone: true,
             ..Self::at_files(reason)
@@ -15482,6 +15512,319 @@ pub(super) mod tests {
         );
         assert_eq!(std::fs::read(journal(&dir)).unwrap(), journal_bytes);
         assert!(manager.control.get(&id("freeze-1")).unwrap().is_none());
+    }
+
+    /// A zone whose journal in place is missing, and not lost (ADR-079), serves its files, so the
+    /// journal was made again with no update yet. The refusal of its freeze names the way out, and
+    /// not a remake, which refuses such a zone: one update first, then the freeze. The way out
+    /// works: an RFC 2136 update makes the journal again, and the freeze lands. Breaks: name the
+    /// remake again, and the words differ; refuse the freeze after the update, and it fails.
+    #[test]
+    fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
+        let (dir, manager, _live) = serving();
+        let gone = missing_in_place(&dir, &manager);
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+
+        let refused = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .expect_err("a zone at its files takes no freeze")
+            .to_string();
+        assert!(
+            refused.ends_with(
+                "zone example-test takes no freeze: it serves its files, because the journal is \
+                 missing, and the next update makes it again. A freeze would bind its journal to \
+                 files that may lack its updates. Make one update of the zone first, a change of \
+                 its records through POST /api/zones/example-test/records or an RFC 2136 update \
+                 that its update policy allows, which makes its journal again. Then freeze the \
+                 zone"
+            ),
+            "{refused}"
+        );
+        // The way that the refusal named before goes nowhere: a remake refuses the zone.
+        let remake = manager
+            .decide_remake(&example_test())
+            .map(drop)
+            .expect_err("a remake of a zone that serves its files")
+            .to_string();
+        assert!(
+            remake.contains("the start does not stop it for its journal"),
+            "{remake}"
+        );
+        assert!(!journal(&dir).exists(), "nothing made the journal");
+
+        manager
+            .submit_update(command("u1", add("a", 1)), 310)
+            .unwrap();
+        let (_, reading) = Journal::open(
+            &dir.path().join("state").join(crate::zones::DIR),
+            &example_test(),
+        )
+        .unwrap();
+        assert_eq!(
+            reading.header.replacement,
+            Some(zone::journal::Replacement::Remake { from: Some(gone) }),
+            "the update makes the journal again as a remake"
+        );
+        assert!(matches!(
+            manager.freeze(&example_test(), id("freeze-2"), operator(), 320),
+            Ok(crate::command::Freeze::Made(_))
+        ));
+    }
+
+    /// A zone whose journal the ledger does not say was made while the revision was served takes
+    /// no update, so the refusal of its freeze names the remake, which makes the journal again,
+    /// and not the record route. The way out works: the remake, then the freeze (A-FW2-001).
+    /// Break: name the update for every reason that is not a listed zone, as before.
+    #[test]
+    fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.at_files[0].1.contains("made while"), "control");
+        let refused = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .expect_err("a zone at its files takes no freeze")
+            .to_string();
+        assert!(
+            refused.contains("`tadoru zone journal remake example-test` makes its journal again"),
+            "{refused}"
+        );
+        assert!(!refused.contains("/records"), "{refused}");
+        assert!(
+            manager
+                .submit_update(command("u2", add("b", 2)), 310)
+                .is_err(),
+            "control: the zone takes no update"
+        );
+        drop(manager);
+
+        let manager = stopped(&dir);
+        let RemakeDecision::Remake(remake) = manager.decide_remake(&example_test()).unwrap() else {
+            panic!("a remake is decided");
+        };
+        let origin = tadoru_core::ChangeOrigin::Api {
+            user: "operator".into(),
+        };
+        let remade = state::JournalCommand {
+            id: &id("remake-1"),
+            origin: &origin,
+            summary: "zone journal remake example-test",
+            now: 320,
+        };
+        manager.make_remake(remake, &remade).unwrap();
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
+        assert!(matches!(
+            manager.freeze(&example_test(), id("freeze-2"), operator(), 330),
+            Ok(crate::command::Freeze::Made(_))
+        ));
+    }
+
+    /// A zone that the revision lists as unmarked, whose journal is then missing, has no anchor, so
+    /// no update makes the journal again, and the checkpoint refuses a zone with no journal: the
+    /// refusal of its freeze names the remake and not the checkpoint. The way out works: the
+    /// remake, then the freeze (A-FW2-002). Break: name the checkpoint for every listed zone, as
+    /// before.
+    #[test]
+    fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
+        crate::command::hand_edit::uncheck_hand_edits();
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .submit_update(command("u2", add("b", 2)), 201)
+            .unwrap();
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        assert_eq!(running_record(&manager).1, ["example-test"], "listed");
+        drop(manager);
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        let refused = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .expect_err("a zone at its files takes no freeze")
+            .to_string();
+        assert!(
+            refused.contains("the journal is missing, and the revision lists the zone as unmarked"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("`tadoru zone journal remake example-test` makes its journal again"),
+            "{refused}"
+        );
+        assert!(!refused.contains("zone checkpoint"), "{refused}");
+        let checkpoint = manager
+            .checkpoint(&example_test(), operator(), 305)
+            .map(drop)
+            .expect_err("control: a checkpoint refuses a zone with no journal")
+            .to_string();
+        assert!(checkpoint.contains("has no journal"), "{checkpoint}");
+        drop(manager);
+
+        let manager = stopped(&dir);
+        let RemakeDecision::Remake(remake) = manager.decide_remake(&example_test()).unwrap() else {
+            panic!("a remake is decided");
+        };
+        let origin = tadoru_core::ChangeOrigin::Api {
+            user: "operator".into(),
+        };
+        let remade = state::JournalCommand {
+            id: &id("remake-1"),
+            origin: &origin,
+            summary: "zone journal remake example-test",
+            now: 310,
+        };
+        manager.make_remake(remake, &remade).unwrap();
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
+        assert!(matches!(
+            manager.freeze(&example_test(), id("freeze-2"), operator(), 320),
+            Ok(crate::command::Freeze::Made(_))
+        ));
+    }
+
+    /// A freeze frame at the end of the journal of `example-test` in `dir`, at the serial of its
+    /// last transaction, as a freeze of another process left it.
+    fn append_freeze_by_hand(dir: &tempfile::TempDir) {
+        let serial = last_serial(dir);
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (mut opened, reading) = Journal::open(&zones, &example_test()).unwrap();
+        opened
+            .append(&Transaction::freeze(
+                reading.sequence() + 1,
+                serial,
+                250,
+                [9; 16],
+            ))
+            .unwrap();
+    }
+
+    /// The way out of a frozen zone that serves its files: the refusal names the thaw and not
+    /// `not_named`, the thaw lands, and then the freeze lands (R-FW-001).
+    fn thaw_then_freeze(manager: &ConfigManager, not_named: &str) {
+        let refused = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .expect_err("a zone at its files takes no freeze")
+            .to_string();
+        assert!(
+            refused
+                .contains("which stands, so thaw the zone first: `tadoru zone thaw example-test`"),
+            "{refused}"
+        );
+        assert!(!refused.contains(not_named), "{refused}");
+        assert!(matches!(
+            manager.thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                310,
+                crate::ThawSerial::AsWritten,
+            ),
+            Ok(crate::command::Thaw::Made(_))
+        ));
+        assert!(matches!(
+            manager.freeze(&example_test(), id("freeze-2"), operator(), 320),
+            Ok(crate::command::Freeze::Made(_))
+        ));
+    }
+
+    /// A listed zone whose journal ends in a freeze that stands takes no checkpoint, so the
+    /// refusal of its freeze names the thaw first, and not the checkpoint; the thaw, then the
+    /// freeze, land (R-FW-001). Break: name the checkpoint for a frozen listed zone, as before.
+    #[test]
+    fn a_freeze_of_a_frozen_listed_zone_names_the_thaw() {
+        crate::command::hand_edit::uncheck_hand_edits();
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .submit_update(command("u2", add("b", 2)), 201)
+            .unwrap();
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        drop(manager);
+        append_freeze_by_hand(&dir);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.at_files[0].1.contains("unmarked"), "control");
+        let checkpoint = manager
+            .checkpoint(&example_test(), operator(), 305)
+            .map(drop)
+            .expect_err("control: a frozen zone takes no checkpoint")
+            .to_string();
+        assert!(checkpoint.contains("frozen"), "{checkpoint}");
+        thaw_then_freeze(&manager, "zone checkpoint");
+    }
+
+    /// A zone whose journal the ledger does not say was made while the revision was served, and
+    /// that ends in a freeze that stands, takes no remake, so the refusal of its freeze names the
+    /// thaw first, and not the remake; the thaw, then the freeze, land (R-FW-001). Break: name the
+    /// remake for a frozen journal, as before.
+    #[test]
+    fn a_freeze_of_a_frozen_journal_not_made_while_served_names_the_thaw() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        drop(manager);
+        append_freeze_by_hand(&dir);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.at_files[0].1.contains("made while"), "control");
+        let remake = manager
+            .decide_remake(&example_test())
+            .map(drop)
+            .expect_err("control: a remake drops the freeze")
+            .to_string();
+        assert!(remake.contains("would drop it"), "{remake}");
+        thaw_then_freeze(&manager, "journal remake");
+    }
+
+    /// An empty journal of zone `example-test` that the ledger records in place, as an earlier
+    /// start left it, then gone from the disk. The next start serves the files of the zone. Gives
+    /// the id of the journal that went.
+    pub(in crate::command) fn missing_in_place(
+        dir: &tempfile::TempDir,
+        manager: &ConfigManager,
+    ) -> zone::journal::JournalId {
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        let revision = manager.generations.current().unwrap().unwrap();
+        manager
+            .control
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+            .unwrap();
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        manager.control.record_in_place(header.id.octets()).unwrap();
+        std::fs::remove_file(journal(dir)).unwrap();
+        header.id
     }
 
     /// A journal that ends in a freeze answers that freeze only where the next start would serve
