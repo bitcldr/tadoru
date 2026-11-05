@@ -1,0 +1,315 @@
+//! The judgment of the start and the sweep of the drain (ADR-307 Decisions 7 and 9, task 3): which
+//! points the start keeps, which zones a change sends unrepaired, and what a panic stops.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use super::super::tests::{ZONE_RECORDS, command as generation_of, replace, roots_of};
+use super::super::updates::tests::{add, command, generation, journal, note, restarted, serving};
+use super::*;
+use crate::live::Live;
+
+pub(super) fn example() -> zone::ZoneId {
+    zone::ZoneId::new("example-test").unwrap()
+}
+
+/// A manager that serves `example.test` with the store of the times open and judged, as the
+/// server start leaves it.
+pub(super) fn ready() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, live) = serving();
+    manager.start_record_times();
+    (dir, manager, live)
+}
+
+/// The times that this process knows of `example-test`: `None` where the zone is unrepaired or
+/// not judged.
+pub(super) fn known(manager: &ConfigManager) -> Option<Arc<KnownTimes>> {
+    manager.times_known(&example()).flatten()
+}
+
+/// The rows and the point of `example-test` that the store on the disk holds, read as a start
+/// reads them.
+pub(super) fn stored(dir: &tempfile::TempDir) -> Option<state::record_times::ZoneTimes> {
+    let start = RecordTimes::open_at_start(&dir.path().join("state")).unwrap();
+    start.zones.get("example-test").cloned()
+}
+
+/// Give `example-test` the rows `rows` at the point of the view now, in the store and in memory,
+/// as a writer of an earlier change would have left them.
+fn seed(manager: &ConfigManager, rows: &[TimedRow]) {
+    let _applying = manager.hold_applying().unwrap();
+    let point = manager
+        .built_view()
+        .unwrap()
+        .times_point(&example())
+        .unwrap();
+    let mut times = manager.times.lock().unwrap();
+    let Mode::Ready(store) = &times.mode else {
+        panic!("the store is ready");
+    };
+    store
+        .write("example-test", TimesWrite::Whole { rows }, &point)
+        .unwrap();
+    let rows = rows.iter().copied().collect();
+    times.zones.insert(
+        example(),
+        Known::Rows(Arc::new(KnownTimes {
+            point: Some(point),
+            rows: Arc::new(rows),
+        })),
+    );
+}
+
+/// One row of a made-up identity, at `at`.
+fn row(at: u64) -> TimedRow {
+    ([7; 32], Timed::new(300, false, at).unwrap())
+}
+
+/// A zone with no point in the store starts known with no rows; a manager that no start opened,
+/// as the command line with the server stopped, writes no store (review RT3-P-002). Break: open
+/// the store with the live pointer.
+#[test]
+fn a_zone_with_no_point_starts_with_no_rows_and_no_start_writes_nothing() {
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(command("u1", add("a", 9)), 200)
+        .unwrap();
+    assert!(manager.times_known(&example()).is_none());
+    assert!(
+        !dir.path()
+            .join("state")
+            .join(state::record_times::FILE)
+            .exists()
+    );
+    manager.start_record_times();
+    let known = known(&manager).expect("known");
+    assert!(known.rows.is_empty() && known.point.is_none());
+}
+
+/// A restart keeps the rows of a zone whose point is the zone. A point ahead of the head that the
+/// start serves, as after a frame that the start cuts, and a point behind it, as after a change
+/// that wrote no time, leave the zone unrepaired. Breaks: keep a point of the same revision
+/// whatever its head.
+#[test]
+fn the_start_keeps_a_point_at_the_zone_alone() {
+    let (dir, manager, _live) = ready();
+    seed(&manager, &[row(150)]);
+    drop(manager);
+    let (manager, _live, _replayed) = restarted(&dir);
+    manager.start_record_times();
+    assert_eq!(known(&manager).unwrap().rows.len(), 1, "kept");
+    drop(manager);
+
+    // Behind: a change that a manager with no store makes.
+    let (manager, _live, _replayed) = restarted(&dir);
+    manager
+        .submit_update(command("u1", add("a", 9)), 200)
+        .unwrap();
+    drop(manager);
+    let (manager, _live, _replayed) = restarted(&dir);
+    manager.start_record_times();
+    assert_eq!(manager.times_known(&example()), Some(None), "behind");
+
+    // Ahead: the point at the last frame, and the frame then cut by the start.
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(command("u1", add("a", 9)), 200)
+        .unwrap();
+    manager
+        .submit_update(command("u2", add("b", 8)), 210)
+        .unwrap();
+    manager.start_record_times();
+    seed(&manager, &[row(150)]);
+    drop(manager);
+    let bytes = std::fs::read(journal(&dir)).unwrap();
+    std::fs::write(journal(&dir), &bytes[..bytes.len() - 1]).unwrap();
+    let (manager, _live, _replayed) = restarted(&dir);
+    manager.start_record_times();
+    assert_eq!(manager.times_known(&example()), Some(None), "ahead");
+}
+
+/// A zone that the start stops, and so gives no point, is unrepaired rather than known with no
+/// rows (review R-RT3-001). Break: judge a zone with no point anywhere as known.
+#[test]
+fn a_zone_that_the_start_stops_is_unrepaired() {
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(command("u1", add("a", 9)), 200)
+        .unwrap();
+    drop(manager);
+    let mut bytes = std::fs::read(journal(&dir)).unwrap();
+    bytes.extend_from_slice(&[0xff; 64]);
+    std::fs::write(journal(&dir), &bytes).unwrap();
+    let (manager, _live, replayed) = restarted(&dir);
+    assert_eq!(replayed.stopped.len(), 1, "control: the zone is stopped");
+    manager.start_record_times();
+    assert_eq!(manager.times_known(&example()), Some(None));
+}
+
+/// A change of a setting keeps every row and moves the point in the store to the new revision, in
+/// one statement, sharing the rows (review RT3-P-007). Breaks: leave the point behind; copy the
+/// rows.
+#[test]
+fn a_change_of_a_setting_moves_the_point_alone() {
+    let (dir, manager, live) = ready();
+    seed(&manager, &[row(150)]);
+    let before = known(&manager).unwrap();
+    generation(&manager, "note", note(), 300);
+    let after = known(&manager).expect("still known");
+    assert!(Arc::ptr_eq(&before.rows, &after.rows));
+    let revision = live.snapshot().revision;
+    assert_eq!(after.point.unwrap().revision, revision);
+    drop(manager);
+    assert_eq!(stored(&dir).unwrap().point.revision, revision);
+}
+
+/// A change with the server stopped: a change of a setting keeps every time at the next start
+/// (rule 0 of the repair), a change of the records and a change with its undo leave the zone
+/// unrepaired (RM-C01). Breaks: judge the revision of the point alone; judge the files of the last
+/// revision alone.
+#[test]
+fn a_start_judges_the_changes_made_with_the_server_stopped() {
+    let records_path = "zones/example-test/records.zone";
+    let offline = |dir: &tempfile::TempDir, name: &str, payload, now| {
+        let offline = ConfigManager::open(&roots_of(dir)).unwrap();
+        crate::command::hand_edit::uncheck_hand_edits();
+        offline.submit(generation_of(name, payload), now).unwrap();
+    };
+    let (dir, manager, _live) = ready();
+    seed(&manager, &[row(150)]);
+    drop(manager);
+    offline(&dir, "note", note(), 300);
+    let (manager, _live, _replayed) = restarted(&dir);
+    manager.start_record_times();
+    assert_eq!(
+        known(&manager).unwrap().rows.len(),
+        1,
+        "a setting keeps the time"
+    );
+    drop(manager);
+
+    offline(
+        &dir,
+        "edit",
+        replace(records_path, &format!("{ZONE_RECORDS}h IN A 192.0.2.5\n")),
+        400,
+    );
+    let (manager, _live, _replayed) = restarted(&dir);
+    manager.start_record_times();
+    assert_eq!(
+        manager.times_known(&example()),
+        Some(None),
+        "a change of records"
+    );
+
+    let (dir, manager, _live) = ready();
+    seed(&manager, &[row(150)]);
+    drop(manager);
+    offline(
+        &dir,
+        "edit",
+        replace(records_path, &format!("{ZONE_RECORDS}h IN A 192.0.2.5\n")),
+        300,
+    );
+    offline(&dir, "undo", replace(records_path, ZONE_RECORDS), 310);
+    let (manager, _live, _replayed) = restarted(&dir);
+    manager.start_record_times();
+    assert_eq!(
+        manager.times_known(&example()),
+        Some(None),
+        "a change and its undo"
+    );
+}
+
+/// A writer that panics under the lock stops the times of the process, so neither a zone it
+/// changed nor a zone it made gets a time from a later change (review RT3-P-003, R-RT3-002).
+/// Break: send only the zones known before the panic unrepaired.
+#[test]
+fn a_writer_that_panics_stops_the_times() {
+    let (_dir, manager, _live) = ready();
+    seed(&manager, &[row(150)]);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _applying = manager.hold_applying().unwrap();
+        panic!("a writer that fails, for a test");
+    }));
+    assert!(panicked.is_err());
+    assert!(manager.times_known(&example()).is_none());
+    generation(&manager, "note", note(), 300);
+    manager
+        .submit_update(command("u1", add("a", 9)), 310)
+        .unwrap();
+    assert!(
+        manager.times_known(&example()).is_none(),
+        "nothing comes back"
+    );
+    assert!(!manager.times_ready());
+}
+
+/// The digest of the files of a point follows the files of the zone: a change of one of them moves
+/// it, and a change of a file outside the zone does not. Breaks: hash the paths alone; hash every
+/// file of the revision.
+#[test]
+fn the_files_of_a_point_follow_the_files_of_the_zone() {
+    let (_dir, manager, _live) = ready();
+    let files = |manager: &ConfigManager| {
+        manager
+            .built_view()
+            .unwrap()
+            .times_point(&example())
+            .unwrap()
+            .files
+    };
+    let first = files(&manager);
+    generation(&manager, "note", note(), 300);
+    assert_eq!(files(&manager), first, "a file outside the zone");
+    crate::command::hand_edit::uncheck_hand_edits();
+    generation(
+        &manager,
+        "edit",
+        replace(
+            "zones/example-test/records.zone",
+            &format!("{ZONE_RECORDS}h IN A 192.0.2.5\n"),
+        ),
+        310,
+    );
+    assert_ne!(files(&manager), first, "a file of the zone");
+}
+
+/// A change that leaves the view as it was reads nothing and builds no view, as before the store
+/// (review A-RT3-002). Break: borrow the state to change at each drain.
+#[test]
+fn a_change_that_changes_nothing_builds_no_view() {
+    let (_dir, manager, _live) = ready();
+    manager
+        .submit_update(command("u1", add("a", 9)), 200)
+        .unwrap();
+    let before = manager.view.load_full().unwrap();
+    let changes = manager.times.changes();
+    let again = manager
+        .submit_update(command("u2", add("a", 9)), 210)
+        .unwrap();
+    assert!(
+        matches!(again, super::super::updates::UpdateDone::Unchanged),
+        "{again:?}"
+    );
+    assert!(Arc::ptr_eq(&before, &manager.view.load_full().unwrap()));
+    assert_eq!(manager.times.changes(), changes);
+}
+
+/// A change that moves the points of the times builds the view once: the drain builds it, and the
+/// publish takes it up (review RT3-R2-001). Break: publish a view built again.
+#[test]
+fn a_change_of_a_setting_builds_one_view() {
+    let (_dir, manager, _live) = ready();
+    seed(&manager, &[row(150)]);
+    let built = || super::super::view::VIEWS_BUILT.with(std::cell::Cell::get);
+    let before = built();
+    generation(&manager, "note", note(), 300);
+    assert_eq!(built() - before, 1);
+    assert_eq!(
+        known(&manager).unwrap().rows.len(),
+        1,
+        "control: the point moved"
+    );
+}

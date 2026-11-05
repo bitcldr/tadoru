@@ -1302,6 +1302,36 @@ serial other than the head of the journal, on a gone journal, on a zone that ser
 a journal with updates past its files, and where no thaw from that serial can pass the serial
 witness. Each refusal names its way out.
 
+## Change times of records that are not known
+
+The server keeps the time that each record of a zone last changed in `record_times.sqlite` in the
+state root. A later release shows it on the records page and in `tadoru zone records`. Where it
+cannot keep a time exact, it keeps none, and the log says so once for the zone:
+
+```
+WARN zone=home cause="..." the change times of the records of the zone are not known from now on, so its records show none. The zone answers as before
+```
+
+The zone answers DNS questions and takes updates as before. Only the change times are gone for
+it. The most common cause is a change of the records made with the server stopped, such as a hand
+edit of `records.zone` that the next start adopts. Others are a write of `record_times.sqlite`
+that failed, such as a full disk, a start that finds the file behind or ahead of the zone, as
+after a crash, and a change that the server made with no time. Nothing needs doing for DNS. A
+record shows a time again once a later release repairs the zone, or once the file is deleted with
+the server stopped and each record changes again.
+
+A write of `record_times.sqlite` that fails stops the times of its own zone alone. A writer of the
+configuration, or the write of the times itself, that fails part way, a defect of the server,
+stops the times of every zone until the next start, with one of these lines:
+
+```
+ERROR a writer of the configuration failed, so no record shows a change time in this process. The zones answer as before
+ERROR the write of the change times of the records failed, so no record shows one in this process. The zones answer as before
+```
+
+A file that does not open at all leaves no time for any zone, with one line at the start; a
+damaged file moves aside as `record_times.sqlite.damaged`.
+
 ## An `$INCLUDE` that is refused
 
 An `$INCLUDE` line names a file of the zone's directory. A refusal names the file and the line of
