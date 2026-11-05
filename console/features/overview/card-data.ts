@@ -1,4 +1,4 @@
-// The five cards of the overview. This file gives numbers and keys of
+// The summary cards of the overview. This file gives numbers and keys of
 // common.json, and the component formats them with lib/format.ts. The rules
 // are in docs/02-monitor/02-overview.md.
 import type { SourceReport } from "../../lib/api/blocklists.ts"
@@ -9,13 +9,20 @@ import type { Panel } from "../../lib/polling/panel.ts"
 import type { OverviewRange } from "../../lib/polling/overview-range.ts"
 
 // Percentiles of hours cannot be added into one percentile of the range. So
-// the card gives the p95 of the newest hour with the start of that hour, and
+// the card gives p50, p95 and p99 of the newest hour with its start, and
 // the highest p95 of the range with the start of its hour. The newest hour is
 // the newest that the server sent, which can be hours or days before now,
 // because an hour with no queries has no bucket. With no hours, it is null.
-export type SlowestCard = { newest: number; newestHour: number; worst: number; worstHour: number }
+export type SlowestCard = {
+  p50: number
+  newest: number
+  p99: number
+  newestHour: number
+  worst: number
+  worstHour: number
+}
 
-// The four cards that come from the hours. The card "Rules on lists" comes
+// The figures that come from the hours. The card "Rules on lists" comes
 // from its own read, so it has its own loading and error state: see
 // rulesCard. The component gives the shares of the queries with formatShare.
 export type OverviewCards = {
@@ -65,7 +72,14 @@ function slowestCard(hours: readonly Hour[]): SlowestCard | null {
   for (const hour of hours) {
     if (hour.p95_us > worst.p95_us) worst = hour
   }
-  return { newest: newest.p95_us, newestHour: newest.hour, worst: worst.p95_us, worstHour: worst.hour }
+  return {
+    p50: newest.p50_us,
+    newest: newest.p95_us,
+    p99: newest.p99_us,
+    newestHour: newest.hour,
+    worst: worst.p95_us,
+    worstHour: worst.hour,
+  }
 }
 
 // The start of an hour, such as the newest or the worst one, in the zone of

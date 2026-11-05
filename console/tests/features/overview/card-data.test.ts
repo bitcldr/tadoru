@@ -58,14 +58,16 @@ test("no hours give zero counts and no slowest answers", () => {
   assert.equal(cards.slowest, null)
 })
 
-test("slowest answers give the p95 of the newest hour and the worst hour", () => {
+test("response percentiles come from one newest hour, while the worst p95 keeps its own hour", () => {
   const hours = [
-    hour(0, { queries: 10, p95_us: 8_000 }),
-    hour(1, { queries: 10, p95_us: 41_000 }),
-    hour(2, { queries: 10, p95_us: 14_000 }),
+    hour(0, { queries: 10, p50_us: 7_000, p95_us: 8_000, p99_us: 90_000 }),
+    hour(1, { queries: 10, p50_us: 9_000, p95_us: 41_000, p99_us: 50_000 }),
+    hour(2, { queries: 10, p50_us: 2_000, p95_us: 14_000, p99_us: 20_000 }),
   ]
   assert.deepEqual(overviewCards(hours).slowest, {
+    p50: 2_000,
     newest: 14_000,
+    p99: 20_000,
     newestHour: START + 2 * HOUR_MS,
     worst: 41_000,
     worstHour: START + HOUR_MS,

@@ -94,16 +94,23 @@ test("the labels of the values use keys of the table", () => {
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
     .join("\n")
   const table = new Set(wordsTable(FEATURE).map(([key]) => key))
-  for (const key of ["overview.cards.share", "overview.cards.newestAt", "overview.cards.worstAt"]) {
+  for (const key of [
+    "overview.cards.share",
+    "overview.cards.latestHour",
+    "overview.cards.worstP95",
+    "overview.cards.p50Info",
+    "overview.cards.p95Info",
+    "overview.cards.p99Info",
+  ]) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
     assert.ok(table.has(key), `the words table has no ${key}`)
   }
 })
 
-// The figure of the slowest card is the p95 of the newest hour, so the line
-// under it names the newest hour, and the next line the worst one.
-test("the slowest card names the newest hour under its figure", () => {
+// The three percentiles share the latest hour. The highest hourly p95 keeps
+// its own time, so the card does not imply a percentile for the whole range.
+test("the response time card names the latest hour and the worst hour", () => {
   const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
-  assert.match(source, /t\("overview\.cards\.newestAt", \{ time: slowestTimes\(cards\.slowest, range\)\.newest \}\)/)
-  assert.match(source, /t\("overview\.cards\.worstAt", \{\s*time: slowestTimes\(cards\.slowest, range\)\.worst,/)
+  assert.match(source, /t\("overview\.cards\.latestHour", \{ time: times\.newest \}\)/)
+  assert.match(source, /t\("overview\.cards\.worstP95", \{ time: times\.worst, duration:/)
 })

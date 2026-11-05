@@ -72,8 +72,8 @@ export type SourceKey = "cached" | "authoritative" | "written" | "blocked" | "fo
 
 // Cached and Blocked keep the words and the colors of their parts of the chart. Cached holds the
 // answers past their time to live and those made from proven denials too, so it says so. The other
-// parts take colors of ADR-058 that no state and no part of the chart uses, in an order that keeps
-// two parts side by side apart for a reader who cannot see red or green (ADR-059).
+// parts take neutral category shades (ADR-060). Each part keeps its shade and place on the ring.
+// The words and counts of the legend name each part even where neighboring shades are close.
 const sourceLook = (key: string, look: { color: string; swatch: string }): PartLook => ({
   label: phrase(`overview.parts.${key}.label`),
   meaning: phrase(`overview.parts.${key}.meaning`),
@@ -139,9 +139,8 @@ export type TypeKey = "A" | "AAAA" | "HTTPS" | "PTR" | "TXT" | "other"
 
 const TYPE_KEYS: readonly TypeKey[] = ["A", "AAAA", "HTTPS", "PTR", "TXT"]
 
-// The colors of a donut of categories, in the order of ADR-058: blue, a second blue, purple, cyan
-// and violet, and a gray for Other. Tailwind finds a class name only when it is written in full,
-// so each swatch is written out.
+// The neutral category shades, in their fixed order on the ring (ADR-060), with Other last.
+// Tailwind finds a class name only when it is written in full, so each swatch is written out.
 const CATEGORY = {
   1: { color: "var(--category-1)", swatch: "bg-category-1" },
   2: { color: "var(--category-2)", swatch: "bg-category-2" },
