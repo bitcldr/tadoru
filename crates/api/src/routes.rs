@@ -116,6 +116,7 @@ pub fn router() -> Router<ApiState> {
         .route("/stats/hourly", get(hourly))
         .route("/stats/top", get(top))
         .route("/stats/top-blocked", get(top_blocked))
+        .route("/stats/latency", get(latency))
         .route("/blocking/search", get(crate::search::search))
         .route("/cache", get(crate::cache::browse))
         .route("/cache/flush", post(crate::cache::flush))
@@ -181,6 +182,7 @@ pub const PATHS: &[&str] = &[
     "/api/stats/hourly",
     "/api/stats/top",
     "/api/stats/top-blocked",
+    "/api/stats/latency",
     "/api/blocking/sources",
     "/api/blocking/sources/{id}/refresh",
     "/api/blocking/sources/{id}/accept",
@@ -5420,6 +5422,156 @@ async fn top_blocked(
     }
 }
 
+/// What `GET /api/stats/latency` is asked for. The handler takes it as a `Result`, which hides
+/// from the document where it is.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct LatencyOf {
+    /// From this moment, in milliseconds since the Unix epoch. Left out, it means every hour that
+    /// the buckets still hold. There is no bound of hours.
+    #[param(example = 1789134000000_i64)]
+    pub from: Option<i64>,
+    /// To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are
+    /// inside, so the hour that starts at `to`, or holds it, is in the answer.
+    #[param(example = 1789137600000_i64)]
+    pub to: Option<i64>,
+}
+
+/// One band of time: the answers that took at least `from_us` and less than `to_us`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LatencyBand {
+    /// The lower edge, in microseconds, inside the band. 0 for the band under 100 µs.
+    #[schema(example = 1330)]
+    pub from_us: u64,
+    /// The upper edge, in microseconds, outside the band. Absent for the last band, 10 s and more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = 1780)]
+    pub to_us: Option<u64>,
+}
+
+impl From<state::telemetry::bands::Band> for LatencyBand {
+    fn from(band: state::telemetry::bands::Band) -> Self {
+        Self {
+            from_us: band.from_us,
+            to_us: band.to_us,
+        }
+    }
+}
+
+/// How long the answers of a range of hours took, at the middle and at the tail.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Latency {
+    /// How many answers the figures count: the questions of the hours of the range that keep
+    /// their bands of time.
+    pub answers: u64,
+    /// How many questions the range holds, as `GET /api/stats/hourly` sums them. More than
+    /// `answers` where an hour keeps no bands: an hour that an older build counted, before the
+    /// bands, and that no new row has reached; an hour of 2^31 questions or more; an hour with a
+    /// negative time, which only a damaged file holds; and an hour whose bands in the file do not
+    /// read, or do not sum to its questions. Such an hour can come after `since` too.
+    pub queries: u64,
+    /// The start of the oldest hour of the range that keeps bands, in milliseconds since the Unix
+    /// epoch. Absent where no hour of the range keeps them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = 1789134000000_i64)]
+    pub since: Option<i64>,
+    /// Whether an hour of the range is still being counted, as `counting` of
+    /// `GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding
+    /// has not reached all of its rows. Such an hour is counted from the query log, up to 10
+    /// seconds behind it. Where the hour has more than 30,000 rows, or another read counts it for
+    /// longer than 1 second, it answers what was folded of it, which can be minutes behind, and
+    /// none of its questions before its first fold. It is true then too.
+    pub counting: bool,
+    /// The band of time that holds the median: at least half of the answers took less than its
+    /// `to_us`, and fewer than half took less than its `from_us`. Absent where `answers` is 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p50: Option<LatencyBand>,
+    /// The band that holds the 95th percentile, the same way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p95: Option<LatencyBand>,
+    /// The band that holds the 99th percentile, the same way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p99: Option<LatencyBand>,
+}
+
+impl From<state::telemetry::Latency> for Latency {
+    fn from(read: state::telemetry::Latency) -> Self {
+        Self {
+            answers: read.answers,
+            queries: read.queries,
+            since: read.since,
+            counting: read.counting,
+            p50: read.p50.map(LatencyBand::from),
+            p95: read.p95.map(LatencyBand::from),
+            p99: read.p99.map(LatencyBand::from),
+        }
+    }
+}
+
+/// How long the answers of a range of hours took: the 50th, 95th and 99th percentiles.
+///
+/// Each figure is the band of time that holds it. Each hour keeps how many of its answers took
+/// each band of time, in 42 bands: under 0.1 ms, eight bands a decade up to 10 s, and 10 s or
+/// more. The bands of the hours add up, so the exact percentile of the same answers is inside the
+/// band of the answer. Two edges next to each other differ by at most 34 %. The exact percentiles
+/// of each hour stay in `GET /api/stats/hourly`.
+///
+/// Any range of hours, with no bound: the answer has one size. Hours that an older build counted
+/// keep no bands, and are left out: `answers` against `queries` says so, and `since` names the
+/// oldest hour that keeps them. The hour that holds now is counted as on `GET /api/stats/hourly`.
+///
+/// Role: any role.
+#[utoipa::path(
+    get,
+    path = "/api/stats/latency",
+    tag = "statistics",
+    params(LatencyOf),
+    responses(
+        (status = 200, body = Latency, description = "The band of each percentile, and the answers that they count", example = json!({"answers": 51234, "queries": 51300, "since": 1789134000000_i64, "counting": true, "p50": {"from_us": 0, "to_us": 100}, "p95": {"from_us": 31600, "to_us": 42200}, "p99": {"from_us": 10000000}})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+async fn latency(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+    asked: Result<axum::extract::Query<LatencyOf>, axum::extract::rejection::QueryRejection>,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
+        return problem.into_response();
+    }
+    // A query that does not read is a problem document, and it comes after the credentials.
+    let Ok(axum::extract::Query(asked)) = asked else {
+        return Problem::bad_request("from and to come once each, and are whole numbers")
+            .into_response();
+    };
+    let Some(store) = state.queries.clone() else {
+        return no_stats().into_response();
+    };
+    let (from, to) = match window(asked.from, asked.to) {
+        Ok(window) => window,
+        Err(problem) => return problem.into_response(),
+    };
+
+    let read = tokio::task::spawn_blocking(move || store.reader()?.latency(from, to)).await;
+    match read {
+        Ok(Ok(found)) => Json(Latency::from(found)).into_response(),
+        Ok(Err(error)) => Problem::query_log(
+            "The bands of time could not be read",
+            NOTHING_TO_AGGREGATE,
+            &error,
+        )
+        .into_response(),
+        Err(error) => {
+            Problem::storage("The bands of time could not be read", error).into_response()
+        }
+    }
+}
+
 /// The range a stats question asks about, checked.
 fn window(from: Option<i64>, to: Option<i64>) -> Result<(i64, i64), Problem> {
     let to = to.unwrap_or_else(|| now_seconds().saturating_mul(1000));
@@ -7220,6 +7372,7 @@ pub(crate) fn now_seconds() -> i64 {
         hourly,
         top,
         top_blocked,
+        latency,
         crate::info::read,
         crate::search::search,
         crate::cache::browse,
@@ -14172,6 +14325,7 @@ mod tests {
             redaction(),
             get("/api/stats/hourly"),
             get("/api/stats/top?kind=domains"),
+            get("/api/stats/latency"),
         ] {
             let (status, body) = call(router, request).await;
             let kind = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default()["type"]
@@ -14672,6 +14826,34 @@ mod tests {
         // One of the two fixture rows is a blocked one, so the bucket counts it.
         assert_eq!(hours[0]["blocked"], 1);
 
+        // Both rows of the fixture took 0 µs, so every figure is the band under 100 µs. The
+        // hour is of 1970, so nothing is counting, and the band has its upper edge.
+        let (status, body) = call(&router, get("/api/stats/latency")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let band = serde_json::json!({"from_us": 0, "to_us": 100});
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({
+                "answers": 2,
+                "queries": 2,
+                "since": 0,
+                "counting": false,
+                "p50": band,
+                "p95": band,
+                "p99": band,
+            }),
+            "{body}"
+        );
+        // A range before every hour has no figure and no `since`.
+        let (status, body) =
+            call(&router, get("/api/stats/latency?from=-7200000&to=-3600000")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"answers": 0, "queries": 0, "counting": false}),
+            "{body}"
+        );
+
         // The names reach back to the hour of the fixture, the first hour of 1970, which is 0.
         let (status, body) = call(&router, get("/api/stats/top?kind=domains")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -14782,9 +14964,9 @@ mod tests {
     }
 
     /// The hour that holds now is in the answer from the rows, before any fold, and `counting`
-    /// says so. The writer folds at its first pass and then every five
-    /// minutes, so the rows come after its first pass, and no fold reaches them during the test.
-    /// Break: answer no live hour, and the hour is absent.
+    /// says so, in `GET /api/stats/hourly` and in `GET /api/stats/latency`. The writer folds at its
+    /// first pass and then every five minutes, so the rows come after its first pass, and no fold
+    /// reaches them during the test. Break: answer no live hour, and the hour is absent.
     #[tokio::test]
     async fn the_hour_that_holds_now_is_counting() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
@@ -14820,6 +15002,20 @@ mod tests {
             .unwrap_or_else(|| panic!("no hour {hour}: {body}"));
         assert_eq!(held["queries"], 3, "{body}");
         assert_eq!(held["counting"], true, "{body}");
+
+        // The figures of the hour come from the same rows, and say that it is counting.
+        let (status, body) = call(
+            &router,
+            get(&format!("/api/stats/latency?from={hour}&to={hour}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let figures: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(figures["answers"], 3, "{body}");
+        assert_eq!(figures["queries"], 3, "{body}");
+        assert_eq!(figures["since"], hour, "{body}");
+        assert_eq!(figures["counting"], true, "{body}");
+        assert_eq!(figures["p99"]["to_us"], 100, "{body}");
         drop(writer);
     }
 
@@ -14937,6 +15133,10 @@ mod tests {
             "/api/stats/hourly?from=x",
             "/api/stats/hourly?to=1.5",
             "/api/stats/hourly?from=1&from=2",
+            "/api/stats/latency?from=x",
+            "/api/stats/latency?to=1.5",
+            "/api/stats/latency?to=1&to=2",
+            "/api/stats/latency?from=2000&to=1000",
         ] {
             let response = router.clone().oneshot(get(path)).await.unwrap();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
@@ -14951,7 +15151,11 @@ mod tests {
             let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(problem["type"], "/problems/bad-request", "{path}");
         }
-        for path in ["/api/stats/top?limit=abc", "/api/stats/hourly?from=x"] {
+        for path in [
+            "/api/stats/top?limit=abc",
+            "/api/stats/hourly?from=x",
+            "/api/stats/latency?from=x",
+        ] {
             let bare = Request::builder().uri(path).body(Body::empty()).unwrap();
             assert_eq!(
                 call(&router, bare).await.0,
@@ -14991,6 +15195,7 @@ mod tests {
             "/api/stats/hourly",
             "/api/stats/top",
             "/api/stats/top-blocked",
+            "/api/stats/latency",
         ] {
             for parameter in document["paths"][path]["get"]["parameters"]
                 .as_array()
@@ -15507,6 +15712,7 @@ mod tests {
             "/api/stats/hourly",
             "/api/stats/top",
             "/api/stats/top-blocked",
+            "/api/stats/latency",
         ] {
             assert_eq!(call(&router, get(path)).await.0, StatusCode::OK, "{path}");
             let bare = Request::builder().uri(path).body(Body::empty()).unwrap();
@@ -15526,6 +15732,10 @@ mod tests {
         );
         assert_eq!(
             call(&router, get("/api/stats/top-blocked")).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            call(&router, get("/api/stats/latency")).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
     }

@@ -752,7 +752,7 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
       `01-console-listener.md` moves to a console release that has them (needs the release
       workflow).
       - Done on 2026-11-04: the pin `0.1.0-alpha.2` fills the five panels of the overview.
-- [ ] The p50, p95 and p99 of a whole range of hours, for the Response time card of the console
+- [x] The p50, p95 and p99 of a whole range of hours, for the Response time card of the console
       (the maintainer, 2026-11-04, decisions 150 and 151). The card now gives the figures of the
       newest hour alone, because percentiles of hours do not add. Each hourly row keeps a count of
       the answers in each bucket of time, about 40 buckets on a log scale from 0.1 ms to 10 s, in
@@ -761,6 +761,36 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
       `GET /api/stats/hourly`, or a field beside it, carries the three figures, and the plan names
       the hours before the migration, which have no buckets. A high-risk task: it changes the
       store, so a plan pass comes first. `manual/api.md` and `manual/query-log.md`.
+      - What it built, beyond the line. The plan pass (RP-P-001 to RP-P-007) and decisions 159 to
+        164 and 168 shaped it, with review round 1 (ADR-329). A "bucket" is an hour here, so the
+        buckets of time are bands: 42 of them, under 100 µs, eight a decade to 10 s, and 10 s or
+        more, each with its lower edge inside (`telemetry/bands.rs`, `13-stats.md`, "The bands of
+        time"). They are one blob of `stats_hourly.bands`, migration 18, which the decoder reads
+        strictly, with the fuzz target `bands_decode` in a new `crates/state/fuzz/`. One column a
+        band did not fit the budget of ADR-320, and the measure found the counts of today over it
+        too. On the path of the current hour, with keys that join and leave and counts that grow,
+        the types and the codes in their rowid tables took the worst hour to 2,842 bytes against
+        2,560. So `write_tally` rewrites them in place (decision 164), and migration 18 copies them
+        into tables without a rowid, with the room check of the copy of migration 10 (decision 168):
+        the worst hour takes 1,478 bytes with its bands. A test in `cargo test` writes that path at
+        2000 hours and holds it to `COUNTS_PER_DAY / 24`. An hour with a negative time, from a
+        damaged file, keeps no bands. `bucket_of` counts the bands in one walk of the times of the
+        hour: one sum below each edge in the statement that counts the hour took the fold of an hour
+        of 1,000,000 rows from 11.6 s to 15.1 s (`99-reference/benchmarks.md`). `GET
+        /api/stats/latency` answers `answers`, `queries`, `since`, `counting` and the band of each
+        share, over any range of hours. A clock hour counted from its rows replaces its bucket in
+        every field, and one that the read did not count answers its bucket, or nothing before its
+        first fold, and `counting` either way. Hours with no bands, from before the migration or
+        with a blob that does not read, count in `queries` alone, also after `since`. 200 random
+        rounds hold the band of each share to the exact nearest-rank percentile of the same rows.
+- [ ] A flag of `GET /api/stats/hourly` and `GET /api/stats/latency` that tells a clock hour
+      counted from its rows from one that answers what was folded of it, past `LIVE_ROWS` or after
+      `LIVE_WAIT`. Today both carry `counting: true`, and the second can be minutes behind
+      (plan pass RP-P-002, Zeus, 2026-11-05).
+- [ ] The exact percentiles of an hour from the rows of its band alone: the bands say which band
+      holds the rank, so `ORDER BY elapsed_us` needs to sort only the rows of that band, where it
+      sorts every row of the hour today. Tests that the figures stay equal to the sort of the whole
+      hour, and a measure of the fold of the busiest hour (plan Q6, Zeus, 2026-11-05).
 
 ## Testing
 
