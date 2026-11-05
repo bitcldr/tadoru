@@ -1,8 +1,8 @@
-// The statistics routes: the hourly buckets, the top lists and the top blocked names. A query log
-// that does not run answers 503. Tests give their own fetch as the last
-// parameter.
+// The statistics routes: the hourly buckets, the response times of a range, the top lists and the
+// top blocked names. A query log that does not run answers 503. Tests give their own fetch as the
+// last parameter.
 import { call, type Result } from "./client.ts"
-import { hourly, top, topBlocked } from "./gen/sdk.gen.ts"
+import { hourly, latency, top, topBlocked } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 
@@ -10,6 +10,13 @@ export type Hour = Gen.Hour
 // The questions of one hour by the transport that they came over.
 export type HourTransports = Gen.HourTransports
 export type Rank = Gen.Rank
+// The response times of a range: the band of time of p50, p95 and p99, with `answers`, the answers
+// that the bands count, `queries`, the questions of the range, `since`, the oldest hour that keeps
+// bands, and `counting`, whether an hour of the range is still being counted.
+export type Latency = Gen.Latency
+// One band of time: the answers that took at least `from_us` and less than `to_us`. The last band,
+// 10 s and more, has no `to_us`.
+export type LatencyBand = Gen.LatencyBand
 // A top list as the server answers it: the ranks, `names_since`, the start of the oldest hour of
 // the range whose list names a key, and `names_missing`, whether a later hour with questions names
 // no key. The overview gives its notes from both where names were lost.
@@ -34,6 +41,12 @@ const KINDS: Record<TopList, Gen.TopKind> = { names: "domains", devices: "client
 // its fold, from the rows of the query log, and marks them with `counting`.
 export function readHourly({ from, to }: Range, signal?: AbortSignal, send?: typeof fetch): Promise<Result<Hour[]>> {
   return call(hourly({ query: { from, to }, signal, fetch: send }))
+}
+
+// GET /api/stats/latency. The bands of the hours add up, so its percentiles are of the whole range,
+// unlike the percentiles of each hour in GET /api/stats/hourly.
+export function readLatency({ from, to }: Range, signal?: AbortSignal, send?: typeof fetch): Promise<Result<Latency>> {
+  return call(latency({ query: { from, to }, signal, fetch: send }))
 }
 
 // GET /api/stats/top. Its `ranks` come busiest first. The last row, with the

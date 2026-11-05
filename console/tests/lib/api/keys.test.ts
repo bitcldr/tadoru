@@ -146,6 +146,7 @@ test("each key of the table belongs to one family", () => {
     keys.openapi,
     keys.session,
     keys.hourly("day"),
+    keys.latency("day"),
     keys.top("names", "day"),
     keys.logDevices("24h"),
     keys.blockingState,

@@ -15,6 +15,7 @@ export const keys = {
   info: ["info"],
   stats: ["stats"],
   hourly: (span: string) => ["stats", "hourly", span],
+  latency: (span: string) => ["stats", "latency", span],
   top: (list: string, span: string) => ["stats", "top", list, span],
   topBlocked: (span: string) => ["stats", "top-blocked", span],
   logDevices: (range: string) => ["stats", "top", "devices", "log", range],
