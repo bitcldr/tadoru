@@ -86,8 +86,9 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   that is gone, and the title of a problem while its detail shows under it. A problem with no
   detail is one line of body text. Outside the parts of shadcn, a column header, a status line,
   a line in a box and a name in a table are body text at 400.
-- The small gray title of a card of numbers, such as "Queries" on the overview, is the label of
-  its number, not a heading. It has the weight 400.
+- The title of a card of numbers, such as "Query activity" on the overview, is a heading at 600.
+  The label of each number in it, such as "Queries", is small gray text at 400, not a heading.
+  The maintainer chose this on 2026-11-04 (decision 145).
 
 ## Layout
 

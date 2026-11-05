@@ -92,7 +92,12 @@ encodes the rest.
 - `formatShare(part, whole, lang)` gives "18.0%". A whole of 0 gives "0%".
 - `formatDuration(microseconds, lang)` gives "0.1 ms", "14 ms" or "1.2 s". Below 1 ms, it gives
   one decimal. Below 1 second, it gives whole milliseconds. From 1 second, it gives seconds with
-  one decimal. The rounded value selects the form, so 999.6 ms gives "1.0 s".
+  one decimal. The rounded value selects the form, so 999.6 ms gives "1.0 s". A time under
+  0.05 ms, 0 included, gives "<0.1 ms", because "0.0 ms" says that the answer took no time
+  (decision 146 of the maintainer).
+- `durationParts(microseconds, lang)` gives the number and the unit of `formatDuration` apart,
+  such as `{ value: "14", unit: "ms" }` or `{ value: "<0.1", unit: "ms" }`. The cards draw the
+  unit smaller than the number.
 - `formatClock(ms)` gives "21:40:12", and `formatDateTime(ms)` gives "2026-10-18 21:40:12". Both
   use `date-fns` in the time zone of the browser.
 
@@ -203,7 +208,7 @@ by meaning (ADR-060):
 - Query activity shows Queries, Blocked with its share, and Answered from cache as a share.
   Queries sums `queries`, Blocked sums `blocked`, and the cache share divides summed `cached` by summed `queries`.
 - Response time shows `p50_us`, `p95_us` and `p99_us` from the latest recorded hour.
-  The card names the start of that hour, which can be hours or days old.
+  A line under the three figures names the start of that hour, which can be hours or days old.
   p50 means half the answers finished within that time. p95 means 95 of 100, and p99 means 99 of 100.
   Each label has a tip with its meaning.
   A separate line gives the highest hourly `p95_us` in the range and the start of that hour.
@@ -211,6 +216,30 @@ by meaning (ADR-060):
 - Blocklists shows Rules on lists, the sum of `serving.rules`, labeled "Current count".
   The count does not depend on the selected range. A 503 of the blocklists gives "No blocklists".
   The server names no problem type for that 503, so any 503 gives it.
+
+Each card has the same five parts, in this order: the title, the labels, the figures, the notes
+and the link. The title is a heading at 600. A label is small gray text at 400, at the bottom of its
+row, so it sits right above its figure. The figure is large text at 600 in tabular figures, and
+it never breaks. A time shows its unit, "ms" or "s", smaller and gray beside
+the number (`durationParts` in `lib/format.ts`). A note is a small gray line under the figures: the
+share of Blocked, "Current count", and the latest hour and the highest p95 of Response time. A thin
+line separates the link from the rest. The empty line and the states of the read take the place
+of the labels, the figures and the notes.
+
+The line of the latest hour was above the three times. So their figures sat lower than the figures
+of the other two cards, and the maintainer asked on 2026-11-04 to put the figures on one line. The
+line now sits under the times, in the notes, because it names the hour of all three, and not of
+one. A caption under one figure would say that it names the hour of that figure only. The title
+row was rejected because a long hour, such as "2026-10-19 06:00", wraps the title at some widths.
+The link row was rejected because it holds the action, not a fact.
+
+From 1280 px (`xl`), the three cards sit side by side, in the shares 6, 4 and 2 of the width.
+Query activity gets the most room, because two of its three figures are counts that can have
+seven digits. Response time has three short times, and Blocklists has one count. Blocklists is
+never narrower than its content, so a count such as 1,234,567 stays whole. The cards then share five rows through subgrids. So a label that wraps, such as
+"Answered from cache", moves the figures of all three cards down together, and the cards have one
+height. The row of the notes takes the rest of the height, so the links line up at the bottom.
+Under 1280 px, the cards are one column, and each has its own height.
 
 "Open query log" keeps the selected range. "Inspect slow queries" keeps the range and sorts by duration, highest first.
 The query log supports 24 hours, 7 days and 30 days. "Open blocklists" opens `/blocklists/`.
@@ -706,6 +735,9 @@ lists:
 
 - [x] Group the summary into Query activity, Response time and Blocklists. Show latest-hour p50, p95 and p99,
       keep the highest hourly p95, preserve 30-day links, and use the neutral donut palette of ADR-060.
+- [x] Put the line of the latest hour under the three times of Response time, so the figures of
+      the three cards share one line, and give the cards one structure and one height, at the
+      request of the maintainer.
 
 ## Testing
 

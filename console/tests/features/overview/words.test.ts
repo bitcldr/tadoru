@@ -114,3 +114,23 @@ test("the response time card names the latest hour and the worst hour", () => {
   assert.match(source, /t\("overview\.cards\.latestHour", \{ time: times\.newest \}\)/)
   assert.match(source, /t\("overview\.cards\.worstP95", \{ time: times\.worst, duration:/)
 })
+
+// The latest hour is the hour of all three figures, so its line sits under
+// them, in the row of the notes. Above them, it pushed the figures of this
+// card under the figures of the other two (the maintainer, 2026-11-04).
+test("the response time card names the latest hour under its three figures", () => {
+  const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
+  const p99 = source.indexOf("microseconds={slowest.p99}")
+  const latest = source.indexOf('"overview.cards.latestHour"')
+  assert.ok(p99 > 0, "the card draws no p99")
+  assert.ok(latest > p99, "the latest hour comes before the figures")
+})
+
+// Side by side, the cards share the rows of the title, the labels, the
+// figures, the notes and the link, so the figures of all three share a line.
+test("the three cards share the five rows of the grid", () => {
+  const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
+  assert.match(source, /xl:grid-rows-\[auto_auto_auto_1fr_auto\]/)
+  assert.match(source, /xl:row-span-5 xl:grid xl:grid-rows-subgrid/)
+  assert.equal(source.match(/<Card\n/g)?.length, 3)
+})

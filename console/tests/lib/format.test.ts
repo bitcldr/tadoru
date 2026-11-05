@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  durationParts,
   formatAgo,
   formatBytes,
   formatClock,
@@ -42,6 +43,23 @@ test("formatDuration gives tenths of a millisecond below 1 ms", () => {
   assert.equal(formatDuration(450, "en"), "0.5 ms")
 })
 
+// Decision 146 of the maintainer: "0.0 ms" would say that an answer took no
+// time, so a time under 0.05 ms, 0 included, gives "<0.1 ms".
+test("formatDuration gives <0.1 ms for a time that rounds to 0.0 ms", () => {
+  assert.equal(formatDuration(0, "en"), "<0.1 ms")
+  assert.equal(formatDuration(30, "en"), "<0.1 ms")
+  assert.equal(formatDuration(49, "en"), "<0.1 ms")
+  assert.equal(formatDuration(50, "en"), "0.1 ms")
+  assert.deepEqual(durationParts(0, "en"), { value: "<0.1", unit: "ms" })
+  assert.deepEqual(durationParts(30, "en"), { value: "<0.1", unit: "ms" })
+  assert.equal(formatDuration(30, "de"), "<0,1 ms")
+})
+
+test("formatDuration and durationParts use the decimal mark of the language", () => {
+  assert.equal(formatDuration(450, "de"), "0,5 ms")
+  assert.deepEqual(durationParts(450, "de"), { value: "0,5", unit: "ms" })
+})
+
 test("formatDuration gives whole milliseconds below 1 second", () => {
   assert.equal(formatDuration(1000, "en"), "1 ms")
   assert.equal(formatDuration(14_000, "en"), "14 ms")
@@ -53,6 +71,18 @@ test("formatDuration gives seconds with one decimal from 1 second", () => {
   assert.equal(formatDuration(999_600, "en"), "1.0 s")
   assert.equal(formatDuration(1_200_000, "en"), "1.2 s")
   assert.equal(formatDuration(3_000_000, "en"), "3.0 s")
+})
+
+// The cards draw the unit smaller than the number, so the parts must join
+// back into the text of formatDuration.
+test("durationParts gives the number and the unit of formatDuration apart", () => {
+  assert.deepEqual(durationParts(450, "en"), { value: "0.5", unit: "ms" })
+  assert.deepEqual(durationParts(14_400, "en"), { value: "14", unit: "ms" })
+  assert.deepEqual(durationParts(1_200_000, "en"), { value: "1.2", unit: "s" })
+  for (const microseconds of [0, 30, 80, 999_000, 999_600, 3_000_000]) {
+    const { value, unit } = durationParts(microseconds, "en")
+    assert.equal(`${value} ${unit}`, formatDuration(microseconds, "en"))
+  }
 })
 
 test("formatClock gives the time of day in the zone of the machine", () => {

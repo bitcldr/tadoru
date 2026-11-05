@@ -78,18 +78,23 @@ A problem with a link opens the page where you fix it. Click the words of the pr
 
 ## The cards
 
-Three cards group the information by meaning.
+Three cards group the information by meaning. Each card has its title at the top, then small
+gray labels with a large number under each label. Under the numbers are gray lines with more
+detail, and the link of the card is at the bottom, under a thin line. On a wide screen, the three
+cards sit side by side, and the large numbers of all three are on one line.
 
 "Query activity" shows "Queries", "Blocked" with its percent, and "Answered from cache" as a percent.
 The figures cover the selected time range. "Open query log" opens the queries for that range.
 
-"Response time" shows the latest recorded hour and three times:
+"Response time" shows three times of the latest recorded hour:
 
 - "p50": half the answers finished within this time.
 - "p95": 95 of 100 answers finished within this time.
 - "p99": 99 of 100 answers finished within this time.
 
-Click a label to read its meaning. The hour can be some time ago, because the server keeps no hour without queries.
+Click a label to read its meaning. A line under the three times gives the start of that hour,
+for example "Latest recorded hour, 14:00". A time under 0.05 ms shows "<0.1 ms". The hour can be some time ago, because the server keeps
+no hour without queries.
 A separate line gives the highest hourly p95 in the range and the start of that hour.
 These values describe individual hours. They do not describe all queries of the range together.
 The ranges "7 days" and "30 days" include the date beside each hour.
