@@ -54,6 +54,8 @@ test-support = []
 tempfile.workspace = true
 # The tests of the metrics of the serial witness read what a write records, as `/metrics` serves it.
 metrics-exporter-prometheus.workspace = true
+# The tests of the cut of the log of `auth.sqlite` read the line that it logs.
+tracing-subscriber.workspace = true
 # A test lowers the longest value of a connection, so it shows that the read of a record change
 # never takes a value of a row past its window.
 rusqlite = { workspace = true, features = ["limits", "hooks"] }

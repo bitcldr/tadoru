@@ -33,8 +33,8 @@ pub mod telemetry;
 pub mod witness;
 
 pub use auth::{
-    Account, AccountChange, Actor, AuthStore, Change, Changed, Removed, Replaced, Session, SetUp,
-    Token, TokenKind,
+    Account, AccountChange, Actor, AuthStore, Change, Changed, LogCut, Removed, Replaced, Session,
+    SetUp, Token, TokenKind,
 };
 pub use control::{
     AcmeAction, AcmeEntry, AcmeTxt, Attempt, ControlStore, FreezeRead, FreezeStatement,
