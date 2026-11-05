@@ -1,0 +1,166 @@
+//! The trace of a journal of a primary zone under the id of a stub zone (decisions 14, 130 and 137,
+//! ADR-332). A stub reads no journal, so nothing says what a journal under its id holds, and a
+//! stub with any trace of one takes no change of its files from any writer: the `PATCH` of its
+//! settings, a hand edit, a rollback or a restore. Its deletion always passes. Every writer reads
+//! the trace here, so each one meets the same sources.
+
+use super::ConfigManager;
+use super::freeze::Held;
+
+impl ConfigManager {
+    /// The first trace of a journal under the id `id`, or `None` where there is none:
+    ///
+    /// 1. a freeze state that is not free;
+    /// 2. a file in its place in the state root, whatever it holds;
+    /// 3. a row of `journals` that names the zone;
+    /// 4. a statement of its freeze state, read from its own table, so a statement whose command
+    ///    row is gone counts too;
+    /// 5. history of a journal that the ledger holds with no row of `journals` that names a zone
+    ///    ([`state::ControlStore::unmatched_journals`]): tied to this zone, or tied to no zone,
+    ///    where it is no row from before migration 5. The header of a journal file of the state
+    ///    root ties a journal to its zone too.
+    ///
+    /// A look that fails is a trace, so the check fails safe (decision 14).
+    pub(super) fn journal_trace(&self, id: &zone::ZoneId) -> Option<String> {
+        match self.files_held(id) {
+            Held::Free => {}
+            Held::Frozen(_) => return Some(String::from("a journal that ends in a freeze")),
+            Held::Unread(why) => return Some(format!("a journal that is not read yet: {why}")),
+            Held::Doubted(why) => return Some(format!("a freeze state in doubt: {why}")),
+        }
+        match std::fs::symlink_metadata(self.journal_path(id)) {
+            Ok(_) => return Some(String::from("a journal file in the state root")),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Some(format!("a journal file that cannot be looked at: {error}"));
+            }
+            Err(_) => {}
+        }
+        match self.control.journals_of(id.as_str(), &[]) {
+            Ok(journals)
+                if journals
+                    .iter()
+                    .any(|journal| journal.row.zone.as_deref() == Some(id.as_str())) =>
+            {
+                return Some(String::from("a journal that the ledger records"));
+            }
+            Ok(_) => {}
+            Err(error) => return Some(format!("a ledger that cannot be read: {error}")),
+        }
+        match self.control.holds_freeze_statement(id.as_str()) {
+            Ok(true) => return Some(String::from("a statement of its freeze state")),
+            Ok(false) => {}
+            Err(error) => return Some(format!("a ledger that cannot be read: {error}")),
+        }
+        self.unmatched_trace(id)
+    }
+
+    /// The fifth source of [`ConfigManager::journal_trace`]: history of a journal that the ledger
+    /// holds with no row that names its zone (ADR-332 point 2). A journal tied to this zone is a
+    /// trace. One tied to another zone alone is not, so a statement over a journal that a restore
+    /// kept with an older ledger refuses no other stub. A journal with many places is read whole,
+    /// so a tie past its last places counts (review SR-003, SR-R2-002). One that no row ties is
+    /// read in the headers of the journal files of the state root, before the rule of a row from
+    /// before migration 5, so a header that names this zone is a trace and one that names another
+    /// zone is none (review SR-004). One that nothing ties counts for every stub, unless its row is
+    /// one from before migration 5, which counts for none: a known gap of ADR-332, which the first
+    /// write to the journal closes (decision 190).
+    fn unmatched_trace(&self, id: &zone::ZoneId) -> Option<String> {
+        let unmatched = match self.control.unmatched_journals(id.as_str()) {
+            Ok(unmatched) => unmatched,
+            Err(error) => return Some(format!("a ledger that cannot be read: {error}")),
+        };
+        let tied_here = |journal: &[u8; 16]| {
+            format!(
+                "history of journal {} that the ledger holds with no row of that journal",
+                hex(journal)
+            )
+        };
+        if let Some(journal) = unmatched.iter().find(|journal| journal.this_zone) {
+            return Some(tied_here(&journal.journal));
+        }
+        let untied: Vec<&state::UnmatchedJournal> =
+            unmatched.iter().filter(|journal| !journal.tied).collect();
+        if untied.is_empty() {
+            return None;
+        }
+        let headers = match self
+            .journal_headers()
+            .map_err(|refused| refused.into_config("zones"))
+        {
+            Ok(headers) => headers,
+            Err(error) => {
+                return Some(format!(
+                    "a ledger that holds history of a journal with no zone, and journal files that \
+                     cannot be listed: {error}"
+                ));
+            }
+        };
+        for journal in untied {
+            match headers.get(&journal.journal) {
+                Some(zone) if zone == id => return Some(tied_here(&journal.journal)),
+                Some(_) => {}
+                None if journal.legacy => {}
+                None => {
+                    return Some(format!(
+                        "a ledger that holds history of journal {} and no zone for it",
+                        hex(&journal.journal)
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// The zone of each journal file of the state root, by the id in its header, read through held
+    /// directories: no link is followed, a pipe is not waited on, and only a regular file is read,
+    /// its header alone (review SR-A-008). A file that is not one, or whose header does not read,
+    /// names nothing. A directory of zones that is not there holds none.
+    fn journal_headers(
+        &self,
+    ) -> Result<std::collections::BTreeMap<[u8; 16], zone::ZoneId>, crate::walk::Refused> {
+        let mut headers = std::collections::BTreeMap::new();
+        let top = crate::walk::Directory::root(&self.roots.state.path)?;
+        let zones = match top.open(std::ffi::OsStr::new(crate::zones::DIR)) {
+            Ok(zones) => zones,
+            Err(crate::walk::Refused::Missing(_)) => return Ok(headers),
+            Err(refused) => return Err(refused),
+        };
+        for name in zones.names()? {
+            let name = name?;
+            let Ok(directory) = zones.open(&name) else {
+                continue;
+            };
+            let Ok(file) = directory.open_file(std::ffi::OsStr::new(crate::journal::FILE)) else {
+                continue;
+            };
+            let mut bounded = std::io::Read::take(file, zone::journal::Header::OCTETS as u64);
+            if let Ok(header) = zone::journal::Header::read_from(&mut bounded) {
+                headers.insert(header.id.octets(), header.zone);
+            }
+        }
+        Ok(headers)
+    }
+}
+
+/// The words of the refusal of a change of the stub `id`, which holds `trace` of a journal of a
+/// primary zone under its id (decision 14). A thaw takes no stub, so the way out is its deletion,
+/// which keeps the journal, and the zone made again.
+pub(super) fn stub_with_journal(id: &zone::ZoneId, trace: &str) -> String {
+    format!(
+        "zone {id}: this stub holds the journal of a primary zone; delete the stub first, then \
+         make the zone again (found: {trace}). {}",
+        made_again()
+    )
+}
+
+/// What a stub made again under the id of a journal takes (decision 137).
+pub(super) fn made_again() -> &'static str {
+    "A stub made again under this id holds the same journal, so it takes its settings when it is \
+     made and no change of them after, until that journal is deleted, which this build cannot do \
+     yet"
+}
+
+/// A journal id in hexadecimal.
+pub(super) fn hex(journal: &[u8; 16]) -> String {
+    journal.iter().map(|octet| format!("{octet:02x}")).collect()
+}

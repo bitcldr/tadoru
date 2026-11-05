@@ -468,6 +468,7 @@ mod set_names;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod skipped_names;
 mod statement;
+mod stub_trace;
 mod thaw;
 mod updates;
 pub mod view;

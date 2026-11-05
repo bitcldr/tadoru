@@ -8,37 +8,38 @@
 use super::*;
 
 /// A stub of `example.test` that learns its servers from one primary.
-const LEARNED: &str = "name = \"example.test\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
+pub(super) const LEARNED: &str =
+    "name = \"example.test\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
 /// A static stub of `example.test`, whose servers are in [`SERVERS`].
-const STATIC_STUB: &str = "name = \"example.test\"\nkind = \"stub\"\n";
+pub(super) const STATIC_STUB: &str = "name = \"example.test\"\nkind = \"stub\"\n";
 /// The `records.zone` of [`STATIC_STUB`].
-const SERVERS: &str =
+pub(super) const SERVERS: &str =
     "example.test. 300 IN NS ns.example.test.\nns.example.test. 300 IN A 192.0.2.9\n";
 
-fn path(name: &str) -> std::path::PathBuf {
+pub(super) fn path(name: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(format!("zones/example-test/{name}"))
 }
 
-fn create(name: &str, content: &str) -> Payload {
+pub(super) fn create(name: &str, content: &str) -> Payload {
     Payload::CreateFile {
         path: path(name),
         content: content.into(),
     }
 }
 
-fn replace(name: &str, content: &str) -> Payload {
+pub(super) fn replace(name: &str, content: &str) -> Payload {
     Payload::ReplaceFile {
         path: path(name),
         content: content.into(),
     }
 }
 
-fn delete(name: &str) -> Payload {
+pub(super) fn delete(name: &str) -> Payload {
     Payload::DeleteFile { path: path(name) }
 }
 
 /// Submit `payload` as the command `name`, with its outcome.
-fn submitted(
+pub(super) fn submitted(
     manager: &ConfigManager,
     name: &str,
     payload: Payload,
@@ -49,12 +50,12 @@ fn submitted(
         .map(|applied| applied.revision)
 }
 
-fn running(manager: &ConfigManager) -> u64 {
+pub(super) fn running(manager: &ConfigManager) -> u64 {
     manager.generations.current().unwrap().unwrap()
 }
 
 /// A manager that serves to a live pointer, with no zone yet.
-fn empty() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+pub(super) fn empty() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager) = manager();
     let live = Arc::new(Live::starting());
     let manager = manager.with_live(Arc::clone(&live));
@@ -62,7 +63,7 @@ fn empty() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 }
 
 /// The stub `example-test` that `live` serves, if it serves one.
-fn stub_of(live: &Live) -> Option<zone::StubZone> {
+pub(super) fn stub_of(live: &Live) -> Option<zone::StubZone> {
     live.load()
         .stubs
         .iter()
@@ -71,7 +72,7 @@ fn stub_of(live: &Live) -> Option<zone::StubZone> {
 }
 
 /// The kinds of change frames in the journal of `example-test`.
-fn frames(dir: &tempfile::TempDir) -> Vec<Kind> {
+pub(super) fn frames(dir: &tempfile::TempDir) -> Vec<Kind> {
     let bytes = std::fs::read(journal(dir)).unwrap();
     zone::journal::outline(&bytes)
         .unwrap()
@@ -82,10 +83,10 @@ fn frames(dir: &tempfile::TempDir) -> Vec<Kind> {
 }
 
 /// The words of every refusal of a change of the settings of a stub that holds a journal.
-const STUB_WORDS: &str = "this stub holds the journal of a primary zone; delete the stub first, then make the zone again";
+pub(super) const STUB_WORDS: &str = "this stub holds the journal of a primary zone; delete the stub first, then make the zone again";
 
 /// A `Set` of `setting` to `value` in the `zone.toml` of `example-test`, as a `PATCH` makes it.
-fn set(setting: &str, value: &str) -> Payload {
+pub(super) fn set(setting: &str, value: &str) -> Payload {
     Payload::Set {
         path: path("zone.toml"),
         setting: setting.into(),
@@ -94,7 +95,7 @@ fn set(setting: &str, value: &str) -> Payload {
 }
 
 /// An `Unset` of `setting` in the `zone.toml` of `example-test`, the `null` of a `PATCH`.
-fn unset(setting: &str) -> Payload {
+pub(super) fn unset(setting: &str) -> Payload {
     Payload::Unset {
         path: path("zone.toml"),
         setting: setting.into(),
@@ -147,7 +148,7 @@ fn a_change_of_the_settings_of_a_stub_with_no_journal_lands() {
 
 /// One trace of a journal under the id `example-test`, made beside a running stub.
 #[derive(Debug, Clone, Copy)]
-enum Trace {
+pub(super) enum Trace {
     /// A file in the place of its journal, which holds no journal at all.
     File,
     /// A row of the ledger of a journal of the zone, with no file.
@@ -159,10 +160,140 @@ enum Trace {
     OrphanStatement,
     /// A place of its journal that cannot be looked at: its directory in the state root is a file.
     Look,
+    /// History of a journal that the ledger holds with no row of `journals`, tied to this zone by
+    /// the zones of the command of a place, as an update leaves it (ADR-332).
+    Placed,
+    /// A highest sequence of a journal that `journals` does not hold, which no row ties to a zone,
+    /// as a ledger damaged by hand leaves it. It counts for every stub.
+    Stray,
+    /// History of a journal with no row whose first place names this zone and whose 64 later
+    /// places name another: more places than the first look reads, so the journal is read whole,
+    /// and the first place ties it here (review SR-003, SR-R2-002).
+    Truncated,
+    /// A row from before migration 5 that names no zone, whose journal file sits under another
+    /// directory with a header that names this zone (review SR-004).
+    LegacyHeader,
+}
+
+/// A journal file of the state root at `zones/<directory>/` that holds only a header, which names
+/// zone `zone` and the journal `journal`.
+fn header_file(dir: &tempfile::TempDir, directory: &str, zone: &str, journal: [u8; 16]) {
+    let header = zone::journal::Header {
+        zone: zone::ZoneId::new(zone).unwrap(),
+        id: zone::journal::JournalId::new(journal),
+        base: 0,
+        base_checksum: [0; 32],
+        replacement: None,
+    };
+    let mut bytes = Vec::new();
+    header.write(&mut bytes);
+    let file = dir
+        .path()
+        .join("state/zones")
+        .join(directory)
+        .join(crate::journal::FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, bytes).unwrap();
+}
+
+/// History that the ledger holds with no row of `journals` that names its zone, which counts for
+/// no stub (ADR-332 point 2).
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Untraced {
+    /// A statement over a journal of another zone that the ledger does not record, as a restore
+    /// that keeps a journal with an older ledger, then `settle-freeze --not-frozen`, leave it.
+    Elsewhere,
+    /// A highest sequence of a journal that no row ties, whose file of another zone names it.
+    Header,
+    /// A row of `journals` from before migration 5, which names no zone, with no file: a known gap.
+    Legacy,
+    /// The same row, of a busy journal of another zone: 65 places, each of a command of that zone
+    /// (review SR-R2-002).
+    Busy,
+}
+
+/// The SQL of a journal `journal` with one place of a command of zone `first` and 64 places after
+/// it of a command of zone `later`.
+fn places_sql(journal: &str, first: &str, later: &str) -> String {
+    let mut sql = format!(
+        "INSERT INTO commands (id, revision, origin, summary, state, received_at)
+           VALUES ('first', NULL, 'dynamic-update', 's', 'activated', 1),
+                  ('later', NULL, 'dynamic-update', 's', 'activated', 2);
+         INSERT INTO command_zones VALUES ('first', '{first}'), ('later', '{later}');
+         INSERT INTO journal_places VALUES ('first', x'{journal}', 1);"
+    );
+    for sequence in 2..=65 {
+        sql.push_str(&format!(
+            "INSERT INTO journal_places VALUES ('later', x'{journal}', {sequence});"
+        ));
+    }
+    sql.push_str(&format!(
+        "INSERT INTO journal_highest VALUES (x'{journal}', 65)"
+    ));
+    sql
+}
+
+/// The ledger of `dir`, through a connection of its own with its foreign keys off, as a hand with a
+/// tool of SQLite has one.
+fn by_hand(dir: &tempfile::TempDir, sql: &str) {
+    rusqlite::Connection::open(dir.path().join("state/control.sqlite"))
+        .unwrap()
+        .execute_batch(&format!("PRAGMA foreign_keys = OFF; {sql};"))
+        .unwrap();
+}
+
+/// Leave `history` beside the stub of `manager`.
+pub(super) fn leave_untraced(history: Untraced, dir: &tempfile::TempDir, manager: &ConfigManager) {
+    let journal = [0x5a; 16];
+    let hex: String = journal.iter().map(|octet| format!("{octet:02x}")).collect();
+    match history {
+        Untraced::Elsewhere => {
+            let command = crate::command::tests::id("stated-elsewhere");
+            manager
+                .control
+                .activate_freeze_statement(&state::FreezeStating {
+                    command: &command,
+                    zone: "other-test",
+                    journal: Some(journal),
+                    sequence: 3,
+                    on: state::StatedOn::Read,
+                    stated: state::Stated::NotFrozen,
+                    actor: "uid:1000",
+                    now: 105,
+                })
+                .unwrap();
+        }
+        Untraced::Header => {
+            by_hand(
+                dir,
+                &format!("INSERT INTO journal_highest VALUES (x'{hex}', 2)"),
+            );
+            header_file(dir, "other-test", "other-test", journal);
+        }
+        Untraced::Busy => {
+            let journal = "ae".repeat(16);
+            by_hand(
+                dir,
+                &format!(
+                    "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                     VALUES (x'{journal}', NULL, 0, zeroblob(32), 0, 1);
+                     {}",
+                    places_sql(&journal, "b-test", "b-test")
+                ),
+            );
+        }
+        Untraced::Legacy => by_hand(
+            dir,
+            &format!(
+                "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                 VALUES (x'{hex}', NULL, 0, zeroblob(32), 0, 1)"
+            ),
+        ),
+    }
 }
 
 /// Leave `trace` beside the stub of `manager`.
-fn leave(trace: Trace, dir: &tempfile::TempDir, manager: &ConfigManager) {
+pub(super) fn leave(trace: Trace, dir: &tempfile::TempDir, manager: &ConfigManager) {
     let journal = manager.journal_path(&example_test());
     match trace {
         Trace::File => {
@@ -206,6 +337,27 @@ fn leave(trace: Trace, dir: &tempfile::TempDir, manager: &ConfigManager) {
             std::fs::create_dir_all(place.parent().unwrap()).unwrap();
             std::fs::write(place, b"a file where the directory of the journal goes").unwrap();
         }
+        Trace::Placed => by_hand(
+            dir,
+            "INSERT INTO commands (id, revision, origin, summary, state, received_at)
+               VALUES ('placed', NULL, 'dynamic-update', 's', 'activated', 1);
+             INSERT INTO command_zones VALUES ('placed', 'example-test');
+             INSERT INTO journal_places VALUES ('placed', x'6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b', 4);
+             INSERT INTO journal_highest VALUES (x'6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b', 4)",
+        ),
+        Trace::Stray => by_hand(
+            dir,
+            "INSERT INTO journal_highest VALUES (x'7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c', 9)",
+        ),
+        Trace::Truncated => by_hand(dir, &places_sql(&"8d".repeat(16), "example-test", "b-test")),
+        Trace::LegacyHeader => {
+            by_hand(
+                dir,
+                "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                 VALUES (x'9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e', NULL, 0, zeroblob(32), 0, 1)",
+            );
+            header_file(dir, "moved", "example-test", [0x9e; 16]);
+        }
     }
     assert!(
         dir.path()
@@ -227,6 +379,8 @@ fn a_stub_with_a_trace_of_a_journal_takes_no_change_of_its_settings() {
         Some(Trace::Statement),
         Some(Trace::OrphanStatement),
         Some(Trace::Look),
+        Some(Trace::Placed),
+        Some(Trace::Stray),
     ] {
         let (dir, manager, live) = empty();
         generation(&manager, "stub", create("zone.toml", LEARNED), 100);
@@ -260,7 +414,7 @@ fn a_stub_with_a_trace_of_a_journal_takes_no_change_of_its_settings() {
 /// revision 1, deleted at 2, a primary made at 3 and frozen, and a rollback to revision 1 at 4. No
 /// command makes one, because a rollback over a frozen zone is refused, so the rollback skips the
 /// checks on a thread of its own, and every later command runs with every check.
-fn frozen_stub() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+pub(super) fn frozen_stub() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = empty();
     generation(&manager, "stub", create("zone.toml", LEARNED), 100);
     generation(&manager, "gone", delete("zone.toml"), 110);
@@ -660,4 +814,135 @@ fn a_stub_held_frozen_by_the_process_alone_takes_no_change() {
         assert_eq!(running(&manager), before);
         assert_eq!(std::fs::read(&file).unwrap(), text);
     }
+}
+
+/// History that the ledger holds with no row of `journals`, before the replay of a start, after it,
+/// and in the process (ADR-332 point 2). A journal that a place ties to this zone, and one that no
+/// row ties, each refuse a change of the stub's settings. A journal that a statement ties to
+/// another zone, one whose file names another zone, and a row from before migration 5 refuse
+/// nothing, so a restore with an older ledger and a statement after it refuse no other stub, and a
+/// machine with old rows keeps its stubs (the known gap). Control: a primary beside a stray row
+/// takes its change. Breaks: drop the fifth source; count a journal tied elsewhere; count a legacy
+/// row; leave the headers of the files out.
+#[test]
+fn a_stub_meets_the_history_that_the_ledger_holds_without_its_row() {
+    enum Left {
+        Trace(Trace),
+        Untraced(Untraced),
+    }
+    let cases = [
+        Left::Trace(Trace::Placed),
+        Left::Trace(Trace::Stray),
+        Left::Trace(Trace::Truncated),
+        Left::Trace(Trace::LegacyHeader),
+        Left::Untraced(Untraced::Elsewhere),
+        Left::Untraced(Untraced::Header),
+        Left::Untraced(Untraced::Legacy),
+        Left::Untraced(Untraced::Busy),
+    ];
+    for left in cases {
+        for when in [When::InProcess, When::BeforeReplay, When::AfterReplay] {
+            let (dir, manager, _live) = empty();
+            generation(&manager, "stub", create("zone.toml", LEARNED), 100);
+            let refuses = match left {
+                Left::Trace(trace) => {
+                    leave(trace, &dir, &manager);
+                    true
+                }
+                Left::Untraced(history) => {
+                    leave_untraced(history, &dir, &manager);
+                    false
+                }
+            };
+            let change = |manager: &ConfigManager| {
+                let answer = submitted(manager, "off", set("enabled", "false"), 200);
+                match refuses {
+                    true => {
+                        let Err(CommandError::Invalid(refused)) = &answer else {
+                            panic!("{when:?}: {answer:?}");
+                        };
+                        assert!(refused.to_string().contains(STUB_WORDS), "{refused}");
+                    }
+                    false => assert!(answer.is_ok(), "{when:?}: {answer:?}"),
+                }
+            };
+            match when {
+                When::InProcess => change(&manager),
+                When::BeforeReplay => {
+                    drop(manager);
+                    restarted_with(&dir, change);
+                }
+                When::AfterReplay => {
+                    drop(manager);
+                    let (manager, _live, _replayed) = restarted(&dir);
+                    change(&manager);
+                }
+            }
+        }
+    }
+
+    let (dir, manager, _live) = empty();
+    let primary = Payload::Batch(vec![
+        create("zone.toml", ZONE_META),
+        create("records.zone", ZONE_RECORDS),
+    ]);
+    generation(&manager, "primary", primary, 100);
+    leave(Trace::Stray, &dir, &manager);
+    submitted(&manager, "off", set("enabled", "false"), 110).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("config/zones/example-test/zone.toml"));
+    assert!(text.unwrap().contains("enabled = false"));
+}
+
+/// Decision 190 (review SR-A-001): a journal that the ledger holds no row of, as a restore that
+/// keeps a journal and puts back an older ledger leaves it, takes its row with the zone of its
+/// header at the first write of an update. So once the prune of the ledger drops the places and the
+/// zones of the commands, and a restore elsewhere carries no journal file, its history is still
+/// tied to its zone, and a stub of another id takes a change of its settings. Break: the record of
+/// the row left out of the writer, which leaves the history untied and refuses every stub.
+#[test]
+fn the_first_write_to_a_journal_with_no_row_ties_its_history_to_its_zone() {
+    let (dir, manager, _live) = empty();
+    let primary = Payload::Batch(vec![
+        create("zone.toml", ZONE_META),
+        create("records.zone", ZONE_RECORDS),
+    ]);
+    generation(&manager, "primary", primary, 100);
+    manager
+        .submit_update(command("u1", add("a", 7)), 110)
+        .unwrap();
+    let bytes = std::fs::read(manager.journal_path(&example_test())).unwrap();
+    let journal = zone::journal::outline(&bytes).unwrap().header.id.octets();
+    let hex: String = journal.iter().map(|octet| format!("{octet:02x}")).collect();
+    // The older ledger of a restore holds no row of the journal.
+    by_hand(
+        &dir,
+        &format!(
+            "DELETE FROM journals WHERE journal = x'{hex}';
+             DELETE FROM journal_first_revision WHERE journal = x'{hex}';"
+        ),
+    );
+    assert!(manager.control.journal(journal).unwrap().is_none());
+    manager
+        .submit_update(command("u2", add("b", 8)), 120)
+        .unwrap();
+    let row = manager.control.journal(journal).unwrap().unwrap();
+    assert_eq!(row.zone.as_deref(), Some("example-test"));
+    // The prune drops the commands with their places and zones, and a restore elsewhere carries no
+    // journal file.
+    by_hand(
+        &dir,
+        "DELETE FROM commands WHERE id IN ('u1', 'u2') OR revision IS NULL;",
+    );
+    std::fs::remove_file(manager.journal_path(&example_test())).unwrap();
+    let stub = Payload::CreateFile {
+        path: "zones/other-test/zone.toml".into(),
+        content: "name = \"other.test\"\nkind = \"stub\"\nprimaries = [\"192.0.2.7\"]\n".into(),
+    };
+    generation(&manager, "other", stub, 130);
+    let off = Payload::Set {
+        path: "zones/other-test/zone.toml".into(),
+        setting: "enabled".into(),
+        value: "false".into(),
+    };
+    submitted(&manager, "off", off, 140).unwrap_or_else(|error| panic!("{error}"));
 }

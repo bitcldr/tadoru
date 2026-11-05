@@ -662,8 +662,13 @@ under that key, so after the thaw, send it again with a new key, or with none.
 A stub zone can sit over the journal of a primary that once had its id, after a restore, a rollback
 or files moved by hand. `PATCH /api/zones/{id}` refuses every change of the settings of such a
 stub with 422 and the words `this stub holds the journal of a primary zone; delete the stub first,
-then make the zone again`, with what it found: the journal file, a row of the ledger, or a statement
-of its freeze state. A change that equals what the stub holds is refused the same way. The journal
+then make the zone again`, with what it found: the journal file, a row of the ledger, a statement
+of its freeze state, or history of a journal that the ledger holds without its row. A ledger that
+holds such history and no zone for it, which only an edit of `control.sqlite` by hand leaves, says
+`a ledger that holds history of journal ... and no zone for it`, and then every stub takes no
+change of its settings until a restore puts back a whole ledger. Deleting a stub and making it again with new settings still
+works. A journal that a restore kept with an older ledger takes its row with its zone at the first
+change of its zone, so its history refuses no other stub after it. A change that equals what the stub holds is refused the same way. The journal
 stays when the stub goes, so a stub made again under the id holds it too: it keeps the settings that
 `POST /api/zones` gave it, and takes no `PATCH` after. This build has no way to delete that journal
 yet. A primary made again at the id takes the journal back. `tadoru zone delete <zone-id>` or
