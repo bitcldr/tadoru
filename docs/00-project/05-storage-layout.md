@@ -201,6 +201,12 @@ Rules:
   use `synchronous=FULL` because losing the last write means a double-allocated IP
   address or a lost credential change. `telemetry.sqlite` may use `synchronous=NORMAL`
   since a lost query log row is harmless.
+- What a delete leaves (ADR-328). `auth.sqlite` zeroes the cells that a delete drops and the
+  pages that it frees (`secure_delete=ON`), and cuts its `-wal` after each delete of a verifier or
+  a session. `control.sqlite`, `serials.sqlite` and `record_times.sqlite` zero the cells alone
+  (`secure_delete=FAST`), and their freed pages keep their bytes. `telemetry.sqlite` follows
+  ADR-324. In every store, the unused space inside pages still in use can keep copies until a
+  rewrite of the file.
 - Blocklist content is state, not config. Config holds only the source URLs. A list
   with millions of domains has no business in a file a human edits.
 - `auth.sqlite` holds the whole account: the name, the role, and what proves the

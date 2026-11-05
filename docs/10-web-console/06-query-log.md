@@ -939,8 +939,9 @@ what it adds too.
         allowed. Two kill a child process, after the commit and inside a chunk of the scrub. Each
         break of the plan fails a test. Review R-SD-001 and A-SD-001 found that SQLite keeps copies
         in pages in use, so the claim was narrowed (overnight decision 27).
-- [ ] A command that rewrites the query log with the server stopped, so the unused space inside
-      pages still in use goes too. Every build leaves copies there: a page that a balance rebuilds,
+- [ ] A command that rewrites each state store with the server stopped, the query log,
+      `auth.sqlite`, `control.sqlite`, `serials.sqlite` and `record_times.sqlite`, so the unused
+      space inside pages still in use goes too (ADR-328 point 5). Every build leaves copies there: a page that a balance rebuilds,
       a free page that comes back as a trunk of the free list, the tail of an overflow page that a
       new row reuses (ADR-324 point 6). A release before ADR-324 left more: rows that it pruned,
       columns that it cleared, and the old spelling of the names that migration 11 folded.

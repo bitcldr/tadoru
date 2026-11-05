@@ -9145,6 +9145,8 @@ task of `10-web-console/06-query-log.md`, "Follow-up hardening".
     the answer that says whether the scrub ended (the route changes, and it needs a second read
     anyway); a checkpoint on a second connection (a `TRUNCATE` checkpoint holds the writer anyway,
     and a second writer breaks `03-config-store-and-api/08-state-stores.md`).
+- **Superseded in part by ADR-328:** point 7. `auth.sqlite` zeroes what its deletes free and cuts
+  its write-ahead log, and the other state stores zero the cells that they drop.
 
 ## ADR-326: A log line is dropped rather than hold the server where standard output does not take it (adds to ADR-083 to ADR-085)
 
@@ -9367,3 +9369,89 @@ FS-P-001 to FS-P-006).
     starts between two turns runs to its end); holding the prune while a pass reads (the file then
     passes `retention_mib` with no bound); the prune as before under a snapshot (it removes rows for
     the log that its own deletes write).
+
+## ADR-328: `auth.sqlite` zeroes what its deletes free and cuts its write-ahead log after each, and the other state stores zero the cells that they drop (supersedes point 7 of ADR-324)
+
+Decided 2026-11-04 by the maintainer (decision 144), for the task of
+`10-web-console/06-query-log.md`, "Follow-up hardening" (plan pass AZ-P-001 to AZ-P-010).
+
+- **Context:**
+  - Point 7 of ADR-324 kept the default of SQLite for every store but the query log. A delete then
+    left the bytes of its rows in the free space of their pages, in the pages that it freed, in
+    the older version of each page in the main file until a checkpoint, and in the old frames of
+    the write-ahead log until a writer reuses them. A backup copies the newest version of every
+    page, free pages included, so an archive held those bytes too.
+  - `auth.sqlite` holds the one secret worth an attack there: the argon2id verifier of a password,
+    which allows an offline guess at a password that a person may use elsewhere. A deleted account,
+    an old password and the setup mend leave one. A session row holds a SHA-256 verifier and the
+    forgery token in plain text, and a token row holds a SHA-256 verifier. Neither gives anything
+    once its row is gone, and they sit in the same pages.
+  - `secure_delete = ON` zeroes the cells that a delete drops and the pages that it frees, at one
+    more write for each freed page. `FAST` zeroes the cells alone, at no write of its own. Neither
+    clears the unused space inside pages still in use (ADR-324, the third point of its context).
+    Only a rewrite of the file clears it, and a rewrite of a running store needs room, a pause of
+    its writer and a stable `seq` of the account history (AZ-P-002, AZ-P-004, AZ-P-005).
+- **Decision:**
+  1. `auth.sqlite` opens with `secure_delete = ON` at every open. Each call that deletes a row or
+     replaces a verifier cuts the write-ahead log after its commit, with
+     `PRAGMA wal_checkpoint(TRUNCATE)`: the removal of an account, a new password, the setup mend
+     and redemption, the end of a session, the prune of the sessions that ran out, the revocation of
+     a token, and the end of every session in a restore. The cut folds the newest version of each
+     page into the file and empties `auth.sqlite-wal`.
+  2. The cut never waits. It runs with no busy timeout, so a reader that holds the log makes it
+     answer at once. A cut that does not end leaves the change as it committed, and marks the cut
+     pending. The server tries the cut again at its start and every 60 seconds, wherever the cut is
+     pending or `auth.sqlite-wal` is not empty. So it also cuts what a `tadoru accounts` command
+     or a process that stopped left behind. No page moves: the store runs no `VACUUM` and no
+     `incremental_vacuum`.
+  3. The gauge `dns_auth_log_cut_pending` reads 1 while the log of the file holds frames that the
+     last cut of the server could not take, and 0 after a cut. It speaks for the file of its own
+     node, and the server sets it at its start once its metrics are installed. One `WARN` line marks
+     each move to pending, with the reason of the cut that did not end, and one `INFO` line marks
+     its end. The line says that the log was not cut, not that it holds a deleted row: a login
+     leaves frames too. `tadoru accounts` says on standard error, and `tadoru restore` in its
+     report, where its own cut stays pending, with its reason.
+  4. The promise has three parts, and the manual names each. When a call returns, the row is gone.
+     The cells and the freed pages hold zeros in the newest version of each page, which is what a
+     backup after the call copies. After the cut, the file holds that version and the log is empty.
+  5. Out of reach, and said in the manual: the unused space inside pages still in use, until a
+     rewrite of each state store with the server stopped (the open task of `06-query-log.md`); the free
+     pages that a build before this one left; an archive whose copy of `auth.sqlite` ended before
+     the delete, because the cutoff is the end of that copy, as point 5 of ADR-324 says for the
+     query log; the blocks of the disk, as point 6 of ADR-324 says; and the history of the
+     accounts, which keeps account names, actor names, recorded display changes and token
+     identifiers by design.
+  6. `control.sqlite`, `serials.sqlite` and `record_times.sqlite` open with `secure_delete = FAST`.
+     They hold no secret (ADR-012). FAST zeroes the cells that a delete drops, and adds no write.
+     The pages that a delete frees, the overflow pages of a long payload included, keep their
+     bytes. So do the space inside live pages and the old frames of the log. `owner.sqlite` holds
+     no rows. `telemetry.sqlite` stays as ADR-324 says. Phase 15 chooses the setting of
+     `leases.sqlite`.
+  7. Each store names its setting at its open, and the open has no default. An open that asks for
+     a setting and reads another fails.
+  8. A peer node. Accounts are cluster state on a file of each node, and sessions are the node's
+     (ADR-023). The setting and the cut live in `AuthStore`, so a node that applies a removal
+     through it, as a secret command of the clustering phase will, zeroes and cuts its own file,
+     with its own pending state. No node can clean the file of another.
+  9. What a held reader lets the log hold. While a reader holds the file, the log grows by the
+     writes of the store alone, the few pages that each login, logout or prune changes, because no
+     page moves and the cut runs no copy of its own. The store sets
+     `journal_size_limit` to 1 MiB, so a log that a long reader let grow goes back to 1 MiB at
+     most at the next reset of the log by SQLite, even where a cut never ends.
+- **Consequences:**
+  - A logout, a prune or a revocation adds one checkpoint of a small file. A prune that frees whole
+    pages writes each page once more. A login adds nothing, and is cut at the next tick.
+  - The cut pauses the writer. It holds the lock of the store and the write lock of SQLite while it
+    copies the log into the file and syncs both, as the automatic checkpoint of SQLite does every
+    1000 pages. A request that reads an account waits for that. The copy is what the log held since
+    the last cut, so its length follows the writes made while a reader held the file. Moving the
+    reads of the accounts off the workers of the runtime is an open task.
+  - A reader that holds `auth.sqlite` for long, such as a backup in its copy, keeps the cut
+    pending until it ends. The tick then cuts it.
+  - The feature file of the replication of accounts, in the clustering phase, must test the
+    setting and the cut on a node that applies a removal.
+  - Rejected: a `VACUUM` after a removal and at each start (decision 144: it moves pages, needs room
+    for a copy, holds the writer that the request path waits for, and renumbers a `seq` without an
+    explicit key); `ON` for every store (each prune of the ledger would write each freed page once
+    more, for data that is no secret); a cut that waits for readers (it holds the request path);
+    one warning with no gauge (a log line is best effort, ADR-326).
