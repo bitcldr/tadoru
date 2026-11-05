@@ -1,15 +1,47 @@
-// The rules of the devices page: the rows of the devices table, the rows of
-// the groups table, and whether the server names any device. The design is in
-// docs/03-filter/03-devices.md. The component calls `t`, so this file gives
-// keys of common.json and no English.
+// The rules of the devices page: the two lists of clients.toml in the draft,
+// the rows of the devices table and of the groups table, whether the draft
+// names any device, and the facts of the questions before a removal. The
+// design is in docs/03-filter/03-devices.md (ADR-062). The component calls
+// `t`, so this file gives keys of common.json and no English.
+import { addressForm } from "../../lib/address-form.ts"
 import type { DevicePolicy } from "../../lib/api/devices.ts"
+import type { BlockingSettings } from "../../lib/api/settings.ts"
+import { textOf } from "../../lib/blocking/names.ts"
+import type { Entry } from "../../lib/drafts/list-changes.ts"
+import { draftOf, type ListSpec, type ListsState, type Mark, type Row, rowsOf } from "../../lib/drafts/lists-draft.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import { DEFAULT_DEVICE, present } from "../../lib/query-rows.ts"
+import { DEFAULT_GROUP } from "./entries.ts"
 
 type Group = DevicePolicy["groups"][number]
 
-// A device that clients.toml names, or the row of every other device.
-export type DeviceRow = { kind: "named"; name: string; group: string } | { kind: "every-other"; group: string }
+const nameOf = (entry: Entry) => textOf(entry.name)
+
+// The two lists of clients.toml. The order of each changes no answer, so the
+// console never reorders them (ADR-041). The name of a group never changes
+// (decision 156), so "Keep your list" can match a group by its name.
+export const DEVICE_LISTS: readonly ListSpec[] = [
+  { name: "client", nameOf, moves: false },
+  { name: "group", nameOf, moves: false, id: "name" },
+]
+
+// An address of a device as the file writes it, and the address of the read
+// that its link to the query log names, or null for no link.
+export type Selector = { value: string; link: string | null }
+
+// A device of the draft, or the row of every other device. `arrivedOn`
+// holds the listening addresses of this server.
+export type DeviceRow =
+  | {
+      kind: "named"
+      key: string
+      mark: Mark | null
+      name: string
+      group: string
+      addresses: Selector[]
+      subnets: string[]
+      arrivedOn: string[]
+    }
+  | { kind: "every-other"; group: string }
 
 // The lists of a group. `label` is "All lists" or "No lists", or null when
 // the ids say it all. `ids` shows in small text under "All lists".
@@ -18,8 +50,12 @@ export type ListsCell = { label: Phrase | null; ids: string[] }
 // The answer to a blocked name, and the addresses of the `address` mode.
 export type AnswerCell = { mode: Phrase; addresses: string[] }
 
+// `key` is the key of the entry in the draft, or null for the built-in group
+// `default`, which the file does not hold.
 export type GroupRow = {
   name: string
+  key: string | null
+  mark: Mark | null
   devices: number
   blocking: Phrase & { color: "ochre" | null }
   lists: ListsCell
@@ -28,63 +64,137 @@ export type GroupRow = {
   also: Phrase[]
 }
 
-// The devices in the order of the server. The client `default` is every
-// device that clients.toml does not name, so it comes last, as "Every other
-// device", and not as one device.
-export function deviceRows(policy: DevicePolicy): DeviceRow[] {
-  const rows: DeviceRow[] = []
-  let everyOther: DeviceRow | null = null
-  for (const client of policy.clients) {
-    if (client.name === DEFAULT_DEVICE) {
-      everyOther = { kind: "every-other", group: client.group }
-    } else {
-      rows.push({ kind: "named", name: client.name, group: client.group })
+// The devices of the draft in the order of the file, each removed device at
+// its place. The row of every other device comes last, with the group
+// `default`, because it is not one device. An address links to its queries
+// only where the read holds it for the device, and the row is not new or
+// changed, because the server does not use the draft before the save.
+export function deviceRows(state: ListsState, policy: DevicePolicy): DeviceRow[] {
+  const rows: DeviceRow[] = rowsOf(state, "client").map((row) => {
+    const name = textOf(row.entry.name)
+    const read = row.mark === "new" || row.mark === "changed" ? undefined : policy.clients.find((c) => c.name === name)
+    return {
+      kind: "named",
+      key: row.key,
+      mark: row.mark,
+      name,
+      group: groupOf(row.entry),
+      addresses: strings(row.entry.addresses).map((value) => ({ value, link: linkOf(value, read?.addresses ?? []) })),
+      subnets: strings(row.entry.subnets),
+      arrivedOn: strings(row.entry.arrived_on),
     }
-  }
-  if (everyOther) rows.push(everyOther)
+  })
+  rows.push({ kind: "every-other", group: DEFAULT_GROUP })
   return rows
 }
 
-// One row for each group, in the order of the server, `default` first. The
-// client `default` counts as one device of its group.
-export function groupRows(policy: DevicePolicy): GroupRow[] {
-  return policy.groups.map((group) => ({
+// The address of the read that names the same address, so an IPv6 address
+// that the file writes in another form, such as in capitals or with zeros,
+// still links.
+function linkOf(value: string, read: readonly string[]): string | null {
+  const wanted = addressForm(value)
+  return read.find((address) => addressForm(address) === wanted) ?? null
+}
+
+// One row for each group: `default` first, then the groups of the draft in
+// the order of the file, each removed group at its place. Where the file
+// holds no group `default`, its row takes the built-in policy of the read.
+// The count of devices is that of the draft, and every other device counts
+// as one device of `default`.
+export function groupRows(state: ListsState, policy: DevicePolicy): GroupRow[] {
+  const counts = new Map<string, number>([[DEFAULT_GROUP, 1]])
+  for (const item of draftOf(state, "client").list) {
+    const name = groupOf(item.entry)
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  const devices = (name: string) => counts.get(name) ?? 0
+  const read = new Map(policy.groups.map((group) => [group.name, group]))
+  const rows = rowsOf(state, "group")
+  const own = rows.find((row) => textOf(row.entry.name) === DEFAULT_GROUP)
+  const builtIn = read.get(DEFAULT_GROUP)
+  const first = own ? [entryRow(own, read, devices)] : builtIn ? [readRow(builtIn, devices)] : []
+  return [...first, ...rows.filter((row) => row !== own).map((row) => entryRow(row, read, devices))]
+}
+
+// The row of the built-in group, from the read.
+function readRow(group: Group, devices: (name: string) => number): GroupRow {
+  let lists: ListsCell
+  if (group.sources === "all") lists = { label: phrase("devices.allLists"), ids: group.resolved_sources }
+  else if (group.resolved_sources.length === 0) lists = { label: phrase("devices.noLists"), ids: [] }
+  else lists = { label: null, ids: group.resolved_sources }
+  return {
     name: group.name,
-    devices: policy.clients.filter((client) => client.group === group.name).length,
-    blocking: group.blocking
-      ? { key: "devices.blockingOn", values: {}, color: null }
-      : { key: "devices.blockingOff", values: {}, color: "ochre" },
-    lists: listsOf(group),
-    rules: rulesOf(group),
+    key: null,
+    mark: null,
+    devices: devices(group.name),
+    blocking: blockingOf(group.blocking),
+    lists,
+    rules: rulesOf(group.blocks, group.allows),
     answer: answerOf(group),
     also: alsoOf(group),
-  }))
+  }
 }
 
-// "All lists" follows a list that the server adds later, so it keeps its
-// word, with the ids it holds now. Any other word of the server shows the
-// ids, because they say what the group uses.
-function listsOf(group: Group): ListsCell {
-  if (group.sources === "all") return { label: { key: "devices.allLists", values: {} }, ids: group.resolved_sources }
-  if (group.resolved_sources.length === 0) return { label: { key: "devices.noLists", values: {} }, ids: [] }
-  return { label: null, ids: group.resolved_sources }
+// The row of a group of the draft. "All lists" follows a list that the
+// server adds later, so it keeps its word, with the ids that the read
+// resolves where the read holds the group on all lists too. A word of
+// `sources` that the console does not know shows as it is.
+function entryRow(row: Row, read: ReadonlyMap<string, Group>, devices: (name: string) => number): GroupRow {
+  const { entry } = row
+  const name = textOf(entry.name)
+  const sources = entry.sources
+  const resolved = read.get(name)
+  let lists: ListsCell
+  if (Array.isArray(sources)) {
+    const ids = strings(sources)
+    lists = ids.length === 0 ? { label: phrase("devices.noLists"), ids } : { label: null, ids }
+  } else if (sources === "all") {
+    lists = { label: phrase("devices.allLists"), ids: resolved?.sources === "all" ? resolved.resolved_sources : [] }
+  } else {
+    lists = { label: null, ids: [textOf(sources)].filter((id) => id !== "") }
+  }
+  return {
+    name,
+    key: row.key,
+    mark: row.mark,
+    devices: devices(name),
+    blocking: blockingOf(entry.blocking !== false),
+    lists,
+    rules: rulesOf(strings(entry.block).length, strings(entry.allow).length),
+    answer: answerOf(entry),
+    also: alsoOf(entry),
+  }
 }
 
-function rulesOf(group: Group): Phrase {
-  if (group.blocks === 0 && group.allows === 0) return { key: "devices.noRules", values: {} }
-  return { key: "devices.ownRules", values: { blocks: group.blocks, allows: group.allows } }
+function blockingOf(on: boolean): GroupRow["blocking"] {
+  return on ? { ...phrase("devices.blockingOn"), color: null } : { ...phrase("devices.blockingOff"), color: "ochre" }
 }
+
+function rulesOf(blocks: number, allows: number): Phrase {
+  if (blocks === 0 && allows === 0) return phrase("devices.noRules")
+  return { key: "devices.ownRules", values: { blocks, allows } }
+}
+
+// The parts of the answer of a group, as the read or the file gives them.
+type Parts = Readonly<{
+  mode?: unknown
+  block_v4?: unknown
+  block_v6?: unknown
+  cname_blocking?: unknown
+  canary?: unknown
+  private_relay?: unknown
+}>
 
 const MODES = new Set(["zero", "nodata", "nxdomain", "address"])
 
 // With no mode, blocking.toml decides the answer, so the page says
 // "Default". A mode that a newer server sends shows as it comes.
-function answerOf(group: Group): AnswerCell {
-  const mode = group.mode
-  if (!present(mode)) return { mode: { key: "devices.mode.default", values: {} }, addresses: [] }
+function answerOf(group: Parts): AnswerCell {
+  const mode = textOf(group.mode)
+  if (mode === "") return { mode: phrase("devices.mode.default"), addresses: [] }
   if (!MODES.has(mode)) return { mode: { key: "devices.mode.other", values: { mode } }, addresses: [] }
-  const addresses = mode === "address" ? [group.block_v4, group.block_v6].filter(present) : []
-  return { mode: { key: `devices.mode.${mode}`, values: {} }, addresses }
+  const addresses = mode === "address" ? [textOf(group.block_v4), textOf(group.block_v6)].filter((a) => a !== "") : []
+  return { mode: phrase(`devices.mode.${mode}`), addresses }
 }
 
 const RELAY_KEYS: Readonly<Record<string, string>> = {
@@ -94,24 +204,52 @@ const RELAY_KEYS: Readonly<Record<string, string>> = {
 
 // The extra parts that the group sets. An absent part is left out, because
 // blocking.toml decides it.
-function alsoOf(group: Group): Phrase[] {
+function alsoOf(group: Parts): Phrase[] {
   const parts: Phrase[] = []
   if (typeof group.cname_blocking === "boolean") {
-    parts.push({ key: group.cname_blocking ? "devices.part.cnameOn" : "devices.part.cnameOff", values: {} })
+    parts.push(phrase(group.cname_blocking ? "devices.part.cnameOn" : "devices.part.cnameOff"))
   }
   if (typeof group.canary === "boolean") {
-    parts.push({ key: group.canary ? "devices.part.canaryOn" : "devices.part.canaryOff", values: {} })
+    parts.push(phrase(group.canary ? "devices.part.canaryOn" : "devices.part.canaryOff"))
   }
-  const relay = group.private_relay
-  if (present(relay)) {
+  const relay = textOf(group.private_relay)
+  if (relay !== "") {
     const key = RELAY_KEYS[relay]
-    parts.push(key ? { key, values: {} } : { key: "devices.part.relayOther", values: { value: relay } })
+    parts.push(key ? phrase(key) : { key: "devices.part.relayOther", values: { value: relay } })
   }
   return parts
 }
 
-// True when clients.toml names no device, so the server sends `default`
-// alone. The page then shows its empty state above the groups table.
-export function isUnnamed(policy: DevicePolicy): boolean {
-  return policy.clients.every((client) => client.name === DEFAULT_DEVICE)
+// True when the draft names no device, also no removed one, so the page
+// shows its empty state above the groups table.
+export function isUnnamed(state: ListsState): boolean {
+  return rowsOf(state, "client").length === 0
+}
+
+// The names of the devices of the draft in the group, for the dialog of its
+// removal (decision 155). A removed device is not in the group.
+export function devicesOf(state: ListsState, group: string): string[] {
+  return draftOf(state, "client")
+    .list.filter((item) => groupOf(item.entry) === group)
+    .map((item) => textOf(item.entry.name))
+}
+
+// The patterns of blocking.toml that name the group, for the question of its
+// removal. The server refuses the save until no pattern names it. No read
+// gives no pattern.
+export function patternsNaming(blocking: BlockingSettings | null, group: string): string[] {
+  return (blocking?.regex ?? []).filter((regex) => regex.groups?.includes(group) === true).map((regex) => regex.pattern)
+}
+
+// The group of a device: the one that it names, or `default`.
+function groupOf(entry: Entry): string {
+  return textOf(entry.group) || DEFAULT_GROUP
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : []
+}
+
+function phrase(key: string): Phrase {
+  return { key, values: {} }
 }

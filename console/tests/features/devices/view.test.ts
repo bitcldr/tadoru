@@ -2,7 +2,25 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
-import { deviceRows, groupRows, isUnnamed } from "../../../features/devices/view.ts"
+import type { BlockingSettings } from "../../../lib/api/settings.ts"
+import {
+  DEVICE_LISTS,
+  deviceRows,
+  devicesOf,
+  groupRows,
+  isUnnamed,
+  patternsNaming,
+} from "../../../features/devices/view.ts"
+import { keyMaker } from "../../../lib/drafts/list-changes.ts"
+import {
+  addEntry,
+  editEntry,
+  initialLists,
+  type ListsState,
+  removeEntry,
+  withListsRead,
+} from "../../../lib/drafts/lists-draft.ts"
+import { listsOfRead } from "../../../lib/drafts/lists-read.ts"
 import { laterWord } from "../../helpers.ts"
 
 type Group = DevicePolicy["groups"][number]
@@ -23,12 +41,14 @@ const POLICY: DevicePolicy = {
   clients: [
     { name: "default", group: "default", addresses: [], subnets: [], arrived_on: [] },
     { name: "kids-tablet", group: "kids", addresses: ["192.168.1.20"], subnets: [], arrived_on: [] },
-    { name: "laptop", group: "default", addresses: [], subnets: ["192.168.20.0/24"], arrived_on: [] },
+    { name: "laptop", group: "default", addresses: ["2001:db8::7"], subnets: ["192.168.20.0/24"], arrived_on: [] },
+    { name: "iot", group: "default", addresses: [], subnets: [], arrived_on: ["10.0.5.53"] },
   ],
   file: {
     client: [
       { name: "kids-tablet", group: "kids", addresses: ["192.168.1.20"], subnets: null, arrived_on: null },
-      { name: "laptop", group: null, addresses: null, subnets: ["192.168.20.0/24"], arrived_on: null },
+      { name: "laptop", group: null, addresses: ["2001:DB8::7"], subnets: ["192.168.20.0/24"], arrived_on: null },
+      { name: "iot", group: null, addresses: null, subnets: null, arrived_on: ["10.0.5.53"] },
     ],
     group: [
       {
@@ -37,57 +57,250 @@ const POLICY: DevicePolicy = {
         blocking: null,
         allow: ["school.example"],
         block: ["games.example", "video.example"],
+        mode: "nxdomain",
+        block_v4: null,
+        block_v6: null,
+        cname_blocking: true,
+        canary: null,
+        private_relay: "block",
       },
     ],
   },
-  groups: [group(), group({ name: "kids", sources: "named", resolved_sources: ["hagezi-pro"], blocks: 2, allows: 1 })],
+  groups: [
+    group(),
+    group({
+      name: "kids",
+      sources: "named",
+      resolved_sources: ["hagezi-pro"],
+      blocks: 2,
+      allows: 1,
+      mode: "nxdomain",
+      cname_blocking: true,
+      private_relay: "block",
+    }),
+  ],
+}
+
+// The draft of a read, with the keys d-1, d-2, and so on, in the order of
+// the file: the devices first, then the groups.
+function draftOf(policy: DevicePolicy): ListsState {
+  const read = listsOfRead(DEVICE_LISTS, policy.file as Readonly<Record<string, unknown>>)
+  return withListsRead(initialLists(DEVICE_LISTS, "clients"), read, '"7.0123"', keyMaker("d")).state
+}
+
+const DRAFT = draftOf(POLICY)
+
+function policyOf(groups: Group[], file: DevicePolicy["file"] = {}): DevicePolicy {
+  return { clients: [{ name: "default", group: "default", addresses: [], subnets: [], arrived_on: [] }], file, groups }
 }
 
 function onlyGroup(parts: Partial<Group>) {
-  const rows = groupRows({
-    clients: [{ name: "default", group: "default", addresses: [], subnets: [], arrived_on: [] }],
-    file: {},
-    groups: [group(parts)],
-  })
-  const row = rows[0]
+  const policy = policyOf([group(parts)])
+  const row = groupRows(draftOf(policy), policy)[0]
   assert.ok(row)
   return row
 }
 
-test("deviceRows keeps the order of the server and puts default last as every other device", () => {
-  assert.deepEqual(deviceRows(POLICY), [
-    { kind: "named", name: "kids-tablet", group: "kids" },
-    { kind: "named", name: "laptop", group: "default" },
-    { kind: "every-other", group: "default" },
-  ])
-})
+// The row of one group of the file, after the read.
+function fileGroup(entry: Record<string, unknown>, read: Partial<Group> = {}) {
+  const policy = policyOf([group(), group({ name: "g", ...read })], {
+    group: [{ name: "g", sources: "all", ...entry }],
+  })
+  const row = groupRows(draftOf(policy), policy)[1]
+  assert.ok(row)
+  return row
+}
 
-test("deviceRows gives no row for every other device when the server sends no default", () => {
+test("the two lists of clients.toml are never reordered, and a group keeps its name", () => {
   assert.deepEqual(
-    deviceRows({
-      clients: [{ name: "laptop", group: "kids", addresses: ["192.168.1.30"], subnets: [], arrived_on: [] }],
-      file: {
-        client: [{ name: "laptop", group: "kids", addresses: ["192.168.1.30"], subnets: null, arrived_on: null }],
-      },
-      groups: [],
-    }),
-    [{ kind: "named", name: "laptop", group: "kids" }],
-  )
-})
-
-test("groupRows gives one row for each group in the order of the server, with its count of devices", () => {
-  const rows = groupRows(POLICY)
-  assert.deepEqual(
-    rows.map((row) => [row.name, row.devices]),
+    DEVICE_LISTS.map((spec) => [spec.name, spec.moves, spec.id]),
     [
-      ["default", 2],
-      ["kids", 1],
+      ["client", false, undefined],
+      ["group", false, "name"],
+    ],
+  )
+  assert.equal(DEVICE_LISTS[0]?.nameOf({ name: "laptop" }), "laptop")
+})
+
+test("deviceRows keeps the order of the file and puts every other device last", () => {
+  const rows = deviceRows(DRAFT, POLICY)
+  assert.deepEqual(
+    rows.map((row) => (row.kind === "named" ? [row.key, row.name, row.group, row.mark] : [row.kind, row.group])),
+    [
+      ["d-1", "kids-tablet", "kids", null],
+      ["d-2", "laptop", "default", null],
+      ["d-3", "iot", "default", null],
+      ["every-other", "default"],
     ],
   )
 })
 
-test("groupRows counts 0 devices for a group that no device joined", () => {
-  assert.equal(onlyGroup({ name: "guests" }).devices, 0)
+test("deviceRows gives the addresses, the subnets and the listening addresses of the file", () => {
+  const [, laptop, iot] = deviceRows(DRAFT, POLICY)
+  assert.ok(laptop?.kind === "named" && iot?.kind === "named")
+  assert.deepEqual(laptop.subnets, ["192.168.20.0/24"])
+  assert.deepEqual(laptop.arrivedOn, [])
+  assert.deepEqual(iot.addresses, [])
+  assert.deepEqual(iot.arrivedOn, ["10.0.5.53"])
+})
+
+test("each address that the read holds links to its queries, in the form of the read", () => {
+  const [tablet, laptop] = deviceRows(DRAFT, POLICY)
+  assert.ok(tablet?.kind === "named" && laptop?.kind === "named")
+  assert.deepEqual(tablet.addresses, [{ value: "192.168.1.20", link: "192.168.1.20" }])
+  assert.deepEqual(laptop.addresses, [{ value: "2001:DB8::7", link: "2001:db8::7" }])
+})
+
+test("an address that the file writes in another form links to the form of the read", () => {
+  const policy: DevicePolicy = {
+    ...POLICY,
+    file: {
+      client: [{ name: "laptop", group: null, addresses: ["2001:0DB8:0:0::7"], subnets: null, arrived_on: null }],
+    },
+  }
+  const [laptop] = deviceRows(draftOf(policy), policy)
+  assert.ok(laptop?.kind === "named")
+  assert.deepEqual(laptop.addresses, [{ value: "2001:0DB8:0:0::7", link: "2001:db8::7" }])
+})
+
+test("a new or changed device has no link until the save, and a removed one keeps its links", () => {
+  const next = keyMaker("n")
+  let draft = addEntry(DRAFT, "client", { name: "phone", addresses: ["192.168.1.40"] }, next)
+  draft = editEntry(draft, "client", "d-1", {
+    name: "kids-tablet",
+    group: "kids",
+    addresses: ["192.168.1.20", "192.168.1.21"],
+  })
+  draft = removeEntry(draft, "client", "d-2")
+  const rows = deviceRows(draft, POLICY)
+  const named = rows.flatMap((row) => (row.kind === "named" ? [row] : []))
+  assert.deepEqual(
+    named.map((row) => [row.name, row.mark, row.addresses.map((address) => address.link)]),
+    [
+      ["kids-tablet", "changed", [null, null]],
+      ["laptop", "removed", ["2001:db8::7"]],
+      ["iot", null, []],
+      ["phone", "new", [null]],
+    ],
+  )
+})
+
+test("an address that the read does not hold for the device has no link", () => {
+  const policy = { ...POLICY, clients: POLICY.clients.filter((client) => client.name !== "kids-tablet") }
+  const [tablet] = deviceRows(draftOf(policy), policy)
+  assert.ok(tablet?.kind === "named")
+  assert.deepEqual(tablet.addresses, [{ value: "192.168.1.20", link: null }])
+})
+
+test("groupRows gives default first, then the groups of the file, with the count of devices of the draft", () => {
+  const rows = groupRows(DRAFT, POLICY)
+  assert.deepEqual(
+    rows.map((row) => [row.name, row.key, row.devices]),
+    [
+      ["default", null, 3],
+      ["kids", "d-4", 1],
+    ],
+  )
+  const moved = editEntry(DRAFT, "client", "d-2", { name: "laptop", group: "kids", subnets: ["192.168.20.0/24"] })
+  assert.deepEqual(
+    groupRows(removeEntry(moved, "client", "d-3"), POLICY).map((row) => [row.name, row.devices]),
+    [
+      ["default", 1],
+      ["kids", 2],
+    ],
+  )
+})
+
+test("groupRows takes the built-in policy of the read where the file holds no group default", () => {
+  const [builtIn] = groupRows(DRAFT, POLICY)
+  assert.deepEqual(builtIn, {
+    name: "default",
+    key: null,
+    mark: null,
+    devices: 3,
+    blocking: { key: "devices.blockingOn", values: {}, color: null },
+    lists: { label: { key: "devices.allLists", values: {} }, ids: ["hagezi-pro", "oisd"] },
+    rules: { key: "devices.noRules", values: {} },
+    answer: { mode: { key: "devices.mode.default", values: {} }, addresses: [] },
+    also: [],
+  })
+})
+
+test("groupRows takes the group default of the file, first, where the file holds one", () => {
+  const policy = policyOf([group({ blocking: false }), group({ name: "kids" })], {
+    group: [
+      { name: "kids", sources: "all" },
+      { name: "default", sources: ["oisd"], blocking: false },
+    ],
+  })
+  const rows = groupRows(draftOf(policy), policy)
+  assert.deepEqual(
+    rows.map((row) => [row.name, row.key, row.blocking.key, row.lists.ids]),
+    [
+      ["default", "d-2", "devices.blockingOff", ["oisd"]],
+      ["kids", "d-1", "devices.blockingOn", ["hagezi-pro", "oisd"]],
+    ],
+  )
+})
+
+test("groupRows gives the policy of a group of the file, from the draft", () => {
+  const [, kids] = groupRows(DRAFT, POLICY)
+  assert.deepEqual(kids, {
+    name: "kids",
+    key: "d-4",
+    mark: null,
+    devices: 1,
+    blocking: { key: "devices.blockingOn", values: {}, color: null },
+    lists: { label: null, ids: ["hagezi-pro"] },
+    rules: { key: "devices.ownRules", values: { blocks: 2, allows: 1 } },
+    answer: { mode: { key: "devices.mode.nxdomain", values: {} }, addresses: [] },
+    also: [
+      { key: "devices.part.cnameOn", values: {} },
+      { key: "devices.part.relayBlock", values: {} },
+    ],
+  })
+})
+
+test("groupRows marks a new, a changed and a removed group", () => {
+  const next = keyMaker("n")
+  let draft = addEntry(DRAFT, "group", { name: "guests", sources: [], blocking: false }, next)
+  draft = editEntry(draft, "group", "d-4", { name: "kids", sources: "all", mode: "address", block_v4: "0.0.0.0" })
+  const rows = groupRows(draft, POLICY)
+  assert.deepEqual(
+    rows.map((row) => [row.name, row.mark]),
+    [
+      ["default", null],
+      ["kids", "changed"],
+      ["guests", "new"],
+    ],
+  )
+  const [, kids, guests] = rows
+  assert.deepEqual(kids?.lists, { label: { key: "devices.allLists", values: {} }, ids: [] }, "the read named lists")
+  assert.deepEqual(kids?.answer, { mode: { key: "devices.mode.address", values: {} }, addresses: ["0.0.0.0"] })
+  assert.deepEqual(guests?.lists, { label: { key: "devices.noLists", values: {} }, ids: [] })
+  assert.deepEqual(guests?.blocking, { key: "devices.blockingOff", values: {}, color: "ochre" })
+  const removed = groupRows(removeEntry(DRAFT, "group", "d-4"), POLICY)
+  assert.deepEqual(
+    removed.map((row) => [row.name, row.mark]),
+    [
+      ["default", null],
+      ["kids", "removed"],
+    ],
+  )
+})
+
+test("groupRows gives the ids of a group on all that the read resolves", () => {
+  assert.deepEqual(fileGroup({}, { resolved_sources: ["ours"] }).lists, {
+    label: { key: "devices.allLists", values: {} },
+    ids: ["ours"],
+  })
+})
+
+test("groupRows gives the word of the file for sources that it does not know", () => {
+  assert.deepEqual(fileGroup({ sources: "some" }, { sources: laterWord("some"), resolved_sources: [] }).lists, {
+    label: null,
+    ids: ["some"],
+  })
 })
 
 test("groupRows gives blocking on, and off in ochre", () => {
@@ -97,13 +310,7 @@ test("groupRows gives blocking on, and off in ochre", () => {
     values: {},
     color: "ochre",
   })
-})
-
-test("groupRows gives all lists with the ids that they resolve to", () => {
-  assert.deepEqual(onlyGroup({}).lists, {
-    label: { key: "devices.allLists", values: {} },
-    ids: ["hagezi-pro", "oisd"],
-  })
+  assert.equal(fileGroup({ blocking: null }).blocking.key, "devices.blockingOn")
 })
 
 test("groupRows gives the ids of named lists, and no lists for an empty list", () => {
@@ -112,9 +319,6 @@ test("groupRows gives the ids of named lists, and no lists for an empty list", (
     label: { key: "devices.noLists", values: {} },
     ids: [],
   })
-})
-
-test("groupRows gives the ids for a word of sources that it does not know", () => {
   assert.deepEqual(onlyGroup({ sources: laterWord("some"), resolved_sources: ["oisd"] }).lists, {
     label: null,
     ids: ["oisd"],
@@ -122,21 +326,23 @@ test("groupRows gives the ids for a word of sources that it does not know", () =
 })
 
 test("groupRows gives the own rules of a group, or none", () => {
-  assert.deepEqual(onlyGroup({ blocks: 2, allows: 1 }).rules, {
-    key: "devices.ownRules",
-    values: { blocks: 2, allows: 1 },
-  })
   assert.deepEqual(onlyGroup({ blocks: 0, allows: 3 }).rules, {
     key: "devices.ownRules",
     values: { blocks: 0, allows: 3 },
   })
   assert.deepEqual(onlyGroup({ blocks: 0, allows: 0 }).rules, { key: "devices.noRules", values: {} })
+  assert.deepEqual(fileGroup({ block: ["a.example"], allow: null }).rules, {
+    key: "devices.ownRules",
+    values: { blocks: 1, allows: 0 },
+  })
+  assert.deepEqual(fileGroup({ block: [], allow: null }).rules, { key: "devices.noRules", values: {} })
 })
 
 test("groupRows gives default as the answer of a group with no mode", () => {
   const empty = { mode: { key: "devices.mode.default", values: {} }, addresses: [] }
   assert.deepEqual(onlyGroup({}).answer, empty)
   assert.deepEqual(onlyGroup({ mode: laterWord(null) }).answer, empty)
+  assert.deepEqual(fileGroup({ mode: null }).answer, empty)
 })
 
 test("groupRows gives the answer of each mode", () => {
@@ -145,6 +351,7 @@ test("groupRows gives the answer of each mode", () => {
       mode: { key: `devices.mode.${mode}`, values: {} },
       addresses: [],
     })
+    assert.deepEqual(fileGroup({ mode, block_v4: "0.0.0.0" }).answer.mode.key, `devices.mode.${mode}`)
   }
 })
 
@@ -153,9 +360,9 @@ test("groupRows gives the addresses of the address mode", () => {
     mode: { key: "devices.mode.address", values: {} },
     addresses: ["192.0.2.1", "2001:db8::1"],
   })
-  assert.deepEqual(onlyGroup({ mode: "address", block_v4: "192.0.2.1", block_v6: null }).answer, {
+  assert.deepEqual(fileGroup({ mode: "address", block_v4: null, block_v6: "::" }).answer, {
     mode: { key: "devices.mode.address", values: {} },
-    addresses: ["192.0.2.1"],
+    addresses: ["::"],
   })
 })
 
@@ -169,6 +376,7 @@ test("groupRows gives the word of the server for a mode that it does not know", 
 test("groupRows names no extra part when the group sets none", () => {
   assert.deepEqual(onlyGroup({}).also, [])
   assert.deepEqual(onlyGroup({ cname_blocking: null, canary: null, private_relay: laterWord(null) }).also, [])
+  assert.deepEqual(fileGroup({ cname_blocking: null, canary: null, private_relay: null }).also, [])
 })
 
 test("groupRows names each extra part that the group sets, on and off", () => {
@@ -177,7 +385,7 @@ test("groupRows names each extra part that the group sets, on and off", () => {
     { key: "devices.part.canaryOn", values: {} },
     { key: "devices.part.relayBlock", values: {} },
   ])
-  assert.deepEqual(onlyGroup({ cname_blocking: false, canary: false, private_relay: "allow" }).also, [
+  assert.deepEqual(fileGroup({ cname_blocking: false, canary: false, private_relay: "allow" }).also, [
     { key: "devices.part.cnameOff", values: {} },
     { key: "devices.part.canaryOff", values: {} },
     { key: "devices.part.relayAllow", values: {} },
@@ -190,18 +398,35 @@ test("groupRows gives the word of the server for a Private Relay value that it d
   ])
 })
 
-test("isUnnamed is true when the policy names only default", () => {
-  assert.equal(
-    isUnnamed({
-      clients: [{ name: "default", group: "default", addresses: [], subnets: [], arrived_on: [] }],
-      file: {},
-      groups: [group()],
-    }),
-    true,
-  )
-  assert.equal(isUnnamed({ clients: [], file: {}, groups: [group()] }), true)
+test("isUnnamed is true when the draft holds no device", () => {
+  assert.equal(isUnnamed(draftOf(policyOf([group()]))), true)
+  assert.equal(isUnnamed(initialLists(DEVICE_LISTS, "clients")), true)
 })
 
-test("isUnnamed is false when the policy names a device", () => {
-  assert.equal(isUnnamed(POLICY), false)
+test("isUnnamed is false when the draft holds a device, also one that it removed or added", () => {
+  assert.equal(isUnnamed(DRAFT), false)
+  const policy = policyOf([group()], { client: [{ name: "laptop", addresses: ["192.168.1.30"] }] })
+  assert.equal(isUnnamed(removeEntry(draftOf(policy), "client", "d-1")), false, "the removed row stays until the save")
+  assert.equal(isUnnamed(addEntry(draftOf(policyOf([group()])), "client", { name: "iot" }, keyMaker("n"))), false)
+})
+
+test("devicesOf gives the devices of the draft in a group, and none for a group that no device is in", () => {
+  assert.deepEqual(devicesOf(DRAFT, "kids"), ["kids-tablet"])
+  assert.deepEqual(devicesOf(DRAFT, "default"), ["laptop", "iot"])
+  assert.deepEqual(devicesOf(DRAFT, "guests"), [])
+  assert.deepEqual(devicesOf(removeEntry(DRAFT, "client", "d-1"), "kids"), [], "a removed device is not in the group")
+})
+
+test("patternsNaming gives the patterns of blocking.toml that name the group, and none without a read", () => {
+  const blocking = {
+    regex: [
+      { pattern: "^ads\\.", groups: ["kids", "guests"] },
+      { pattern: "^track\\.", groups: null },
+      { pattern: "^games\\.", groups: ["kids"] },
+    ],
+  } as BlockingSettings
+  assert.deepEqual(patternsNaming(blocking, "kids"), ["^ads\\.", "^games\\."])
+  assert.deepEqual(patternsNaming(blocking, "iot"), [])
+  assert.deepEqual(patternsNaming({} as BlockingSettings, "kids"), [])
+  assert.deepEqual(patternsNaming(null, "kids"), [])
 })

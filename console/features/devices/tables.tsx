@@ -173,8 +173,8 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
       ]),
     [t, lang],
   )
-  // The server names each group once, so the name names the row.
-  const table = useTable({ features, columns, data: rows, getRowId: (group) => group.name })
+  // The key of the draft names the row, and the built-in group has none.
+  const table = useTable({ features, columns, data: rows, getRowId: (group) => group.key ?? `read-${group.name}` })
   const span = columns.length
   return (
     <div className="rounded-lg border">

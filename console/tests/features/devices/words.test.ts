@@ -8,9 +8,12 @@ import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import { deviceInputs, deviceOf, groupInputs, groupOf } from "../../../features/devices/entries.ts"
-import { deviceRows, groupRows } from "../../../features/devices/view.ts"
+import { DEVICE_LISTS, deviceRows, groupRows } from "../../../features/devices/view.ts"
+import { keyMaker } from "../../../lib/drafts/list-changes.ts"
+import { initialLists, withListsRead } from "../../../lib/drafts/lists-draft.ts"
+import { listsOfRead } from "../../../lib/drafts/lists-read.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { english, laterWord, wordsTable } from "../../helpers.ts"
+import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/03-filter/03-devices.md"
 
@@ -50,26 +53,32 @@ function group(parts: Partial<Group>): Group {
 }
 
 test("each key that the helpers give has a text", () => {
+  // The groups of the file, as the draft holds them.
+  const groups = [
+    { name: "a", sources: [], blocking: false, block: ["x.example", "y.example"], allow: ["z.example"], mode: "zero" },
+    { name: "b", sources: "all", mode: "nodata", cname_blocking: true, canary: true, private_relay: "block" },
+    { name: "c", sources: ["ours"], mode: "nxdomain", cname_blocking: false, canary: false, private_relay: "allow" },
+    { name: "d", sources: "all", mode: "address", block_v4: "0.0.0.0", private_relay: "something-new" },
+    { name: "e", sources: "all", mode: "something-new" },
+  ]
   const policy: DevicePolicy = {
     clients: [
       { name: "default", group: "default", addresses: [], subnets: [], arrived_on: [] },
       { name: "laptop", group: "default", addresses: ["192.168.1.40"], subnets: [], arrived_on: [] },
     ],
-    file: { client: [{ name: "laptop", group: null, addresses: ["192.168.1.40"], subnets: null, arrived_on: null }] },
-    groups: [
-      group({}),
-      group({ name: "a", sources: "named", blocking: false, blocks: 2, allows: 1, mode: "zero" }),
-      group({ name: "b", mode: "nodata", cname_blocking: true, canary: true, private_relay: "block" }),
-      group({ name: "c", mode: "nxdomain", cname_blocking: false, canary: false, private_relay: "allow" }),
-      group({ name: "d", mode: "address", block_v4: "0.0.0.0", private_relay: laterWord("something-new") }),
-      group({ name: "e", mode: laterWord("something-new") }),
-    ],
+    file: {
+      client: [{ name: "laptop", group: null, addresses: ["192.168.1.40"], subnets: null, arrived_on: null }],
+      group: groups as NonNullable<DevicePolicy["file"]["group"]>,
+    },
+    groups: [group({})],
   }
+  const read = listsOfRead(DEVICE_LISTS, policy.file as Readonly<Record<string, unknown>>)
+  const draft = withListsRead(initialLists(DEVICE_LISTS, "clients"), read, undefined, keyMaker("d")).state
   // The row of every other device has a fixed key, which tables.tsx gives.
-  const rows = deviceRows(policy)
+  const rows = deviceRows(draft, policy)
   assert.equal(rows.at(-1)?.kind, "every-other")
   const phrases: Phrase[] = [{ key: "devices.everyOther", values: {} }]
-  for (const row of groupRows(policy)) {
+  for (const row of groupRows(draft, policy)) {
     phrases.push(row.blocking, row.rules, row.answer.mode, ...row.also)
     if (row.lists.label) phrases.push(row.lists.label)
   }
