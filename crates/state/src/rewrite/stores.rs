@@ -1,0 +1,197 @@
+//! The stores that the rewrite rewrites, in its order, and what it knows of each (ADR-330).
+
+use std::path::Path;
+
+use super::{Check, Look, Rewritten, Root, Spec, Swept, look_at, rewrite_spec, sweep_copies};
+use crate::error::StoreError;
+
+/// A store that `tadoru rewrite` rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Store {
+    Auth,
+    Control,
+    Serials,
+    RecordTimes,
+    Telemetry,
+}
+
+/// The newest schema of the query log. Its migrations are private to `telemetry.rs`, so this is
+/// held to them by a test (`rewrite::store_tests`), which fails when a migration is added.
+const TELEMETRY_NEWEST: u32 = 18;
+
+/// The files of the state root named like a store that the rewrite leaves, each for its reason.
+/// `owner.sqlite` is the lock of the root, which the claim holds, and it holds no row. The phase
+/// that makes `leases.sqlite` puts it in [`Store::ALL`] or here, and a test fails until it does.
+pub const LEFT: [&str; 1] = [crate::owner::FILE];
+
+impl Store {
+    /// Every store, in the order of a rewrite: the secret store first, and the largest last, so a
+    /// short store is done before the long one.
+    pub const ALL: [Self; 5] = [
+        Self::Auth,
+        Self::Control,
+        Self::Serials,
+        Self::RecordTimes,
+        Self::Telemetry,
+    ];
+
+    /// The name of its file under the state root.
+    pub const fn file(self) -> &'static str {
+        match self {
+            Self::Auth => crate::auth::FILE,
+            Self::Control => crate::control::FILE,
+            Self::Serials => crate::witness::FILE,
+            Self::RecordTimes => crate::record_times::FILE,
+            Self::Telemetry => crate::telemetry::FILE,
+        }
+    }
+
+    /// The word that names it after `--only`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auth => "auth",
+            Self::Control => "control",
+            Self::Serials => "serials",
+            Self::RecordTimes => "record-times",
+            Self::Telemetry => "telemetry",
+        }
+    }
+
+    pub(crate) fn spec(self) -> Spec {
+        let newest = |migrations: &[crate::open::Migration]| {
+            migrations.iter().map(|m| m.version).max().unwrap_or(0)
+        };
+        let file = self.file();
+        match self {
+            Self::Auth => Spec {
+                file,
+                newest: newest(crate::auth::MIGRATIONS),
+                // A prerelease build wrote version 1 too, with a `credentials` table, so the
+                // tables tell the two apart, as `AuthStore::open` does.
+                tables: &["accounts", "tokens", "sessions", "account_changes"],
+                application_id: 0,
+                check: Check::Integrity,
+                lists: false,
+                blockers: &[],
+            },
+            Self::Control => Spec {
+                file,
+                newest: newest(crate::control::MIGRATIONS),
+                tables: CONTROL_TABLES,
+                application_id: 0,
+                check: Check::Integrity,
+                lists: false,
+                blockers: &[],
+            },
+            Self::Serials => Spec {
+                file,
+                newest: newest(crate::witness::MIGRATIONS),
+                tables: &["witness", "store", "applied", "quarantine", "uncovered"],
+                application_id: 0,
+                check: Check::Integrity,
+                lists: false,
+                // A start that renames its new store into place, or moves a damaged one aside,
+                // would then act on the rewritten file.
+                blockers: &[crate::witness::NEW_FILE, crate::witness::ASIDE_FILE],
+            },
+            Self::RecordTimes => Spec {
+                file,
+                newest: newest(crate::record_times::MIGRATIONS),
+                tables: &["points", "times"],
+                application_id: crate::record_times::APPLICATION_ID,
+                check: Check::Integrity,
+                lists: false,
+                blockers: &[crate::record_times::NEW_FILE],
+            },
+            Self::Telemetry => Spec {
+                file,
+                newest: TELEMETRY_NEWEST,
+                tables: TELEMETRY_TABLES,
+                application_id: 0,
+                // Maintainer decision 152: a full check of a large log reads each index once per
+                // row. The row comparison holds the rows.
+                check: Check::Quick,
+                lists: true,
+                blockers: &[],
+            },
+        }
+    }
+}
+
+/// The tables of `control.sqlite` at its newest schema.
+const CONTROL_TABLES: &[&str] = &[
+    "commands",
+    "journal_places",
+    "journal_highest",
+    "journal_first_revision",
+    "journals",
+    "command_zones",
+    "journal_links",
+    "acme_records",
+    "record_changes",
+    "record_change_era",
+    "record_audit",
+    "witness_commands",
+    "witness_command_rows",
+    "witness_since",
+    "freeze_statements",
+];
+
+/// The tables of `telemetry.sqlite` at its newest schema.
+const TELEMETRY_TABLES: &[&str] = &[
+    "queries",
+    "drops",
+    "redactions",
+    "stats_hourly",
+    "stats_clients",
+    "stats_domains",
+    "stats_watermark",
+    "stats_kept",
+    "stats_qtypes",
+    "stats_rcodes",
+    "stats_blocked",
+    "stats_lists_pages",
+];
+
+/// Delete what a rewrite of `store` that stopped left, the copy and its side files, whether the
+/// store is there or not, and put back a file of another process that its publication held aside.
+/// What it did with each.
+pub fn sweep(root: &Root, store: Store) -> Result<Vec<Swept>, StoreError> {
+    sweep_copies(root, store.file())
+}
+
+/// [`sweep`] for every store, for the start of the server under its claim of the root: a copy of
+/// `auth.sqlite` that a rewrite left holds verifiers. What it did with each file.
+///
+/// The sweep of `auth.sqlite` runs under the gate and the lock of the accounts, exclusive, where
+/// its publication left a file aside, as the command takes them: an account command can be
+/// writing the copy that it would discard (RW-R3-002).
+pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
+    let Some(root) = Root::open(state_root)? else {
+        return Ok(Vec::new());
+    };
+    let mut deleted = Vec::new();
+    for store in Store::ALL {
+        let _accounts = match store == Store::Auth && root.holds_aside(store.file())? {
+            true => Some(crate::auth_lock::AuthLock::take_waiting(
+                &root.descriptor_path(),
+                || {},
+            )?),
+            false => None,
+        };
+        deleted.extend(sweep(&root, store)?);
+    }
+    Ok(deleted)
+}
+
+/// Look at `store` before any write: its figures, with no SQLite connection. `None` where it has no
+/// file. A start that did not finish with it refuses it here.
+pub fn look(root: &Root, store: Store) -> Result<Option<Look>, StoreError> {
+    look_at(root, &store.spec())
+}
+
+/// Rewrite `store`, which [`look`] looked at, under the claim of the state root, and, for
+/// `auth.sqlite`, the exclusive lock of the accounts.
+pub fn rewrite(root: &Root, store: Store, look: &Look) -> Result<Rewritten, StoreError> {
+    rewrite_spec(root, &store.spec(), look)
+}

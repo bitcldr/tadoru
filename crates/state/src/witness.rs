@@ -82,7 +82,7 @@ pub const MAX_WITNESS_ROWS: usize = 100_000;
 pub const UNREAD_SPENT_AT: i64 = 0;
 
 /// Every migration, in order. Append only; never edit one that has shipped.
-const MIGRATIONS: &[Migration] = &[
+pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
         statements: "

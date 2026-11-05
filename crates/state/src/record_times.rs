@@ -35,13 +35,13 @@ pub const MAX_TIME: u64 = 253_402_300_799;
 /// The largest lifetime of a record (RFC 2181 section 8).
 pub const MAX_TTL: u32 = 2_147_483_647;
 /// The application id in the header of the store, "TDRT", so a file of another store is damage.
-const APPLICATION_ID: i64 = 0x5444_5254;
+pub(crate) const APPLICATION_ID: i64 = 0x5444_5254;
 /// How many names of [`DAMAGED_FILE`] a start tries before it gives up.
 const MAX_DAMAGED: usize = 1000;
 /// The longest zone id, `zone::ZoneId::MAX`. This crate does not depend on `zone`.
 const MAX_ZONE_ID: usize = 40;
 
-const MIGRATIONS: &[Migration] = &[Migration {
+pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
     version: 1,
     statements: "
         PRAGMA application_id = 1413763668;
