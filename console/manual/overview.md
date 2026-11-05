@@ -92,11 +92,20 @@ The figures cover the selected time range. "Open query log" opens the queries fo
 - "p95": 95 of 100 answers finished within this time.
 - "p99": 99 of 100 answers finished within this time.
 
-Click a label to read its meaning. A line under the three times gives the start of that hour,
-for example "Latest recorded hour, 14:00". A time under 0.05 ms shows "<0.1 ms". The hour can be some time ago, because the server keeps
-no hour without queries.
-A separate line gives the highest hourly p95 in the range and the start of that hour.
+Click a label to read its meaning. Beside the title, a gray line gives the start of that hour,
+for example "Latest hour, 14:00". A time under 0.05 ms shows "<0.1 ms". The hour can be some time ago, because the server keeps
+no hour without queries. Each time range ends now, so each range with queries has the same latest
+hour. A change of the time range then does not change the three times.
+
+A line under the three times names the slowest hour in the range, which is the hour with the
+highest p95, and gives its p95. For example: "Slowest hour in this range: 15:00, p95 1.8 s". This
+p95 can be higher than the p99 of the latest hour, because it is the p95 of another hour. Of two
+hours with the same p95, the line names the older one. If the latest hour is the slowest, the line
+says "The latest hour has the highest p95 in this range". A range with only one hour has no such
+line.
+
 These values describe individual hours. They do not describe all queries of the range together.
+A later Tadoru release can give p50, p95 and p99 of the whole range.
 The ranges "7 days" and "30 days" include the date beside each hour.
 If the range has no queries, the card says "No queries in this range".
 "Inspect slow queries" opens the query log for the same range, with the longest answers first.

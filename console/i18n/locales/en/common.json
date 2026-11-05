@@ -1113,14 +1113,15 @@
       "openQueries": "Open query log",
       "slowQueries": "Inspect slow queries",
       "openBlocklists": "Open blocklists",
-      "latestHour": "Latest recorded hour, {{time}}",
+      "latestHour": "Latest hour, {{time}}",
       "p50": "p50",
       "p95": "p95",
       "p99": "p99",
       "p50Info": "Half the answers in this hour finished within this time.",
       "p95Info": "95 of 100 answers in this hour finished within this time.",
       "p99Info": "99 of 100 answers in this hour finished within this time.",
-      "worstP95": "Highest hourly p95 in this range: {{duration}}, at {{time}}"
+      "slowestHour": "Slowest hour in this range: <time>{{time}}</time>, p95 {{duration}}",
+      "latestSlowest": "The latest hour has the highest p95 in this range"
     },
     "chart": {
       "title": "Queries per hour, by answer",

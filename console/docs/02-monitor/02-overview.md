@@ -208,10 +208,15 @@ by meaning (ADR-060):
 - Query activity shows Queries, Blocked with its share, and Answered from cache as a share.
   Queries sums `queries`, Blocked sums `blocked`, and the cache share divides summed `cached` by summed `queries`.
 - Response time shows `p50_us`, `p95_us` and `p99_us` from the latest recorded hour.
-  A line under the three figures names the start of that hour, which can be hours or days old.
+  Beside the title, "Latest hour, 14:00" names the start of that hour, which can be hours or days old.
   p50 means half the answers finished within that time. p95 means 95 of 100, and p99 means 99 of 100.
   Each label has a tip with its meaning.
-  A separate line gives the highest hourly `p95_us` in the range and the start of that hour.
+  A line under the figures names the slowest hour of the range, which has the highest `p95_us`,
+  and its p95: "Slowest hour in this range: 15:00, p95 1.8 s". Of two equal hours, the oldest is the slowest.
+  Where the latest hour is the slowest, the line says "The latest hour has the highest p95 in this range",
+  so the card names that hour and its p95 once. A range with one hour has nothing to compare, so it has no such line.
+  The time in the line is a span that does not wrap, so its date and its hour stay on one line where the line wraps.
+  The list of the three figures has the hour beside the title as its description (`aria-describedby`).
   Ranges of 7 or 30 days include the date. These figures describe individual hours, not percentiles of the whole range.
 - Blocklists shows Rules on lists, the sum of `serving.rules`, labeled "Current count".
   The count does not depend on the selected range. A 503 of the blocklists gives "No blocklists".
@@ -222,16 +227,30 @@ and the link. The title is a heading at 600. A label is small gray text at 400, 
 row, so it sits right above its figure. The figure is large text at 600 in tabular figures, and
 it never breaks. A time shows its unit, "ms" or "s", smaller and gray beside
 the number (`durationParts` in `lib/format.ts`). A note is a small gray line under the figures: the
-share of Blocked, "Current count", and the latest hour and the highest p95 of Response time. A thin
+share of Blocked, "Current count", and the slowest hour of Response time. A thin
 line separates the link from the rest. The empty line and the states of the read take the place
 of the labels, the figures and the notes.
 
 The line of the latest hour was above the three times. So their figures sat lower than the figures
 of the other two cards, and the maintainer asked on 2026-11-04 to put the figures on one line. The
-line now sits under the times, in the notes, because it names the hour of all three, and not of
-one. A caption under one figure would say that it names the hour of that figure only. The title
-row was rejected because a long hour, such as "2026-10-19 06:00", wraps the title at some widths.
-The link row was rejected because it holds the action, not a fact.
+line then moved under the times, in the notes. There, the three figures did not say which hour
+they are of, and a change of the range did not change them. The line under them gave the highest
+hourly p95, which can be far above the p99 of the latest hour, and that read like a bug. So the
+maintainer asked on 2026-11-04 to name the latest hour above or beside the figures (decision 150).
+
+The latest hour now sits beside the title, in the row of the title, as the legend of a chart does
+(`aside` of `PanelSection`). The three cards share that row, so the figures of all three stay on one
+line. Where a long hour, such as "2026-10-19 06:00", does not fit beside the title, it wraps under
+the title, and the title row of all three cards gets taller together. The title itself does not
+break. A caption over the labels would need a row of its own in all three cards, and a caption
+under one figure would say that it names the hour of that figure only. The link row holds the
+action, not a fact.
+
+The card shows hours because the server gives percentiles of hours only. Percentiles of the whole
+range wait for the server: decision 150 plans a server task in `10-web-console/07-hourly-stats.md`
+of the server, which adds them from hourly histograms of the durations
+(`docs/99-reference/server-requests.md`). Until then, the figures stay those
+of the latest hour, and the line under them names the slowest hour of the range.
 
 From 1280 px (`xl`), the three cards sit side by side, in the shares 6, 4 and 2 of the width.
 Query activity gets the most room, because two of its three figures are counts that can have
@@ -589,14 +608,15 @@ lists:
 | `overview.cards.openQueries`                   | Open query log                                                                                                                                       |
 | `overview.cards.slowQueries`                   | Inspect slow queries                                                                                                                                 |
 | `overview.cards.openBlocklists`                | Open blocklists                                                                                                                                      |
-| `overview.cards.latestHour`                    | Latest recorded hour, {{time}}                                                                                                                       |
+| `overview.cards.latestHour`                    | Latest hour, {{time}}                                                                                                                                |
 | `overview.cards.p50`                           | p50                                                                                                                                                  |
 | `overview.cards.p95`                           | p95                                                                                                                                                  |
 | `overview.cards.p99`                           | p99                                                                                                                                                  |
 | `overview.cards.p50Info`                       | Half the answers in this hour finished within this time.                                                                                             |
 | `overview.cards.p95Info`                       | 95 of 100 answers in this hour finished within this time.                                                                                            |
 | `overview.cards.p99Info`                       | 99 of 100 answers in this hour finished within this time.                                                                                            |
-| `overview.cards.worstP95`                      | Highest hourly p95 in this range: {{duration}}, at {{time}}                                                                                          |
+| `overview.cards.slowestHour`                   | Slowest hour in this range: <time>{{time}}</time>, p95 {{duration}}                                                                                  |
+| `overview.cards.latestSlowest`                 | The latest hour has the highest p95 in this range                                                                                                    |
 | `overview.chart.title`                         | Queries per hour, by answer                                                                                                                          |
 | `overview.chart.summary`                       | The most queries in one hour: {{queries, number}}, at {{time}}.                                                                                      |
 | `overview.chart.blockedSummary`                | The most blocked queries in one hour: {{blocked, number}}, at {{time}}.                                                                              |
@@ -740,6 +760,9 @@ lists:
 - [x] Put the line of the latest hour under the three times of Response time, so the figures of
       the three cards share one line, and give the cards one structure and one height, at the
       request of the maintainer.
+- [x] Name the latest hour beside the title of Response time, and the slowest hour of the range
+      with its p95 under the figures, or say once that the latest hour has the highest p95,
+      until the server gives percentiles of the whole range (decision 150 of the maintainer).
 
 ## Testing
 
@@ -803,6 +826,12 @@ lists:
   `donutSummary` gives the biggest part, the first of a tie, nothing for an empty donut, and "in
   all" only where every query has a part. `missingPhrase` gives no line for 0, and its count
   otherwise. Each swatch is a whole literal of the source.
+- `tests/features/overview/card-data.test.ts`: the sums of the cards, the rule count, and the
+  percentiles of the newest hour. The slowest hour has its own time, the oldest of two equal hours
+  is the slowest, the line names no second hour where the newest hour is the slowest, and a range
+  of one hour has no line. `words.test.ts` holds from the source that the latest hour is beside the
+  title, before the figures, that it describes the list of the figures, that the line of the
+  slowest hour has both of its words, and that its time is a span that does not wrap.
 - `tests/features/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
   point still meet the buckets of the server. It sets the old zone back at the end.
