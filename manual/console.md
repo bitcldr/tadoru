@@ -4,7 +4,7 @@
 alone, so a script on another host can call it with an API token. The socket in the runtime directory keeps serving as
 before. Only a binary built with the console holds the web console.
 [Build and test from source](building.md#build-with-the-web-console) says how to build one. Such a build holds the
-console release that the repository names, now `0.1.0-alpha.1`. While the console repository is private, the build
+console release that the repository names, now `0.1.0-alpha.2`. While the console repository is private, the build
 needs a GitHub token with read access to it.
 
 ## Turn on `api_listen`

@@ -1,12 +1,12 @@
 # The one release of tadoru-console that this server embeds. scripts/fetch-console.sh --pin
 # writes this file. A new console is a commit that changes it.
-version = "0.1.0-alpha.1"
-url = "https://github.com/TadoruDNS/tadoru-console/releases/download/v0.1.0-alpha.1/tadoru-console-0.1.0-alpha.1.zip"
-sha256 = "a60710a40a5d076776d2f647c814d295b69d35e48e4f2353d5026b80f1976efd"
+version = "0.1.0-alpha.2"
+url = "https://github.com/TadoruDNS/tadoru-console/releases/download/v0.1.0-alpha.2/tadoru-console-0.1.0-alpha.2.zip"
+sha256 = "10d9636918c2014658e65e7a456ea4187d722cbfb048799579a357c356314e77"
 
 [[file]]
 path = "404.html"
-sha256 = "88f69aea72f75f392187779e4b0767a9c6a94eba455c1bea2b840b66de26dc23"
+sha256 = "bf3ef63e576c966ec28a21b281b840a0d173d5f712ff18779a952895d6b1a375"
 
 [[file]]
 path = "apple-icon.png"
@@ -21,16 +21,16 @@ path = "assets/atkinson-hyperlegible-next-latin-wght-normal-BcXVPD7q.woff2"
 sha256 = "18b2a1a39a2fa298b0ba5390aca68462669826c90925656f1c1f6796e0e1bbaf"
 
 [[file]]
-path = "assets/index-Cvzhe7uT.css"
-sha256 = "d8c719153f04c21c5fd247e238d73d55499ce73444e2e494b7d985c4626655ea"
+path = "assets/index-BhszaHsq.css"
+sha256 = "5a15ec73c732e37a27963f8177d7e6af8e02c9d1d7a9fda585c780497f479410"
 
 [[file]]
-path = "assets/index-vVEA2rs9.js"
-sha256 = "932ef6c5d1d12fc552afc1ab5dfa9ab4dec445173b1625c06b5736b80956a6e3"
+path = "assets/index-DbfZA5DD.js"
+sha256 = "a073ba9b0b045c7e1dbfacaae47efeafbfe2367ff7da941b7ef7a662246d1c55"
 
 [[file]]
-path = "assets/page-aUX0mc91.js"
-sha256 = "142fe29e755c554cfa81ed8a580453a65680f51b094eebc519e61ab11ad8082f"
+path = "assets/page-BeF80RNF.js"
+sha256 = "36c0168ac1250d75d1094945b578e9eabbd1c2e8a3d6706d45c357c2e055d243"
 
 [[file]]
 path = "csp-hashes.json"
@@ -46,7 +46,7 @@ sha256 = "8b0ea4f1cfd80567e48af8b39fd04600b1b1ce7f3a74ff214fc3f3e62fb1d55d"
 
 [[file]]
 path = "index.html"
-sha256 = "88f69aea72f75f392187779e4b0767a9c6a94eba455c1bea2b840b66de26dc23"
+sha256 = "bf3ef63e576c966ec28a21b281b840a0d173d5f712ff18779a952895d6b1a375"
 
 [[file]]
 path = "theme.js"

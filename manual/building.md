@@ -42,7 +42,7 @@ To run the binary, read [Install and run](install.md).
 
 A plain build holds no web console. The feature `console` puts the pages of one console release into the binary, so
 `console_listen` can serve them. The file `crates/console-files/console.toml` names that release and the SHA-256 of each
-of its files. It now names the console release `0.1.0-alpha.1`. Fetch that release, then build with the feature:
+of its files. It now names the console release `0.1.0-alpha.2`. Fetch that release, then build with the feature:
 
 ```bash
 LANG=C.UTF-8 scripts/fetch-console.sh
