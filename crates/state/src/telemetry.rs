@@ -32,10 +32,14 @@ use crate::open::{Durability, Freed, Migration, Steps, open_committing_with};
 
 pub mod bands;
 #[cfg(test)]
+mod bands_fold_tests;
+#[cfg(test)]
 mod bands_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
 
+#[cfg(test)]
+mod budget_tests;
 #[cfg(test)]
 mod count_tests;
 mod filter;
@@ -1226,6 +1230,48 @@ const MIGRATIONS: &[Migration] = &[
             epoch INTEGER NOT NULL
         ) STRICT;
         INSERT INTO stats_lists_pages (id, pages, known, epoch) VALUES (1, 0, 0, 0);
+    ",
+    },
+    Migration {
+        version: 18,
+        statements: "
+        -- The questions of the hour in each of 42 bands of time, so a range of hours has its
+        -- percentiles within a band (ADR-329, `telemetry/bands.rs`). Band 0 is under 100 us, bands 1
+        -- to 40 are eight a decade up to 10 s, band 41 is 10 s and more, and a band holds its lower
+        -- edge. One blob, version 1: the byte 1, then one unsigned LEB128 count for each band, band
+        -- 0 first, with the zeros at the end left out. NULL for a bucket that a build before this
+        -- migration folded, until a new row lands in its hour, for an hour of 2^31 questions or
+        -- more, and for an hour with a negative time. The fold writes it with the bucket, so a
+        -- redaction, a purge, a prune and the clear of an hour of updates need nothing of their own.
+        ALTER TABLE stats_hourly ADD COLUMN bands BLOB;
+
+        -- The types and the codes of each hour move to tables without a rowid, so the counts of an
+        -- hour stay within the budget of ADR-320 with their bands (decision 168). A rowid table
+        -- keeps an index of its key beside it, and each rewrite of the current hour that drops a
+        -- key and adds another leaves a hole and takes a larger rowid. Keyed by `(hour, qtype)`,
+        -- the rows of an hour sit together, and a key that comes back takes the room of the one
+        -- that went. The copy reads every row of the two tables, so the prepare of this step checks
+        -- the room of twice their pages (`room.rs`).
+        CREATE TABLE stats_qtypes_new (
+            hour    INTEGER NOT NULL,
+            qtype   INTEGER NOT NULL,
+            queries INTEGER NOT NULL,
+            PRIMARY KEY (hour, qtype)
+        ) STRICT, WITHOUT ROWID;
+        INSERT INTO stats_qtypes_new (hour, qtype, queries)
+            SELECT hour, qtype, queries FROM stats_qtypes;
+        DROP TABLE stats_qtypes;
+        ALTER TABLE stats_qtypes_new RENAME TO stats_qtypes;
+        CREATE TABLE stats_rcodes_new (
+            hour    INTEGER NOT NULL,
+            rcode   INTEGER NOT NULL,
+            queries INTEGER NOT NULL,
+            PRIMARY KEY (hour, rcode)
+        ) STRICT, WITHOUT ROWID;
+        INSERT INTO stats_rcodes_new (hour, rcode, queries)
+            SELECT hour, rcode, queries FROM stats_rcodes;
+        DROP TABLE stats_rcodes;
+        ALTER TABLE stats_rcodes_new RENAME TO stats_rcodes;
     ",
     },
 ];
@@ -5948,6 +5994,14 @@ mod tests {
                     failures: 1,
                     ..Breakdown::default()
                 },
+                // 5 and 10 µs under 100, 1000 µs from 1 ms, and 50 ms from 42.2 ms.
+                bands: bands::Bands::new({
+                    let mut counts = [0; bands::BANDS];
+                    counts[0] = 2;
+                    counts[9] = 1;
+                    counts[22] = 1;
+                    counts
+                }),
             }
         );
         assert_eq!(
@@ -7535,6 +7589,9 @@ pub(crate) struct Bucket {
     /// `store_clients` off.
     pub devices: Option<i64>,
     pub breakdown: Breakdown,
+    /// The questions in each band of time. `None` for an hour with no question, and for one of
+    /// [`bands::LIMIT`] questions or more.
+    pub bands: Option<bands::Bands>,
 }
 
 /// Count one hour from its rows. Read-only, so a read of the current hour and the folding
@@ -7610,6 +7667,7 @@ pub(crate) fn bucket_of(
     if queries == 0 {
         return Ok(Bucket::default());
     }
+    let bands = bands_of(connection, hour, queries)?;
 
     // A device is a name of `clients.toml`, or an address with no name. The two carry a prefix
     // each, so a client named `192.0.2.7` and the unnamed address 192.0.2.7 are two devices. A
@@ -7687,13 +7745,9 @@ pub(crate) fn bucket_of(
         //
         // One query makes every percentile that query, which is what a bucket of
         // one means.
-        let rank = queries
-            .saturating_mul(share)
-            .saturating_add(99)
-            .saturating_div(100)
-            .max(1)
-            .min(queries);
-        let offset = rank - 1;
+        let total = u128::from(queries.unsigned_abs());
+        let rank = bands::nearest_rank(total, share.unsigned_abs()).unwrap_or(1);
+        let offset = i64::try_from(rank - 1).unwrap_or(i64::MAX);
         connection
             .query_row(
                 "SELECT elapsed_us FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'
@@ -7714,7 +7768,54 @@ pub(crate) fn bucket_of(
         p99_us: percentile(99)?,
         devices,
         breakdown,
+        bands,
     })
+}
+
+/// The bands of time of the `questions` questions of one hour, from its rows. `None` for an hour
+/// of [`bands::LIMIT`] questions or more, for an hour with a negative time, and where the rows do
+/// not sum to `questions`, which a read inside one snapshot with the count never gives.
+///
+/// A negative time comes only from a damaged or edited file. The exact percentiles of the hour sort
+/// it first and answer its size, so no band could hold the figure that they give. The hour keeps no
+/// bands, and a range leaves it out.
+///
+/// One walk of the times of the hour, counted here. 41 sums in the statement that counts the hour
+/// took the fold of an hour of 1,000,000 rows from 11.6 s to 15.1 s (`99-reference/benchmarks.md`,
+/// "The bands of time in the fold").
+fn bands_of(
+    connection: &Connection,
+    hour: i64,
+    questions: i64,
+) -> Result<Option<bands::Bands>, StoreError> {
+    const FAILED: &str = "counting the bands of time of an hour";
+    if questions.unsigned_abs() >= bands::LIMIT {
+        return Ok(None);
+    }
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT elapsed_us FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
+        )
+        .map_err(|error| StoreError::failed(FAILED, &error))?;
+    let mut rows = statement
+        .query(params![hour, hour + HOUR_MS])
+        .map_err(|error| StoreError::failed(FAILED, &error))?;
+    let mut counts = [0u64; bands::BANDS];
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| StoreError::failed(FAILED, &error))?
+    {
+        let elapsed: i64 = row
+            .get(0)
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
+        if elapsed < 0 {
+            return Ok(None);
+        }
+        if let Some(count) = counts.get_mut(bands::band_of(elapsed)) {
+            *count += 1;
+        }
+    }
+    Ok(bands::Bands::of_hour(counts, questions))
 }
 
 /// One top list of one hour, with a row carrying the remainder, from the rows. Read-only.
@@ -8159,9 +8260,9 @@ fn write_hour(
             "INSERT INTO stats_hourly
                  (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
                   authoritative, forwarded, recursed, local, stale, synthesized, failures,
-                  udp, tcp, tls, https, quic)
+                  udp, tcp, tls, https, quic, bands)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21)
+                     ?17, ?18, ?19, ?20, ?21, ?23)
              ON CONFLICT (hour) DO UPDATE SET
                  queries = excluded.queries,
                  blocked = excluded.blocked,
@@ -8182,7 +8283,8 @@ fn write_hour(
                  tcp = excluded.tcp,
                  tls = excluded.tls,
                  https = excluded.https,
-                 quic = excluded.quic",
+                 quic = excluded.quic,
+                 bands = excluded.bands",
             params![
                 hour,
                 bucket.queries,
@@ -8206,6 +8308,7 @@ fn write_hour(
                 parts.transports.https,
                 parts.transports.quic,
                 counted.clients.is_some(),
+                bucket.bands.map(|bands| bands.encode()),
             ],
         )
         .map_err(|error| StoreError::failed("writing an hourly bucket", &error))?;

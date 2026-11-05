@@ -20,10 +20,14 @@ asks for at most about twice the size of the log. The upgrade also builds an ind
 by time taken. It checks for free space of about 128 bytes for each row first, and the sort that
 builds the index needs temporary room too, which the server does not check. Then it adds the
 column of the path of an answer, the columns of the transport and of the AA bit, the columns and
-the table of the new counts of each hour, and three tables of the lists of each hour by record
-type, by response code and by blocked name. These steps rewrite no row, so the server checks no
-free space before them. An hour that the server counted before the upgrade has none of the three
-lists, until a new row of that hour comes. Until it ends, the routes of the log answer 503
+the table of the new counts of each hour, three tables of the lists of each hour by record
+type, by response code and by blocked name, and the bands of time of each hour. These steps rewrite
+no row, so the server checks no free space before them. An hour that the server counted before the
+upgrade has none of the three lists and no bands of time, until a new row of that hour comes. The
+upgrade to the bands of time also copies the record types and the response codes of every hour
+once, into a smaller layout. It checks for free space of twice their size first, a few megabytes on
+a home network and up to a few hundred for five years of the busiest hours, and with less it does
+not open the log, as for the copy above. Until it ends, the routes of the log answer 503
 `query-log-starting`, and the rows of the queries wait in memory, 4096 of them at most. Past
 that, a row is lost and counted. A crash, or a stop that comes while the log still opens, loses
 the rows that wait. [When something is refused](troubleshooting.md) has more, under "The query

@@ -31,12 +31,12 @@ One row per hour per counted thing:
 
 | Table            | Key                        | Holds                          |
 | ---------------- | -------------------------- | ------------------------------ |
-| `stats_hourly`   | hour                       | Totals: queries, blocked, cached, failed, the latency percentiles, and since migration 15 the devices, the sources, the failures and the transports (`10-web-console/07-hourly-stats.md`) |
+| `stats_hourly`   | hour                       | Totals: queries, blocked, cached, failed, the latency percentiles, and since migration 15 the devices, the sources, the failures and the transports (`10-web-console/07-hourly-stats.md`), and since migration 18 the bands of time (ADR-329) |
 | `stats_kept`     | hour                       | The devices and the transports of an hour as a redaction of `client` found them |
 | `stats_clients`  | hour, client               | Queries and blocked, per client |
 | `stats_domains`  | hour, domain               | Queries and blocked, per domain |
-| `stats_qtypes`   | hour, qtype                | Queries per record type: the 32 most frequent, and -1 for the rest (since migration 16, `10-web-console/07-hourly-stats.md`) |
-| `stats_rcodes`   | hour, rcode                | Queries per response code: the 16 most frequent, and -1 for the rest |
+| `stats_qtypes`   | hour, qtype                | Queries per record type: the 32 most frequent, and -1 for the rest (since migration 16, `10-web-console/07-hourly-stats.md`; without a rowid since migration 18) |
+| `stats_rcodes`   | hour, rcode                | Queries per response code: the 16 most frequent, and -1 for the rest (without a rowid since migration 18) |
 | `stats_blocked`  | hour, name                 | Blocked queries, per name: the 1000 most blocked, and `other` for the rest |
 | `stats_lists_pages` | one row                 | The pages of `stats_domains`, `stats_clients` and `stats_blocked`, which each write of them counts (since migration 17, ADR-323) |
 
@@ -70,9 +70,16 @@ default size"):
   55 ms, and of 24 hours of full lists about 0.44 s (`99-reference/benchmarks.md`, "The fold of a busy hour on a snapshot of its
   own").
 - An hour of lists, with 1000 names, 1000 clients and 1000 blocked names, takes 217 to 307 KB
-  of pages, by the length of the names. An hour of counts takes 175 bytes in a log with three record
-  types and one code, and 2.5 KiB at most. The fold rewrites the types and the codes of an hour in
-  place, so a key that stays keeps its row at each pass (decision 164).
+  of pages, by the length of the names. An hour of counts takes 207 bytes of data in a log with
+  three record types and one code, with its bands of time (175 before them). The worst hour takes
+  1,478 bytes of pages, under the 2,560 that the 60 KiB a day of ADR-320 gives it. A test writes it
+  as the fold writes the current hour, 12 times, at 2000 hours: every count grows from 1 to the
+  widest, the types and the codes join from one key to 32 and 16 with the largest keys, one tail
+  key leaves and one joins at each pass, and the bands grow from 43 bytes to 176
+  (`telemetry/budget_tests.rs`). In rowid tables, as before migration 18, the types and the codes
+  took that hour to 2,842 bytes: a key that leaves leaves a hole, a key that joins takes a larger
+  rowid, and each table keeps an index of its key beside it. So migration 18 copies them into
+  tables without a rowid (decision 168). The fold also rewrites them in place (decision 164).
 - The measure of the lists by `dbstat` reads every page of the three tables: about 0.1 s at the
   default share of 128 MiB (an estimate from the run at 552 MiB), 1.8 s at 2 GiB of lists, and from
   about 20 s to 164 s at 16 GiB, the share at the top
@@ -94,7 +101,9 @@ are not something two passes can add up anyway. The cost is reading the
 current hour again on every pass, which for the networks this server is for is
 thousands of rows. A histogram per bucket makes it incremental, at the price of
 percentiles that are approximate. Exactness comes first here. This paragraph names the other way, for
-whoever finds the cost too high.
+whoever finds the cost too high. Since ADR-329, a bucket also counts its questions in bands of time,
+beside its exact percentiles, so a range of hours has figures of its own ("The bands of time"
+below). The fold still rebuilds each hour from its rows, and the percentiles of an hour stay exact.
 
 Not a trigger on insert, for the reason `11-query-log.md` gives about pruning:
 an insert on the query path must be one insert.
@@ -244,6 +253,45 @@ median. Found by review.
 The 50th, 95th and 99th, computed per bucket. An average latency hides exactly
 the thing an operator is looking for: a small number of very slow answers is
 what a person notices, and it barely moves a mean.
+
+### The bands of time
+
+The exact percentiles of two hours do not add, so they give no figure for a range of hours. So each
+bucket also keeps how many of its questions were answered in each of 42 bands of time (ADR-329,
+`telemetry/bands.rs`):
+
+| Band     | Holds                                                         |
+| -------- | ------------------------------------------------------------- |
+| 0        | Under 100 µs, a 0 included                                    |
+| 1 to 40  | From one edge to the next, eight a decade, from 100 µs to 10 s |
+| 41       | 10 s and more                                                 |
+
+The edges of each decade are 1.00, 1.33, 1.78, 2.37, 3.16, 4.22, 5.62 and 7.50 times its start, in
+whole microseconds. A band holds its lower edge and not its upper one, and two finite edges next to
+each other differ by at most 34 %. The questions are those of the exact percentiles: every
+question of the hour, a blocked one included, and no update. An hour with a negative time, which
+only a damaged or edited file holds, keeps no bands: its exact percentiles sort such a time first
+and answer its size, so no band would hold the figure that they give.
+
+The fold counts the bands in one walk of the times of the hour, in the snapshot that counts it,
+and keeps them only where they sum to its `queries`. One sum below each edge in the statement that
+counts the hour cost far more (`99-reference/benchmarks.md`, "The bands of time in the fold"). It
+writes them in the upsert of the bucket, in the
+transaction of the publication with the watermark (ADR-325). A redaction clears no time, and the
+bands name no machine and no name, so no switch covers them and a redaction keeps them. The prune
+and the clear of an hour of updates take them with the row. An hour of 2^31 questions or more,
+596,000 a second for a whole hour, keeps none.
+
+They are one blob of `stats_hourly.bands`, version 1: the byte 1, then one unsigned LEB128 count
+for each band, band 0 first, with every 0 at the end left out. A blob holds 176 bytes at most and
+about 40 in a typical hour. The decoder takes only what the encoder writes: a blob of another
+version, of more than 42 counts, with a count that is cut short, longer than its shortest form or
+of 2^31 or more, or with a 0 at its end, is no bands, and the hour has none. The fuzz target
+`bands_decode` holds the two to each other. A bucket of a build before migration 18 has no bands
+until a new row lands in its hour, and nothing fills it in from the rows that are still kept.
+Columns, one a band, did not fit the budget of the counts of an hour: 42 of them took 2,542 bytes
+an hour in the worst case, written once (`99-reference/benchmarks.md`, "The counts of the worst
+hour").
 
 ### Prometheus is not this
 

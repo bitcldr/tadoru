@@ -2117,7 +2117,8 @@ Both runs ran at a load average of 15 to 25.
 The size of an hour. In this fixture an hour of counts (`stats_hourly`, `stats_kept`,
 `stats_qtypes`, `stats_rcodes`) holds 175 bytes of data, because the fixture has three record
 types and one response code. That is not the worst case, which is 32 types and 16 codes at about
-2.5 KiB (`Retention::COUNTS_PER_DAY`), and the test does not measure it. Four small trees take
+2.5 KiB (`Retention::COUNTS_PER_DAY`), and the test does not measure it. "The counts of the worst hour" below
+measures it. Four small trees take
 four pages, so a store with few hours reads as 12 KiB; the figure of an hour is its data. An hour
 of lists, with 1000 names, 1000 clients and 1000 blocked names, took 217,000 bytes in pages here
 (the file said "about 200 KiB" before), and 307,000 bytes in the lists test below, whose names are
@@ -2416,3 +2417,58 @@ and 204 ms for the whole start. The slowest start of all was 255 ms.
   by the store. The rest is what `open_witness` does at a start beyond that read: the integrity
   check of the file and the two prunes, of the applied commands and of the passed quarantine rows.
 - The fill took 2.5 s, in batches of 10,000 rows. A start does not pay it.
+
+## The counts of the worst hour
+
+Measured 2026-11-05 by `the_counts_of_the_worst_hour_fit_the_budget` in
+`crates/state/src/telemetry/budget_tests.rs`, which runs in `cargo test`, on the bundled SQLite
+(3.50.2). The budget is `Retention::COUNTS_PER_DAY / 24`, 2,560 bytes (ADR-320). The figure is the
+pages of the four tables of the counts and their indexes, from `dbstat`, for each hour.
+
+The test writes each hour 12 times through the code of the fold, as the fold writes the current
+hour every five minutes, at 2000 hours. Each hour has a row of `stats_kept`. On the path of the
+current hour, every count of the bucket grows from 1 to 2^31 - 1, and the three times to
+`i64::MAX`. The record types and the response codes join from one key to 32 and 16, with the
+largest keys, and at each pass one tail key leaves and another joins. The bands of time grow from a
+blob of 43 bytes to one of 176, seven counts of five bytes and 35 of four, the most that an hour of
+fewer than 2^31 questions can hold.
+
+| The types and the codes of an hour            | Bytes of pages an hour |
+| --------------------------------------------- | ---------------------- |
+| Rowid tables, rewritten in place, with bands  | 2,842                  |
+| Without a rowid (migration 18), in place      | 1,478                  |
+| Without a rowid, deleted and inserted again   | 1,478                  |
+
+A rowid table keeps an index of its key beside it. A key that leaves leaves a hole in a page, and a
+key that joins takes a larger rowid at the end of the table, so the holes stay. The first gate of
+this task kept every key from the first pass and every count wide, and gave 2,348 bytes in rowid
+tables rewritten in place, and 2,607 where they were deleted and inserted again at 300 hours. Two
+reviews measured 2,799 bytes with keys that alternate and 2,867 with rowids past 2^21. A table
+without a rowid holds the rows of an hour together by its key, and has no rowid to grow, so
+migration 18 copies the two tables into such tables (decision 168).
+
+The widest bands of time (ADR-329) are a blob of 176 bytes. On a scratch program, at 2000 hours
+written once, 42 columns of 4-byte counts took 2,542 bytes an hour with the rowid tables, and a blob
+of 175 bytes 2,492. So the bands are one blob.
+
+## The bands of time in the fold
+
+Measured 2026-11-05 in release mode, on the machine of the sections above, at a load average of 11
+to 18, by `the_live_read_at_the_size_of_the_log` and `the_time_of_one_count`, as in "The live read
+at the default size". The base is `9d14b730`, and the other two runs are the lane of ADR-329 with
+each way of counting the bands of time. One run each.
+
+| What                                                   | Base    | 41 sums | One walk |
+| ------------------------------------------------------ | ------- | ------- | -------- |
+| The fold of the busiest hour, 1,000,000 rows           | 11.6 s  | 15.1 s  | 12.1 s   |
+| The fold of 130 hours of 20,000 rows (6 passes)        | 19.6 s  | 22.5 s  | 20.5 s   |
+| One count of two live hours of 30,000 rows             | 0.29 s  | 0.38 s  | 0.31 s   |
+| The live read of `top`, the same hours                 | 0.30 s  | 0.37 s  | 0.31 s   |
+
+"41 sums" is one `SUM(elapsed_us < edge)` for each edge, in the statement that counts the hour.
+"One walk" reads the times of the hour in a statement of its own, in the same snapshot, and counts
+them in Rust: this is what the fold does. A scratch program on the same SQLite, with 1,000,000 rows
+in a file, gave the reason: the 41 sums added 1.17 s to a statement of 0.88 s, and the walk took
+0.22 s. The sums of the bundled SQLite cost more than those of a newer one on the command line,
+which added 1.08 s to 0.79 s, and more again in the table of the log, with its wider rows. The
+counts of an hour in this fixture take 207 bytes of data, against 175 before the bands.

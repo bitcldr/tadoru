@@ -45,6 +45,29 @@ fn bucket(connection: &Connection, hour: i64) -> Option<[i64; 4]> {
         .unwrap()
 }
 
+/// The bands of time of the bucket of `hour`, where it has a bucket with bands.
+fn bands_of(connection: &Connection, hour: i64) -> Option<bands::Bands> {
+    let blob: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT bands FROM stats_hourly WHERE hour = ?1",
+            [hour],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+        .flatten();
+    blob.map(|blob| bands::Bands::decode(&blob).unwrap())
+}
+
+/// The bands of the times `times`, in microseconds.
+fn bands_from(times: &[i64]) -> bands::Bands {
+    let mut counts = [0; bands::BANDS];
+    for elapsed in times {
+        counts[bands::band_of(*elapsed)] += 1;
+    }
+    bands::Bands::new(counts).unwrap()
+}
+
 /// The keys of a list of `hour`, in order.
 fn keys(connection: &Connection, table: &str, hour: i64) -> Vec<String> {
     let column = if table == "stats_clients" {
@@ -164,9 +187,11 @@ fn every_pass_with_rows_goes_to_the_thread() {
 
 /// A pass reads one snapshot. Rows that come while it is held inside its first hour reach
 /// neither the list of that hour nor the bucket of the next, which keeps its two questions of
-/// 100 and 200 µs. The watermark moves to the last row of the snapshot, the 6th, so the next pass
-/// folds the rows that came. Breaks: read with no read transaction, and the late name is in the
-/// list; publish the largest id of the file, and the next pass folds nothing.
+/// 100 and 200 µs, in its counts and in its bands: the late answer of 9000 µs, in a band of its
+/// own, is in neither. The watermark moves to the last row of the snapshot, the 6th, so the next
+/// pass folds the rows that came, and counts the late answer in its band once. Breaks: read with no
+/// read transaction, and the late name is in the list; publish the largest id of the file, and the
+/// next pass folds nothing.
 #[test]
 fn a_pass_reads_one_snapshot_and_publishes_its_last_row() {
     let log = log();
@@ -197,12 +222,25 @@ fn a_pass_reads_one_snapshot_and_publishes_its_last_row() {
         ]
     );
     assert_eq!(bucket(&log.writer, NEXT), Some([2, 100, 200, 200]));
+    assert_eq!(bands_of(&log.writer, NEXT), Some(bands_from(&[100, 200])));
+    assert_eq!(
+        bands_of(&log.writer, HOUR),
+        Some(bands_from(&[100, 200, 300, 400]))
+    );
     assert_eq!(log.watermark(), Some(6));
 
     folding.due_now();
     assert_eq!(answered(&mut folding, &log), "written");
     assert!(keys(&log.writer, "stats_domains", HOUR).contains(&String::from("late.example.")));
     assert_eq!(bucket(&log.writer, NEXT), Some([3, 200, 9000, 9000]));
+    assert_eq!(
+        bands_of(&log.writer, NEXT),
+        Some(bands_from(&[100, 200, 9000]))
+    );
+    assert_eq!(
+        bands_of(&log.writer, HOUR),
+        Some(bands_from(&[100, 200, 300, 400, 900]))
+    );
     assert_eq!(log.watermark(), Some(8));
 }
 
@@ -222,6 +260,7 @@ fn a_reader_sees_a_publication_whole() {
         let reader =
             Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         assert_eq!(bucket(&reader, HOUR).unwrap()[0], 4);
+        assert_eq!(bands_of(&reader, HOUR).unwrap().total(), 4);
         assert_eq!(keys(&reader, "stats_domains", HOUR).len(), 4);
         let watermark: i64 = reader
             .query_row("SELECT folded_rowid FROM stats_watermark", [], |row| {
@@ -238,12 +277,14 @@ fn a_reader_sees_a_publication_whole() {
     assert_eq!(outcome, "written");
     assert!(looked.load(Ordering::SeqCst), "the reader did not look");
     assert_eq!(bucket(&log.writer, HOUR).unwrap()[0], 6);
+    assert_eq!(bands_of(&log.writer, HOUR).unwrap().total(), 6);
     assert_eq!(keys(&log.writer, "stats_domains", HOUR).len(), 6);
 }
 
 /// A pass that a thread read before a redaction with the purge of the lists is dropped, so no
-/// name that the redaction cleared comes back in a list. The redaction cancels no pass here, so
-/// the check alone drops it. The next pass starts at once, and reads
+/// name that the redaction cleared comes back in a list, and neither its bands nor its watermark
+/// are written. The redaction cancels no pass here, so the check alone drops it. The redaction
+/// clears no time, so the next pass writes the same bands. The next pass starts at once, and reads
 /// the rows as the redaction left them. Break: no check of the generation, and the lists hold the
 /// names of the snapshot again.
 #[test]
@@ -263,8 +304,13 @@ fn a_pass_read_before_a_purge_is_dropped() {
         "a redaction or a fold came after the read"
     );
     assert_eq!(log.watermark(), None);
+    assert_eq!(bands_of(&log.writer, HOUR), None);
     assert_eq!(answered(&mut folding, &log), "written");
     assert_eq!(bucket(&log.writer, HOUR).unwrap()[0], 4);
+    assert_eq!(
+        bands_of(&log.writer, HOUR),
+        Some(bands_from(&[100, 200, 300, 400]))
+    );
     assert_eq!(keys(&log.writer, "stats_domains", HOUR), ["other"]);
     assert_eq!(
         keys(&log.writer, "stats_blocked", HOUR),
