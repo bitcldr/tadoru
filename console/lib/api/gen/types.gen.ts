@@ -4808,6 +4808,17 @@ export type TopBlocked = {
      */
     names: Array<BlockedRank>;
     /**
+     * Whether an hour of the range after `names_since` had blocked questions and its list names
+     * no blocked name: it holds no list, because `store_names` was off then, a purge cleared it
+     * or an older build counted it, or `other` alone, because its questions named nothing. Its
+     * blocked questions are in `other` alone. The hour that holds now counts as for
+     * `names_since`. False where `names_since` is absent: then no hour names a blocked name. It
+     * is narrower than `exact`, which is also false for a list cut at 1000 names, an hour before
+     * `names_since` that had blocked questions, and a current hour that the answer did not count
+     * from the query log.
+     */
+    names_missing: boolean;
+    /**
      * The start of the oldest hour of the range whose list names a blocked name, in milliseconds
      * since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names
      * one.
@@ -8534,7 +8545,7 @@ export type OneResponse = OneResponses[keyof OneResponses];
 
 export type PatchData = {
     /**
-     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name
+     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing
      */
     body: {
         [key: string]: unknown;
@@ -8577,7 +8588,7 @@ export type PatchErrors = {
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve
+     * The running revision holds no zone of an operator and no stub zone with this id
      */
     404: Problem;
     /**
@@ -8597,7 +8608,7 @@ export type PatchErrors = {
      */
     415: Problem;
     /**
-     * `name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use
+     * `name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with
      */
     422: Problem;
     /**

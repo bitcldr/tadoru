@@ -6381,7 +6381,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "The names with the most blocked questions across a range.",
-        "description": "Ranked by the blocked questions, so a name that is blocked often and asked less than the\nbusiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds\nnow, and the hour before it in the minutes after it ended, come from the query log where the\nlists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is\nthe whole truth, and `names_since` how far back it names anything.\n\nRole: any role.",
+        "description": "Ranked by the blocked questions, so a name that is blocked often and asked less than the\nbusiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds\nnow, and the hour before it in the minutes after it ended, come from the query log where the\nlists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is\nthe whole truth, and `names_since` how far back it names anything. `names_missing` says\nwhether a later hour with blocked questions names nothing.\n\nRole: any role.",
         "operationId": "top_blocked",
         "parameters": [
           {
@@ -6438,6 +6438,7 @@
                       "key": "other"
                     }
                   ],
+                  "names_missing": false,
                   "names_since": 1789134000000
                 }
               }
@@ -7430,7 +7431,7 @@
           }
         ],
         "requestBody": {
-          "description": "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name",
+          "description": "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing",
           "content": {
             "application/json": {
               "schema": {
@@ -7490,7 +7491,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "description": "The running revision holds no zone of an operator and no stub zone with this id",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7540,7 +7541,7 @@
             }
           },
           "422": {
-            "description": "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use",
+            "description": "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14165,7 +14166,7 @@
       "TopBlocked": {
         "type": "object",
         "description": "The names with the most blocked questions across a range.",
-        "required": ["names", "exact"],
+        "required": ["names", "exact", "names_missing"],
         "properties": {
           "exact": {
             "type": "boolean",
@@ -14177,6 +14178,11 @@
               "$ref": "#/components/schemas/BlockedRank"
             },
             "description": "The most blocked first, then one `other` row for what the answer left out."
+          },
+          "names_missing": {
+            "type": "boolean",
+            "description": "Whether an hour of the range after `names_since` had blocked questions and its list names\nno blocked name: it holds no list, because `store_names` was off then, a purge cleared it\nor an older build counted it, or `other` alone, because its questions named nothing. Its\nblocked questions are in `other` alone. The hour that holds now counts as for\n`names_since`. False where `names_since` is absent: then no hour names a blocked name. It\nis narrower than `exact`, which is also false for a list cut at 1000 names, an hour before\n`names_since` that had blocked questions, and a current hour that the answer did not count\nfrom the query log.",
+            "example": false
           },
           "names_since": {
             "type": "integer",

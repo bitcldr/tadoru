@@ -54,10 +54,11 @@ cover a range one hour later than the hours. The next poll reads them all again 
   `names_missing` is `true` where a later hour with questions names no key. The page gives notes
   from both where names were lost ("How far back a list reaches"). A body without `ranks`, as
   from a server of contract 2, gives a problem of the type `console/bad-body`.
-- `GET /api/stats/top-blocked` answers `{ names, exact, names_since }`. `names` is
+- `GET /api/stats/top-blocked` answers `{ names, exact, names_since, names_missing }`. `names` is
   `[{ key, blocked }]`, most blocked first, with one last `other` row. The page sends `limit=10`.
-  `names_since` follows the blocked names. `exact` is `false` where an hour of the range holds a
-  part of its list of blocked names, or none. A body without `names` gives a problem of the type
+  `names_since` and `names_missing` follow the blocked names. `exact` is `false` where an hour of
+  the range holds a part of its list of blocked names, or none, so it is `false` too where
+  `names_missing` is `true`. A body without `names` gives a problem of the type
   `console/bad-body`.
 - A server that keeps no lists answers 503 to `GET /api/blocking/sources`.
 
@@ -474,29 +475,38 @@ hours first:
   has one note at most, `reachNone`, and shows it in place of "No queries in this range".
 
 The top blocked names have a rule of their own, `blockedNotes(hours, read, range)`, and
-`blockedListNotes` as the page shows them. Their `names_since` follows the blocked names, so the
-hours count their blocked queries, not all of them. A range that blocks nothing in its first
-hours then loses no name. Their later hours have no `names_missing`. `exact` says more: it is
-`false` where an hour holds a part of its list, such as an hour of more than 1000 blocked names.
+`blockedListNotes` as the page shows them. Their `names_since` and `names_missing` follow the
+blocked names, so the hours count their blocked queries, not all of them. A range that blocks
+nothing in its first hours then loses no name. `exact` says more: it is `false` where an hour holds
+a part of its list, such as an hour of more than 1000 blocked names. Each case has one note.
+`blockedSince` and `blockedMissing` can show together, the older hours first, as on the other
+lists:
 
 | Case                                                        | Note                          |
 | ----------------------------------------------------------- | ----------------------------- |
 | An hour with blocked queries starts before `names_since`    | `overview.top.blockedSince`   |
 | An hour with blocked queries, and no `names_since`          | `overview.top.blockedNone`    |
-| `exact` is `false`, and neither of these                    | `overview.top.blockedInexact` |
+| `names_missing` is `true`, with `names_since`               | `overview.top.blockedMissing` |
+| `exact` is `false`, and no note above                       | `overview.top.blockedInexact` |
 | None of these, such as a range that blocks nothing at first | No note                       |
 
 - The notes of `names_since` have keys of their own, because their words also name an older
   Tadoru release. Right after the upgrade to a server with the route, the older hours have no
   list of blocked names, because the older release counted none.
-- The note of `exact` names no cause, because the server does not say which one it is. The
-  manual names the causes.
-- An hour with blocked queries before `names_since` holds no list, so `exact` is `false` for it
-  too. Its note says it all, so the list shows one note at most. The server does not say which
-  hours hold a part of a list, so the console cannot tell whether a later hour lost names too.
-  `names_missing` on `TopBlocked` would say it, and it has a row in
-  `docs/99-reference/server-requests.md`.
-- Without the hours, only the note of `exact` shows, because the server gives it.
+- The words of `blockedMissing` name an older Tadoru release too, because an older build can
+  count a later hour, and not the size of the query log, because the size takes the oldest hours
+  first.
+- `exact` is `false` for each case above, because each hour that lost its names holds no list.
+  Each note above already says that the list misses names, so the note of `exact` shows only
+  where no other note shows. With the hours, it then means an hour that holds a part of its list:
+  an hour of more than 1000 blocked names, or the hour that holds now while the server counts it.
+- The note of `exact` names no cause, because until the hours are read, or when their read
+  fails, it can also stand for `blockedSince` or `blockedNone`: an hour before `names_since`, or
+  a range with no `names_since`. The manual names the causes.
+- Without the hours, the note of `names_missing` shows, or else the note of `exact`, because the
+  server gives both.
+- A server before `names_missing` of `TopBlocked` leaves the field out. Then the list has no note
+  of the later hours, and the note of `exact` covers them, as before.
 
 ### Words on the screen
 
@@ -561,6 +571,7 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 | `overview.top.noBlocked`                       | No blocked queries in this range                                                                                                                     |
 | `overview.top.blockedSince`                    | The list counts from {{time}} on. An older Tadoru release, the size of the query log, the privacy settings or a clear took the lists before it.      |
 | `overview.top.blockedNone`                     | This range has no list. An older Tadoru release, the size of the query log, the privacy settings or a clear took its lists.                          |
+| `overview.top.blockedMissing`                  | Some hours after {{time}} have no list. An older Tadoru release, the privacy settings or a clear took their lists.                                   |
 | `overview.top.blockedInexact`                  | Some hours of this range hold only part of their blocked names, or none.                                                                             |
 | `overview.top.reachSince`                      | The list counts from {{time}} on. Older hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log. |
 | `overview.top.reachNone`                       | This range has no list. Its hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.             |
@@ -652,8 +663,9 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
 - [x] Say under a top list that some later hours of the range lost their names, from
       `names_missing` of `GET /api/stats/top`, beside the note of `names_since`.
 - [ ] Take the screenshots, in both themes, at 360 px and wide, of every state, and of the popup
-      opened by hover, tap and keyboard. Check the keyboard and touch paths by hand. This needs a
-      browser.
+      opened by hover, tap and keyboard. Among them, the top blocked names with `blockedSince` and
+      `blockedMissing` together, and with `blockedMissing` alone. Check the keyboard and touch
+      paths by hand. This needs a browser.
 - [x] Draw the top blocked names from `GET /api/stats/top-blocked`, where the probe of the panel
       is ready, and let `WaitingPanel` show the content of a panel that draws. Compare the
       probes with the OpenAPI document of the server on `main` (54811de8): all five meet it.
@@ -672,6 +684,9 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
       line under the ring (decision 140 of the maintainer, ADR-059).
 - [x] Give the chart of queries the title of its panel as its name, and a line for a screen
       reader that sums it up, as the chart of devices has.
+- [x] Say under the top blocked names that some later hours lost their names, from
+      `names_missing` of `GET /api/stats/top-blocked`, beside the note of `names_since`. Show the
+      note of `exact` only where no other note shows.
 
 ## Testing
 
@@ -703,8 +718,10 @@ hours then loses no name. Their later hours have no `names_missing`. `exact` say
   of `names_missing` without the hours. A test of the source holds that both lists pass
   `listNotes`. For the top blocked names: the hours count their blocked queries, an hour with
   blocked queries before `names_since` gives `blockedSince` alone, no `names_since` gives
-  `blockedNone`, and `exact` false gives `blockedInexact`, also without the hours. The words of
-  the first two name an older Tadoru release, and the third names no cause.
+  `blockedNone`, `names_missing` gives `blockedMissing` with and without the hours, beside
+  `blockedSince` and in place of `blockedInexact`, and `exact` false with no other note gives
+  `blockedInexact`, also without the hours and from a server without `names_missing`. The words
+  of the first three name an older Tadoru release, and the last names no cause.
 - `tests/features/overview/series.test.ts`: one point per hour, zeros for an hour without a
   bucket, Answered never below 0, the parts and their tokens, `hasQueries`, and the ticks of the
   time axis, also under `Asia/Kolkata`. `queriesSummary` gives the busiest hour and the hours with

@@ -22,7 +22,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | The servers that recursion asked, in each row of the query log             | none    | The path of one answer                |
 | Routes that forward a per-node request to another node (14.09)             | none    | Phase 05                              |
 | Which list or rule blocks a name for a device (10.05)                      | E6      | Search lists                          |
-| `names_missing` on `TopBlocked`, as on `TopList`                           | none    | The note of the top blocked names     |
 | The settings of `zone.toml` in `GET /api/zones/{id}`                       | none    | The page of one zone                  |
 | A filter of the records of a zone by name and by type                      | none    | The page of one zone                  |
 | Per record, the time of its last change (09.07)                            | none    | The records table of a zone           |

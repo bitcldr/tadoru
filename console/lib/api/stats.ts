@@ -14,8 +14,9 @@ export type Rank = Gen.Rank
 // the range whose list names a key, and `names_missing`, whether a later hour with questions names
 // no key. The overview gives its notes from both where names were lost.
 export type TopRanks = Gen.TopList
-// The names with the most blocked questions: the names, `names_since` of the blocked names, and
-// `exact`, whether every hour of the range holds its whole list of blocked names.
+// The names with the most blocked questions: the names, `names_since` and `names_missing` of the
+// blocked names, and `exact`, whether every hour of the range holds its whole list of blocked
+// names.
 export type TopBlocked = Gen.TopBlocked
 export type BlockedRank = Gen.BlockedRank
 

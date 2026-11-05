@@ -23,15 +23,35 @@ export type ListReach = Range & Pick<TopRanks, "names_since" | "names_missing">
 // Only the hours of the read of the list count. A poll that crosses the start of an hour can read
 // the hours one hour earlier than the list, and that hour is not part of the list.
 export function namesNotes(hours: readonly Hour[] | undefined, reach: ListReach, range: OverviewRange): Phrase[] {
-  const notes = beforeNotes(hours, reach, range, (hour) => hour.queries, LIST_KEYS)
-  if (reach.names_since !== undefined && reach.names_missing) {
-    notes.push({ key: "overview.top.reachMissing", values: { time: hourTime(reach.names_since, range) } })
-  }
-  return notes
+  return [
+    ...beforeNotes(hours, reach, range, (hour) => hour.queries, LIST_KEYS),
+    ...missingNotes(reach, range, LIST_KEYS),
+  ]
 }
 
-// The keys of the notes of the hours before `names_since`, for the lists of names and devices.
-const LIST_KEYS = { since: "overview.top.reachSince", none: "overview.top.reachNone" }
+// The keys of the notes of a list: `since` and `none` for the hours before `names_since`, and
+// `missing` for the later hours that `names_missing` says.
+type NoteKeys = { since: string; none: string; missing: string }
+
+// The keys of the notes of the lists of names and devices.
+const LIST_KEYS: NoteKeys = {
+  since: "overview.top.reachSince",
+  none: "overview.top.reachNone",
+  missing: "overview.top.reachMissing",
+}
+
+// The note of the later hours: `names_missing` true, with `names_since`. The note gives the hour
+// of `names_since`, because the lost hours come after it. The server answers false where
+// `names_since` is absent, and a true there names no hour to start from. A server before
+// `names_missing` leaves it out, and then it gives no note.
+function missingNotes(
+  reach: Range & { names_since?: number; names_missing?: boolean },
+  range: OverviewRange,
+  keys: NoteKeys,
+): Phrase[] {
+  if (reach.names_since === undefined || !reach.names_missing) return []
+  return [{ key: keys.missing, values: { time: hourTime(reach.names_since, range) } }]
+}
 
 // The note of the hours before `names_since`: an hour of the read of the list that counted
 // questions of the list, and starts before `names_since`, or a list with no `names_since` at all.
@@ -41,7 +61,7 @@ function beforeNotes(
   reach: Range & { names_since?: number },
   range: OverviewRange,
   count: (hour: Hour) => number,
-  keys: { since: string; none: string },
+  keys: NoteKeys,
 ): Phrase[] {
   const since = reach.names_since
   const lost = (hours ?? []).some(
@@ -54,22 +74,36 @@ function beforeNotes(
 }
 
 // What the top blocked names say about their own reach, with the range that their read asked
-// for. `names_since` follows the blocked names. `exact` is false where any hour of the range holds
-// a part of its list of blocked names, or none.
-export type BlockedReach = Range & Pick<TopBlocked, "names_since" | "exact">
+// for. `names_since` and `names_missing` follow the blocked names, and count the blocked questions
+// of each hour. `exact` is false where any hour of the range holds a part of its list of blocked
+// names, or none. So it is false too where an hour before `names_since` had blocked questions, and
+// where `names_missing` is true.
+export type BlockedReach = Range & Pick<TopBlocked, "names_since" | "names_missing" | "exact">
 
-// The keys of the notes of the hours before `names_since`, for the top blocked names. An older
-// release counted no list of blocked names, so their words name it too.
-const BLOCKED_KEYS = { since: "overview.top.blockedSince", none: "overview.top.blockedNone" }
+// The keys of the notes of the top blocked names. An older release counted no list of blocked
+// names, so their words name it too.
+const BLOCKED_KEYS: NoteKeys = {
+  since: "overview.top.blockedSince",
+  none: "overview.top.blockedNone",
+  missing: "overview.top.blockedMissing",
+}
 
-// The notes of the top blocked names. The hours before `names_since` count the blocked questions,
-// not all of them, because a range can block nothing in its first hours and lose no name. `exact`
-// false gives its own note, because the server does not say which hours hold a part of a list.
-// An hour of blocked questions before `names_since` holds no list, so `exact` is false for it
-// too, and the list keeps one note. The note of `names_since` then does not say whether a later
-// hour lost names too, because the server gives no `names_missing` for this list.
+// The notes of the top blocked names, older hours first. They follow the rule of the other lists,
+// with the blocked questions of the hours, not all of them, because a range can block nothing in
+// its first hours and lose no name. Each case has one note:
+//
+// - An hour with blocked questions before `names_since`, or no `names_since`: `blockedSince` or
+//   `blockedNone`. It needs the hours.
+// - `names_missing` true: `blockedMissing`. It can show under `blockedSince`.
+// - `exact` false, and neither of these: `blockedInexact`. A note above already says that the
+//   list is not exact, so this one shows only where no other note shows. With the hours, it then
+//   means an hour that holds a part of its list, such as an hour of more than 1000 blocked names.
+//   Without the hours, it can also mean an hour before `names_since`, so it names no cause.
 export function blockedNotes(hours: readonly Hour[] | undefined, reach: BlockedReach, range: OverviewRange): Phrase[] {
-  const notes = beforeNotes(hours, reach, range, (hour) => hour.blocked, BLOCKED_KEYS)
+  const notes = [
+    ...beforeNotes(hours, reach, range, (hour) => hour.blocked, BLOCKED_KEYS),
+    ...missingNotes(reach, range, BLOCKED_KEYS),
+  ]
   if (notes.length === 0 && !reach.exact) notes.push({ key: "overview.top.blockedInexact", values: {} })
   return notes
 }
