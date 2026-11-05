@@ -23,11 +23,13 @@ use crate::open::open;
 use crate::open::{Durability, Freed, Migration, open_as};
 
 mod freeze_statements;
+mod journal_history;
 mod ledger_prune;
 mod record_changes;
 mod witness_commands;
 
 pub use freeze_statements::{FreezeStatement, FreezeStating, Stated, StatedOn};
+pub use journal_history::UnmatchedJournal;
 
 pub use ledger_prune::{
     LEDGER_BATCH, LEDGER_DELETES, LEDGER_HOLD, LEDGER_KEEP_SECONDS, LEDGER_MARGIN_SECONDS,
