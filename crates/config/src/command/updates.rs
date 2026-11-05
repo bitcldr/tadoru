@@ -446,10 +446,16 @@ impl Drop for Applying<'_> {
     /// writer left, and no reader sees half of it (`command/view.rs`). A writer that panics
     /// leaves a view whose states do not read, because what it changed is not known, and the next
     /// writer builds the view again.
+    ///
+    /// The times of the records go into their store first, so the view publishes them with the
+    /// changes that made them (ADR-307 Decision 4). A writer that panics stops the times of the
+    /// process, because it can have committed a change that it did not queue (review RT3-P-003).
     fn drop(&mut self) {
         if std::thread::panicking() {
+            self.manager.times_after_panic();
             self.manager.lose_view();
         } else {
+            self.manager.times_drain();
             self.manager.publish_view();
         }
     }

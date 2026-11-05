@@ -219,6 +219,24 @@ pub(super) fn version_in_record(
     Some(version_with(id, &zone.files, head))
 }
 
+/// The files of the directory of each zone in `record`, with their digests, in the order of the
+/// paths, as the view reads them for the version of the records and the point of the times. The
+/// judgment of the start reads a record once for every zone (review A-RT3-005, A-RT3-010).
+pub(super) fn zone_files_of(
+    record: &crate::ConfigGeneration,
+) -> BTreeMap<zone::ZoneId, Vec<(std::path::PathBuf, [u8; 32])>> {
+    inputs_of(record)
+        .into_iter()
+        .map(|(id, inputs)| (id, inputs.files))
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many views this thread built, for a test of one build per change (review RT3-R2-001).
+    pub(super) static VIEWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What a view says after a writer that panicked under the lock.
 const LOST: &str = "a writer of the configuration failed while it held the zones, so their state \
                     is not known until the next writer builds it again";
@@ -253,19 +271,47 @@ impl ZoneView {
     /// zone or of another file moves no version. An edit of the directory that changes no record
     /// moves it too. It reads no file.
     pub fn records_version(&self, id: &zone::ZoneId) -> Option<String> {
+        self.version_of(id, self.head_of_version(id)?)
+    }
+
+    /// What the version of the records of zone `id` names of its head in this view, where it has
+    /// a version ([`ZoneView::records_version`]).
+    fn head_of_version(&self, id: &zone::ZoneId) -> Option<VersionHead> {
         let status = self.zones.as_ref().ok()?.get(id)?;
         if status.stopped {
             return None;
         }
-        let head = match status.head {
+        Some(match status.head {
             ZoneHead::Files => VersionHead::Files,
             ZoneHead::At(place) => match self.heads.get(id)? {
                 VersionHead::Journal { place: at, .. } if *at != place => return None,
                 head => *head,
             },
             ZoneHead::Unsettled => return None,
-        };
-        self.version_of(id, head)
+        })
+    }
+
+    /// The point of the times of zone `id` in this view (ADR-307 Decision 3): the version of its
+    /// records, the revision and the identity of its record, the digest of its files and its head.
+    /// The head is the head that the version names, so a checkpoint, which puts the head in the
+    /// files, gives the same point before a restart and after it (review RT3-P-001). `None` where
+    /// the zone has no version, or the record of the revision does not read.
+    pub(super) fn times_point(&self, id: &zone::ZoneId) -> Option<state::record_times::TimesPoint> {
+        let head = self.head_of_version(id)?;
+        let files = &self.listed.as_ref()?.inputs.get(id)?.files;
+        Some(state::record_times::TimesPoint {
+            version: version_octets(id, files, head),
+            revision: self.snapshot.revision,
+            record: self.identity?,
+            files: super::record_times::files_digest(id, files),
+            head: match head {
+                VersionHead::Files => state::record_times::TimesHead::Files,
+                VersionHead::Journal { place, .. } => state::record_times::TimesHead::Journal {
+                    id: place.journal,
+                    sequence: place.sequence,
+                },
+            },
+        })
     }
 
     /// The version of the records of zone `id` in this view, were its head `head`, a head `At`
@@ -304,6 +350,18 @@ fn version_with(
     files: &[(std::path::PathBuf, [u8; 32])],
     head: VersionHead,
 ) -> String {
+    version_octets(id, files, head)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// [`version_with`] as its 16 octets, as the point of the times keeps it.
+fn version_octets(
+    id: &zone::ZoneId,
+    files: &[(std::path::PathBuf, [u8; 32])],
+    head: VersionHead,
+) -> [u8; 16] {
     let field = |hasher: &mut sha2::Sha256, bytes: &[u8]| {
         hasher.update(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
         hasher.update(bytes);
@@ -331,10 +389,9 @@ fn version_with(
         }
     }
     let digest: [u8; 32] = hasher.finalize().into();
-    digest[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let mut octets = [0; 16];
+    octets.copy_from_slice(&digest[..16]);
+    octets
 }
 
 /// The state of one zone of an operator at one moment.
@@ -373,6 +430,8 @@ impl ConfigManager {
     /// what the writer changed is not known. It keeps the last read of the record of the revision,
     /// and it does not panic.
     pub(super) fn lose_view(&self) {
+        // A view that a writer built and did not publish goes too, so no later writer takes it up.
+        self.view_prepared.store(None);
         let Some(last) = self.view.load_full() else {
             return;
         };
@@ -410,6 +469,9 @@ impl ConfigManager {
             }
             self.view.store(Some(view));
         }
+        // The view of this lock is published, or none was built: the next writer starts from the
+        // published one alone.
+        self.view_prepared.store(None);
     }
 
     /// The view of the zones as they stand now, built where something moved since the last one,
@@ -424,13 +486,26 @@ impl ConfigManager {
             at_files: self.at_files.changes(),
         };
         let last = self.view.load_full();
+        // The view published last, or the one a writer of this lock built and has not published
+        // yet, such as the view of the drain of the times, where nothing moved since: one build
+        // for each change (review RT3-R2-001). The publish forgets the one it did not take.
+        let fresh = |view: &Arc<ZoneView>| {
+            view.built == Some(built)
+                && view.zones.is_ok()
+                && Arc::ptr_eq(&view.snapshot, &snapshot)
+        };
         if let Some(last) = &last
-            && last.built == Some(built)
-            && last.zones.is_ok()
-            && Arc::ptr_eq(&last.snapshot, &snapshot)
+            && fresh(last)
         {
             return Some(Arc::clone(last));
         }
+        if let Some(prepared) = self.view_prepared.load_full()
+            && fresh(&prepared)
+        {
+            return Some(prepared);
+        }
+        #[cfg(test)]
+        VIEWS_BUILT.with(|built| built.set(built.get() + 1));
         let listed = match last.as_ref().and_then(|last| last.listed.clone()) {
             Some(listed)
                 if listed.revision == snapshot.revision && listed.at_files == built.at_files =>
@@ -448,14 +523,16 @@ impl ConfigManager {
             Ok(listed) => self.version_heads(snapshot.revision, listed),
             Err(_) => BTreeMap::new(),
         };
-        Some(Arc::new(ZoneView {
+        let view = Arc::new(ZoneView {
             snapshot,
             zones,
             listed: listed.ok(),
             built: Some(built),
             identity,
             heads,
-        }))
+        });
+        self.view_prepared.store(Some(Arc::clone(&view)));
+        Some(view)
     }
 
     /// The zones that the record of `revision` lists at their files, or why it does not read. The

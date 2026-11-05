@@ -1424,6 +1424,13 @@ A crash before step 1 leaves the point behind its head, and the repair mends it.
 start does not settle leaves a point that is not on the path to the head, and the repair takes
 rule 3.
 
+As built (task 3), each writer queues what it did under the lock of the applier, right after its
+commit marker, and the drain writes the queue as the lock goes, before the view is published. So
+the order holds for every writer. A known zone with a point whose point moved with nothing queued
+for it is unrepaired rather than show a wrong time. A manager that the server start did not open
+the store for, such as the command line with the server stopped, writes nothing, and the next
+start judges the points.
+
 **The writer.** The command applier of `config` alone writes the store.
 
 | What changed the zone                 | Rows                                                         | Time                     |
@@ -2788,13 +2795,43 @@ jumps gives the times of that clock.
       times. Tests: a dynamic update, a change through the record route, an ACME add and its
       removal, a sweep of aging, a freeze, a checkpoint that changes no row, a rollback, a thaw, a
       hand edit, a deleted zone, a change of a setting after which the page still shows every time,
-      and a generation whose time is its `received_at` and not its `finished_at`. If the task passes
-      400 lines, split it into 3a (the writer) and 3b (the view).
-- [ ] The time a record last changed, task 4: `config`: a write that fails marks the zone
-      unrepaired, keeps its point, drops the map of the zone from the next view, and fails no
-      change; a checkpoint, a prune or a generation of an
-      unrepaired zone tries the repair first; the repair of the start, after the recovery and before
-      the first view, and of the next change, by rules 0 to 3. Tests: a crash after the append and
+      and a generation whose time is its `received_at` and not its `finished_at`. The plan pass
+      (RT3-P-001 to RT3-P-009) and the review (R-RT3, A-RT3) split it into these lines.
+      - [x] 3a-i: the judgment of the start and the sweep. The server start opens the store after the
+        replay published the zones, and keeps the rows of a zone whose point is the zone, or whose
+        files every revision since the point kept (rule 0 of the repair). A zone with a stored point
+        that the view gives no point, such as a stopped zone, is unrepaired; a zone with no stored
+        point starts known with no rows, so a move of its serial times its SOA from its candidate.
+        The command line never opens it. The point names the head that the
+        records version names, so a checkpoint gives the same point before and after a restart
+        (RT3-P-001). As the lock goes, the sweep moves the point of each known zone whose revision
+        alone moved, in one statement, and sends unrepaired a known zone whose point moved
+        otherwise; it reads nothing where the view did not change (A-RT3-002). A writer that panics
+        stops the times of the process (RT3-P-003, R-RT3-002). Until 3a-ii a change of records
+        leaves its zone unrepaired.
+      - [ ] 3a-ii: the frames. Each writer of a frame queues its rows under the lock right after the
+        append (`serve_append`, from the zone before the frames, never from a stopped stand-in,
+        R-RT3-001); a freeze and a prune of the journal queue a change that keeps every record,
+        which writes an empty delta with the new point (R-RT3-003). The drain writes one
+        transaction per zone; a failed write sends the zone unrepaired; a panic in the drain stops
+        the times and loses the view, and the change it followed stands (A-RT3-004).
+      - [ ] 3a-iii: the generations. `apply_named` queues, after the flip, for each zone of an
+        operator: a change that keeps every record where its version is the same before and after,
+        else the diff, all rows for a zone that it makes and a stub turned primary, and the deletion
+        of a zone that it drops and a primary turned stub, at the `now` that `record_attempt` wrote
+        as `received_at` (RT3-P-005). A zone deleted and made again in one lock is one transaction
+        of its rows (R-RT3-005). A zone stopped before or after the generation is unrepaired.
+      - [ ] 3b: the view. `ZoneView` holds the map of each zone whose times are known, `Built` counts
+        the changes of the times, and `ZoneView::times_of` gives a map only where its point is of
+        the version of the zone in the view.
+      - [ ] 3c: the sweep of aging through the common writer, with its test (needs A6b of
+        `10-dynamic-updates-later.md`). A delete through an update stands in for its frame until
+        then.
+- [ ] The time a record last changed, task 4: `config`: the repair of a zone that task 3 left
+      unrepaired, by rules 0 to 3. The start runs rules 1 to 3 after the rule 0 of task 3, after the
+      recovery and before the first view with times; the next change of an unrepaired zone runs
+      rules 0 to 3 under the lock; a checkpoint, a prune or a generation of an unrepaired zone
+      tries the repair first. Tests: a crash after the append and
       before the write of its rows (rule 1, the times of the frame); a crash after the rename of
       `generations/current` and before the write (rule 2, the time of `received_at`, never the time
       of the start); a frame that the start does not settle (rule 3); a checkpoint between (rule 3); an unrepaired zone whose store works again
@@ -2805,7 +2842,8 @@ jumps gives the times of that clock.
       write of both lost (rule 0 fails, so no old time shows); the same with the revision between
       pruned (rule 0 fails); a change of a setting alone with the write lost (rule 0 holds, the
       times stay); a refresh in the frames of a repair for a record with no row (no time); a cut, a
-      remake, a lost journal; a full disk on the store; a zone in no revision.
+      remake, a lost journal; a full disk at the repair; a zone in no revision; a change of records
+      with the server stopped (rule 2 gives its diff the time of `received_at`).
 - [x] The time a record last changed, task 5: `tadoru`: `tadoru restore` deletes
       `record_times.sqlite`, then its `-wal` and its `-shm`, first, under `restore-unfinished`, and
       `tadoru backup` does not copy them, with `manual/backup.md`. Tests: a restore leaves no row and

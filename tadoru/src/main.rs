@@ -1143,6 +1143,10 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // before the updates and the timer of the checkpoints start below (task 9b of
     // `07-zone-types.md`).
     start_step("published");
+    // The change times of the records: the store opens, and each point is judged against the zones
+    // that the replay published, before any writer of this process changes a zone. The adoption and
+    // the reconcile above ran before it, and the judgment covers them (ADR-307, task 3).
+    manager.start_record_times();
     // The moves of the serial witness, right after the publish, each under its own hold of the
     // lock of the applier: a zone whose serial must move past the serial that it served waits for
     // it stopped, and serves once its move lands (`12-zone-replication/01-serial-witness.md`,

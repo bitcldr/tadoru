@@ -611,6 +611,13 @@ pub struct ConfigManager {
     /// The state of each zone with the live snapshot, which the applier publishes as it lets its
     /// lock go, so a reader of the zones takes no lock (`command/view.rs`).
     view: arc_swap::ArcSwapOption<view::ZoneView>,
+    /// The view that a writer under the lock built last, published or not, so the next build of
+    /// the same state takes it up rather than build it again (`command/view.rs`).
+    view_prepared: arc_swap::ArcSwapOption<view::ZoneView>,
+    /// The store of the times of the records, what this process knows of each zone, and the queue
+    /// of the lock that runs (ADR-307, `command/record_times.rs`). Counted, so each change builds a
+    /// new view.
+    times: view::Counted<record_times::TimesState>,
     /// Whether a replay filled [`ConfigManager::frozen`]: the replay of the start, or the check of
     /// a generation. From then on the map is what a writer of the files of a zone reads, rather
     /// than the journal (`command/freeze.rs`).
@@ -811,6 +818,8 @@ impl ConfigManager {
             at_files: view::Counted::default(),
             frozen: Mutex::default(),
             view: arc_swap::ArcSwapOption::empty(),
+            view_prepared: arc_swap::ArcSwapOption::empty(),
+            times: view::Counted::default(),
             frozen_read: std::sync::atomic::AtomicBool::new(false),
             logged_waiting: Mutex::default(),
             logged_moves: Mutex::default(),
