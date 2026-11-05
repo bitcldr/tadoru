@@ -5,7 +5,7 @@ import { QueryObserver } from "@tanstack/query-core"
 
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { setupQuery } from "../../../lib/api/setup.ts"
-import { type SetupView, setupView } from "../../../features/session/setup-view.ts"
+import { focusesUser, type SetupView, setupView } from "../../../features/session/setup-view.ts"
 import { json, problem, stubFetch } from "../../helpers.ts"
 
 // The views that the login and setup pages show while one observer of the query of the setup
@@ -79,4 +79,19 @@ test("a page opened right after the other shows reading until its own read", asy
     ["reading", "done"],
   )
   assert.equal(reads, 2)
+})
+
+test("the login page focuses the user name once the user can log in, with a fine pointer", () => {
+  assert.equal(focusesUser("done", true), true)
+  assert.equal(focusesUser("unknown", true), true)
+})
+
+test("the login page leaves the focus while the view reads, or while setup is needed", () => {
+  for (const view of ["reading", "needed", "new-token"] as const) assert.equal(focusesUser(view, true), false, view)
+})
+
+test("the login page leaves the focus with a coarse pointer", () => {
+  for (const view of ["reading", "unknown", "needed", "new-token", "done"] as const) {
+    assert.equal(focusesUser(view, false), false, view)
+  }
 })

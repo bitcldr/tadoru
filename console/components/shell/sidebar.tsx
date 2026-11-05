@@ -1,23 +1,9 @@
-import {
-  RiComputerLine,
-  RiDashboardLine,
-  RiDatabase2Line,
-  RiFileList3Line,
-  RiForbidLine,
-  RiGlobalLine,
-  RiHistoryLine,
-  RiListCheck2,
-  RiNodeTree,
-  RiServerLine,
-  RiShieldLine,
-  RiTeamLine,
-  type RemixiconComponentType,
-} from "@remixicon/react"
 import { useLocation, useRouter } from "@tanstack/react-router"
 import { useEffect, useRef } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
+import { PAGE_ICONS } from "@/components/nav/page-icons"
 import {
   Sidebar,
   SidebarContent,
@@ -31,7 +17,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar"
-import { isCurrentItem, isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
+import { isCurrentItem, isCurrentPage, visibleNavigation } from "@/lib/navigation"
 import type { Session } from "@/lib/session/store"
 
 import { HelpLink } from "./help-link"
@@ -39,24 +25,6 @@ import { LogoMark } from "./logo"
 import { SIDEBAR_TOGGLE_ID } from "./top-bar"
 import { UserMenu } from "./user-menu"
 import { VersionLine } from "./version-line"
-
-// The icon of each page, by path. Icons stay out of lib/navigation.ts, so
-// the tests of the navigation do not load React. The type needs one icon for
-// each page of the navigation.
-const ICONS: Record<PagePath, RemixiconComponentType> = {
-  "/": RiDashboardLine,
-  "/queries/": RiFileList3Line,
-  "/cache/": RiDatabase2Line,
-  "/blocklists/": RiForbidLine,
-  "/rules/": RiListCheck2,
-  "/devices/": RiComputerLine,
-  "/zones/": RiNodeTree,
-  "/settings/dns/": RiGlobalLine,
-  "/settings/node/": RiServerLine,
-  "/settings/blocking/": RiShieldLine,
-  "/settings/accounts/": RiTeamLine,
-  "/settings/history/": RiHistoryLine,
-}
 
 // The sidebar: the name of the console and its tagline at the top, the
 // groups and pages that the role can see, the link to the help low in the
@@ -143,7 +111,7 @@ export function ShellSidebar({ session }: { session: Session }) {
               <SidebarMenu>
                 {group.items.map((item) => {
                   const current = isCurrentItem(item, pathname)
-                  const Icon = ICONS[item.path]
+                  const Icon = PAGE_ICONS[item.path]
                   return (
                     <SidebarMenuItem key={item.path}>
                       <SidebarMenuButton
