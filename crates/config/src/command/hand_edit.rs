@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use super::freeze::Held;
 use super::remake::Work;
-use super::stub_trace::stub_with_journal;
+use super::stub_trace::{made_again, stub_with_journal};
 use super::updates::ReadFor;
 use super::{CommandError, ConfigManager, Payload};
 use crate::error::ConfigError;
@@ -87,6 +87,7 @@ impl ConfigManager {
                 rule?;
                 continue;
             }
+            self.no_hand_edit_of_a_stub(parent.as_ref(), &id)?;
             match self.files_held(&id) {
                 Held::Frozen(_) if stays => {
                     return Err(frozen(
@@ -215,6 +216,7 @@ impl ConfigManager {
                 rule?;
                 continue;
             }
+            self.no_hand_edit_of_a_stub(parent.as_ref(), &id)?;
             match self.files_held(&id) {
                 Held::Frozen(_) => {
                     return Err(frozen(
@@ -286,6 +288,32 @@ impl ConfigManager {
         })
     }
 
+    /// Refuse an edit of the files of zone `id` by hand where the running generation `parent` runs
+    /// it as a stub: any change of a stub's files that neither deletes it whole nor changes its
+    /// settings alone, which [`ConfigManager::stub_rule`] takes first (ADR-332 point 4). It comes
+    /// before the freeze state, so the refusal is one before the replay and after it, and names no
+    /// thaw, which takes no stub. A stub with a trace of a journal gets the words of decision 14,
+    /// and one with none the ways that a stub changes. With no `parent`, the checks of any zone
+    /// follow.
+    fn no_hand_edit_of_a_stub(
+        &self,
+        parent: Option<&ConfigGeneration>,
+        id: &zone::ZoneId,
+    ) -> Result<(), CommandError> {
+        if !parent.is_some_and(|parent| self.runs_as_stub(parent, id)) {
+            return Ok(());
+        }
+        let problem = match self.journal_trace(id) {
+            Some(trace) => stub_with_journal(id, &trace),
+            None => format!(
+                "zone {id} is a stub zone, and a stub takes no edit of its files by hand. Change \
+                 its settings with PATCH /api/zones/{id}, tadoru zone enable {id} or tadoru zone \
+                 disable {id}, or delete it and make it again"
+            ),
+        };
+        Err(refusal(self, id, &problem))
+    }
+
     /// Whether `payload` changes the settings of a stub zone of the running generation `parent`
     /// that holds a trace of a journal, so that a change equal to the files that run still meets
     /// its refusal rather than the answer of no change (review R-SN-001).
@@ -306,6 +334,33 @@ impl ConfigManager {
 
     /// Whether the running generation `parent` holds zone `id` as a stub zone, read with every
     /// check of a stub. Files that do not read say no, and the checks that follow refuse them.
+    /// What zone `id` is in the running generation `parent`, from its `zone.toml` alone, read as
+    /// its record holds it ([`ConfigManager::file_of`]), so damage of its other files hides no
+    /// stub (review SR-002). A zone that the record does not hold reads as a primary: nothing of it
+    /// runs as a stub.
+    pub(super) fn kind_in(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> Running {
+        let meta = Path::new(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::zones::META);
+        match self.file_of(parent.revision, &meta) {
+            Ok(Some(bytes)) => kind_of_meta(&bytes),
+            Ok(None) => Running::Primary,
+            Err(error) => Running::Unread(error.to_string()),
+        }
+    }
+
+    /// Whether the running revision holds zone `id` as a stub, by its `zone.toml` alone. `false`
+    /// where no revision runs or its record does not read.
+    pub(crate) fn runs_as_stub_now(&self, id: &zone::ZoneId) -> bool {
+        let Ok(Some(revision)) = self.generations.current() else {
+            return false;
+        };
+        let Ok(Some(record)) = self.recorded_generation(revision) else {
+            return false;
+        };
+        self.kind_in(&record, id) == Running::Stub
+    }
+
     fn runs_as_stub(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
         self.zone_files_in(parent, id)
             .is_ok_and(|held| self.reads_as_stub(&held, id))
@@ -441,6 +496,10 @@ impl ConfigManager {
     /// `current` or of `files` that is frozen refuses it, and so does one whose journal does not
     /// say. Its zones are read from the directory of the running generation, and a directory that
     /// does not list refuses the rollback, because a frozen zone can be among them.
+    ///
+    /// A stub of the running generation comes first (ADR-332): a rollback that drops it passes, and
+    /// one that changes it, or turns it into a primary, is refused where a journal left a trace
+    /// under its id. With no `parent`, a stub of the running directory with a trace refuses it.
     fn check_rollback(
         &self,
         parent: Option<&ConfigGeneration>,
@@ -491,6 +550,29 @@ impl ConfigManager {
                 }
                 Err(crate::walk::Refused::Missing(_)) => {}
                 Err(refused) => return Err(listed(refused)),
+            }
+            // Zone by zone, from the `zone.toml` of the running directory, so a zone whose files
+            // do not read hides no other (review SR-A-002). A stub with a trace refuses it, and so
+            // does a zone whose `zone.toml` does not read, which can be one.
+            for id in &ids {
+                let kind = match kind_in_directory(&generation, id) {
+                    None | Some(Running::Primary) => continue,
+                    Some(kind) => kind,
+                };
+                if let Some(trace) = self.journal_trace(id) {
+                    let how = match kind {
+                        Running::Unread(why) => format!(
+                            "its zone.toml of the running revision does not read ({why}), and the \
+                             record of that revision cannot be read, so nothing proves that this \
+                             rollback leaves it"
+                        ),
+                        _ => String::from(
+                            "the record of the running revision cannot be read, so nothing proves \
+                             that this rollback leaves it",
+                        ),
+                    };
+                    return Err(refusal(self, id, &rolled_back_stub(id, &how, &trace)));
+                }
             }
             for id in ids {
                 match self.files_held(&id) {
@@ -559,6 +641,38 @@ impl ConfigManager {
             }
         }
         for id in ids {
+            // A stub of the running generation (ADR-332 point 4): a rollback that drops it passes
+            // and keeps its journal, as its deletion does, and any other change of it meets the
+            // traces of a journal first, so no freeze of a stub names a thaw, which takes no stub.
+            match self.kind_in(parent, &id) {
+                // A stub of the running generation: a rollback that drops it passes and keeps its
+                // journal, as its deletion does, and any other change of it meets the traces of a
+                // journal first, so no freeze of a stub names a thaw, which takes no stub.
+                Running::Stub => {
+                    let meta = Path::new(crate::zones::DIR)
+                        .join(id.as_str())
+                        .join(crate::zones::META);
+                    if !files.contains_key(&meta) {
+                        continue;
+                    }
+                    if let Some(trace) = self.journal_trace(&id) {
+                        let how = "this rollback changes it";
+                        return Err(refusal(self, &id, &rolled_back_stub(&id, how, &trace)));
+                    }
+                }
+                // A zone whose `zone.toml` of the running generation does not read can be a stub,
+                // so a trace refuses any change of it, its drop included (review SR-002).
+                Running::Unread(why) => {
+                    if let Some(trace) = self.journal_trace(&id) {
+                        let how = format!(
+                            "its zone.toml of the running revision does not read ({why}), so \
+                             nothing says that this rollback leaves no stub of it"
+                        );
+                        return Err(refusal(self, &id, &rolled_back_stub(&id, &how, &trace)));
+                    }
+                }
+                Running::Primary => {}
+            }
             match self.files_held(&id) {
                 Held::Frozen(_) => {
                     return Err(frozen(
@@ -909,6 +1023,81 @@ fn unreplayed(id: &zone::ZoneId, what: &str, why: &str) -> String {
     format!(
         "zone {id} {what} before the replay of the start reads its journal ({why}). Try again once \
          the start has replayed the journals"
+    )
+}
+
+/// The words of the refusal of a rollback over the stub `id`, which holds `trace` of a journal of a
+/// primary zone, where `how` says what the rollback does to it (ADR-332 points 4 and 5). The way
+/// out is its deletion, after which the rollback makes the zone again.
+fn rolled_back_stub(id: &zone::ZoneId, how: &str, trace: &str) -> String {
+    format!(
+        "zone {id}: this stub holds the journal of a primary zone, and {how} (found: {trace}). \
+         Delete the stub first, with tadoru zone delete {id} while the server runs, or with the \
+         server stopped by a rollback to a revision that does not hold it, then roll back: the \
+         rollback then makes the zone again. {}",
+        made_again()
+    )
+}
+
+/// What a zone is in a running revision, read from its `zone.toml` alone, so a stub whose other
+/// files do not read is still a stub (review SR-002).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Running {
+    Primary,
+    Stub,
+    /// The `zone.toml` does not read, for this reason, so the zone can be either.
+    Unread(String),
+}
+
+/// What the `zone.toml` with the bytes `meta` makes its zone: a stub where it says
+/// `kind = "stub"`, a primary where it reads and says another kind or none.
+pub(super) fn kind_of_meta(meta: &[u8]) -> Running {
+    let table = match std::str::from_utf8(meta)
+        .map_err(|error| error.to_string())
+        .and_then(|text| {
+            text.parse::<toml::Table>()
+                .map_err(|error| error.to_string())
+        }) {
+        Ok(table) => table,
+        Err(why) => return Running::Unread(why),
+    };
+    match table.get("kind") {
+        None => Running::Primary,
+        Some(toml::Value::String(kind)) if kind == "stub" => Running::Stub,
+        Some(toml::Value::String(_)) => Running::Primary,
+        Some(_) => Running::Unread(String::from("its kind is not a text")),
+    }
+}
+
+/// What zone `id` is in the generation directory `generation`, from its `zone.toml` read through
+/// held directories with its bound, or `None` where the directory holds no directory of it. A
+/// directory of the zone with no `zone.toml` in it is `Unread`: its zone can be a stub whose
+/// `zone.toml` is gone (review SR-R2-001).
+pub(super) fn kind_in_directory(generation: &Path, id: &zone::ZoneId) -> Option<Running> {
+    let meta = Path::new(crate::zones::DIR)
+        .join(id.as_str())
+        .join(crate::zones::META);
+    let unread =
+        |refused: crate::walk::Refused| Running::Unread(refused.into_config("zones").to_string());
+    let held = crate::walk::Directory::root(generation)
+        .and_then(|top| top.open(std::ffi::OsStr::new(crate::zones::DIR)))
+        .and_then(|zones| zones.open(std::ffi::OsStr::new(id.as_str())));
+    let zone = match held {
+        Ok(zone) => zone,
+        Err(crate::walk::Refused::Missing(_)) => return None,
+        Err(refused) => return Some(unread(refused)),
+    };
+    Some(
+        match zone.read_file(
+            std::ffi::OsStr::new(crate::zones::META),
+            crate::max_bytes_of(&meta),
+        ) {
+            Ok(bytes) => kind_of_meta(&bytes),
+            Err(crate::walk::Refused::Missing(_)) => {
+                Running::Unread(String::from("its directory holds no zone.toml"))
+            }
+            Err(refused) => unread(refused),
+        },
     )
 }
 

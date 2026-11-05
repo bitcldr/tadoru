@@ -9689,9 +9689,28 @@ Decided 2026-11-05 by the maintainer (decisions 171 to 174 and 190), for the ope
   3. The writer of a zone records the row of its journal, with the zone of its header, at its
      first write to a journal that the ledger holds no row of, or whose row names no zone
      (decision 190). No migration: a journal that takes no write keeps the history it has.
+  4. A stub zone of the running revision that holds a trace takes no change of its files from
+     `PATCH`, a hand edit or a rollback (decision 171). Its deletion always passes and keeps the
+     journal, and a rollback that drops it or leaves its files byte for byte passes. `PATCH` refuses
+     a request equal to the files too, because its answer of no change would say that the change
+     was taken (review R-SN-001). The kind of a zone is read from its `zone.toml` alone, so a stub
+     whose other files do not read is still one, and a zone whose `zone.toml` does not read counts
+     as one where a trace stands. Each refusal is `422 /problems/invalid-configuration`, a rollback
+     of a stub over a frozen journal included, which answered `409 /problems/zone-frozen` before
+     (decision 174).
+  5. The way out of each refusal is the deletion of the stub, then the writer again: `tadoru zone
+     delete` while the server runs, or a rollback to a revision that does not hold the stub with
+     the server stopped. A rollback after it makes the zone again, through the checks of a new
+     zone. A stub made again under the id holds the same journal (decision 137). No refusal of a
+     stub names a thaw, a cut, a remake or a statement of a freeze state, which take no stub.
+  6. A known limit, as the one of 2026-10-19 in `09-authoritative-zones/06-freeze-thaw.md`: a build
+     from before this rule can stage a rollback that changes such a stub, then crash before the
+     flip. The start of this build finishes that generation without the check, because its staged
+     row holds no payload to check (decision 173). Only a crash in the upgrade from such a build
+     leaves one.
 - **Consequences:** `crates/state` reads the history of point 2 (`ControlStore::unmatched_journals`)
   and records the row of point 3 (`ControlStore::record_found_journal`), and `crates/config` reads
   every trace in one place (`command/stub_trace.rs`). The deletion of the journal of a deleted
   zone, a parked task of `09-authoritative-zones/10-dynamic-updates-later.md`, must end each source
-  of point 1 for its journal, point 2 included. `manual/troubleshooting.md` says what the refusal
-  names.
+  of point 1 for its journal, point 2 included. `manual/troubleshooting.md`, `manual/zones.md` and
+  `manual/cli.md` say what each writer does.

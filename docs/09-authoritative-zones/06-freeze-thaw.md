@@ -566,8 +566,29 @@ of them after, until a deletion of the journal lands (decision 137, the task of
 `DELETE /api/zones/{id}` and `tadoru zone delete` make it, and keeps the journal. The zone made again
 over it is published frozen where the journal ends in a freeze. A deletion by hand meets the watcher,
 which holds the files of a zone over a frozen journal before the replay (`Waiting`), as before.
-Every other change of a stub's files keeps the refusal of a running revision that does not read as a
-zone with records, and a rollback and a restore keep their own checks.
+Every other change of a stub's files by a command, a hand edit through the watcher above all, is
+refused before the freeze state is read (`no_hand_edit_of_a_stub`, ADR-332 point 4), so the
+refusal is one before the replay and after it, and names no thaw, which takes no stub. A stub with
+a trace gets the words of decision 14, and one with none the ways that a stub changes: `PATCH`,
+`tadoru zone enable` and `disable`, or a deletion and a new make. Before, such an edit met the
+freeze of a frozen journal before the replay and the refusal of a revision that does not read
+after it, which named a thaw, a rollback or a restore, none of which takes such a stub.
+
+A rollback meets the rule of a stub before the freeze state of a zone (`check_rollback`, ADR-332).
+Where the running generation holds the zone as a stub, a rollback that drops it passes and keeps
+its journal, and one that changes it, or turns it into a primary, is refused with 422 where a
+journal left a trace under its id, over a frozen journal too, which named a thaw before. Review
+r-stb4 found such a rollback landing (R-STB4-001): it turned the stub into a primary over the
+journal with none of the checks of a new zone. The way out is the deletion, after which the
+rollback makes the zone, through `owned_or_absent` and `check_no_vanished`. The kind of a zone is
+read from its `zone.toml` alone (`kind_in`), so a stub whose `records.zone` does not read is still
+one, and a zone whose `zone.toml` does not read refuses a rollback that changes it where a trace
+stands (review SR-002). With no readable record of the running revision, the zones of the running
+directory are read one at a time (`kind_in_directory`), so one that does not read hides no other
+(SR-A-002). Before the replay, the reconciler holds an edit of a stub over a frozen journal, and
+its line names the start, not a thaw (`STUB_WAITS`, SR-A-004). A
+rollback staged by a build from before the rule, and finished by the start after a crash in the
+upgrade, is not checked again (ADR-332 point 6).
 
 A restore carries no journal, so a zone frozen on the machine stays frozen over it: the projection
 of the adopted revision would leave its files in the configuration root while the revision serves
