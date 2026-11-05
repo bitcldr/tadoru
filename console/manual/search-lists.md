@@ -67,6 +67,26 @@ decide, and the page shows their decision. The dot of the decision then stays gr
 The search tests the name alone. If the answer of the name holds an alias, the name that the alias
 leads to can still be blocked. The query log shows such a block.
 
+## Rules that cover the name
+
+Under the path, the table "Rules that cover the name" lists each rule that covers the name, in the
+order of the test. The search reads only the lists of the group of the device, and the line over
+the table names that group. Each row has these columns:
+
+- "Effect": "Decides", "Cancelled by an allow on its own list", "Cancels a block on its own list"
+  or "Changes nothing". A dark mark at the left edge marks the row that decides.
+- "Action": "Block" or "Allow".
+- "Rule": the rule, such as `*.example.com`. A built-in name has no rule, so the cell names it,
+  such as "A Private Relay name".
+- "Where": the place of the rule. Click it to open the page that changes it. "List hagezi-pro"
+  opens the Blocklists page. "Blocked names", "Allowed names" and "Patterns" open their tab of the
+  Rules page. "Own rules of group kids" opens the Devices page. "A built-in name" has no link,
+  because the answer does not say which setting turned it on.
+
+If no rule covers the name, the section says "No rule on the lists of group kids covers this
+name.". On a phone, each row shows the rule first, then the effect and the action, then the place,
+each with its label.
+
 ## When the search fails
 
 - "clients.toml has no device kids-tablet now. Pick another device.": the device is gone from the
