@@ -109,8 +109,8 @@ test("each error of Done in the form of a device and of a group has a text", () 
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
 
-// tables.tsx builds these keys from a mark.
-test("each mark of a device has a text", () => {
+// tables.tsx and device-form.tsx build these keys from a mark and a field.
+test("each mark of a device and each list of the form of a device has a text", () => {
   const policy: DevicePolicy = {
     clients: [],
     file: {
@@ -128,12 +128,18 @@ test("each mark of a device has a text", () => {
   draft = addEntry(draft, "client", { name: "c", subnets: ["10.0.0.0/8"] }, keyMaker("n"))
   const marks = deviceRows(draft, policy).flatMap((row) => (row.kind === "named" && row.mark ? [row.mark] : []))
   assert.deepEqual(marks, ["changed", "removed", "new"])
-  for (const mark of marks) assert.equal(typeof english(`devices.mark.${mark}`), "string", mark)
+  const keys = [
+    ...marks.map((mark) => `devices.mark.${mark}`),
+    ...["addresses", "subnets"].flatMap((key) => [`devices.form.${key}`, `devices.form.${key}Help`]),
+  ]
+  for (const key of keys) assert.equal(typeof english(key), "string", key)
+  const form = readFileSync(new URL("../../../features/devices/device-form.tsx", import.meta.url), "utf8")
+  assert.match(form, /const LISTS = \["addresses", "subnets"\] as const/)
 })
 
 // The page and its tables name the parts of the screen with these keys.
 test("the page and the tables use the keys of the screen", () => {
-  const source = ["page.tsx", "tables.tsx"]
+  const source = ["page.tsx", "tables.tsx", "device-form.tsx"]
     .map((file) => readFileSync(new URL(`../../../features/devices/${file}`, import.meta.url), "utf8"))
     .join("\n")
   for (const key of [
@@ -152,6 +158,10 @@ test("the page and the tables use the keys of the screen", () => {
     "devices.groups.rules",
     "devices.groups.answer",
     "devices.also",
+    "devices.unnamedViewer",
+    "devices.addDevice",
+    "devices.editTitle",
+    "devices.edit",
     "devices.remove",
     "devices.undo",
     "devices.rowActions",
@@ -162,6 +172,12 @@ test("the page and the tables use the keys of the screen", () => {
     "devices.reviewAbout",
     "devices.comments",
     "devices.toRules",
+    "devices.form.name",
+    "devices.form.nameHelp",
+    "devices.form.renameHelp",
+    "devices.form.arrivedOn",
+    "devices.form.arrivedOnHelp",
+    "devices.form.notInFile",
     "devices.removeDevice",
     "devices.removeDeviceLine",
   ]) {
@@ -169,13 +185,20 @@ test("the page and the tables use the keys of the screen", () => {
   }
 })
 
-// The page keeps the draft of clients.toml, with the removal of a device, the
+// The page keeps the draft of clients.toml, with the edits of a device, the
 // save bar and the review, and an address opens the query log with ?device=.
 test("the page edits the devices through the draft of clients.toml, and links an address to its queries", () => {
   const read = (file: string) => readFileSync(new URL(`../../../features/devices/${file}`, import.meta.url), "utf8")
   const page = read("page.tsx")
   assert.match(page, /useListsEdit\(DEVICE_LISTS, "device", CLIENTS_LISTS\)/)
-  for (const control of ['edit.remove("client"', 'edit.undo("client"', "<SaveBar", "<ListsReview"]) {
+  for (const control of [
+    'edit.add("client"',
+    'edit.edit("client"',
+    'edit.remove("client"',
+    'edit.undo("client"',
+    "<SaveBar",
+    "<ListsReview",
+  ]) {
     assert.ok(page.includes(control), `the page has no ${control}`)
   }
   assert.ok(!page.includes("PUT"), "the page never sends the file as text (ADR-008)")

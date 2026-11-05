@@ -8,9 +8,12 @@ import {
   DEVICE_LISTS,
   deviceRows,
   devicesOf,
+  groupChoices,
   groupRows,
   isUnnamed,
   patternsNaming,
+  takenNames,
+  undoAllowed,
 } from "../../../features/devices/view.ts"
 import { keyMaker } from "../../../lib/drafts/list-changes.ts"
 import {
@@ -492,9 +495,56 @@ test("a 409 with an unchanged list group gives no conflict, and the edits of the
   )
 })
 
+test("takenNames gives the names of the other entries of the list, and no removed one", () => {
+  assert.deepEqual(takenNames(DRAFT, "client", null), ["kids-tablet", "laptop", "iot"])
+  assert.deepEqual(takenNames(DRAFT, "client", "d-2"), ["kids-tablet", "iot"])
+  assert.deepEqual(takenNames(removeEntry(DRAFT, "client", "d-1"), "client", null), ["laptop", "iot"])
+  assert.deepEqual(takenNames(DRAFT, "group", null), ["kids"])
+})
+
+test("groupChoices gives default first, then the groups of the draft, and a group that the draft lacks", () => {
+  assert.deepEqual(groupChoices(DRAFT, "default"), [
+    { name: "default", inFile: true },
+    { name: "kids", inFile: true },
+  ])
+  assert.deepEqual(groupChoices(DRAFT, "guests"), [
+    { name: "default", inFile: true },
+    { name: "kids", inFile: true },
+    { name: "guests", inFile: false },
+  ])
+  const policy = policyOf([group()], {
+    group: [
+      { name: "default", sources: "all" },
+      { name: "iot", sources: [] },
+    ],
+  })
+  assert.deepEqual(
+    groupChoices(draftOf(policy), "iot").map((choice) => choice.name),
+    ["default", "iot"],
+    "the group default of the file comes once",
+  )
+})
+
+test("groupChoices leaves out a removed group, unless the device names it", () => {
+  const removed = removeEntry(DRAFT, "group", "d-4")
+  assert.deepEqual(groupChoices(removed, "default"), [{ name: "default", inFile: true }])
+  assert.deepEqual(groupChoices(removed, "kids"), [
+    { name: "default", inFile: true },
+    { name: "kids", inFile: false },
+  ])
+})
+
 test("aboutRules is true only for a refusal of blocking.toml", () => {
   assert.equal(aboutRules({ file: "/etc/tadoru/blocking.toml" }), true)
   assert.equal(aboutRules({ file: "blocking.toml" }), true)
   assert.equal(aboutRules({ file: "/etc/tadoru/clients.toml" }), false)
   assert.equal(aboutRules({}), false)
+})
+
+test("undoAllowed is false while another device of the draft holds the name of the removed one", () => {
+  const removed = removeEntry(DRAFT, "client", "d-2")
+  assert.equal(undoAllowed(removed, "client", "d-2"), true)
+  const taken = addEntry(removed, "client", { name: "laptop", addresses: ["192.168.1.31"] }, keyMaker("n"))
+  assert.equal(undoAllowed(taken, "client", "d-2"), false)
+  assert.equal(undoAllowed(DRAFT, "client", "d-2"), false, "a row that is not removed has no Undo")
 })

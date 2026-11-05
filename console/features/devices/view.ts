@@ -247,6 +247,41 @@ export function patternsNaming(blocking: BlockingSettings | null, group: string)
   return (blocking?.regex ?? []).filter((regex) => regex.groups?.includes(group) === true).map((regex) => regex.pattern)
 }
 
+// The names that a new or edited entry of the list cannot take: the names of
+// the other entries of the draft. A removed entry goes with the save, so its
+// name is free, as for a rename by a removal and an add.
+export function takenNames(state: ListsState, list: "client" | "group", key: string | null): string[] {
+  return draftOf(state, list)
+    .list.filter((item) => item.key !== key)
+    .map((item) => textOf(item.entry.name))
+}
+
+// True where "Undo" of a removed entry can put it back: no other entry of
+// its list in the draft holds its name, because the server refuses two
+// entries of one name. The page shows "Undo" only then.
+export function undoAllowed(state: ListsState, list: "client" | "group", key: string): boolean {
+  const row = rowsOf(state, list).find((each) => each.key === key)
+  if (row?.mark !== "removed") return false
+  return !takenNames(state, list, key).includes(textOf(row.entry.name))
+}
+
+// One choice of the select "Group" of the form of a device. `inFile` is
+// false for a group that the draft does not hold.
+export type GroupChoice = { name: string; inFile: boolean }
+
+// The choices of the select "Group": `default` first, then the groups of the
+// draft in the order of the file. A removed group is not one. The group that
+// the device names stays where the draft lacks it, and the server names the
+// refusal.
+export function groupChoices(state: ListsState, current: string): GroupChoice[] {
+  const names = draftOf(state, "group")
+    .list.map((item) => textOf(item.entry.name))
+    .filter((name) => name !== DEFAULT_GROUP)
+  const choices = [DEFAULT_GROUP, ...names].map((name) => ({ name, inFile: true }))
+  if (!choices.some((choice) => choice.name === current)) choices.push({ name: current, inFile: false })
+  return choices
+}
+
 // True where the refusal is about blocking.toml, such as a pattern that
 // names a group that the save removes. The page then links to the Rules
 // page.
