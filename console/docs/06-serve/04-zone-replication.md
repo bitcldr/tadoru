@@ -513,9 +513,12 @@ said that the server does not send the notice yet.
       `manual/zones.md`, and remove the row from `server-requests.md`. Route: `GET /api/zones/{id}`
       with `served_serial` and `first_serial` (needs task 19, "What an operator sees", of server
       `01-serial-witness.md`). (about 150 lines)
-- [ ] Check the DNS page, the panel and the drawer in Chrome against a scratch Tadoru, with a BIND
+- [x] Check the DNS page, the panel and the drawer in Chrome against a scratch Tadoru, with a BIND
       secondary. Read `manual/settings.md` and `manual/zones.md` whole against the screens, and
       write what the check found under Testing.
+      It needs BIND, which the development machine does not have, so it moved to
+      `99-reference/manual-tests.md`, where it stays open until a run passes (the maintainer,
+      2026-11-04).
 
 Five lines that this design found, and that it does not change:
 
