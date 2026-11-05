@@ -9496,7 +9496,7 @@ RP-P-007). It keeps ADR-320 as it is.
     refuses bounds where the counts would take more than a quarter of `retention_mib`. The worst
     hour was an estimate. Measured on the path that the current hour takes, keys that join and
     leave across the passes and counts that grow, the types and the codes in their rowid tables
-    took the counts of an hour to 2,842 bytes, over the 2,560 of the budget, before any band
+    took the counts of an hour to 2,842 bytes, over the 2,560 of the budget, with the bands of time
     (`99-reference/benchmarks.md`, "The counts of the worst hour").
 - **Decision:**
   1. Each bucket also counts its questions in 42 bands of time: under 100 µs, eight bands a decade
