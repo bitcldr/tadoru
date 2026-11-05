@@ -4,8 +4,8 @@ The Tools group of the sidebar holds two pages: Search lists and DNS client (ADR
 lists comes first, ahead of the rest of this phase. The maintainer chose this on 2026-11-05
 (decision 175). Its route is in the server now, and server phase 10 needs a console that uses it.
 The DNS client waits for server feature 11.03, and its design joins this file then. "Decisions"
-at the end of this file gives what the maintainer decided about the page. The page map gets the
-row of Search lists in the task that builds the page.
+at the end of this file gives what the maintainer decided about the page. Task 3a gave the page
+map the row of Search lists.
 
 ## What
 
@@ -70,8 +70,8 @@ or reads every list and `blocking.toml` by hand.
 - `GET /api/clients` is `devicesQuery()` of `lib/api/devices.ts`. The device field takes the names
   of `clients` from it.
 
-`docs/99-reference/server-requests.md` has the row "Which list or rule blocks a name for a device
-(10.05)". The task that builds the page removes it.
+`docs/99-reference/server-requests.md` had the row "Which list or rule blocks a name for a device
+(10.05)". Task 3a, which builds the page, removed it.
 
 ## Design
 
@@ -248,7 +248,7 @@ type]` (`keys.blockingSearch`). The word "address" or "name" keeps an address an
   with "Try again".
 - A 503 `search-unavailable`: "The server cannot search now.", the words of the server, and "Try
   again". Any other problem shows through `Failure`, with the words of the server and "Try
-  again".
+  again". Each of these states is a `Failure`, so "Try again" is its key `feedback.tryAgain`.
 - A 401 ends the session, as on every page.
 - Each role sees the same page. There is no control that writes (ADR-007).
 
@@ -272,11 +272,15 @@ The maintainer chose two links (decision 181):
   three fields and gives the `ask`, or the error of each field. `fields` has the keys of the
   address: the typed text of the device field is `device`, and a pick is `client`. A pick goes as
   it is, also where the list does not hold it, so the server can answer `no-client`.
-- `features/search-lists/reads.ts`: `searchQuery` and `isSearchBusy`.
+- `features/search-lists/reads.ts`: `searchQuery`, `isSearchBusy`, and `searchFailure`, which
+  names the place of each refusal on the page.
 - `features/search-lists/answer.ts`: `stopsOf(answer, ask)` gives the two facts and the four stops as
   phrases. `matchRows(answer)` gives the rows of the table, with their words and their links. Each
   string of the schema has a word for an unknown value.
-- `features/search-lists/page.tsx`: the form, the facts, the stops and the table.
+- `features/search-lists/page.tsx`: the page, its read and its states. `form.tsx`: the form and
+  the device field. `path.tsx`: the facts and the stops. `matches.tsx`: the table.
+- `searchHref(target)` of `lib/navigation.ts` gives the address of a search. The form uses it, and
+  so do the links into the page.
 - The feature imports no other feature (ADR-048). The first task moves the parts that the cache
   page and the query log hold, and that this page needs, to the core.
 
@@ -339,6 +343,7 @@ The maintainer chose two links (decision 181):
 | `search.outcome.blocked`      | Blocked                                                                                                                                                         |
 | `search.outcome.answered`     | Answered as usual                                                                                                                                               |
 | `search.aliasNote`            | The search tests the rules for this name alone. If the answer holds an alias, the name that it leads to can still be blocked. The query log shows such a block. |
+| `search.answer`               | The answer of the search                                                                                                                                        |
 | `search.matches.title`        | Rules that cover the name                                                                                                                                       |
 | `search.matches.intro`        | Only the lists that group {{group}} uses are searched.                                                                                                          |
 | `search.matches.empty`        | No rule on the lists of group {{group}} covers this name.                                                                                                       |
@@ -365,7 +370,6 @@ The maintainer chose two links (decision 181):
 | `search.busy`                 | Another search is running on the server. Try again in a moment.                                                                                                 |
 | `search.unavailable`          | The server cannot search now.                                                                                                                                   |
 | `search.noClient`             | clients.toml has no device {{client}} now. Pick another device.                                                                                                 |
-| `search.tryAgain`             | Try again                                                                                                                                                       |
 
 The plain description of a type comes from the keys `queries.path.typeInfo` of the query log. The
 helper that gives the key moves to the core in the first task. The manual names each control by
@@ -402,12 +406,15 @@ this section only, through its second parameter.
 - [x] 2b. A save of `clients.toml` and a refresh or an accept of a blocklist mark every search
       stale, as the blocking switch does. A small commit of `lib/api/keys.ts`, its test and the
       table "Changes" of `07-server-state.md`.
-- [ ] Build the page: the route in `app/router.tsx`, the group Tools with Search lists in
+- [x] 3a. Build the page: the route in `app/router.tsx`, the group Tools with Search lists in
       `lib/navigation.ts`, its icon in `components/nav/page-icons.ts`, and the row in the sidebar
-      table of `05-page-map.md`. Build the form, the facts, the stops, the table and each state.
-      Write `manual/search-lists.md`, add it to `manual/README.md`, and add the group to the
-      table of `manual/the-console.md`. Remove the row of the search from `server-requests.md`.
-      About 400 lines.
+      table of `05-page-map.md`. Build the form, the facts, the stops and each state. Write
+      `manual/search-lists.md`, add it to `manual/README.md`, and add the group to the table of
+      `manual/the-console.md`. Remove the row of the search from `server-requests.md`. About 400
+      lines.
+- [ ] 3b. Build the table "Rules that cover the name", with the link of each row and its two
+      lines on a phone. Add it to `manual/search-lists.md`. About 200 lines. Task 3 was about 600
+      lines, so it is two steps.
 - [ ] Add the two links into the page (decision 181). `searchHref` of `lib/navigation.ts`, a pure
       helper of the core, builds each, so no feature imports this one. Update the words tables
       of `02-monitor/03-query-log.md` and `03-filter/03-devices.md`, and `manual/query-log.md`

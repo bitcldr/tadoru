@@ -9,20 +9,21 @@ of a page, such as a tab, a range, a filter or a name of the cache, stays in the
 
 ## The sidebar
 
-| Group    | Page       | Path                  | What the API allows today                                    |
-| -------- | ---------- | --------------------- | ------------------------------------------------------------ |
-| Monitor  | Overview   | `/`                   | Health, hourly statistics, top lists                         |
-| Monitor  | Query log  | `/queries/`           | Read, filter by time and device, clear names or addresses    |
-| Monitor  | Cache      | `/cache/`             | Browse and flush                                             |
-| Filter   | Blocklists | `/blocklists/`        | Sources: read, refresh, accept, add, change, move, remove    |
-| Filter   | Rules      | `/rules/`             | Names and patterns: read, add, change, remove                |
-| Filter   | Devices    | `/devices/`           | Read devices, names and groups                               |
-| Serve    | Zones      | `/zones/`             | Zones, their state and their records                         |
-| Settings | DNS        | `/settings/dns/`      | `server.toml`, shared by every node: resolver, cache, DNSSEC |
-| Settings | This node  | `/settings/node/`     | `node.toml` of this node: listeners, TLS, logging, privacy   |
-| Settings | Blocking   | `/settings/blocking/` | The single settings of `blocking.toml`: answers, lists       |
-| Settings | Accounts   | `/settings/accounts/` | Accounts, roles, tokens and their history (administrator)    |
-| Settings | History    | `/settings/history/`  | Every revision of the settings, and the rollback             |
+| Group    | Page         | Path                   | What the API allows today                                    |
+| -------- | ------------ | ---------------------- | ------------------------------------------------------------ |
+| Monitor  | Overview     | `/`                    | Health, hourly statistics, top lists                         |
+| Monitor  | Query log    | `/queries/`            | Read, filter by time and device, clear names or addresses    |
+| Monitor  | Cache        | `/cache/`              | Browse and flush                                             |
+| Filter   | Blocklists   | `/blocklists/`         | Sources: read, refresh, accept, add, change, move, remove    |
+| Filter   | Rules        | `/rules/`              | Names and patterns: read, add, change, remove                |
+| Filter   | Devices      | `/devices/`            | Read devices, names and groups                               |
+| Serve    | Zones        | `/zones/`              | Zones, their state and their records                         |
+| Tools    | Search lists | `/tools/search-lists/` | Which list or rule blocks a name for a device                |
+| Settings | DNS          | `/settings/dns/`       | `server.toml`, shared by every node: resolver, cache, DNSSEC |
+| Settings | This node    | `/settings/node/`      | `node.toml` of this node: listeners, TLS, logging, privacy   |
+| Settings | Blocking     | `/settings/blocking/`  | The single settings of `blocking.toml`: answers, lists       |
+| Settings | Accounts     | `/settings/accounts/`  | Accounts, roles, tokens and their history (administrator)    |
+| Settings | History      | `/settings/history/`   | Every revision of the settings, and the rollback             |
 
 A user who is not an administrator does not see Accounts.
 
@@ -207,11 +208,9 @@ The server cannot read these yet, so they are not in the navigation (ADR-007):
   are not under `/zones/`, because each part of a path there is the id of a zone (ADR-047).
 - Cluster (`/settings/cluster/`), in the Settings group: start a cluster, and join, promote and
   remove a node. It arrives with phase 14 of the server.
-- A Tools group with "Search lists" (`/tools/search-lists/`): which list or rule blocks a name for
-  a device. Its route came with feature 10.05 of the server. The page comes ahead of the rest of
-  phase 07 (decision 175, 2026-11-05), and `07-parity/04-tools.md` holds its design. Its row joins
-  the sidebar table in the task that builds it. "DNS client" (`/tools/dns-client/`) asks any
-  server over any transport, with phase 11 of the server.
+- "DNS client" (`/tools/dns-client/`), in the Tools group after Search lists: it asks any server
+  over any transport, with phase 11 of the server. Search lists came ahead of the rest of phase 07
+  (decision 175, 2026-11-05), and its row is in the sidebar table.
 - Server log (`/logs/`), in the Monitor group: the recent lines of the log of the server, by
   level and by time. It arrives with phase 11 of the server.
 - Sign-in (`/settings/sign-in/`), in the Settings group: OIDC and LDAP for an administrator. It

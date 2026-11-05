@@ -12,6 +12,8 @@ import { History } from "@/features/history/page"
 import { Rules } from "@/features/rules/page"
 import { LoginPage } from "@/features/session/login-page"
 import { SetupPage } from "@/features/session/setup-page"
+import { SearchLists } from "@/features/search-lists/page"
+import { searchParams } from "@/features/search-lists/ask"
 import { SettingsForm } from "@/features/settings/form"
 import { AuthFrame } from "@/components/shell/auth-frame"
 import { DashboardFrame } from "@/components/shell/dashboard-frame"
@@ -82,6 +84,13 @@ const blocklists = createRoute({ ...inFrame, path: "blocklists", component: Bloc
 const rules = createRoute({ ...inFrame, path: "rules", validateSearch: tabSearch, component: Rules })
 const devices = createRoute({ ...inFrame, path: "devices", component: Devices })
 const zones = createRoute({ ...inFrame, path: "zones", component: Zones })
+// Search lists keeps its view in the query string, because a DNS name holds dots (ADR-047.2).
+const searchLists = createRoute({
+  ...inFrame,
+  path: "tools/search-lists",
+  validateSearch: searchParams,
+  component: SearchLists,
+})
 
 // The page of one zone. A saved link of the old form, /zones/zone/?id=<id>, opens /zones/<id>/ in its
 // place, and Back does not return to it (ADR-047). The route declares id for that link only.
@@ -135,6 +144,7 @@ const routeTree = rootRoute.addChildren({
     devices,
     zones,
     zone,
+    searchLists,
     dns,
     node,
     blocking,

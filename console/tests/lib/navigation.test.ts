@@ -11,6 +11,7 @@ import {
   navigation,
   type NavigationGroup,
   oldZoneAddress,
+  searchHref,
   zoneRedirect,
   topCrumbs,
   visibleNavigation,
@@ -61,7 +62,7 @@ function flatten(groups: readonly NavigationGroup[]): Row[] {
 
 test("navigation holds the groups, pages and paths of the page map, in order", () => {
   const rows = pageMapRows()
-  assert.equal(rows.length, 12)
+  assert.equal(rows.length, 13)
   assert.deepEqual(flatten(navigation), rows)
 })
 
@@ -88,7 +89,7 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   )
   for (const role of ROLES.filter((r) => r !== "admin")) {
     assert.ok(!paths(role).includes("/settings/accounts/"), role)
-    assert.equal(paths(role).length, 11, role)
+    assert.equal(paths(role).length, 12, role)
   }
 })
 
@@ -347,4 +348,16 @@ test("topCrumbs shows a name only on the path that gave it", () => {
     { kind: "group", label: "nav.monitor" },
     { kind: "page", label: "nav.overview" },
   ])
+})
+
+test("searchHref leaves out each key with no text", () => {
+  assert.deepEqual(searchHref({ name: "ads.example.com", device: "192.168.1.20", type: "" }), {
+    to: "/tools/search-lists/",
+    search: { name: "ads.example.com", device: "192.168.1.20" },
+  })
+  assert.deepEqual(searchHref({ name: "a.example", client: "default", type: "AAAA", device: undefined }), {
+    to: "/tools/search-lists/",
+    search: { name: "a.example", client: "default", type: "AAAA" },
+  })
+  assert.deepEqual(searchHref({}), { to: "/tools/search-lists/", search: {} })
 })
