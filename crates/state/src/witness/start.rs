@@ -22,7 +22,7 @@ use super::{
 };
 use crate::ControlStore;
 use crate::error::StoreError;
-use crate::open::{Durability, flags, open_versioned, resolved};
+use crate::open::{Durability, Freed, flags, open_versioned, resolved};
 
 /// The name of the new store that a start makes after a loss, before it moves into place. A start
 /// deletes one that it finds: a crash left it, and no reader trusted it.
@@ -717,8 +717,9 @@ pub(super) fn make_lost(state_root: &Path, now: i64) -> Result<(), (Step, String
         }
     }
     {
-        let (connection, _) = open_versioned(&new, Durability::Flush, MIGRATIONS)
-            .map_err(|error| built(error.to_string()))?;
+        let (connection, _) =
+            open_versioned(&new, Durability::Flush, Freed::ZeroedInPlace, MIGRATIONS)
+                .map_err(|error| built(error.to_string()))?;
         connection
             .execute(
                 "UPDATE store SET history_lost = ?1 WHERE one = 1",

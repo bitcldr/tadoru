@@ -29,7 +29,7 @@ use dns_proto::is_ahead;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::error::StoreError;
-use crate::open::{Durability, Migration, open_versioned};
+use crate::open::{Durability, Freed, Migration, open_versioned};
 use crate::telemetry::names;
 
 mod applied;
@@ -448,7 +448,8 @@ impl SerialWitness {
     /// schema and no store row lost it, and is refused.
     pub fn open(state_root: &Path) -> Result<(Self, WitnessOpened), StoreError> {
         let path = state_root.join(FILE);
-        let (connection, before) = open_versioned(&path, Durability::Flush, MIGRATIONS)?;
+        let (connection, before) =
+            open_versioned(&path, Durability::Flush, Freed::ZeroedInPlace, MIGRATIONS)?;
         if read_file(&connection)?.is_none() {
             return Err(StoreError::unreadable(
                 "store",

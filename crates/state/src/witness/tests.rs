@@ -11,6 +11,18 @@ pub(super) fn store() -> (tempfile::TempDir, SerialWitness) {
     (dir, store)
 }
 
+/// The witness zeroes the cells that a delete drops, and adds no write for it: FAST (ADR-328 point
+/// 6). Break: open it with the default of SQLite.
+#[test]
+fn the_witness_zeroes_the_cells_that_it_drops() {
+    let (_dir, store) = store();
+    let set: i64 = store
+        .lock()
+        .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(set, 2);
+}
+
 /// The lowercased wire form of `text`, such as `home.arpa`.
 pub(super) fn apex(text: &str) -> Vec<u8> {
     let mut wire = Vec::new();

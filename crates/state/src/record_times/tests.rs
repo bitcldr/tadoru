@@ -45,6 +45,59 @@ fn raw(root: &Path) -> Connection {
     Connection::open(root.join(FILE)).unwrap()
 }
 
+/// A deleted zone leaves no digest of its rows in the file: FAST zeroes the cells that the delete
+/// drops, inside the page that the other zone keeps in use (ADR-328 point 6). The store holds no
+/// secret, so the pages that a delete frees keep their bytes. Break: open it with the default of
+/// SQLite, and the digest stays in the free space of the page.
+#[test]
+fn a_deleted_zone_leaves_no_digest_in_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = [0xA5; 32];
+    {
+        let store = start(root.path()).store;
+        let set: i64 = store
+            .lock()
+            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(set, 2);
+        let a = [(marker, timed(300, false, 10))];
+        store
+            .write("a", TimesWrite::Whole { rows: &a }, &point(1))
+            .unwrap();
+        let b = [([3; 32], timed(300, false, 10))];
+        store
+            .write("b", TimesWrite::Whole { rows: &b }, &point(2))
+            .unwrap();
+        store.delete_zone("a").unwrap();
+    }
+    // The close folds the log into the file, so the file holds the newest version of each page.
+    let bytes = std::fs::read(root.path().join(FILE)).unwrap();
+    assert!(!bytes.windows(32).any(|window| window == marker));
+    assert_eq!(written_zones(root.path()), ["b"]);
+}
+
+/// A start that reads a store that is there opens it through the read of the whole store, and that
+/// open zeroes the cells that a delete drops too (AZ-A-006). Break: open it there with the default
+/// of SQLite.
+#[test]
+fn a_second_start_zeroes_the_cells_that_it_drops() {
+    let root = tempfile::tempdir().unwrap();
+    drop(start(root.path()));
+    let again = start(root.path());
+    assert_eq!(again.found, TimesFound::Read);
+    let set: i64 = again
+        .store
+        .lock()
+        .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(set, 2);
+}
+
+/// The zones of the store under `root`, as a start reads them.
+fn written_zones(root: &Path) -> Vec<String> {
+    start(root).zones.into_keys().collect()
+}
+
 /// Run `case` on the store of `root` with the checks of its schema and its keys off.
 fn unchecked(root: &Path, case: &str) {
     let connection = raw(root);

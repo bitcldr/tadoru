@@ -21,7 +21,7 @@ use std::sync::Mutex;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::error::StoreError;
-use crate::open::{Durability, Migration, flags, open, resolved};
+use crate::open::{Durability, Freed, Migration, flags, open_as, resolved};
 
 /// The name of the store under the state root.
 pub const FILE: &str = "record_times.sqlite";
@@ -244,7 +244,12 @@ impl RecordTimes {
             },
         };
         make_new(state_root).map_err(remake)?;
-        let store = Self::wrap(open(&path, Durability::Relaxed, MIGRATIONS)?);
+        let store = Self::wrap(open_as(
+            &path,
+            Durability::Relaxed,
+            Freed::ZeroedInPlace,
+            MIGRATIONS,
+        )?);
         Ok(TimesStart {
             store,
             found,
@@ -573,7 +578,7 @@ fn read_whole(path: &Path) -> Result<(RecordTimes, BTreeMap<String, ZoneTimes>),
         }
     }
     let store = RecordTimes::wrap(
-        open(path, Durability::Relaxed, MIGRATIONS)
+        open_as(path, Durability::Relaxed, Freed::ZeroedInPlace, MIGRATIONS)
             .map_err(|error| Unread::Failed(error.to_string()))?,
     );
     let zones = store.read_all()?;
@@ -654,8 +659,8 @@ fn move_aside(state_root: &Path) -> Result<Vec<PathBuf>, String> {
 fn make_new(state_root: &Path) -> Result<(), String> {
     let new = state_root.join(NEW_FILE);
     {
-        let connection =
-            open(&new, Durability::Relaxed, MIGRATIONS).map_err(|error| error.to_string())?;
+        let connection = open_as(&new, Durability::Relaxed, Freed::ZeroedInPlace, MIGRATIONS)
+            .map_err(|error| error.to_string())?;
         let mode: String = connection
             .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
             .map_err(|error| format!("closing its log: {error}"))?;
