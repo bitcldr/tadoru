@@ -2802,6 +2802,61 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+### GET /api/stats/latency
+
+How long the answers of a range of hours took: the 50th, 95th and 99th percentiles.
+
+Each figure is the band of time that holds it. Each hour keeps how many of its answers took
+each band of time, in 42 bands: under 0.1 ms, eight bands a decade up to 10 s, and 10 s or
+more. The bands of the hours add up, so the exact percentile of the same answers is inside the
+band of the answer. Two edges next to each other differ by at most 34 %. The exact percentiles
+of each hour stay in `GET /api/stats/hourly`.
+
+Any range of hours, with no bound: the answer has one size. Hours that an older build counted
+keep no bands, and are left out: `answers` against `queries` says so, and `since` names the
+oldest hour that keeps them. The hour that holds now is counted as on `GET /api/stats/hourly`.
+
+Role: any role.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `from` | integer | no | From this moment, in milliseconds since the Unix epoch. Left out, it means every hour that the buckets still hold. There is no bound of hours. |
+| query | `to` | integer | no | To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are inside, so the hour that starts at `to`, or holds it, is in the answer. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Latency`](#schema-latency) as `application/json` | The band of each percentile, and the answers that they count |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`) |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/stats/latency?from=1789134000000&to=1789137600000"
+```
+
+```json
+{
+  "answers": 51234,
+  "counting": true,
+  "p50": {
+    "from_us": 0,
+    "to_us": 100
+  },
+  "p95": {
+    "from_us": 31600,
+    "to_us": 42200
+  },
+  "p99": {
+    "from_us": 10000000
+  },
+  "queries": 51300,
+  "since": 1789134000000
+}
+```
+
 ### GET /api/stats/top
 
 The busiest names or clients across a range.
@@ -4299,6 +4354,33 @@ What the last pass over one source did.
 | `state` | [`AttemptState`](#schema-attemptstate) | yes | What it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. |
 | `stored` | boolean | no | Whether the content that pass made current also reached the disk. False is a full disk or a permission: the set is serving and a restart will not have it. |
 | `succeeded_at` | integer | no | When the source itself last answered, in seconds since the epoch. A 304 counts, because the origin answered. A recompile of the stored body does not: nothing was asked of the source, and counting it would report a host that has been down for a week as fresh. |
+
+<a id="schema-latency"></a>
+
+### Latency
+
+How long the answers of a range of hours took, at the middle and at the tail.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `answers` | integer | yes | How many answers the figures count: the questions of the hours of the range that keep their bands of time. |
+| `counting` | boolean | yes | Whether an hour of the range is still being counted, as `counting` of `GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding has not reached all of its rows. Such an hour is counted from the query log, up to 10 seconds behind it. Where the hour has more than 30,000 rows, or another read counts it for longer than 1 second, it answers what was folded of it, which can be minutes behind, and none of its questions before its first fold. It is true then too. |
+| `p50` | [`LatencyBand`](#schema-latencyband) | no | The band of time that holds the median: at least half of the answers took less than its `to_us`, and fewer than half took less than its `from_us`. Absent where `answers` is 0. |
+| `p95` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 95th percentile, the same way. |
+| `p99` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 99th percentile, the same way. |
+| `queries` | integer | yes | How many questions the range holds, as `GET /api/stats/hourly` sums them. More than `answers` where an hour keeps no bands: an hour that an older build counted, before the bands, and that no new row has reached; an hour of 2^31 questions or more; an hour with a negative time, which only a damaged file holds; and an hour whose bands in the file do not read, or do not sum to its questions. Such an hour can come after `since` too. |
+| `since` | integer | no | The start of the oldest hour of the range that keeps bands, in milliseconds since the Unix epoch. Absent where no hour of the range keeps them. |
+
+<a id="schema-latencyband"></a>
+
+### LatencyBand
+
+One band of time: the answers that took at least `from_us` and less than `to_us`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from_us` | integer | yes | The lower edge, in microseconds, inside the band. 0 for the band under 100 µs. |
+| `to_us` | integer | no | The upper edge, in microseconds, outside the band. Absent for the last band, 10 s and more. |
 
 <a id="schema-lineoutcome"></a>
 

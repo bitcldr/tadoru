@@ -378,6 +378,41 @@ Every other hour carries `false`, and can still change too, where a later fold o
 into it moves its counts. An older hour shows what was counted of it, or is absent, until the
 folding reaches it, which the passes after a start do first.
 
+### The response time of a range
+
+The 50th, 95th and 99th percentiles of each hour are exact, but the percentiles of two hours do not
+add up to those of both. `/api/stats/latency` gives the three for a whole range of hours:
+
+```bash
+# The response time of the last 7 days, in milliseconds since the Unix epoch.
+curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/latency?from=$(( ($(date +%s) - 7*86400) * 1000 ))"
+```
+
+It takes `from` and `to` as `/api/stats/top` does, with no limit on the number of hours, and every
+role reads it. The answer:
+
+```json
+{"answers": 51234, "queries": 51300, "since": 1789134000000, "counting": true,
+ "p50": {"from_us": 0, "to_us": 100}, "p95": {"from_us": 31600, "to_us": 42200},
+ "p99": {"from_us": 10000000}}
+```
+
+Each figure is a band of time, in microseconds: the answers that took at least `from_us` and less
+than `to_us`. The exact percentile of the same answers is inside the band. Each hour counts its
+answers in 42 bands: one under 0.1 ms, eight in each tenfold step from 0.1 ms to 10 s, and one of
+10 s and more, which has no `to_us`. Within those 10 s, the upper edge of a band is at most 34 %
+above its lower edge. So `"p50": {"from_us": 0, "to_us": 100}` says that half of the answers took
+less than 0.1 ms, which is common for a network whose answers come from the cache, and nothing
+finer.
+
+An hour that an earlier release counted has no bands, and is left out of the figures. `answers`
+counts the answers that the figures cover, and `queries` all the questions of the range, so the two
+differ where some hours are left out. `since` is the oldest hour with bands. An hour after it can
+still have none, where a late row made the server count an old hour again. After the upgrade, the
+figures of a range of 30 days cover all of it once the server has run for 30 days. The figures are
+absent where no answer is covered. `counting` is true where the range holds an hour that is still
+being counted, as on `/api/stats/hourly`, and it can be some minutes behind in the same two cases.
+
 ### The most blocked names
 
 `/api/stats/top` ranks names by the questions asked. A name that is blocked often and asked less than
