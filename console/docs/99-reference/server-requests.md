@@ -34,6 +34,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | An upload of a list file (11.02)                                           | C10     | The Blocklists page                   |
 | An add or a removal of one `[[block]]` or `[[allow]]` name, by its name    | none    | The Rules page and the query log      |
 | The place of an entry, such as `source[2].url`, in each of its refusals    | none    | The three blocking screens            |
+| The place of an entry, such as `client[2].subnets`, in each refusal        | none    | The devices page                      |
 | The keys of the read schema `Blocking` marked `required`                   | none    | The blocking screens                  |
 | The defaults of the gates in the schema, with 1 for `min_rules` of a path  | none    | The Blocking page, the source dialog  |
 | A source that allows its names, and the time of the next refresh (11.02)   | none    | The Blocklists page                   |
