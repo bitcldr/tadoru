@@ -63,6 +63,8 @@ mod start_tests;
 #[cfg(test)]
 mod view_fixture;
 #[cfg(test)]
+mod view_tests;
+#[cfg(test)]
 mod writer_tests;
 
 /// The rows and the point of one zone that this process knows. The rows are shared, so a change
@@ -136,9 +138,23 @@ pub(super) struct TimesState {
     pub(super) mode: Mode,
     pub(super) zones: BTreeMap<zone::ZoneId, Known>,
     pub(super) pending: Vec<Pending>,
+    /// How many times the maps that a view shows changed. A view counts this, and not each queue,
+    /// so a change builds the view once (review RT3-R2-001).
+    pub(super) maps_changed: u64,
 }
 
 impl TimesState {
+    /// The rows of each zone with known times, for a view.
+    pub(super) fn maps(&self) -> BTreeMap<zone::ZoneId, Arc<KnownTimes>> {
+        self.zones
+            .iter()
+            .filter_map(|(id, known)| match known {
+                Known::Rows(times) => Some((id.clone(), Arc::clone(times))),
+                Known::Unrepaired => None,
+            })
+            .collect()
+    }
+
     /// Stop the times of the process: a writer panicked under the lock, so what it changed is not
     /// known, and a zone that it made is in no map yet (review RT3-P-003, R-RT3-002). Nothing is
     /// written from now on, and no record shows a time.
@@ -146,6 +162,7 @@ impl TimesState {
         self.mode = Mode::Unavailable;
         self.zones.clear();
         self.pending.clear();
+        self.maps_changed += 1;
     }
 }
 
@@ -483,7 +500,18 @@ impl ConfigManager {
             decided
         }));
         match drained {
-            Ok(decided) => self.times_apply(decided),
+            Ok(decided) => {
+                self.times_apply(decided);
+                // The view of the drain, with the maps after it, which the publish takes up, so
+                // the change builds one view (review RT3-R2-001).
+                let times = self
+                    .times
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(after) = view.with_times(times.maps(), times.maps_changed) {
+                    self.view_prepared.store(Some(Arc::new(after)));
+                }
+            }
             Err(_) => {
                 self.times
                     .lock()
@@ -509,6 +537,7 @@ impl ConfigManager {
             .times
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        times.maps_changed += 1;
         for (id, decided) in decided {
             let unrepaired = matches!(times.zones.get(&id), Some(Known::Unrepaired));
             match decided {
@@ -577,6 +606,7 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         times.zones = judged;
+        times.maps_changed += 1;
         times.mode = Mode::Ready(store);
         drop(times);
         drop(applying);

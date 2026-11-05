@@ -50,6 +50,9 @@ pub struct ZoneView {
     /// What the version of the records of each zone with a head `At` names of the head
     /// ([`ZoneView::records_version`]).
     heads: BTreeMap<zone::ZoneId, VersionHead>,
+    /// The times of the records of each zone whose times this process knows, with the point of
+    /// each (ADR-307 Decision 10). A change makes a new map for its zone alone.
+    times: BTreeMap<zone::ZoneId, Arc<super::record_times::KnownTimes>>,
 }
 
 /// What the version of the records of a zone names of a head `At` (ADR-095 Decision 7): the
@@ -105,6 +108,9 @@ struct Listed {
 struct Built {
     heads: u64,
     at_files: u64,
+    /// The changes of the times of the records, so a write, a failed write and the judgment of the
+    /// start each build a new view (ADR-307 Decision 10).
+    times: u64,
 }
 
 /// The inputs of the version of the records of each zone in `record`: the files under `zones/` by
@@ -291,6 +297,40 @@ impl ZoneView {
         })
     }
 
+    /// This view with `times` as its maps of the times, counted `changed`, for the drain, which
+    /// changes the maps alone after it built the view. `None` for a view that a writer lost.
+    pub(super) fn with_times(
+        &self,
+        times: BTreeMap<zone::ZoneId, Arc<super::record_times::KnownTimes>>,
+        changed: u64,
+    ) -> Option<ZoneView> {
+        let built = Built {
+            times: changed,
+            ..self.built?
+        };
+        Some(ZoneView {
+            snapshot: Arc::clone(&self.snapshot),
+            zones: self.zones.clone(),
+            listed: self.listed.clone(),
+            built: Some(built),
+            identity: self.identity,
+            heads: self.heads.clone(),
+            times,
+        })
+    }
+
+    /// The times of the records of zone `id`, where they are the times of the records of this
+    /// view: the version of their point is the version of the zone here (ADR-307 Decision 10).
+    /// The page reads a time of a record from it where the lifetime and the off flag of the row
+    /// are those of the record (task 6).
+    pub fn times_of(&self, id: &zone::ZoneId) -> Option<&super::record_times::KnownTimes> {
+        let times = self.times.get(id)?;
+        let point = times.point.as_ref()?;
+        let head = self.head_of_version(id)?;
+        let files = &self.listed.as_ref()?.inputs.get(id)?.files;
+        (point.version == version_octets(id, files, head)).then_some(times.as_ref())
+    }
+
     /// The point of the times of zone `id` in this view (ADR-307 Decision 3): the version of its
     /// records, the revision and the identity of its record, the digest of its files and its head.
     /// The head is the head that the version names, so a checkpoint, which puts the head in the
@@ -445,6 +485,7 @@ impl ConfigManager {
             built: None,
             identity: None,
             heads: BTreeMap::new(),
+            times: BTreeMap::new(),
         })));
     }
 
@@ -484,6 +525,11 @@ impl ConfigManager {
         let built = Built {
             heads: self.heads.changes(),
             at_files: self.at_files.changes(),
+            times: self
+                .times
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .maps_changed,
         };
         let last = self.view.load_full();
         // The view published last, or the one a writer of this lock built and has not published
@@ -523,6 +569,11 @@ impl ConfigManager {
             Ok(listed) => self.version_heads(snapshot.revision, listed),
             Err(_) => BTreeMap::new(),
         };
+        let times = self
+            .times
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .maps();
         let view = Arc::new(ZoneView {
             snapshot,
             zones,
@@ -530,6 +581,7 @@ impl ConfigManager {
             built: Some(built),
             identity,
             heads,
+            times,
         });
         self.view_prepared.store(Some(Arc::clone(&view)));
         Some(view)
@@ -652,6 +704,7 @@ impl ZoneView {
             built: None,
             identity: Some([0; 32]),
             heads: inputs_of.map(|view| view.heads.clone()).unwrap_or_default(),
+            times: inputs_of.map(|view| view.times.clone()).unwrap_or_default(),
         }
     }
 
