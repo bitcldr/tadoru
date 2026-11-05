@@ -42,6 +42,8 @@ mod check;
 #[cfg(test)]
 mod check_tests;
 #[cfg(test)]
+mod claim_tests;
+#[cfg(test)]
 mod fixture;
 mod hold;
 #[cfg(test)]
@@ -270,6 +272,82 @@ impl Root {
     pub fn descriptor_path(&self) -> PathBuf {
         use std::os::fd::AsRawFd as _;
         PathBuf::from(format!("/proc/self/fd/{}", self.handle.as_raw_fd()))
+    }
+
+    /// Whether the pinned root holds the mark of a restore that did not finish, read through its
+    /// descriptor.
+    pub fn unfinished_restore(&self) -> Result<bool, StoreError> {
+        self.stat(crate::backup::UNFINISHED)
+            .map(|found| found.is_some())
+            .map_err(|problem| StoreError::Failed {
+                operation: "reading the mark of a restore",
+                problem,
+            })
+    }
+
+    /// Take the lock of the pinned root, `owner.sqlite`, as `Owner::take` does, bound to the
+    /// directory of the descriptor (RW-R2-002). The file is made through the descriptor where it is
+    /// missing, and opened with no create, so no other directory gets one. SQLite opens a file by a
+    /// path, and resolves each link of it itself, so after the open the claim must be on the file
+    /// of the pinned root: this process must hold that file open, which only the open of the claim
+    /// does.
+    pub fn claim(&self) -> Result<crate::Owner, StoreError> {
+        let shown = self.path.join(crate::owner::FILE);
+        let failed = |problem: String| StoreError::Unopenable {
+            path: shown.clone(),
+            problem,
+        };
+        match rustix::fs::openat(
+            &self.handle,
+            crate::owner::FILE,
+            OFlags::RDONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            crate::open::rustix_mode(0o644),
+        ) {
+            Ok(_) | Err(rustix::io::Errno::EXIST) => {}
+            Err(error) => return Err(failed(std::io::Error::from(error).to_string())),
+        }
+        let owner =
+            crate::Owner::take_existing(&self.descriptor_path()).map_err(|error| match error {
+                StoreError::Owned { .. } => StoreError::Owned {
+                    path: shown.clone(),
+                },
+                StoreError::Unopenable { problem, .. }
+                | StoreError::NotADatabase { problem, .. } => failed(problem),
+                other => other,
+            })?;
+        match self.holds_open(crate::owner::FILE).map_err(failed)? {
+            true => Ok(owner),
+            false => Err(failed(String::from(
+                "the lock that this took is not the one in the state root that the rewrite \
+                 opened, because a directory above it moved. Put it back, and run this again",
+            ))),
+        }
+    }
+
+    /// Whether this process holds the file `name` of the pinned root open, as `/proc/self/fd`
+    /// lists the open files.
+    fn holds_open(&self, name: &str) -> Result<bool, String> {
+        let Some(wanted) = self.identity_at(name)? else {
+            return Ok(false);
+        };
+        let listed = |error: rustix::io::Errno| {
+            format!("listing the open files: {}", std::io::Error::from(error))
+        };
+        let directory = rustix::fs::open(
+            "/proc/self/fd",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(listed)?;
+        for entry in rustix::fs::Dir::read_from(&directory).map_err(listed)? {
+            let entry = entry.map_err(listed)?;
+            if let Ok(open) = rustix::fs::statat(&directory, entry.file_name(), AtFlags::empty())
+                && identity_of(&open) == wanted
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Refuse where the path that the operator gave, or the path with no link in it, no longer
