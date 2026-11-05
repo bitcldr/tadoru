@@ -368,8 +368,9 @@ of the time taken.
   - A query with YXDOMAIN: "An alias rewrite (DNAME) made a name that is too long."
   - Else the description of the code, such as "The name does not exist." for NXDOMAIN. A code
     that `rcodeInfoKey` does not know gives no line. An update keeps the meaning of RFC 2136.
-- `typeInfoKey(qtype)` gives the plain description of a record type, such as "IPv6 address" for
-  AAAA. A type that it does not know gives `null`, and the panel shows the type alone.
+- `typeInfoKey(qtype)` in `lib/path-line.ts` gives the plain description of a record type, such as
+  "IPv6 address" for AAAA. A type that it does not know gives `null`, and the panel shows the type
+  alone.
 
 `features/query-log/path-panel.tsx` opens a sheet at the right of the table on a click or on Enter.
 On a wide screen the sheet is 32rem wide. On a phone, it takes the full width. Under the title, a
@@ -381,10 +382,10 @@ place of a line of stops from left to right, under a bare line of the name, the 
 time. Names and addresses are in the mono face. Escape, the close button and a click outside the
 sheet close it. Under the path, "Show queries of this device" sets the device filter. The dot of
 the decision has the color of the result. The panel reads `GET /api/clients` at its first open.
-If that read fails, the next open of the panel reads again, until a read works. `markValues` and
-`splitMarks` in `features/query-log/path.ts` find the names and addresses in a text, for the mono
-face. `formatAgo(ms, now, lang)` in `lib/format.ts` gives how long ago, with
-`Intl.RelativeTimeFormat`. The sheet has a description for a screen reader: "The query for {{name}}, record type {{type}}".
+If that read fails, the next open of the panel reads again, until a read works. `Stop` and `Line`
+of `components/path/stops.tsx` draw the stops. `markValues` and `splitMarks` in
+`lib/path-line.ts` find the names and addresses in a text, for the mono face.
+`formatAgo(ms, now, lang)` in `lib/format.ts` gives how long ago, with `Intl.RelativeTimeFormat`. The sheet has a description for a screen reader: "The query for {{name}}, record type {{type}}".
 Focus goes into the sheet when it opens, and back to the row when it
 closes.
 
@@ -665,7 +666,8 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 - `tests/lib/virtual.test.ts`: the heights of the spacer rows, with and without the header.
 - `tests/features/query-log/path.test.ts`: a blocked, a cached, a forwarded, a recursed and a local row,
   a row with `upstream`, the group from the devices, and a relayed query. The description of a
-  response code under the answer, and the keys of `typeInfoKey` and `rcodeInfoKey`.
+  response code under the answer, and the keys of `rcodeInfoKey`. `tests/lib/path-line.test.ts`:
+  the keys of `typeInfoKey`, and `markValues` and `splitMarks`.
 - `tests/features/query-log/words.test.ts`: each description of a record type and a response code
   has a text, and each text is one that the panel can give.
 - `tests/lib/format.test.ts`: `formatAgo` in each unit, and a time after now.

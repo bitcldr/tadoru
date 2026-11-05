@@ -373,14 +373,17 @@ this section only, through its second parameter.
 
 ## Tasks
 
-- [ ] Move to the core what the page shares with two other pages (ADR-048.3). `toAsciiName` and
-      its rules go from `features/cache/view.ts` to `lib/dns-name.ts`. It gives no key of the
-      cache page, so each page gives its own words. `isAddress` goes from
-      `features/query-log/address.ts` to `lib/address-form.ts`. `isBusy` and `busyRetryMs` go from
-      `features/cache/view.ts` to `lib/busy-retry.ts`. `Stop` and `Line` of the path panel go to
-      `components/path/stops.tsx`. Its pure parts go to `lib/path-line.ts`: `PathLine`,
-      `PathStop`, `splitMarks`, `markValues` and `typeInfoKey`. The tests move with them, and the
-      two pages do not change. A `refactor` commit of about 250 lines.
+- [x] 1a. Move to the core the path that the page shares with the query log (ADR-048.3). `Stop`
+      and `Line` of the path panel go to `components/path/stops.tsx`. Its pure parts go to
+      `lib/path-line.ts`: `PathLine`, `PathStop`, `splitMarks`, `markValues` and `typeInfoKey`.
+      The tests move with them, and the query log does not change. A `refactor` commit.
+- [ ] 1b. Move to the core the rest that the page shares with two other pages (ADR-048.3).
+      `toAsciiName` and its rules go from `features/cache/view.ts` to `lib/dns-name.ts`. It gives
+      no key of the cache page, so each page gives its own words. `isAddress` goes from
+      `features/query-log/address.ts` to `lib/address-form.ts`. `isBusy` and `busyRetryMs` go
+      from `features/cache/view.ts` to `lib/busy-retry.ts`. The tests move with them, and the two
+      pages do not change. A `refactor` commit. Task 1 was about 250 lines of moves, so it is two
+      commits.
 - [ ] Write `lib/api/search.ts` with `searchLists` and `searchQuery`, and the pure rules of
       `features/search-lists/ask.ts` and `features/search-lists/answer.ts`. Add the words of the
       table to `i18n/locales/en/common.json`, with the words test. About 350 lines.

@@ -4,6 +4,7 @@ import { type RefObject, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
+import { Stop } from "@/components/path/stops"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { useSession } from "@/contexts/session"
@@ -13,7 +14,8 @@ import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
 import { formatAgo, formatDateTime } from "@/lib/format"
 import { type LogFilters, type LogRange, logHref } from "@/lib/polling/log-filters"
-import { markValues, type PathLine, type PathStop, pathOf, splitMarks, typeInfoKey } from "@/features/query-log/path"
+import { pathOf } from "@/features/query-log/path"
+import { typeInfoKey } from "@/lib/path-line"
 import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib/query-rows"
 import { ruleActionOf } from "@/features/query-log/rule-add"
 import { pathHidden, pathView } from "@/features/query-log/path-view"
@@ -187,52 +189,6 @@ function Facts({ row, now }: { row: Query; now: number }) {
         {t(result.key, result.values)}
       </dd>
     </dl>
-  )
-}
-
-type StopProps = { label: string; stop: PathStop; marker?: string; last?: boolean }
-
-// One stop: a dot on the line, its label, its text, and the lines under it.
-// The line runs down the left side of the sheet.
-function Stop({ label, stop, marker, last = false }: StopProps) {
-  return (
-    <li className="flex min-w-0 gap-3">
-      <div aria-hidden="true" className="flex flex-col items-center pt-1">
-        <span className={`size-3.5 shrink-0 rounded-full border-2 ${marker ?? "border-foreground bg-background"}`} />
-        {last ? null : <span className="bg-border w-0.5 flex-1" />}
-      </div>
-      <div className="flex min-w-0 flex-col gap-1 pb-6">
-        <p className="text-muted-foreground text-sm">{label}</p>
-        <p className="wrap-anywhere">
-          <Line line={stop} />
-        </p>
-        {stop.details.length === 0 ? null : (
-          <ul className="text-muted-foreground flex flex-col gap-1 text-sm">
-            {stop.details.map((line, index) => (
-              // Two extended errors can share a key, so the place is the key.
-              <li key={index} className="wrap-anywhere">
-                <Line line={line} />
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </li>
-  )
-}
-
-// The text of a line, with names and addresses in the mono face.
-function Line({ line }: { line: PathLine }) {
-  const { t } = useTranslation()
-  const parts = splitMarks(t(line.key, markValues(line)), line.values)
-  return parts.map((part, index) =>
-    part.mono ? (
-      <span key={index} className="font-mono">
-        {part.text}
-      </span>
-    ) : (
-      part.text
-    ),
   )
 }
 
