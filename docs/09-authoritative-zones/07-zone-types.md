@@ -2820,9 +2820,11 @@ jumps gives the times of that clock.
         of a zone that it drops and a primary turned stub, at the `now` that `record_attempt` wrote
         as `received_at` (RT3-P-005). A zone deleted and made again in one lock is one transaction
         of its rows (R-RT3-005). A zone stopped before or after the generation is unrepaired.
-      - [ ] 3b: the view. `ZoneView` holds the map of each zone whose times are known, `Built` counts
+      - [x] 3b: the view. `ZoneView` holds the map of each zone whose times are known, `Built` counts
         the changes of the times, and `ZoneView::times_of` gives a map only where its point is of
-        the version of the zone in the view.
+        the version of the zone in the view. The rows are shared, so a change that moves a point
+        alone copies none (RT3-P-007). A copy of the map of a zone of 99 990 records takes about
+        0.6 ms in a release build (`view_tests.rs`, run by hand).
       - [ ] 3c: the sweep of aging through the common writer, with its test (needs A6b of
         `10-dynamic-updates-later.md`). A delete through an update stands in for its frame until
         then.
