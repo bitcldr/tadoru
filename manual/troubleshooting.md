@@ -799,7 +799,18 @@ which binds its journal to the files that it serves. The updates of the journal 
 lack stay out of the zone.
 
 `tadoru zone freeze` refuses a zone that is `off`, `stopped`, `at_files` or `unsettled`, and a zone
-that the configuration does not hold, with the reason after `takes no freeze:`. A frozen zone
+that the configuration does not hold, with the reason after `takes no freeze:`. A zone that is
+`at_files` gets the way out for its reason:
+
+| The reason after `because`                                                  | What to do |
+| --------------------------------------------------------------------------- | ---------- |
+| `the journal is missing, and the next update makes it again`                | Make one update of the zone, a change of its records through `POST /api/zones/{id}/records` or an RFC 2136 update that its update policy allows. A zone that `$INCLUDE` splits over more than one file takes no change through the records route, so only the RFC 2136 update works there. The update makes the journal again. Then freeze the zone. `tadoru zone journal remake` refuses such a zone, because it serves its files |
+| `the journal is missing, and the revision lists the zone as unmarked`       | Run `tadoru zone journal remake <zone-id>`, which makes the journal again from the files. Then freeze the zone. `tadoru zone checkpoint` refuses a zone with no journal |
+| `the ledger does not say that the journal was made while this revision was served` | Run `tadoru zone journal remake <zone-id>`. It makes the journal again from the files, and drops the updates past them. The zone takes no update until then. Where the journal ends in a freeze that stands, the refusal says so and names `tadoru zone thaw <zone-id>` instead, because the remake would drop the freeze: thaw the zone, then freeze it again |
+| `the revision lists the zone as unmarked, so nothing says which transactions its files hold` | Run `tadoru zone checkpoint <zone-id>`, which binds the journal to the files. Where the journal ends in a freeze that stands, the refusal names `tadoru zone thaw <zone-id>` instead, because a frozen zone takes no checkpoint: thaw the zone, then freeze it again |
+| `the ledger cannot be read`                                                 | `control.sqlite` does not read. Freeze the zone again once it reads |
+
+A frozen zone
 answers as before, answers REFUSED to an update, and takes no checkpoint until its thaw. `tadoru
 zone thaw` refuses the same zones, with the reason after `takes no thaw:`, and a zone that is not
 frozen. It refuses an edit whose records changed at the serial of the freeze, and names both

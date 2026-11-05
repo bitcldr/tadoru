@@ -3127,6 +3127,44 @@ pub(super) mod tests {
         );
     }
 
+    /// The first way out that the refusal of a freeze names for a zone whose journal is missing: a
+    /// change of its records makes the journal again, and the freeze then lands. The control: the
+    /// freeze before the change is refused. Break: refuse the freeze after the change.
+    #[test]
+    fn a_change_of_records_lets_a_zone_whose_journal_is_missing_freeze() {
+        let (dir, manager, _live) = serving();
+        let gone = crate::command::updates::tests::missing_in_place(&dir, &manager);
+        drop(manager);
+        let (manager, _live, _replayed) = restarted(&dir);
+        let freeze = |name: &str, now: i64| {
+            manager.freeze(
+                &zone::ZoneId::new("example-test").unwrap(),
+                crate::command::tests::id(name),
+                crate::command::tests::by_hand(),
+                now,
+            )
+        };
+        let refused = freeze("freeze-1", 100).unwrap_err().to_string();
+        assert!(
+            refused.contains("POST /api/zones/example-test/records"),
+            "{refused}"
+        );
+        let answered = answer(&manager, &submission("example-test", "k1", None, "op"), 110);
+        assert!(landed(&answered), "{answered:?}");
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let example = zone::ZoneId::new("example-test").unwrap();
+        let (_, reading) = crate::journal::Journal::open(&zones, &example).unwrap();
+        assert_eq!(
+            reading.header.replacement,
+            Some(zone::journal::Replacement::Remake { from: Some(gone) }),
+            "the change makes the journal again as a remake"
+        );
+        assert!(matches!(
+            freeze("freeze-2", 120),
+            Ok(crate::command::Freeze::Made(_))
+        ));
+    }
+
     /// A change of records has no command row before its start, so a command that the ledger
     /// keeps under the id of the key with no random octets, as audit after its row left the
     /// window, does not stop the remake of a missing journal.
