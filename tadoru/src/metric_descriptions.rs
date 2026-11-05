@@ -9,6 +9,7 @@ use config::telemetry as config;
 use pipeline::telemetry as pipeline;
 use resolver::telemetry as resolver;
 use server::telemetry as server;
+use state::auth::names as auth;
 use state::telemetry::names as querylog;
 use state::telemetry::names as witness;
 
@@ -185,6 +186,7 @@ pub(crate) fn register() {
         pipeline::LEDGER_PRUNE_START_HOLD => "Ledger prune start hold at the last batch: 1 during the hold, and 0 after it. Failed batches also update this value.",
         pipeline::ACME_NEXT_ATTEMPT => "Next planned ACME order or renewal information request, as Unix time in seconds.",
         querylog::BYTES => "Disk space used by the query log, in bytes.",
+        auth::LOG_CUT_PENDING => "1 while the write-ahead log of auth.sqlite holds frames that the last cut of the server could not take, and 0 after a cut.",
         querylog::SCRUB_PENDING => "1 while the query log still scrubs its files after a redaction or a start, and 0 once the scrub ended.",
         pipeline::RUNNING_REVISION => "Revision of the configuration that the server serves now.",
         config::WITNESS_STOPS => "Zones that the serial witness stops now, by reason: witness-bound, witness-fenced, witness-history-lost, freeze-uncertain, or witness.",
@@ -302,8 +304,13 @@ mod tests {
     fn every_declared_metric_exports_a_description() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
         let mut names = BTreeSet::new();
-        for entry in std::fs::read_dir(crates).unwrap() {
-            let path = entry.unwrap().path().join("src/telemetry.rs");
+        // The telemetry module of each crate, and the store of the accounts, whose names live
+        // beside it.
+        let files = std::fs::read_dir(&crates)
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("src/telemetry.rs"))
+            .chain([crates.join("state/src/auth.rs")]);
+        for path in files {
             let Ok(source) = std::fs::read_to_string(path) else {
                 continue;
             };

@@ -97,6 +97,9 @@ log.workspace = true
 # (`tests/log_stuck.rs`).
 rustix = { workspace = true, features = ["pipe", "termios", "pty"] }
 tempfile.workspace = true
+# A reader that holds `auth.sqlite`, for the tests of the cut of its log that a reader keeps from
+# its end.
+rusqlite.workspace = true
 # A DNS over TLS client and its certificates, for the tests that a TLS address of the listener
 # set answers.
 tokio-rustls.workspace = true

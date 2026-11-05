@@ -677,6 +677,7 @@ writes the witness first. Look at the disk of the state root then.
 | `dns_querylog_scrubs_total`    | counter | `outcome` | Scrubs that ended: `complete`, or `limited` for a file without auto-vacuum, whose free pages keep what earlier deletions left |
 | `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `queue_full` for a full queue, `too_large` for a line larger than the queue, `write_failed` for a line that standard output refused, and `writer_gone` for the lines of a thread of the log that ended in a panic. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
 | `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |
+| `dns_auth_log_cut_pending`     | gauge   |        | 1 while the write-ahead log of `auth.sqlite` holds frames that the last cut of the server could not take, and 0 after a cut. A reader of the file, such as a `tadoru accounts` command, or a failure such as a full disk, holds the cut. The server retries every minute, and the log line gives the reason |
 
 ### The doors of the API
 

@@ -3247,6 +3247,11 @@ fn restore_reporting(
         if ended > 0 {
             println!("{ended} sessions from the archive ended, because a session is one node's");
         }
+        // A cut of the log after the end of the sessions that did not end, with its reason
+        // (ADR-328 point 3).
+        if let Some(line) = crate::auth_log::pending_line(&store) {
+            writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
+        }
     }
     restore_step("after the sessions")?;
 
@@ -9545,6 +9550,8 @@ mod tests {
     mod config_files;
     /// A restore against the commands that can run beside it (ADR-176).
     mod restore_accounts;
+    /// What a restore leaves of the sessions of its archive (ADR-328).
+    mod restore_credentials;
     /// The era of record changes that a restore moves (ADR-095 Decision 10).
     mod restore_era;
     /// The frozen journals here held to the rows of the serial witness after a restore (18b).

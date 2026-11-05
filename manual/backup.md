@@ -119,6 +119,14 @@ In the first cases the file is whole at the last step that committed, and the re
 the upgrade again at its start. Where the restore cannot fold the staged log into one file, it
 stops and replaces nothing. [Troubleshooting](troubleshooting.md) lists the notes.
 
+An archive holds `auth.sqlite` as the backup's copy of it ended, and that copy comes before the
+archive is written. The archive keeps what a later change removed: a removed account, an old
+password, a session that ended or a revoked token. That holds also where the archive ended after
+the change. A change before the copy left no
+verifier in the space that it freed, so the archive holds none either. The unused space inside
+pages in use can still hold old copies, as [Accounts](accounts.md#what-a-removal-leaves-in-the-file)
+says.
+
 The cache snapshot, `cache/snapshot.bin`, is never in the archive. It is a copy of answers the
 server fetches again at no cost. A restore does not touch the file. The next start loads it only
 where the part of the configuration that decides an answer did not change after the write. So a

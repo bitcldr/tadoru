@@ -6,6 +6,7 @@
 mod accounts;
 mod aname;
 mod anchors;
+mod auth_log;
 mod cache_routes;
 mod certificates;
 mod challenges;
@@ -733,6 +734,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    // The cut of the write-ahead log of `auth.sqlite` at the start, and its retry every minute
+    // (ADR-328 point 2).
+    runtime.spawn(auth_log::watch(Arc::downgrade(&auth), auth_log::EVERY));
 
     // The query log. Its writer thread opens the database and runs its migrations, so a long
     // upgrade does not hold DNS. Until the open ends, rows wait in its queue and the routes of the
@@ -869,6 +873,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         renewal: renewal::Renewal::new(&roots.state.path),
         log,
         serving: nothing_served(&clock),
+        auth: Some(Arc::clone(&auth)),
     });
 
     // Finish what the last run left half done, before anything else writes.
@@ -2385,6 +2390,9 @@ struct Reload {
     /// What the process serves that only a restart moves, which each commit writes and the API
     /// reads for `waits_for_restart` (`10-web-console/03-settings-forms.md`).
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
+    /// The store of the accounts, whose gauge of the cut of its log is set again once the recorder
+    /// of metrics is installed (ADR-328 point 3). `None` in the tests that build no store.
+    auth: Option<Arc<state::AuthStore>>,
 }
 
 /// What the check half of the preflight built, for the bind half of the same snapshot
@@ -2611,6 +2619,11 @@ impl Reload {
                 self.listeners.publish_sessions();
                 // And the gauges of the lists of differences of the zones in force.
                 self.service.note_differences();
+                // And the state of the cut of the log of the accounts, which the start set
+                // before the recorder ran (AZ-A-008).
+                if let Some(auth) = &self.auth {
+                    auth.publish_log_cut();
+                }
             }
         }
 
@@ -4443,6 +4456,7 @@ mod tests {
             walking: std::sync::Mutex::default(),
             metrics: std::sync::OnceLock::new(),
             serving: nothing_served(&clock),
+            auth: None,
             clock,
             signatures: Arc::default(),
             runtime: runtime.handle().clone(),
