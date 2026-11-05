@@ -293,6 +293,16 @@ Columns, one a band, did not fit the budget of the counts of an hour: 42 of them
 an hour in the worst case, written once (`99-reference/benchmarks.md`, "The counts of the worst
 hour").
 
+A read of a range, `Reader::latency`, adds the bands of the hours that start in the range, in one
+snapshot with the clock hours that the live read counts from their rows, from the same count as
+`hourly`. For each of the 50th, 95th and 99th, it takes the nearest rank of the sum, the rule of an
+hour, and answers the first band whose count up to it reaches that rank. The counts of the bands
+below it are under the rank, so the exact percentile of the same answers is inside that band, and
+nothing is rounded. A bucket whose blob does not read, or whose bands do not sum to its questions,
+counts in `queries` and not in `answers`. `since` is the oldest hour with bands, and a later hour
+can have none: a late row rebuilds an old hour, and the hour after it keeps none. A range has no
+bound of hours, because its answer has one size.
+
 ### Prometheus is not this
 
 `/metrics` reports what is happening now: counters and gauges, scraped every few
@@ -315,6 +325,8 @@ impl TelemetryStore {
         -> Result<Vec<HourlyBucket>, StoreError>;
     pub fn top_domains(&self, from: Timestamp, to: Timestamp, limit: usize)
         -> Result<Vec<Ranked>, StoreError>;
+    /// The band of each percentile of a range, from the bands of time (ADR-329).
+    pub fn latency(&self, from: Timestamp, to: Timestamp) -> Result<Latency, StoreError>;
 }
 ```
 

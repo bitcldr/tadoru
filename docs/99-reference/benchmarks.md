@@ -2472,3 +2472,18 @@ in a file, gave the reason: the 41 sums added 1.17 s to a statement of 0.88 s, a
 0.22 s. The sums of the bundled SQLite cost more than those of a newer one on the command line,
 which added 1.08 s to 0.79 s, and more again in the table of the log, with its wider rows. The
 counts of an hour in this fixture take 207 bytes of data, against 175 before the bands.
+
+
+## The figures of a range of years
+
+Measured 2026-11-05 in release mode, by `the_time_of_a_read_of_years` in
+`crates/state/src/telemetry/latency_tests.rs`, on the machine of the sections above. The store holds
+one bucket an hour, each with the bands of a typical hour, and `Reader::latency` reads all of them,
+five times.
+
+| Range    | Hours  | Median of five reads |
+| -------- | ------ | -------------------- |
+| 5 years  | 43,800 | 14 ms                |
+| 10 years | 87,600 | 53 ms                |
+
+So `GET /api/stats/latency` needs no bound of hours.
