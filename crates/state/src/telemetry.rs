@@ -50,6 +50,9 @@ mod folding;
 mod folding_tests;
 #[cfg(test)]
 mod hourly_tests;
+mod latency;
+#[cfg(test)]
+mod latency_tests;
 #[cfg(test)]
 mod lists_tests;
 mod live;
@@ -170,6 +173,7 @@ pub(crate) mod gate {
 }
 
 pub use filter::{Filter, MAX_VALUES, NameFilter, Values};
+pub use latency::Latency;
 use live::Live;
 pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
