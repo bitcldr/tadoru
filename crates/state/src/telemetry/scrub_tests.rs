@@ -1092,6 +1092,7 @@ fn any_mix_of_rows_leaves_no_cleared_byte_in_a_free_page_or_the_log() {
             },
             &everything(),
             &mut scrub,
+            &mut super::folding::Folding::new(Path::new("")),
             &path,
         );
         answer.recv().unwrap().unwrap();
@@ -1174,6 +1175,7 @@ fn a_reused_overflow_page_can_keep_a_cleared_name_only_in_a_page_in_use() {
         },
         &everything(),
         &mut scrub,
+        &mut super::folding::Folding::new(Path::new("")),
         &path,
     );
     assert_eq!(answer.recv().unwrap().unwrap(), 1);
@@ -1224,6 +1226,7 @@ fn short_rows_pruned_one_in_two_leave_no_name_in_a_free_page_or_the_log() {
         },
         &everything(),
         &mut scrub,
+        &mut super::folding::Folding::new(Path::new("")),
         &path,
     );
     assert_eq!(answer.recv().unwrap().unwrap(), 1500);
@@ -1443,6 +1446,7 @@ fn the_gauge_reads_1_from_a_redaction_until_its_scrub_ends() {
             },
             &everything(),
             &mut scrub,
+            &mut super::folding::Folding::new(Path::new("")),
             &path,
         );
     });
