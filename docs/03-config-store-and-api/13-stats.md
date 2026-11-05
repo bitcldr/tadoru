@@ -71,7 +71,8 @@ default size"):
   own").
 - An hour of lists, with 1000 names, 1000 clients and 1000 blocked names, takes 217 to 307 KB
   of pages, by the length of the names. An hour of counts takes 175 bytes in a log with three record
-  types and one code, and 2.5 KiB at most.
+  types and one code, and 2.5 KiB at most. The fold rewrites the types and the codes of an hour in
+  place, so a key that stays keeps its row at each pass (decision 164).
 - The measure of the lists by `dbstat` reads every page of the three tables: about 0.1 s at the
   default share of 128 MiB (an estimate from the run at 552 MiB), 1.8 s at 2 GiB of lists, and from
   about 20 s to 164 s at 16 GiB, the share at the top

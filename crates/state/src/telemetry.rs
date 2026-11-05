@@ -101,6 +101,8 @@ pub(crate) mod scrub_tests;
 mod share;
 #[cfg(test)]
 mod start_tests;
+#[cfg(test)]
+mod tallies_tests;
 
 /// Writes a query log of an older build under `state_root`: the schema of `version` (9 to 14)
 /// and `rows` rows with a name in mixed case. For the tests of what a restore says of an
@@ -8257,31 +8259,54 @@ fn write_top(
 
 /// Rebuild one hour's list of types or of codes from the rows that `tally_of` read. Rebuilt, not
 /// added to, as a top list is, so folding an hour twice writes the same rows.
+///
+/// In place: a key that stays is updated where it is, a key that left is deleted, and a new key is
+/// inserted. The current hour is written again at each pass of five minutes, and a delete and an
+/// insert of the whole list left a hole of the old rows in each pass of these rowid tables. The
+/// holes took about 330 bytes an hour more in the worst case, past the budget of the counts of
+/// ADR-320 (`telemetry/budget_tests.rs`, decision 164).
 fn write_tally(
     connection: &Connection,
     hour: i64,
     which: Tally,
     list: &[Tallied],
 ) -> Result<(), StoreError> {
+    const FAILED: &str = "writing the types or codes of an hour";
     let (table, column) = match which {
         Tally::Types => ("stats_qtypes", "qtype"),
         Tally::Codes => ("stats_rcodes", "rcode"),
     };
-    connection
-        .execute(
-            &format!("DELETE FROM {table} WHERE hour = ?1"),
-            params![hour],
-        )
-        .map_err(|error| StoreError::failed("clearing the types or codes of an hour", &error))?;
-    let mut statement = connection
-        .prepare(&format!(
-            "INSERT INTO {table} (hour, {column}, queries) VALUES (?1, ?2, ?3)"
+    let held: Vec<i64> = connection
+        .prepare_cached(&format!("SELECT {column} FROM {table} WHERE hour = ?1"))
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![hour], |row| row.get(0))?
+                .collect::<Result<_, _>>()
+        })
+        .map_err(|error| StoreError::failed(FAILED, &error))?;
+    let mut gone = connection
+        .prepare_cached(&format!(
+            "DELETE FROM {table} WHERE hour = ?1 AND {column} = ?2"
         ))
-        .map_err(|error| StoreError::failed("writing the types or codes of an hour", &error))?;
+        .map_err(|error| StoreError::failed(FAILED, &error))?;
+    for key in held
+        .iter()
+        .filter(|key| !list.iter().any(|tallied| tallied.key == **key))
+    {
+        gone.execute(params![hour, key])
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
+    }
+    let mut statement = connection
+        .prepare_cached(&format!(
+            "INSERT INTO {table} (hour, {column}, queries) VALUES (?1, ?2, ?3)
+             ON CONFLICT (hour, {column}) DO UPDATE SET queries = excluded.queries
+             WHERE queries <> excluded.queries"
+        ))
+        .map_err(|error| StoreError::failed(FAILED, &error))?;
     for tallied in list {
         statement
             .execute(params![hour, tallied.key, tallied.queries])
-            .map_err(|error| StoreError::failed("writing the types or codes of an hour", &error))?;
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
     }
     Ok(())
 }
