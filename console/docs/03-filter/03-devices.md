@@ -359,34 +359,23 @@ The edits of a device also need words that this table did not list: the menu of 
 the conflict line, the review and the link to the Rules page. They are in "Words on the screen". The
 intro and the empty state take their new words, in "Words on the screen", with "Add a device".
 
-| Key                        | Text                                                                                                       |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `devices.addGroup`         | Add a group                                                                                                |
-| `devices.useBuiltIn`       | Use the built-in policy                                                                                    |
-| `devices.form.blocking`    | Block for this group                                                                                       |
-| `devices.form.blockingOff` | The server blocks nothing for the devices of this group, also not the names below.                         |
-| `devices.form.lists`       | Lists                                                                                                      |
-| `devices.form.allLists`    | Every list, also the ones added later                                                                      |
-| `devices.form.namedLists`  | Only these lists                                                                                           |
-| `devices.form.noLists`     | No lists. The server still blocks the names below and those of the Rules page.                             |
-| `devices.form.listsFailed` | The lists did not load.                                                                                    |
-| `devices.form.blocked`     | Blocked names                                                                                              |
-| `devices.form.allowed`     | Allowed names                                                                                              |
-| `devices.form.namesHelp`   | One name on each line. A name covers the names under it.                                                   |
-| `devices.form.answer`      | Answer to a blocked name                                                                                   |
-| `devices.form.answerFile`  | The answer of blocking.toml                                                                                |
-| `devices.form.more`        | More of the answer                                                                                         |
-| `devices.form.asFile`      | As blocking.toml says                                                                                      |
-| `devices.form.cname`       | Test the names inside an answer                                                                            |
-| `devices.form.canary`      | Tell Firefox that this network filters DNS                                                                 |
-| `devices.form.relay`       | Private Relay of Apple                                                                                     |
-| `devices.removeGroup`      | Remove {{name}}?                                                                                           |
-| `devices.removeGroupLine`  | After the save, the policy of this group is gone.                                                          |
-| `devices.groupInUse`       | {{name}} still has {{count, number}} devices                                                               |
-| `devices.groupInUseLine`   | Move {{devices}} to another group first. The server refuses a device whose group is gone.                  |
-| `devices.patternNames`     | A pattern of the Rules page names {{name}}. The server refuses the save until the pattern stops naming it. |
-| `devices.builtIn`          | Use the built-in policy for default?                                                                       |
-| `devices.builtInLine`      | After the save, the group default uses every list and the answer of blocking.toml.                         |
+| Key                       | Text                                                                                                       |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `devices.useBuiltIn`      | Use the built-in policy                                                                                    |
+| `devices.form.answer`     | Answer to a blocked name                                                                                   |
+| `devices.form.answerFile` | The answer of blocking.toml                                                                                |
+| `devices.form.more`       | More of the answer                                                                                         |
+| `devices.form.asFile`     | As blocking.toml says                                                                                      |
+| `devices.form.cname`      | Test the names inside an answer                                                                            |
+| `devices.form.canary`     | Tell Firefox that this network filters DNS                                                                 |
+| `devices.form.relay`      | Private Relay of Apple                                                                                     |
+| `devices.removeGroup`     | Remove {{name}}?                                                                                           |
+| `devices.removeGroupLine` | After the save, the policy of this group is gone.                                                          |
+| `devices.groupInUse`      | {{name}} still has {{count, number}} devices                                                               |
+| `devices.groupInUseLine`  | Move {{devices}} to another group first. The server refuses a device whose group is gone.                  |
+| `devices.patternNames`    | A pattern of the Rules page names {{name}}. The server refuses the save until the pattern stops naming it. |
+| `devices.builtIn`         | Use the built-in policy for default?                                                                       |
+| `devices.builtInLine`     | After the save, the group default uses every list and the answer of blocking.toml.                         |
 
 ### Words on the screen
 
@@ -396,6 +385,7 @@ intro and the empty state take their new words, in "Words on the screen", with "
 | `devices.intro`              | The devices that the server names, and the policy of each group.                                                              |
 | `devices.readAgain`          | Read again                                                                                                                    |
 | `devices.addDevice`          | Add a device                                                                                                                  |
+| `devices.addGroup`           | Add a group                                                                                                                   |
 | `devices.editTitle`          | Edit {{name}}                                                                                                                 |
 | `devices.edit`               | Edit                                                                                                                          |
 | `devices.remove`             | Remove                                                                                                                        |
@@ -448,6 +438,16 @@ intro and the empty state take their new words, in "Words on the screen", with "
 | `devices.form.arrivedOn`     | Listening addresses of this server                                                                                            |
 | `devices.form.arrivedOnHelp` | A query that arrives on one of these addresses of this server is this device. Use it to name a network rather than a machine. |
 | `devices.form.notInFile`     | {{name}} (not in this file)                                                                                                   |
+| `devices.form.blocking`      | Block for this group                                                                                                          |
+| `devices.form.blockingOff`   | The server blocks nothing for the devices of this group, also not the names below.                                            |
+| `devices.form.lists`         | Lists                                                                                                                         |
+| `devices.form.allLists`      | Every list, also the ones added later                                                                                         |
+| `devices.form.namedLists`    | Only these lists                                                                                                              |
+| `devices.form.noLists`       | No lists. The server still blocks the names below and those of the Rules page.                                                |
+| `devices.form.listsFailed`   | The lists did not load.                                                                                                       |
+| `devices.form.blocked`       | Blocked names                                                                                                                 |
+| `devices.form.allowed`       | Allowed names                                                                                                                 |
+| `devices.form.namesHelp`     | One name on each line. A name covers the names under it.                                                                      |
 | `devices.form.nameRule`      | Use lower case letters, digits and hyphens, 40 characters at most.                                                            |
 | `devices.form.nameDefault`   | The name default is for every other device. Pick another name.                                                                |
 | `devices.form.nameTaken`     | Another device has this name. Pick another name.                                                                              |
@@ -524,14 +524,19 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
       `clients.toml` on the server, and `devices.unnamedViewer`. Update `manual/devices.md` with
       the add and the edit of a device. About 300 lines. Task 5 was one line of about 700 lines,
       so it is two steps.
-- [ ] Give the groups their edits: "Add a group", the form of a group with the lists of
-      `GET /api/blocking`, "Edit", "Remove" with its two dialogs, the patterns that name the
-      group, and "Use the built-in policy" on `default`. Test that a refusal `group.kids.sources`
-      marks the group `kids`. Test that a removal of a group with a device does not go into the
-      draft. Test that the form of `default` with no change adds no entry. Update `manual/devices.md` with
-      the edits of a group, and `manual/rules.md` where it says to edit `clients.toml` on the
-      server. Remove the row "Reads and writes of `clients.toml`" of
-      `docs/99-reference/server-requests.md`, and its paragraph. About 400 lines.
+- [x] 6a. Give the groups "Add a group" and the form of a group with its name, "Block for this
+      group", the lists of `GET /api/blocking` and the two text areas of decision 158. Give the
+      rows of the groups table their marks and their refusals. Test that a refusal
+      `group.kids.sources` marks the group `kids`. Update `manual/devices.md` with the add of a
+      group. About 400 lines.
+- [ ] 6b. Give the form of a group "Answer to a blocked name", its two addresses and "More of the
+      answer". Give the groups "Edit", "Remove" with its two dialogs, the patterns that name the
+      group, and "Use the built-in policy" on `default`. Test that a removal of a group with a
+      device does not go into the draft. Test that the form of `default` with no change adds no
+      entry. Update `manual/devices.md` with the answer, the edit and the removal of a group, and
+      `manual/rules.md` where it says to edit `clients.toml` on the server. Remove the row "Reads
+      and writes of `clients.toml`" of `docs/99-reference/server-requests.md`, and its paragraph.
+      About 400 lines. Task 6 was one line of about 800 lines, so it is two steps.
 
 ## Testing
 

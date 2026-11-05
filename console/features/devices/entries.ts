@@ -160,6 +160,15 @@ export function withMode(inputs: GroupInputs, mode: string): GroupInputs {
   return { ...inputs, mode }
 }
 
+// The ids that "Only these lists" offers: those of `source` of blocking.toml,
+// in the order of that file, then each id that the entry names and the read
+// does not hold, so it stays checked. Where the read failed (`read` null),
+// only the ids that the entry names.
+export function sourceChoices(read: readonly string[] | null, named: readonly string[]): string[] {
+  const known = read ?? []
+  return [...known, ...named.filter((id) => !known.includes(id))]
+}
+
 // The checked ids after a check box changed. They keep the order of the
 // entry, and a newly checked id goes at the end.
 export function toggleSource(named: readonly string[], id: string, on: boolean): string[] {

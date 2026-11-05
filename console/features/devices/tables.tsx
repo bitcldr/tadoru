@@ -233,7 +233,9 @@ const COLUMN_CLASS: Readonly<Record<GroupColumn, { head: string; cell: string }>
 
 // Each group and its policy, in the order of the server, `default` first.
 // The "Also" line under a row names the extra parts that the group sets.
-// On a phone, the header goes and each row stacks its parts.
+// On a phone, the header goes and each row stacks its parts. A changed row
+// has a mark at its left edge, and the row that a refusal names shows the
+// words of the server under it.
 export function GroupTable({ rows }: { rows: GroupRow[] }) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
@@ -243,7 +245,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
         groupHelper.accessor("name", {
           id: "name" satisfies GroupColumn,
           header: t("devices.group"),
-          cell: ({ row }) => <span className="font-mono break-all">{row.original.name}</span>,
+          cell: ({ row }) => <MarkedName name={row.original.name} mark={row.original.mark} />,
         }),
         groupHelper.display({
           id: "devices" satisfies GroupColumn,
@@ -343,10 +345,13 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
           ))}
         </thead>
         {table.getRowModel().rows.map((row) => {
-          const also = row.original.also
-          const under = also.length > 0
+          const { also, refused, mark } = row.original
+          const under = also.length > 0 || refused !== null
           return (
-            <tbody key={row.id} className="border-b last:border-b-0 max-md:block">
+            <tbody
+              key={row.id}
+              className={`border-b border-l-2 last:border-b-0 max-md:block ${markClass(mark, refused !== null)}`}
+            >
               <tr
                 className={`align-top max-md:flex max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:px-3 max-md:pt-2.5 ${under ? "" : "max-md:pb-2.5"}`}
               >
@@ -361,9 +366,14 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
               </tr>
               {under ? (
                 <tr className="max-md:block">
-                  <td colSpan={span} className="text-muted-foreground px-3 pt-1 pb-2.5 max-md:block">
-                    <span className="mr-1.5">{t("devices.also")}</span>
-                    {also.map((part) => t(part.key, part.values)).join(" ")}
+                  <td colSpan={span} className="px-3 pt-1 pb-2.5 max-md:block">
+                    {refused ? <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p> : null}
+                    {also.length > 0 ? (
+                      <p className="text-muted-foreground">
+                        <span className="mr-1.5">{t("devices.also")}</span>
+                        {also.map((part) => t(part.key, part.values)).join(" ")}
+                      </p>
+                    ) : null}
                   </td>
                 </tr>
               ) : null}
