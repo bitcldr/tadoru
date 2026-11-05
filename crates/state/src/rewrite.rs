@@ -28,9 +28,6 @@
 //! accident and another command of this server, and refuse. A hostile process that can write those
 //! folders, the user of the service or root (ADR-172), is outside the promise.
 
-// What the next commits build calls what is here.
-#![allow(dead_code)]
-
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -54,10 +51,13 @@ mod look_tests;
 #[cfg(test)]
 mod root_tests;
 #[cfg(test)]
+mod store_tests;
+mod stores;
+#[cfg(test)]
 mod tests;
 
-#[allow(unused_imports, reason = "the stores call it from the next commit on")]
 pub(crate) use hold::rewrite_spec;
+pub use stores::{LEFT, Store, look, rewrite, sweep, sweep_all};
 
 /// What the name of a copy adds to the name of its store.
 pub const COPY_SUFFIX: &str = ".rewrite";

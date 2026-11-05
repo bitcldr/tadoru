@@ -92,7 +92,7 @@ pub const MAX_TEXT: usize = 1024;
 /// A state root written by one of those builds records version 3, and this build
 /// refuses to open it, naming both versions. Deleting `auth.sqlite` is the way on:
 /// a start with no account writes a setup token (ADR-008).
-const MIGRATIONS: &[Migration] = &[Migration {
+pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
     version: 1,
     statements: "
         -- The whole account in one place: who somebody is, what they may do, and
@@ -494,10 +494,13 @@ impl AccountChange {
 ///
 /// `account_changes` has no `INTEGER PRIMARY KEY`, and `GET /api/accounts/history` hands out its
 /// `rowid` as `seq`, which a client holds as a cursor. A full `VACUUM` may number the rows of such
-/// a table again, so nothing runs one on this store (only the telemetry store does).
+/// a table again, so nothing runs one on this store in place (only the telemetry store does).
 /// `auto_vacuum = INCREMENTAL` moves pages and keeps every `rowid`, and the online backup copies
-/// the pages as they are. A change that runs a full `VACUUM` here first gives `account_changes` an
-/// `INTEGER PRIMARY KEY` of its own. No code deletes a row of the history, so while the store runs
+/// the pages as they are. `tadoru rewrite`, with the server stopped, copies the file with `VACUUM
+/// INTO`, which keeps every `rowid` in the bundled SQLite, and it compares each row of the copy
+/// with its `rowid` to the source before the copy takes the name of the store, so a SQLite that
+/// numbers the rows again makes it refuse (ADR-330). A change that runs a full `VACUUM` in place
+/// here first gives `account_changes` an `INTEGER PRIMARY KEY` of its own. No code deletes a row of the history, so while the store runs
 /// a `seq` never moves and is never handed out twice. A restore of an older backup puts the whole
 /// file back: the history is then the archive's, later changes take the numbers after it, and a
 /// reader starts again at the first page. A `seq` is a cursor of one server, as each node writes

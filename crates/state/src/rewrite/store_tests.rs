@@ -1,0 +1,490 @@
+//! The tests of the stores of the rewrite: each store made by its
+//! own open, at the newest schema of this build.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use rusqlite::Connection;
+
+use super::hooks;
+use super::*;
+use crate::open::{Durability, open};
+
+/// Make `store` under `root` through its own open, at the newest schema.
+fn made(root: &Path, store: Store) {
+    let path = root.join(store.file());
+    match store {
+        Store::Auth => drop(crate::AuthStore::open(root).unwrap()),
+        Store::Control => drop(crate::ControlStore::open(root).unwrap()),
+        Store::Serials => drop(open(&path, Durability::Flush, crate::witness::MIGRATIONS).unwrap()),
+        Store::RecordTimes => {
+            drop(open(&path, Durability::Relaxed, crate::record_times::MIGRATIONS).unwrap())
+        }
+        Store::Telemetry => {
+            drop(crate::TelemetryStore::open(root, crate::Retention::default()).unwrap())
+        }
+    }
+}
+
+/// The statement that writes one row with `marker` in a column of text of a real table of
+/// `store`, and the statement that deletes the rows of the markers that start with `dropped-`.
+fn marked(store: Store) -> (&'static str, &'static str) {
+    match store {
+        Store::Auth => (
+            "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail)
+             VALUES (?2, 'cli', 'cli', 'created', 'a', ?1, ?1)",
+            "DELETE FROM account_changes WHERE name LIKE 'dropped-%'",
+        ),
+        Store::Control => (
+            "INSERT INTO commands (id, revision, origin, summary, state, received_at)
+             VALUES (?1, ?2, 'api', ?1, 'failed', 1)",
+            "DELETE FROM commands WHERE id LIKE 'dropped-%'",
+        ),
+        Store::Serials => (
+            "INSERT INTO witness (apex, name, first, serial, digest_version, state, served_at)
+             VALUES (CAST(?1 AS BLOB), ?1, 1, ?2, 0, 'served', 1)",
+            "DELETE FROM witness WHERE name LIKE 'dropped-%'",
+        ),
+        Store::RecordTimes => (
+            "INSERT INTO points (zone, version, revision, record, files, journal, sequence)
+             VALUES (substr(?1, 1, 40), zeroblob(16), ?2, zeroblob(32), zeroblob(32), NULL, 0)",
+            "DELETE FROM points WHERE zone LIKE 'dropped-%'",
+        ),
+        Store::Telemetry => (
+            "INSERT INTO queries (at, name, qtype, rcode, answers, elapsed_us, source)
+             VALUES (?2, ?1, 1, 0, 1, 10, 'forwarded')",
+            "DELETE FROM queries WHERE name LIKE 'dropped-%'",
+        ),
+    }
+}
+
+/// `store` under `root`, with rows that stay (`live-`) and rows that a build with no zeroing
+/// deleted (`dropped-`), whose bytes stay in the file.
+fn fixture(root: &Path, store: Store) {
+    hooks::clear();
+    made(root, store);
+    let connection = Connection::open(root.join(store.file())).unwrap();
+    connection
+        .execute_batch("PRAGMA secure_delete = OFF; PRAGMA foreign_keys = OFF;")
+        .unwrap();
+    let (insert, delete) = marked(store);
+    for i in 0..300_i64 {
+        let word = if i % 3 == 0 { "live" } else { "dropped" };
+        connection
+            .execute(
+                insert,
+                rusqlite::params![format!("{word}-mark-{i:04}"), i + 1],
+            )
+            .unwrap();
+    }
+    connection.execute_batch(delete).unwrap();
+    connection
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+}
+
+/// Every row of every table of the file at `path`, each with its rowid or its whole key, and the
+/// two numbers of its header.
+fn dump(path: &Path) -> Vec<String> {
+    let connection =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let tables: Vec<(String, bool)> = connection
+        .prepare("SELECT name, wr FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_schema' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut rows = Vec::new();
+    for (table, without_rowid) in tables {
+        let query = match without_rowid {
+            true => format!("SELECT * FROM \"{table}\" ORDER BY 1, 2"),
+            false => format!("SELECT rowid, * FROM \"{table}\" ORDER BY rowid"),
+        };
+        let mut statement = connection.prepare(&query).unwrap();
+        let width = statement.column_count();
+        let found: Vec<String> = statement
+            .query_map([], |row| {
+                Ok(format!(
+                    "{table}: {:?}",
+                    (0..width)
+                        .map(|i| row.get::<_, rusqlite::types::Value>(i).unwrap())
+                        .collect::<Vec<_>>()
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        rows.extend(found);
+    }
+    for pragma in ["user_version", "application_id"] {
+        let value: i64 = connection
+            .query_row(&format!("PRAGMA {pragma}"), [], |row| row.get(0))
+            .unwrap();
+        rows.push(format!("{pragma} {value}"));
+    }
+    rows
+}
+
+/// Whether the file at `path`, its log or its shared memory hold `marker`.
+fn holds(path: &Path, marker: &str) -> bool {
+    ["", "-wal", "-shm"].iter().any(|side| {
+        std::fs::read(format!("{}{side}", path.display())).is_ok_and(|bytes| {
+            bytes
+                .windows(marker.len())
+                .any(|window| window == marker.as_bytes())
+        })
+    })
+}
+
+/// The whole rewrite of `store` under `root`, as the command runs it.
+fn rewrite_in(root: &Path, store: Store) -> Result<Rewritten, StoreError> {
+    let root = Root::open(root)?.expect("the root is there");
+    sweep(&root, store)?;
+    let look = look(&root, store)?.expect("the store is there");
+    rewrite(&root, store, &look)
+}
+
+fn left_of(result: &Result<Rewritten, StoreError>) -> Option<Left> {
+    match result {
+        Err(StoreError::NotRewritten { left, .. }) => Some(*left),
+        _ => None,
+    }
+}
+
+/// The dump of the query log as a rewrite leaves it: the count of the pages of the lists
+/// forgotten, with its epoch one higher.
+fn forgotten(mut rows: Vec<String>) -> Vec<String> {
+    for row in &mut rows {
+        if let Some(rest) = row.strip_prefix("stats_lists_pages: ") {
+            let values: Vec<&str> = rest.trim_matches(['[', ']']).split(", ").collect();
+            let epoch: i64 = values[4]
+                .trim_start_matches("Integer(")
+                .trim_end_matches(')')
+                .parse()
+                .unwrap();
+            *row = format!(
+                "stats_lists_pages: [{}, {}, {}, Integer(0), Integer({})]",
+                values[0],
+                values[1],
+                values[2],
+                epoch + 1
+            );
+        }
+    }
+    rows
+}
+
+/// R1, R12. Each store keeps its rows, each with its rowid or its key, and loses the bytes of what
+/// it deleted. The query log forgets the count of the pages of its lists, with its epoch one higher,
+/// and nothing else changes. Breaks: the copy not renamed; the forget left out (the dump of the
+/// query log differs); the forget on another row.
+#[test]
+fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
+    for store in Store::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path(), store);
+        let path = dir.path().join(store.file());
+        assert!(
+            holds(&path, "dropped-mark-"),
+            "{store:?}: this tests nothing"
+        );
+        let before = dump(&path);
+        let expected = match store {
+            Store::Telemetry => forgotten(before.clone()),
+            _ => before.clone(),
+        };
+        if store == Store::Telemetry {
+            assert_ne!(expected, before, "the query log has no count of its lists");
+        }
+        rewrite_in(dir.path(), store).unwrap();
+        assert!(!holds(&path, "dropped-mark-"), "{store:?}");
+        assert!(holds(&path, "live-mark-"), "{store:?}");
+        assert_eq!(dump(&path), expected, "{store:?}");
+        // The store opens as it always does afterwards, back in write-ahead logging.
+        made(dir.path(), store);
+        assert_eq!(dump(&path), expected, "{store:?}: after its open");
+    }
+}
+
+/// R4b. A refusal of the query log after its hold leaves the source with its rows and its count of
+/// the lists as they were, known and with its epoch, folded from a log that held frames: the forget
+/// is in the copy alone. Break: the forget on the source.
+#[test]
+fn a_refused_query_log_keeps_its_count_of_the_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path(), Store::Telemetry);
+    let path = dir.path().join(crate::telemetry::FILE);
+    let held = tempfile::tempdir().unwrap();
+    {
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA wal_autocheckpoint = 0;
+                 UPDATE stats_lists_pages SET known = 1, epoch = 5, pages = 3 WHERE id = 1;",
+            )
+            .unwrap();
+        for side in ["", "-wal"] {
+            std::fs::copy(
+                format!("{}{side}", path.display()),
+                held.path()
+                    .join(format!("{}{side}", crate::telemetry::FILE)),
+            )
+            .unwrap();
+        }
+    }
+    let path = held.path().join(crate::telemetry::FILE);
+    assert!(
+        std::fs::metadata(format!("{}-wal", path.display()))
+            .unwrap()
+            .len()
+            > 0
+    );
+    hooks::give_free(1024);
+    let result = rewrite_in(held.path(), Store::Telemetry);
+    hooks::clear();
+    assert_eq!(left_of(&result), Some(Left::SameRows), "{result:?}");
+    let row: (i64, i64, i64) = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT pages, known, epoch FROM stats_lists_pages",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (3, 1, 5));
+}
+
+/// R11. A store at an older schema, at a newer one, the prerelease `auth.sqlite`, and a database
+/// that holds the tables but another application id: each refused, with its rows. Breaks: the
+/// version alone (the prerelease file passes); no list of tables; no check of the application id.
+#[test]
+fn a_store_of_another_schema_is_refused() {
+    type Change = fn(&Connection);
+    let cases: [(Store, Change, &str); 5] = [
+        (
+            Store::Control,
+            |c| {
+                c.execute_batch(
+                    "DELETE FROM schema_version WHERE version = (SELECT MAX(version) FROM schema_version)",
+                )
+                .unwrap();
+            },
+            "Start the server once",
+        ),
+        (
+            Store::Serials,
+            |c| {
+                c.execute_batch("INSERT INTO schema_version (version) VALUES (99)")
+                    .unwrap();
+            },
+            "a later build wrote",
+        ),
+        (
+            Store::Auth,
+            |c| {
+                c.execute_batch(
+                    "DROP TABLE account_changes; DROP TABLE sessions; DROP TABLE tokens;
+                     DROP TABLE accounts; CREATE TABLE credentials (name TEXT);",
+                )
+                .unwrap();
+            },
+            "not a database of this server",
+        ),
+        (
+            Store::Auth,
+            |c| c.execute_batch("PRAGMA application_id = 7").unwrap(),
+            "not a database of this server",
+        ),
+        (
+            Store::RecordTimes,
+            |c| c.execute_batch("PRAGMA application_id = 0").unwrap(),
+            "not a database of this server",
+        ),
+    ];
+    for (store, change, words) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path(), store);
+        let path = dir.path().join(store.file());
+        change(&Connection::open(&path).unwrap());
+        let before = dump(&path);
+        let result = rewrite_in(dir.path(), store);
+        assert_eq!(
+            left_of(&result),
+            Some(Left::SameRows),
+            "{store:?}: {result:?}"
+        );
+        let said = result.unwrap_err().to_string();
+        assert!(said.contains(words), "{store:?}: {said}");
+        assert_eq!(dump(&path), before, "{store:?}");
+        assert!(holds(&path, "dropped-mark-"), "{store:?}");
+    }
+}
+
+/// R13. The files of a start that did not finish refuse their store, which stays as it was.
+/// Break: no check of them (the next start would rename its new store over the rewritten one, or
+/// move the wrong file aside).
+#[test]
+fn the_files_of_a_start_refuse_their_store() {
+    for (store, blocker) in [
+        (Store::Serials, crate::witness::NEW_FILE),
+        (Store::Serials, crate::witness::ASIDE_FILE),
+        (Store::RecordTimes, crate::record_times::NEW_FILE),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path(), store);
+        std::fs::write(dir.path().join(blocker), b"").unwrap();
+        let path = dir.path().join(store.file());
+        let before = std::fs::read(&path).unwrap();
+        let root = Root::open(dir.path()).unwrap().unwrap();
+        let looked = look(&root, store);
+        assert!(
+            matches!(&looked, Err(StoreError::NotRewritten { left: Left::Unchanged, problem, .. }) if problem.contains(blocker)),
+            "{blocker}: {looked:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{blocker}");
+    }
+}
+
+/// R14. Every file of the state crate named like a store is a store of the rewrite or is named
+/// left. Break: a new store with neither.
+#[test]
+fn every_store_is_rewritten_or_named_left() {
+    let mut found = BTreeSet::new();
+    let mut walk = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(directory) = walk.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            for line in text.lines() {
+                if let Some(rest) = line.trim().strip_prefix("pub const FILE: &str = \"")
+                    && let Some(name) = rest.strip_suffix("\";")
+                    && name.ends_with(".sqlite")
+                {
+                    found.insert(name.to_owned());
+                }
+            }
+        }
+    }
+    assert!(
+        found.contains("auth.sqlite"),
+        "the scan found nothing: {found:?}"
+    );
+    let named: BTreeSet<String> = Store::ALL
+        .iter()
+        .map(|store| store.file().to_owned())
+        .chain(LEFT.iter().map(|name| (*name).to_owned()))
+        .collect();
+    assert_eq!(found, named);
+}
+
+/// Each store's newest version and its tables are those that its own open makes, so a migration
+/// that adds a version or a table makes this fail until the rewrite knows it. The query log holds
+/// its migrations private, so this is what keeps [`TELEMETRY_NEWEST`] true.
+#[test]
+fn each_store_names_its_newest_version_and_its_tables() {
+    for store in Store::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        made(dir.path(), store);
+        let connection = Connection::open(dir.path().join(store.file())).unwrap();
+        let version: u32 = connection
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let tables: BTreeSet<String> = connection
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type = 'table'
+                  AND name NOT IN ('schema_version', 'sqlite_sequence') AND name NOT LIKE 'sqlite_stat%'",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let spec = store.spec();
+        assert_eq!(spec.newest, version, "{store:?}");
+        let named: BTreeSet<String> = spec.tables.iter().map(|t| (*t).to_owned()).collect();
+        assert_eq!(named, tables, "{store:?}");
+        let id: i64 = connection
+            .query_row("PRAGMA application_id", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(spec.application_id, id, "{store:?}");
+    }
+}
+
+/// The sweep of a start deletes the copy of each store and its side files, and nothing else.
+/// Break: a store left out of the sweep.
+#[test]
+fn the_sweep_of_a_start_deletes_every_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut expected = Vec::new();
+    for store in Store::ALL {
+        for side in ["", "-journal"] {
+            let name = format!("{}{COPY_SUFFIX}{side}", store.file());
+            std::fs::write(dir.path().join(&name), b"a copy").unwrap();
+            expected.push(Swept::Deleted(name));
+        }
+    }
+    // The old file of a store that a publication held aside, as a crash after the exchange left
+    // it: its name holds its own identity, so the sweep of a start deletes it too.
+    let held = dir.path().join("control.sqlite.rewrite-aside-held");
+    std::fs::write(&held, b"the old file").unwrap();
+    let identity = {
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = std::fs::metadata(&held).unwrap();
+        (metadata.dev(), metadata.ino())
+    };
+    let aside = aside_name(
+        "control.sqlite",
+        identity,
+        (identity.0, identity.1 + 1),
+        &"0".repeat(64),
+    );
+    std::fs::rename(&held, dir.path().join(&aside)).unwrap();
+    expected.insert(4, Swept::Deleted(aside));
+    std::fs::write(dir.path().join("auth.sqlite"), b"kept").unwrap();
+    let deleted = sweep_all(dir.path()).unwrap();
+    assert_eq!(deleted, expected);
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["auth.sqlite"]);
+    assert_eq!(
+        sweep_all(&dir.path().join("none")).unwrap(),
+        Vec::<Swept>::new()
+    );
+}
+
+/// RW-R3-002. The sweep of a start sorts out a file aside of `auth.sqlite` under the lock of the
+/// accounts: it waits for an account command that holds it, which can be writing the copy. Break:
+/// the sweep of a start with no lock of the accounts.
+#[test]
+fn the_sweep_of_a_start_waits_for_an_account_command() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("auth.sqlite"), b"a store").unwrap();
+    let stranger = format!("auth.sqlite{COPY_SUFFIX}-aside-1-2-3-{}", "0".repeat(64));
+    std::fs::write(dir.path().join(&stranger), b"rows of somebody").unwrap();
+    let held = match crate::auth_lock::AuthLock::share_now(dir.path()).unwrap() {
+        crate::auth_lock::Shared::Held(held) => held,
+        crate::auth_lock::Shared::Busy => panic!("the lock is free"),
+    };
+    let root = dir.path().to_path_buf();
+    let (blocked, told) = std::sync::mpsc::channel();
+    let sweep = std::thread::spawn(move || {
+        crate::flock::BLOCKED.with(|hook| *hook.borrow_mut() = Some(blocked));
+        sweep_all(&root)
+    });
+    told.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the sweep waits for the account command");
+    drop(held);
+    let swept = sweep.join().unwrap().unwrap();
+    assert!(swept.contains(&Swept::Kept(stranger)), "{swept:?}");
+}

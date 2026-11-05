@@ -99,7 +99,7 @@ fn truncated(text: &str, limit: usize) -> String {
 }
 
 /// Every migration, in order. Append only; never edit one that has shipped.
-const MIGRATIONS: &[Migration] = &[
+pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
         statements: "
