@@ -31,6 +31,8 @@ pub mod owner;
 mod page_tests;
 pub mod prune_lock;
 pub mod record_times;
+/// The rewrite of each state store with the server stopped (ADR-330).
+pub mod rewrite;
 pub mod telemetry;
 pub mod witness;
 

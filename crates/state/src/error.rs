@@ -306,6 +306,16 @@ pub enum StoreError {
          merges nothing of it. Restore another archive"
     )]
     WitnessCopyDamaged { problem: String },
+
+    /// The rewrite of a state store with the server stopped refused it, or stopped partway, and
+    /// what it left of the store (ADR-330, `crate::rewrite`).
+    #[error("{file}: {problem}. {left}")]
+    NotRewritten {
+        /// The name of the store under the state root.
+        file: &'static str,
+        left: crate::rewrite::Left,
+        problem: String,
+    },
 }
 
 impl StoreError {
