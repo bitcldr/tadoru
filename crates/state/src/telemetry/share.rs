@@ -73,11 +73,15 @@ pub(super) fn hold_lists(
     }
     // Pages back to the filesystem, and the write-ahead log of the delete folded in, as the prune
     // of the rows does: the log counts against the size, and a large cut left in it reads as data.
-    // Without waiting for a reader that pins the log, as there (review R-RET3-001).
-    if let Err(error) = room::incremental_vacuum(connection, 1024) {
-        tracing::debug!(%error, "could not give back the pages a cut of the lists freed");
+    // Without waiting for a reader that pins the log, as there (review R-RET3-001). And as there, no
+    // page moves while a reader holds the log, a fold on its snapshot too: a moved page is a frame
+    // that the reader keeps (ADR-324, review R-FS-002).
+    if !room::held_now(connection, path) {
+        if let Err(error) = room::incremental_vacuum(connection, 1024) {
+            tracing::debug!(%error, "could not give back the pages a cut of the lists freed");
+        }
+        checkpoint_without_waiting(connection, path);
     }
-    checkpoint_without_waiting(connection, path);
     Ok(Lists::Cut)
 }
 

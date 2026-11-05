@@ -26,7 +26,10 @@ fn redact_names(connection: &Connection, log_live: &Arc<Live>, privacy: &Privacy
         },
         privacy,
         &mut scrub::Scrub::owed_at_start(),
-        &mut super::folding::Folding::new(Path::new("")),
+        &mut super::folding::Folding::new(
+            Path::new(""),
+            Arc::new(Limits::new(Retention::default())),
+        ),
         Path::new(connection.path().unwrap_or_default()),
     );
     answer.recv().unwrap().unwrap();
@@ -268,7 +271,10 @@ fn the_writer_voids_before_it_answers() {
             work,
             &privacy,
             &mut scrub::Scrub::owed_at_start(),
-            &mut super::folding::Folding::new(Path::new("")),
+            &mut super::folding::Folding::new(
+                Path::new(""),
+                Arc::new(Limits::new(Retention::default())),
+            ),
             &path,
         );
     });

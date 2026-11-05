@@ -18,7 +18,17 @@ use rusqlite::Connection;
 
 use super::recount::Recount;
 use super::share::{self, Lists};
-use super::{Limits, PRUNE_EVERY, Retention, checkpoint_without_waiting, prune, prune_buckets};
+use super::{
+    Limits, PRUNE_EVERY, Retention, checkpoint_without_waiting, prune_beside, prune_buckets,
+};
+
+/// The write-ahead log that the snapshot of a fold holds (ADR-325, decision 141): its smallest
+/// size in the pass, and how much of its growth from there the prune by size does not count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct HeldLog {
+    pub(super) wal_low: u64,
+    pub(super) allowance: u64,
+}
 
 /// What a pass left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +93,7 @@ pub(super) struct Passed {
 /// let the rows give way once the prune by age had grown the write-ahead log (review R-RET2-002,
 /// the maintainer's decision 124). `may_try_lists` is false while a failed measure or cut waits
 /// its minute. Then the rows give way by size without a measure, as after a failure. `recount`
-/// measures the lists where their count is not known.
+/// measures the lists where their count is not known. `held` is the log that a fold holds.
 pub(super) fn pass(
     connection: &Connection,
     limits: &Limits,
@@ -91,6 +101,7 @@ pub(super) fn pass(
     lists: Known,
     may_try_lists: bool,
     recount: &mut Recount,
+    held: Option<HeldLog>,
 ) -> Option<Passed> {
     let retention = limits.for_a_pass()?;
     #[cfg(test)]
@@ -134,7 +145,7 @@ pub(super) fn pass(
     };
 
     // By age the rows go as ever. By size they wait for the next measure where they may not go.
-    let swept = prune(
+    let swept = prune_beside(
         connection,
         if rows_may_go {
             retention
@@ -145,6 +156,7 @@ pub(super) fn pass(
             }
         },
         path,
+        held,
     );
     if swept.vacuumed {
         // A measure that runs can hold the pages before the `VACUUM`, and the forget after it can
@@ -247,7 +259,19 @@ impl Pruning {
                 .is_some_and(|retry| Instant::now() >= retry)
     }
 
+    #[cfg(test)]
     pub(super) fn run(&mut self, connection: &Connection, limits: &Limits, path: &Path) {
+        self.run_beside(connection, limits, path, None);
+    }
+
+    /// [`Self::run`] beside the log that the snapshot of a fold holds.
+    pub(super) fn run_beside(
+        &mut self,
+        connection: &Connection,
+        limits: &Limits,
+        path: &Path,
+        held: Option<HeldLog>,
+    ) {
         let may_try_lists = self.lists_retry.is_none_or(|retry| Instant::now() >= retry);
         let passed = pass(
             connection,
@@ -256,6 +280,7 @@ impl Pruning {
             self.lists,
             may_try_lists,
             &mut self.recount,
+            held,
         );
         let pruned = passed.map(|passed| passed.pruned);
         if let Some(passed) = passed {
