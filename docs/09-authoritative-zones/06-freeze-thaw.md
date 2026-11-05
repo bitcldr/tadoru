@@ -590,6 +590,22 @@ its line names the start, not a thaw (`STUB_WAITS`, SR-A-004). A
 rollback staged by a build from before the rule, and finished by the start after a crash in the
 upgrade, is not checked again (ADR-332 point 6).
 
+A restore meets the stub zones of the running revision before the preflight of the serial witness,
+whose refusals name journal commands that take no stub (`ConfigManager::stubs_at_restore`,
+ADR-332). Each stub of the running record is `Dropped` where the restored revision holds no
+`zone.toml` of its id, `Equal` where its files are the same bytes, and `Changed` where they differ
+and a journal left a trace under its id: `tadoru restore --yes` refuses that before its mark, and
+the dry run says so over its scratch copy of the ledger. Review r-stb4 found a restore changing such
+a stub, because the check of a restore read frozen journals alone (R-STB4-002). A stub over a whole
+journal that ends in a freeze is `FrozenAtRestore::HeldStub`, not `Held`, whose refusal named a thaw
+that takes no stub (R-STB4-005). It refuses nothing of its own: the adoption of the restored
+revision settles the generation before it projects it, and a stub adds no zone to that replay, so
+nothing holds its files (SR-P-002). The kind of a zone is read from its `zone.toml` alone, and
+where the record of the running revision does not read, the zones of its directory are read one at
+a time; a first run that still cannot judge them is refused (review SR-001, SR-002). A run that
+finds the mark of the same archive turns these refusals into warnings (ADR-332 point 8), so a stop
+after the mark never leaves a restore that cannot finish.
+
 A restore carries no journal, so a zone frozen on the machine stays frozen over it: the projection
 of the adopted revision would leave its files in the configuration root while the revision serves
 the files of the archive, and a zone that the archive lacks would come back frozen, with no files in

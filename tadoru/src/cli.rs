@@ -2637,6 +2637,10 @@ fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> 
                     false,
                     orphan(&zone, freeze.serial, restored.zones.contains(&zone)),
                 ),
+                FrozenAtRestore::HeldStub(freeze) => (
+                    false,
+                    held_stub(&zone, freeze.serial, restored.zones.contains(&zone)),
+                ),
                 FrozenAtRestore::Damaged(freeze) => (
                     false,
                     damaged(&zone, freeze.serial, restored.zones.contains(&zone)),
@@ -2779,6 +2783,158 @@ fn frozen_preview(
         if !refuses {
             say(report, &unjudged(zone, *serial))?;
         }
+    }
+    Ok(())
+}
+
+/// The warning of a restore over the stub `zone` of the running revision, over a whole journal
+/// that ends in the freeze at `serial` (ADR-332 point 7). A restore that changes the stub is refused
+/// before this, for its trace of a journal ([`stub_lines`]), so the restored revision drops it, or
+/// holds it as it is where `restored` says that it holds the zone. A thaw takes no stub, so the
+/// way out of a refusal is its deletion, and the restore of such a stub goes on.
+fn held_stub(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
+    let what = format!(
+        "warning: zone {zone} is a stub zone over a journal that ends in the freeze at serial \
+         {serial}"
+    );
+    match restored {
+        true => format!(
+            "{what}, and the restored revision holds the stub as it is. A stub reads no journal, \
+             so the journal stays. The restore goes on"
+        ),
+        false => format!(
+            "{what}, and the restored revision holds no such zone, so the journal stays, and a \
+             primary made again at that id is published frozen. The restore goes on"
+        ),
+    }
+}
+
+/// The lines of a restore about the stub zones of the running revision that `stubs` judges
+/// ([`ConfigManager::stubs_at_restore`], ADR-332): a refusal for each stub that holds the journal
+/// of a primary zone and that the restore changes, or why the manager could not judge them, as one
+/// warning, after which the restore goes on. Where `retry` says that the mark of this archive is
+/// here, each refusal is a warning: the first run passed the check before its mark, or a build
+/// without it started that restore, and the server does not start under the mark (point 7).
+fn stub_lines(
+    stubs: Result<Vec<(zone::ZoneId, config::StubAtRestore)>, String>,
+    retry: bool,
+) -> Vec<FrozenLine> {
+    let stubs = match stubs {
+        Ok(stubs) => stubs,
+        // A first run refuses what it cannot judge, as it refuses a stub that it judges
+        // (review SR-001); a run again of the same archive goes on, as for a judged one.
+        Err(why) => {
+            let cannot = format!(
+                "this restore cannot tell which zones of the running revision are stub zones that \
+                 hold the journal of a primary zone ({why})"
+            );
+            return vec![FrozenLine {
+                zone: None,
+                refuses: !retry,
+                line: match retry {
+                    false => format!(
+                        "{cannot}, so it is refused. Make the record and the files of the running \
+                         revision read, or roll back with tadoru config rollback to a revision whose \
+                         record reads, then restore"
+                    ),
+                    true => format!(
+                        "warning: {cannot}. A restore of this archive started here and did not \
+                         finish, so this run goes on"
+                    ),
+                },
+            }];
+        }
+    };
+    stubs
+        .into_iter()
+        .filter_map(|(zone, at)| {
+            let config::StubAtRestore::Changed { trace, primary } = at else {
+                return None;
+            };
+            let how = match primary {
+                true => "makes it a primary zone",
+                false => "changes it",
+            };
+            let refusal = format!(
+                "zone {zone} is a stub zone that holds the journal of a primary zone (found: \
+                 {trace}), and this restore {how}. Delete the stub first: start the server, delete \
+                 it with tadoru zone delete {zone} and stop the server, or with the server stopped \
+                 roll back with tadoru config rollback to a revision that does not hold it. Then \
+                 restore"
+            );
+            let line = match retry {
+                false => refusal,
+                true => format!(
+                    "warning: {refusal}. A restore of this archive started here and did not \
+                     finish, and its first run judged the stub zones before its mark, so this run \
+                     goes on"
+                ),
+            };
+            Some(FrozenLine {
+                zone: Some(zone),
+                refuses: !retry,
+                line,
+            })
+        })
+        .collect()
+}
+
+/// The directory of the revision that `staged` puts back, as the restore stages it.
+fn restored_directory(staged: &state::backup::Staged) -> PathBuf {
+    config::Generations::new(&staged.directory.path().join("state"))
+        .directory(staged.manifest.revision)
+}
+
+/// What a restore with `--yes` says of the stub zones of the running revision ([`stub_lines`]):
+/// the first refusal is the one it gives back, and where none is, each warning goes on `report`.
+/// It opens the state root beside its owner, as [`frozen_at_restore`] does.
+fn stubs_at_restore(
+    roots: &Roots,
+    staged: &state::backup::Staged,
+    retry: bool,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let stubs = ConfigManager::open_beside(roots)
+        .and_then(|manager| manager.stubs_at_restore(&restored_directory(staged)))
+        .map_err(|error| error.to_string());
+    let lines = stub_lines(stubs, retry);
+    if let Some(refusal) = lines.iter().find(|line| line.refuses) {
+        return Err(refusal.line.clone());
+    }
+    for line in lines {
+        writeln!(report, "{}", line.line).map_err(|error| format!("the report failed: {error}"))?;
+    }
+    Ok(())
+}
+
+/// What the dry run of a restore says of the stub zones of the running revision, judged over the
+/// scratch copy of the ledger in `ledger` as the run judges them over the ledger here, so it opens
+/// no database of the node. A dry run with no settled copy says nothing of them.
+fn stubs_preview(
+    roots: &Roots,
+    staged: &state::backup::Staged,
+    ledger: Option<&Path>,
+    retry: bool,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let Some(ledger) = ledger else {
+        return Ok(());
+    };
+    let here = |why: String| {
+        why.replace(
+            &ledger.display().to_string(),
+            &roots.state.path.display().to_string(),
+        )
+    };
+    let stubs = ConfigManager::open_beside_ledger_at(roots, ledger)
+        .and_then(|manager| manager.stubs_at_restore(&restored_directory(staged)))
+        .map_err(|error| here(error.to_string()));
+    for line in stub_lines(stubs, retry) {
+        let line = match line.refuses {
+            true => format!("with --yes, this restore is refused: {}", line.line),
+            false => line.line,
+        };
+        writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;
     }
     Ok(())
 }
@@ -2997,6 +3153,9 @@ fn restore_reporting(
     // by review.
     state::backup::mark_allows(&pinned, &staged.manifest, &staged.sealed)
         .map_err(|error| error.to_string())?;
+    // A mark that stands here now is the mark of this archive: a run of a restore that did not
+    // finish, which skips the refusals of the stub zones (ADR-332 point 8).
+    let retry = state::backup::unfinished(&roots.state.path);
 
     // Intact is not the same as usable. The checksums say the archive is what it was
     // written as; these say the server can run on it. A configuration file that will
@@ -3116,6 +3275,11 @@ fn restore_reporting(
             &restored_of(&staged.manifest),
             report,
         )?;
+        let settled = match &preview.ledger {
+            restore_witness::DryLedger::Settled(ledger) => Some(ledger.as_path()),
+            restore_witness::DryLedger::Refused | restore_witness::DryLedger::Unwritten => None,
+        };
+        stubs_preview(roots, &staged, settled, retry, report)?;
         // Replaced, rather than written. The roots and the lock file are there by now,
         // which review was right to call a write. Nothing of the installation was
         // touched, and that is what an operator is reading this line for.
@@ -3171,6 +3335,9 @@ fn restore_reporting(
     // against the rows after the restore (ADR-317 point 4, task 18b). Then the frozen journals of
     // the running configuration, whose warnings say that the restore goes on, so they come once
     // nothing of the witness refuses it.
+    // The stub zones that hold the journal of a primary first (ADR-332): the refusals of the
+    // witness below name journal commands, which take no stub (SR-P-003).
+    stubs_at_restore(roots, &staged, retry, report)?;
     let here = restore_witness::preflight(roots, &staged, copy.as_ref(), at)?.here;
     frozen_at_restore(roots, &restored_of(&staged.manifest), report)?;
     restore_step("after the preflight")?;
@@ -9572,6 +9739,7 @@ mod tests {
     /// The serial witness of a restore after the call: the dry run, the limit, and a stop at each
     /// step (task 17e2).
     mod restore_runs;
+    mod restore_stub;
     /// The times of records that a restore deletes and a backup leaves out (ADR-307 point 8).
     mod restore_times;
     /// The serial witness of a restore: the ledger that it puts in place, and the claim of its dry

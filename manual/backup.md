@@ -191,6 +191,17 @@ journal. `--yes` makes no such copies. Free space
 on the disk of `TMPDIR`, or run the preview with `TMPDIR` on a larger disk, to see what `--yes`
 does.
 
+A stub zone of the running configuration that holds the journal of a primary zone refuses a
+restore that changes it, or makes it a primary zone, with `is a stub zone that holds the journal of
+a primary zone` and what it found, before anything is replaced. The archive carries no journal, so
+the journal would stay under the restored zone. Delete the stub first: start the server, delete it
+with `tadoru zone delete` and stop the server, or with the server stopped roll back with `tadoru
+config rollback` to a revision that does not hold it. Then restore. A restore that cannot tell which
+zones of the running configuration are such stubs is refused too, with the reason. A restore that removes the stub, or holds it as it is, goes
+on. A stub over a journal that ends in a freeze gives a warning there, because no thaw takes a
+stub. A run of a restore that did not finish, with the same archive, makes these checks a warning:
+its first run made them before its mark, and the server does not start until the restore ends.
+
 A frozen journal that no thaw of the running configuration takes stays over the restore as it is:
 a journal of a zone that the running configuration does not hold, a journal with a damaged frame
 after the freeze, or a thaw that waits for the next start. The restore holds each such journal to

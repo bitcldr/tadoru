@@ -9708,9 +9708,19 @@ Decided 2026-11-05 by the maintainer (decisions 171 to 174 and 190), for the ope
      flip. The start of this build finishes that generation without the check, because its staged
      row holds no payload to check (decision 173). Only a crash in the upgrade from such a build
      leaves one.
+  7. A restore holds the rule of point 4 before its mark: one that changes such a stub, or turns it
+     into a primary, is refused, and one that drops it or holds it byte for byte goes on. A stub
+     over a journal that ends in a freeze gives a warning where the restore drops it or keeps it,
+     because the adoption of the restored revision settles its generation before it projects it,
+     and a stub adds no zone to that replay, so nothing holds the files of the stub. A first run
+     that cannot judge the stubs of the running revision is refused (review SR-001).
+  8. A run of a restore that finds the mark of an unfinished restore of the same archive makes the
+     refusals of point 7 warnings (decision 173). The first run judged them before its mark, or a
+     build without them ran it, and the server does not start under the mark, so a refusal there
+     would leave no way forward.
 - **Consequences:** `crates/state` reads the history of point 2 (`ControlStore::unmatched_journals`)
   and records the row of point 3 (`ControlStore::record_found_journal`), and `crates/config` reads
   every trace in one place (`command/stub_trace.rs`). The deletion of the journal of a deleted
   zone, a parked task of `09-authoritative-zones/10-dynamic-updates-later.md`, must end each source
-  of point 1 for its journal, point 2 included. `manual/troubleshooting.md`, `manual/zones.md` and
-  `manual/cli.md` say what each writer does.
+  of point 1 for its journal, point 2 included. `manual/troubleshooting.md`, `manual/zones.md`,
+  `manual/cli.md` and `manual/backup.md` say what each writer does.

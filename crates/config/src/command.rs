@@ -468,6 +468,7 @@ mod set_names;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod skipped_names;
 mod statement;
+mod stub_restore;
 mod stub_trace;
 mod thaw;
 mod updates;
@@ -500,6 +501,7 @@ pub use statement::{
     NextStart, Stated, Statement, StatementDecision, StatementMade, stated_from_flags,
     statement_finished_line,
 };
+pub use stub_restore::StubAtRestore;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use thaw::fail_next_thaw_append_for_tests;
 pub use thaw::{Thaw, ThawSerial};

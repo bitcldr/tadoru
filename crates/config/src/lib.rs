@@ -57,11 +57,12 @@ pub use command::{
     ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, Freeze, Gone, HandCheckpoint,
     JournalCommandError, JournalCount, MoveOutcome, NextStart, Overwrite, Payload, Projected,
     RecordTag, Remake, RemakeDecision, Replayed, SkippedFiles, Stated, Statement,
-    StatementDecision, StatementMade, StoppedCheckpoint, Thaw, ThawSerial, UpdateDone,
-    UpdateFailed, UpdatesWaiting, WitnessAccepted, WitnessCommandDone, WitnessCommandError,
-    WitnessListing, ZoneState, check_set_names, command_id, command_id_against, command_id_for_key,
-    command_settle_line, edit_text, holds_record, record_tag_of, skipped_record_refusal,
-    snapshot_in, stated_from_flags, statement_finished_line, witness_list,
+    StatementDecision, StatementMade, StoppedCheckpoint, StubAtRestore, Thaw, ThawSerial,
+    UpdateDone, UpdateFailed, UpdatesWaiting, WitnessAccepted, WitnessCommandDone,
+    WitnessCommandError, WitnessListing, ZoneState, check_set_names, command_id,
+    command_id_against, command_id_for_key, command_settle_line, edit_text, holds_record,
+    record_tag_of, skipped_record_refusal, snapshot_in, stated_from_flags, statement_finished_line,
+    witness_list,
 };
 pub use command::{
     FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind,
