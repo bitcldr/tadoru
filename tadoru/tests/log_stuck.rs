@@ -1,4 +1,5 @@
-//! A reader of standard output that stops reading holds no thread of the server (ADR-326). Each
+//! A reader of standard output that stops reading holds no thread of the server (ADR-326), and a
+//! reader of standard error that stops reading does not hold the exit (decision 129). Each
 //! test here gives the built binary a pipe that the test filled before the start, so each write
 //! of the server to it waits, and the server still starts, answers, takes an update and stops.
 //! Linux alone: the size of a pipe comes from `F_GETPIPE_SZ`.
@@ -88,6 +89,18 @@ fn spawned(dir: &Path, stdout: Stdio, env: &[(&str, &str)]) -> Running {
 /// [`spawned`], with `stdin`.
 fn spawned_on(dir: &Path, stdout: Stdio, stdin: Stdio, env: &[(&str, &str)]) -> Running {
     let errors = std::fs::File::create(dir.join("errors.log")).expect("a file for errors");
+    spawned_with(dir, stdin, stdout, errors.into(), env)
+}
+
+/// Start the server on the roots of `dir`, with its three standard streams, and the variables
+/// `env`. No backtrace unless `env` asks for one.
+fn spawned_with(
+    dir: &Path,
+    stdin: Stdio,
+    stdout: Stdio,
+    stderr: Stdio,
+    env: &[(&str, &str)],
+) -> Running {
     let mut command = Command::new(BINARY);
     command
         .arg("--data-dir")
@@ -96,9 +109,11 @@ fn spawned_on(dir: &Path, stdout: Stdio, stdin: Stdio, env: &[(&str, &str)]) -> 
         .arg(dir.join("run"))
         .env_remove("TADORU_LOG_FORMAT")
         .env_remove("RUST_LOG")
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .stdin(stdin)
         .stdout(stdout)
-        .stderr(errors);
+        .stderr(stderr);
     for (variable, value) in env {
         command.env(variable, value);
     }
@@ -284,21 +299,36 @@ fn a_paused_terminal_holds_neither_the_start_nor_its_token() {
 /// the second signal. Breaks: the log written on the thread of each line, and the start never
 /// serves; a drain with no bound, and the first case never ends; no drain before the exit, and the
 /// second case lacks the warning.
+///
+/// The third case gives standard error a full pipe too: the second signal still ends the process
+/// with status 1 within 3 seconds, because nothing on that way writes standard error.
 #[cfg(debug_assertions)]
 #[test]
 fn a_second_signal_ends_a_stop_at_a_full_standard_output() {
-    for read_after in [None, Some(Duration::from_millis(200))] {
+    for (read_after, errors_full) in [
+        (None, false),
+        (Some(Duration::from_millis(200)), false),
+        (None, true),
+    ] {
         let (dir, _) = data_dir();
         let hold = dir.path().join("hold-stop");
         let (read, write, _) = piped(true);
-        let mut server = spawned(
-            dir.path(),
-            write.into(),
-            &[
-                ("TADORU_LOG", "info"),
-                ("TADORU_TEST_HOLD_IN_STOP", hold.to_str().expect("a path")),
-            ],
-        );
+        let (_errors_read, errors_write, _) = piped(true);
+        let env = [
+            ("TADORU_LOG", "info"),
+            ("TADORU_TEST_HOLD_IN_STOP", hold.to_str().expect("a path")),
+        ];
+        let mut server = if errors_full {
+            spawned_with(
+                dir.path(),
+                Stdio::null(),
+                write.into(),
+                errors_write.into(),
+                &env,
+            )
+        } else {
+            spawned(dir.path(), write.into(), &env)
+        };
         assert!(served(dir.path(), &mut server), "{}", errors(dir.path()));
         terminated(&server);
         let until = Instant::now() + Duration::from_secs(30);
@@ -325,7 +355,7 @@ fn a_second_signal_ends_a_stop_at_a_full_standard_output() {
         assert_eq!(
             status.and_then(|status| status.code()),
             Some(1),
-            "{read_after:?}: after {:?}: {}",
+            "{read_after:?} {errors_full}: after {:?}: {}",
             sent.elapsed(),
             errors(dir.path())
         );
@@ -369,4 +399,86 @@ fn a_start_without_its_writer_of_the_log_fails() {
 
     let mut server = spawned(dir.path(), Stdio::null(), &[]);
     assert!(served(dir.path(), &mut server), "{}", errors(dir.path()));
+}
+
+/// A start that fails at a full standard error ends with status 1, and does not wait for the last
+/// line. Break: the last line written with `eprintln!`, which waits on the pipe for good.
+#[cfg(debug_assertions)]
+#[test]
+fn a_full_standard_error_holds_no_failed_start() {
+    let (dir, _) = data_dir();
+    let (_read, write, _) = piped(true);
+    let mut server = spawned_with(
+        dir.path(),
+        Stdio::null(),
+        Stdio::null(),
+        write.into(),
+        &[("TADORU_TEST_FAIL_LOG_WRITER", "1")],
+    );
+    let status = ended(&mut server, Duration::from_secs(10));
+    assert_eq!(status.and_then(|status| status.code()), Some(1));
+}
+
+/// A start whose writer of standard error cannot start ends with status 1, writes nothing on a
+/// healthy standard error, and makes no state root. At a full standard error it ends just the
+/// same. Break: the reason written with `eprintln!`, which waits on the full pipe for good.
+#[cfg(debug_assertions)]
+#[test]
+fn a_start_without_its_writer_of_standard_error_fails() {
+    let (dir, _) = data_dir();
+    let mut server = spawned(
+        dir.path(),
+        Stdio::null(),
+        &[("TADORU_TEST_FAIL_ERROR_WRITER", "1")],
+    );
+    let status = ended(&mut server, Duration::from_secs(30));
+    assert_eq!(status.and_then(|status| status.code()), Some(1));
+    assert_eq!(errors(dir.path()), "");
+    assert!(!dir.path().join("state").exists());
+
+    let (_read, write, _) = piped(true);
+    let mut server = spawned_with(
+        dir.path(),
+        Stdio::null(),
+        Stdio::null(),
+        write.into(),
+        &[("TADORU_TEST_FAIL_ERROR_WRITER", "1")],
+    );
+    let status = ended(&mut server, Duration::from_secs(10));
+    assert_eq!(status.and_then(|status| status.code()), Some(1));
+}
+
+/// A start that cannot make its copy of standard error, because it may hold no more descriptors,
+/// ends with status 1 and writes nothing, as a writer that cannot start does. The limit is 3, and
+/// standard input is closed, so the copy, which takes a descriptor of 3 or more, is refused.
+/// Control: the same limit leaves `/bin/true` to start. Break: the refusal written with
+/// `eprintln!`, and standard error is not empty.
+#[test]
+fn a_start_with_no_descriptor_left_fails() {
+    let (dir, _) = data_dir();
+    let limited = |program: &Path| {
+        let errors = std::fs::File::create(dir.path().join("errors.log")).expect("a file");
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("exec 0<&-; ulimit -n 3 && exec \"$0\" \"$@\"")
+            .arg(program)
+            .arg("--data-dir")
+            .arg(dir.path())
+            .arg("--runtime-dir")
+            .arg(dir.path().join("run"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(errors);
+        Running(command.spawn().expect("the shell starts"))
+    };
+    let mut control = limited(Path::new("/bin/true"));
+    let status = ended(&mut control, Duration::from_secs(10));
+    assert_eq!(status.and_then(|status| status.code()), Some(0));
+
+    let mut server = limited(Path::new(BINARY));
+    let status = ended(&mut server, Duration::from_secs(10));
+    assert_eq!(status.and_then(|status| status.code()), Some(1));
+    assert_eq!(errors(dir.path()), "");
+    assert!(!dir.path().join("state").exists());
 }

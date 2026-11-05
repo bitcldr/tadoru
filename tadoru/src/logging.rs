@@ -17,8 +17,10 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
 
+mod errors;
 mod pipe;
 
+pub(crate) use errors::Errors;
 pub(crate) use pipe::{DRAIN, DRAIN_AGAIN, Pipe};
 
 /// The environment variable that chooses what the server logs, in the syntax of `RUST_LOG`. It

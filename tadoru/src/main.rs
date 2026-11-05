@@ -586,12 +586,22 @@ fn main() -> std::process::ExitCode {
         return cli::archive(what, &roots, env!("CARGO_PKG_VERSION"));
     }
 
+    // The last line of a start that fails goes to standard error through a thread of its own, and
+    // waits for it 1 second at most, so a reader of standard error that stops reading does not hold
+    // the exit (`12-zone-replication/04-notify.md`, decision 129). A writer that cannot start ends
+    // the start with status 1 and says nothing, because the one way left to say it can wait for
+    // good.
+    let Ok(errors) = logging::Errors::start() else {
+        return std::process::ExitCode::FAILURE;
+    };
+
     // Before the first log line, so the uptime of `GET /api/info` counts the whole start.
     let started = api::info::Started::now();
     match start(&args, started) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tadoru: {error}");
+            // After the drain of the log, which `start` gave on its way out.
+            let _ = errors.print(format_args!("tadoru: {error}\n"));
             std::process::ExitCode::FAILURE
         }
     }

@@ -4109,7 +4109,7 @@ A copy is made with a hard link and two flushes of directories, so the filesyste
 root has to keep hard links and flush durably. A volatile overlay of a container does not: the
 image keeps the state root in the `/data` volume, which does.
 
-## A log with lines missing, or a log that cannot start
+## Lines missing from the log or from standard error, or a writer that cannot start
 
 The log drops a line rather than wait for a reader of standard output that does not read. Where it
 dropped some, it says so in one line, once the reader takes lines again:
@@ -4133,3 +4133,15 @@ tadoru: the log cannot start its writer: <error>
 ```
 
 The error is the reason that the system gave, usually a limit of threads or of memory.
+
+A start can also end with status 1 and write nothing at all, on standard output or on standard
+error. Then it did not start the thread that writes standard error, `errors`, which starts
+before the log, or it did not get the copy of standard error that this thread writes. The causes
+are a limit of threads or of memory, such as `TasksMax` of the unit or the limit of processes of
+the user, and a limit of open files, such as `LimitNOFILE` of the unit or `ulimit -n`. The server
+says nothing, because the one way left to say it would write standard error directly, and a reader
+that does not read would hold the process for good.
+
+A start that fails before the log starts, such as on a `bootstrap.toml` that does not read, also
+ends with status 1 and nothing on standard output. Its reason goes to standard error, and where
+nothing reads standard error, the line is lost after its second.

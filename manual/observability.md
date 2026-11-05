@@ -31,9 +31,14 @@ half a second. Lines that still wait then are lost, and no counter counts them. 
 changes of the configuration are not log lines: `auth.sqlite` and the command ledger keep them
 whatever happens to the log.
 
-Standard error is outside the queue. A panic message and the last error of a start that fails go
-to it at once, and a reader that does not read standard error can still hold the process at that
-moment.
+Standard error is outside the queue. The last error of a start that fails goes to it through a
+thread of its own, `errors`, and waits 1 second at most for it, so a start that fails still ends
+with status 1 where nothing reads standard error. Where standard error does not take the line
+within its second, the exit loses it. Nine messages at most are held at once, and a message
+longer than 64 KiB is cut, and ends with `[the message was cut at 64 KiB]`. A panic message still
+goes to standard error at once, and a reader that does not read standard error can still hold the
+process at that moment. The commands other than the server write standard error at once, as
+before.
 
 ## What a line looks like
 
