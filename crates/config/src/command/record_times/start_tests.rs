@@ -129,22 +129,67 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
     assert_eq!(manager.times_known(&example()), Some(None), "ahead");
 }
 
-/// A zone that the start stops, and so gives no point, is unrepaired rather than known with no
-/// rows (review R-RT3-001). Break: judge a zone with no point anywhere as known.
+/// A zone that the start stops gives no point: with rows in the store it is unrepaired, and with
+/// none it starts with no rows, which no frame of its stopped stand-in fills (review R-RT3-001).
+/// Breaks: keep the rows of a zone that gives no point; take the stand-in as the zone before a
+/// frame.
 #[test]
-fn a_zone_that_the_start_stops_is_unrepaired() {
+fn a_zone_that_the_start_stops() {
+    let damage = |dir: &tempfile::TempDir| {
+        let mut bytes = std::fs::read(journal(dir)).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(journal(dir), &bytes).unwrap();
+    };
+    let (dir, manager, _live) = ready();
+    manager
+        .submit_update(command("u1", add("a", 9)), 200)
+        .unwrap();
+    seed(&manager, &[row(150)]);
+    drop(manager);
+    damage(&dir);
+    let (manager, _live, replayed) = restarted(&dir);
+    assert_eq!(replayed.stopped.len(), 1, "control: the zone is stopped");
+    manager.start_record_times();
+    assert_eq!(
+        manager.times_known(&example()),
+        Some(None),
+        "rows and no point"
+    );
+
     let (dir, manager, _live) = serving();
     manager
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     drop(manager);
-    let mut bytes = std::fs::read(journal(&dir)).unwrap();
-    bytes.extend_from_slice(&[0xff; 64]);
-    std::fs::write(journal(&dir), &bytes).unwrap();
-    let (manager, _live, replayed) = restarted(&dir);
-    assert_eq!(replayed.stopped.len(), 1, "control: the zone is stopped");
+    damage(&dir);
+    let (manager, live, _replayed) = restarted(&dir);
     manager.start_record_times();
-    assert_eq!(manager.times_known(&example()), Some(None));
+    assert!(
+        known(&manager).unwrap().rows.is_empty(),
+        "no rows and no point"
+    );
+    let snapshot = live.snapshot();
+    let stand_in = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.id() == &example())
+        .unwrap();
+    let zone = manager.snapshot_of(snapshot.revision).unwrap();
+    let whole = zone
+        .zones
+        .iter()
+        .find(|zone| zone.id() == &example())
+        .unwrap();
+    {
+        let _applying = manager.hold_applying().unwrap();
+        let frame = zone::journal::Transaction::freeze(9, 1, 300, [0; 16]);
+        manager.times_queue_frames(&example(), (stand_in, whole), &[frame]);
+    }
+    assert_eq!(
+        manager.times_known(&example()),
+        Some(None),
+        "a stand-in gives no rows"
+    );
 }
 
 /// A change of a setting keeps every row and moves the point in the store to the new revision, in

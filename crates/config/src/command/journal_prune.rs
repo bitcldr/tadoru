@@ -904,6 +904,8 @@ impl ConfigManager {
             sequence if sequence == header.base => Some(history_start(header)),
             _ => None,
         };
+        // A prune keeps every record, and the point of the times moves to the new journal.
+        self.times_queue(super::record_times::Pending::Kept(id.clone()));
         match moved {
             Some(moved) => {
                 self.set_head(

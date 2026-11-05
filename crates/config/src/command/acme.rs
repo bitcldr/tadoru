@@ -733,6 +733,38 @@ mod tests {
         assert_eq!((places(&second), serial(&live)), (0, before));
     }
 
+    /// The record of a challenge takes a row at the time of its add, and its removal deletes the
+    /// row (ADR-307 Decision 5). Break: skip the writer of an ACME record.
+    #[test]
+    fn a_challenge_record_takes_a_row_and_its_removal_deletes_it() {
+        let (_dir, manager, live) = serving();
+        manager.start_record_times();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let add = acme_id();
+        assert_eq!(
+            manager.submit_acme_record(record, add.clone(), 200),
+            AcmeOutcome::Applied
+        );
+        let set = txt(&live);
+        let digest = zone::RecordIdentity::of(&set[0]).octets();
+        let row = |manager: &ConfigManager| {
+            manager
+                .times_known(&example_test())
+                .flatten()
+                .expect("the zone is known")
+                .rows
+                .get(&digest)
+                .map(|timed| timed.at())
+        };
+        assert_eq!(row(&manager), Some(200));
+        let removing = acme_id();
+        assert_eq!(
+            manager.submit_acme_record(removal(VALUE, &add), removing, 220),
+            AcmeOutcome::Applied
+        );
+        assert_eq!(row(&manager), None);
+    }
+
     /// An add past the room of its zone is refused for good, and holds nothing (ADR-094).
     #[test]
     fn an_add_past_the_room_of_its_zone_is_refused_for_good() {

@@ -58,6 +58,10 @@ impl TimedRows {
 
 #[cfg(test)]
 mod start_tests;
+#[cfg(test)]
+mod view_fixture;
+#[cfg(test)]
+mod writer_tests;
 
 /// The rows and the point of one zone that this process knows. The rows are shared, so a change
 /// that moves the point alone, such as a change of a setting, copies no row.
@@ -94,11 +98,33 @@ pub(super) enum Mode {
     Unavailable,
 }
 
-/// The state of the times of this process: the store, and what is known of each zone.
+/// One change of the times of a zone, queued by its writer under the lock of the applier.
+#[derive(Debug, Clone)]
+pub(super) enum Pending {
+    /// The rows of a frame.
+    Rows(zone::ZoneId, TimedRows),
+    /// A change that keeps every record: a freeze, a prune of the journal. The point moves.
+    Kept(zone::ZoneId),
+    /// A writer that cannot say what it did to the times of the zone, such as a frame from a
+    /// stopped stand-in of the zone: the zone is unrepaired.
+    Unknown(zone::ZoneId),
+}
+
+impl Pending {
+    fn zone(&self) -> &zone::ZoneId {
+        match self {
+            Self::Rows(zone, _) | Self::Kept(zone) | Self::Unknown(zone) => zone,
+        }
+    }
+}
+
+/// The state of the times of this process: the store, what is known of each zone, and the queue
+/// of the lock that runs.
 #[derive(Debug, Default)]
 pub(super) struct TimesState {
     pub(super) mode: Mode,
     pub(super) zones: BTreeMap<zone::ZoneId, Known>,
+    pub(super) pending: Vec<Pending>,
 }
 
 impl TimesState {
@@ -108,6 +134,35 @@ impl TimesState {
     fn stop(&mut self) {
         self.mode = Mode::Unavailable;
         self.zones.clear();
+        self.pending.clear();
+    }
+}
+
+/// What the changes of one zone in one lock fold into.
+#[derive(Debug, Default)]
+struct Folded {
+    /// Each identity that the changes set or delete, the later change winning.
+    rows: BTreeMap<[u8; 32], Option<Timed>>,
+    /// A writer could not say what it did.
+    unknown: bool,
+}
+
+impl Folded {
+    /// Fold the next change of the zone in, in the order of the lock.
+    fn add(&mut self, pending: Pending) {
+        match pending {
+            Pending::Rows(_, rows) => {
+                self.rows
+                    .extend(rows.deleted.into_iter().map(|digest| (digest, None)));
+                self.rows.extend(
+                    rows.set
+                        .into_iter()
+                        .map(|(digest, timed)| (digest, Some(timed))),
+                );
+            }
+            Pending::Kept(_) => {}
+            Pending::Unknown(_) => self.unknown = true,
+        }
     }
 }
 
@@ -159,9 +214,82 @@ enum Decided {
     Unrepaired(String),
 }
 
-impl ConfigManager {
-    /// Whether the store is ready, so that a writer queues.
+#[cfg(test)]
+thread_local! {
+    /// A panic in the drain once it handled this many zones, for a test.
+    pub(super) static PANIC_IN_DRAIN: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    /// The write of the store fails for each zone, for a test.
+    pub(super) static FAIL_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `serve_append` queues nothing, as a writer that forgot its queue, for a test.
+    pub(super) static SKIP_QUEUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The rows that the writes of the store set or replaced, for a test (review R-RT3-003).
+    pub(super) static ROWS_WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A panic of the drain once it handled `handled` zones, for a test.
+fn handled(handled: usize) {
     #[cfg(test)]
+    if PANIC_IN_DRAIN.with(|at| at.get() == Some(handled)) {
+        PANIC_IN_DRAIN.with(|at| at.set(None));
+        panic!("a panic in the drain of the times, for a test");
+    }
+    let _ = handled;
+}
+
+impl ConfigManager {
+    /// Queue `pending`, where the store is ready. Under the lock of the applier, right after the
+    /// commit marker of the change.
+    pub(super) fn times_queue(&self, pending: Pending) {
+        let mut times = self
+            .times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Mode::Ready(_) = times.mode {
+            times.pending.push(pending);
+        }
+    }
+
+    /// Queue the rows of the frames that zone `id` took, from `before`, the zone before them, to
+    /// `after`. One frame gives its own rows (ADR-307 Decision 5). A run of steps that share one
+    /// time, as the serial move writes, gives the diff of its ends at that time: each step names
+    /// the SOA alone, and its serial moves ahead at each step, so the ends hold every change. A
+    /// stopped zone holds none of its records, so a frame from one gives no rows, and the zone is
+    /// unrepaired (review R-RT3-001).
+    pub(super) fn times_queue_frames(
+        &self,
+        id: &zone::ZoneId,
+        (before, after): (&zone::Zone, &zone::Zone),
+        frames: &[zone::journal::Transaction],
+    ) {
+        if !self.times_ready() {
+            return;
+        }
+        #[cfg(test)]
+        if SKIP_QUEUE.with(std::cell::Cell::get) {
+            return;
+        }
+        let pending = match frames {
+            _ if before.stopped().is_some() || after.stopped().is_some() => {
+                Pending::Unknown(id.clone())
+            }
+            [] => Pending::Kept(id.clone()),
+            [frame] => match before.record_times_change(after, frame) {
+                Ok(change) => Pending::Rows(id.clone(), TimedRows::at(&change, frame.time)),
+                Err(_) => Pending::Unknown(id.clone()),
+            },
+            [first, rest @ ..] if rest.iter().all(|frame| frame.time == first.time) => {
+                Pending::Rows(
+                    id.clone(),
+                    TimedRows::at(&before.record_times_difference(after), first.time),
+                )
+            }
+            _ => Pending::Unknown(id.clone()),
+        };
+        self.times_queue(pending);
+    }
+
+    /// Whether the store is ready, so that a writer queues.
     pub(super) fn times_ready(&self) -> bool {
         matches!(
             self.times
@@ -208,8 +336,13 @@ impl ConfigManager {
     /// move alone, as a generation that keeps its records moves it, which one statement writes for
     /// every such zone. Any other move of a point is a change that wrote no time, and the zone is
     /// unrepaired.
+    ///
+    /// Each zone of the queue takes one transaction of its rows and its new point. A failure sends
+    /// its zones unrepaired, and fails no change. A panic of the drain itself stops the times of
+    /// the process and loses the view, and goes no further: the change that it followed is
+    /// committed, and its writer answers as it would (review A-RT3-004).
     pub(super) fn times_drain(&self) {
-        let (store, known) = {
+        let (store, queued, known) = {
             let times = self
                 .times
                 .lock()
@@ -217,24 +350,57 @@ impl ConfigManager {
             let Mode::Ready(store) = &times.mode else {
                 return;
             };
-            if times.zones.is_empty() {
+            if times.zones.is_empty() && times.pending.is_empty() {
                 return;
             }
-            (Arc::clone(store), times.zones.clone())
+            (
+                Arc::clone(store),
+                !times.pending.is_empty(),
+                times.zones.clone(),
+            )
         };
         let Some(view) = self.built_view() else {
             return;
         };
-        if self
+        let unchanged = self
             .view
             .load()
             .as_ref()
-            .is_some_and(|last| Arc::ptr_eq(last, &view))
-        {
+            .is_some_and(|last| Arc::ptr_eq(last, &view));
+        if unchanged && !queued {
             return;
         }
-        let decided = sweep(&store, &view, &known, &std::collections::BTreeSet::new());
-        self.times_apply(decided);
+        // The queue is taken only where it holds something, so a drain with nothing queued leaves
+        // the count of changes alone (review A-RT3-002).
+        let pending = match queued {
+            true => std::mem::take(
+                &mut self
+                    .times
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .pending,
+            ),
+            false => Vec::new(),
+        };
+        let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (mut decided, written) = decide(&store, &view, pending, &known);
+            decided.extend(sweep(&store, &view, &known, &written, written.len()));
+            decided
+        }));
+        match drained {
+            Ok(decided) => self.times_apply(decided),
+            Err(_) => {
+                self.times
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .stop();
+                tracing::error!(
+                    "the write of the change times of the records failed, so no record shows one \
+                     in this process. The zones answer as before"
+                );
+                self.lose_view();
+            }
+        }
     }
 
     /// Put what the drain decided in memory: a changed zone takes its new rows, and a zone that
@@ -273,8 +439,7 @@ impl ConfigManager {
     /// A zone keeps its rows where its point is the zone: the version of its records, the digest
     /// of its files and its head, and the revision and its record, or a later revision where each
     /// record from the point to it holds the same files of the zone (rule 0 of the repair). A zone
-    /// with no point that the view gives a point starts with no rows. Any other zone is
-    /// unrepaired: the rules of the repair that replay frames or read an older generation are task
+    /// with no point starts with no rows. Any other zone is unrepaired: the rules of the repair that replay frames or read an older generation are task
     /// 4's.
     pub fn start_record_times(&self) {
         let start = match RecordTimes::open_at_start(&self.roots.state.path) {
@@ -340,8 +505,11 @@ impl ConfigManager {
         {
             let id = zone.id();
             let known = match (stored.remove(id.as_str()), view.times_point(id)) {
-                (None, Some(_)) => Known::Rows(Arc::default()),
-                (_, None) => Known::Unrepaired,
+                // A zone that the store holds nothing of has no row to be wrong about. A zone that
+                // waits stopped for a move of its serial gives no point until the move, and the
+                // move takes its times from its candidate (review R-RT3-001).
+                (None, _) => Known::Rows(Arc::default()),
+                (Some(_), None) => Known::Unrepaired,
                 (Some(held), Some(point)) if held.point == point => {
                     Known::Rows(Arc::new(KnownTimes {
                         point: Some(point),
@@ -441,6 +609,7 @@ fn sweep(
     view: &super::view::ZoneView,
     known: &BTreeMap<zone::ZoneId, Known>,
     written: &std::collections::BTreeSet<zone::ZoneId>,
+    mut count: usize,
 ) -> Vec<(zone::ZoneId, Decided)> {
     let mut decided = Vec::new();
     let mut moves: Vec<(zone::ZoneId, Arc<KnownTimes>)> = Vec::new();
@@ -451,6 +620,8 @@ fn sweep(
         if written.contains(id) {
             continue;
         }
+        handled(count);
+        count += 1;
         match (rows.point, view.times_point(id)) {
             (Some(stored), Some(point)) if stored == point => {}
             (Some(stored), Some(point)) if moved_alone(&stored, &point) => moves.push((
@@ -460,9 +631,10 @@ fn sweep(
                     rows: Arc::clone(&rows.rows),
                 }),
             )),
-            // A zone that the store holds nothing of takes its rows from its first change.
-            (None, Some(_)) => {}
-            (_, None) => decided.push((
+            // A zone that the store holds nothing of takes its rows from its first change, which
+            // never takes a stopped stand-in as the zone before it (review R-RT3-001).
+            (None, _) => {}
+            (Some(_), None) => decided.push((
                 id.clone(),
                 Decided::Unrepaired("the view gives the zone no point".into()),
             )),
@@ -474,6 +646,175 @@ fn sweep(
     }
     move_points(store, view, moves, &mut decided);
     decided
+}
+
+/// What the queue `pending` of this lock writes against `view` and what is `known`, writing the
+/// store as it goes: one transaction per zone of its rows and its new point. Gives what it decided,
+/// and the zones that it handled, which the sweep passes over.
+fn decide(
+    store: &RecordTimes,
+    view: &super::view::ZoneView,
+    pending: Vec<Pending>,
+    known: &BTreeMap<zone::ZoneId, Known>,
+) -> (
+    Vec<(zone::ZoneId, Decided)>,
+    std::collections::BTreeSet<zone::ZoneId>,
+) {
+    let mut order: Vec<zone::ZoneId> = Vec::new();
+    let mut folds: BTreeMap<zone::ZoneId, Folded> = BTreeMap::new();
+    for pending in pending {
+        let id = pending.zone().clone();
+        folds
+            .entry(id.clone())
+            .or_insert_with(|| {
+                order.push(id);
+                Folded::default()
+            })
+            .add(pending);
+    }
+    let written: std::collections::BTreeSet<zone::ZoneId> = order.iter().cloned().collect();
+    let mut decided = Vec::new();
+    let mut moves = Vec::new();
+    for (count, id) in order.into_iter().enumerate() {
+        handled(count);
+        let Some(fold) = folds.remove(&id) else {
+            continue;
+        };
+        let current = match known.get(&id) {
+            Some(Known::Unrepaired) => continue,
+            Some(Known::Rows(rows)) => Arc::clone(rows),
+            None => Arc::default(),
+        };
+        if fold.unknown {
+            decided.push((
+                id,
+                Decided::Unrepaired("a writer could not say what it changed".into()),
+            ));
+            continue;
+        }
+        let Some(point) = view.times_point(&id) else {
+            decided.push((
+                id,
+                Decided::Unrepaired("the view gives the zone no point".into()),
+            ));
+            continue;
+        };
+        match write_rows(store, &id, &current, fold.rows, &point) {
+            Ok(Some(rows)) => decided.push((id, Decided::Rows(rows))),
+            // The point moved in its revision alone, with no row: one statement for all such.
+            Ok(None) => moves.push((
+                id,
+                Arc::new(KnownTimes {
+                    point: Some(point),
+                    rows: Arc::clone(&current.rows),
+                }),
+            )),
+            Err(error) => decided.push((id, Decided::Unrepaired(error.to_string()))),
+        }
+    }
+    move_points(store, view, moves, &mut decided);
+    (decided, written)
+}
+
+/// The write of the rows `delta` of zone `id`, whose times are `current`, at `point`: `None` where
+/// the delta is empty and the point moved in its revision alone, so a statement for all such
+/// zones moves it. A zone with no point holds no row that this process trusts, so its first write
+/// replaces what the store holds. Any other write is a delta, so a change that keeps every record,
+/// such as a freeze, writes no row, and shares the rows (review R-RT3-003).
+fn write_rows(
+    store: &RecordTimes,
+    id: &zone::ZoneId,
+    current: &Arc<KnownTimes>,
+    delta: BTreeMap<[u8; 32], Option<Timed>>,
+    point: &TimesPoint,
+) -> Result<Option<Arc<KnownTimes>>, state::StoreError> {
+    let Some(stored) = current.point else {
+        let rows: HashMap<[u8; 32], Timed> = delta
+            .into_iter()
+            .filter_map(|(digest, timed)| Some((digest, timed?)))
+            .collect();
+        let list: Vec<TimedRow> = rows
+            .iter()
+            .map(|(digest, timed)| (*digest, *timed))
+            .collect();
+        write(store, id, TimesWrite::Whole { rows: &list }, point)?;
+        return Ok(Some(Arc::new(KnownTimes {
+            point: Some(*point),
+            rows: Arc::new(rows),
+        })));
+    };
+    if delta.is_empty() {
+        if stored == *point {
+            return Ok(Some(Arc::clone(current)));
+        }
+        if moved_alone(&stored, point) {
+            return Ok(None);
+        }
+        write(
+            store,
+            id,
+            TimesWrite::Delta {
+                set: &[],
+                deleted: &[],
+            },
+            point,
+        )?;
+        return Ok(Some(Arc::new(KnownTimes {
+            point: Some(*point),
+            rows: Arc::clone(&current.rows),
+        })));
+    }
+    let mut rows = (*current.rows).clone();
+    let mut set = Vec::new();
+    let mut deleted = Vec::new();
+    for (digest, timed) in delta {
+        match timed {
+            Some(timed) => {
+                rows.insert(digest, timed);
+                set.push((digest, timed));
+            }
+            None => {
+                rows.remove(&digest);
+                deleted.push(digest);
+            }
+        }
+    }
+    write(
+        store,
+        id,
+        TimesWrite::Delta {
+            set: &set,
+            deleted: &deleted,
+        },
+        point,
+    )?;
+    Ok(Some(Arc::new(KnownTimes {
+        point: Some(*point),
+        rows: Arc::new(rows),
+    })))
+}
+
+/// One write of the store, which a test can make fail, and whose rows a test counts.
+fn write(
+    store: &RecordTimes,
+    id: &zone::ZoneId,
+    write: TimesWrite<'_>,
+    point: &TimesPoint,
+) -> Result<(), state::StoreError> {
+    #[cfg(test)]
+    {
+        if FAIL_WRITES.with(std::cell::Cell::get) {
+            return Err(state::StoreError::Refused {
+                problem: "a write of the times that fails, for a test".to_string(),
+            });
+        }
+        let rows = match write {
+            TimesWrite::Delta { set, deleted } => set.len() + deleted.len(),
+            TimesWrite::Whole { rows } => rows.len(),
+        };
+        ROWS_WRITTEN.with(|written| written.set(written.get() + rows));
+    }
+    store.write(id.as_str(), write, point)
 }
 
 /// Move the points of `moves` to the revision of `view` and its record, in one statement.

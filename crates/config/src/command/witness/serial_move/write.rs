@@ -246,6 +246,7 @@ impl ConfigManager {
             (&journal, revision),
             (last, history),
             carried,
+            Some(candidate),
         );
         // The lists that started empty, now that the zones that hold them serve.
         emptied.log();

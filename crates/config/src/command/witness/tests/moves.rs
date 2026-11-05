@@ -102,6 +102,69 @@ fn a_move_of_three_steps_serves_its_target_alone() {
     assert_eq!(lab_transactions(&dir).len(), 3);
 }
 
+/// A move of three steps writes the times of the SOA that it moves and of nothing else, also for a
+/// zone that the store holds no point of: the times come from the candidate, not from the stopped
+/// stand-in that the zone serves while it waits (review R-RT3-001). The next start keeps them.
+/// Break: take the zone that `live` serves as the zone before the move.
+#[cfg(debug_assertions)]
+#[test]
+fn a_move_of_three_steps_times_its_soa_alone() {
+    let (dir, manager, _live) = serving();
+    add_lab(&manager, 2_000_000_001, "unixtime", 110);
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
+    held.first = 4_147_483_649;
+    held.serial = 4_147_483_649;
+    store.write_row_as_is(&held).unwrap();
+    drop(store);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
+        manager.set_wall_clock_for_tests(|| CLOCK);
+    });
+    replayed.unwrap();
+    manager.start_record_times();
+    let lab = zone::ZoneId::new("lab-test").unwrap();
+    assert!(matches!(
+        manager.run_serial_moves(NOW + 150)[0].1,
+        MoveOutcome::Moved { steps: 3, .. }
+    ));
+    let times = manager.times_known(&lab).flatten().expect("known");
+    let snapshot = live.load();
+    let zone = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.id() == &lab)
+        .unwrap();
+    let soa = zone
+        .holds()
+        .find(|record| record.record_type() == dns_proto::RecordType::SOA)
+        .unwrap();
+    let digest = zone::RecordIdentity::of(soa).octets();
+    assert_eq!(
+        times.rows.keys().copied().collect::<Vec<_>>(),
+        [digest],
+        "the SOA alone"
+    );
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW + 200, |manager| {
+        manager.set_wall_clock_for_tests(|| CLOCK);
+    });
+    replayed.unwrap();
+    manager.start_record_times();
+    assert_eq!(
+        manager
+            .times_known(&lab)
+            .flatten()
+            .expect("kept")
+            .rows
+            .len(),
+        1
+    );
+}
+
 /// The address of `ns.lab.test` as `live` serves it.
 fn lab_host(live: &Live) -> Option<String> {
     let name = dns_proto::Name::from_text("ns.lab.test").unwrap();

@@ -2807,9 +2807,8 @@ jumps gives the times of that clock.
         (RT3-P-001). As the lock goes, the sweep moves the point of each known zone whose revision
         alone moved, in one statement, and sends unrepaired a known zone whose point moved
         otherwise; it reads nothing where the view did not change (A-RT3-002). A writer that panics
-        stops the times of the process (RT3-P-003, R-RT3-002). Until 3a-ii a change of records
-        leaves its zone unrepaired.
-      - [ ] 3a-ii: the frames. Each writer of a frame queues its rows under the lock right after the
+        stops the times of the process (RT3-P-003, R-RT3-002).
+      - [x] 3a-ii: the frames. Each writer of a frame queues its rows under the lock right after the
         append (`serve_append`, from the zone before the frames, never from a stopped stand-in,
         R-RT3-001); a freeze and a prune of the journal queue a change that keeps every record,
         which writes an empty delta with the new point (R-RT3-003). The drain writes one

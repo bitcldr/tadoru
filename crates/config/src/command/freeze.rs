@@ -378,6 +378,8 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(zone.clone(), frozen);
+        // A freeze changes no record, and its point moves (ADR-307 Decision 5).
+        self.times_queue(super::record_times::Pending::Kept(zone.clone()));
         // The zone is unsettled until the publish returns, as after the append of an update: a
         // zones hook that panics leaves the freeze on the disk and the query path thawed, and the
         // next update meets the unsettled zone rather than the thawed one.

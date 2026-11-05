@@ -713,6 +713,7 @@ impl ConfigManager {
             (&journal, revision),
             (landed, history),
             carried,
+            None,
         );
         emptied.log();
         if let super::super::witness::Written::Row {
@@ -1093,6 +1094,7 @@ mod fixture {
                 (&open, self.revision),
                 (place, history),
                 carried,
+                None,
             );
             assert!(self.serves("h0.example.test."));
             served
