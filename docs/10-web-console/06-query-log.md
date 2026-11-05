@@ -939,12 +939,21 @@ what it adds too.
         allowed. Two kill a child process, after the commit and inside a chunk of the scrub. Each
         break of the plan fails a test. Review R-SD-001 and A-SD-001 found that SQLite keeps copies
         in pages in use, so the claim was narrowed (overnight decision 27).
-- [ ] A command that rewrites each state store with the server stopped, the query log,
+- [x] A command that rewrites each state store with the server stopped, the query log,
       `auth.sqlite`, `control.sqlite`, `serials.sqlite` and `record_times.sqlite`, so the unused
       space inside pages still in use goes too (ADR-328 point 5). Every build leaves copies there: a page that a balance rebuilds,
       a free page that comes back as a trunk of the free list, the tail of an overflow page that a
       new row reuses (ADR-324 point 6). A release before ADR-324 left more: rows that it pruned,
       columns that it cleared, and the old spelling of the names that migration 11 folded.
+      - What it built (2026-11-05, ADR-330): `tadoru rewrite [--only STORE]...`, with the server
+        stopped. It copies each store with `VACUUM INTO` under an exclusive hold, checks the copy
+        row by row (telemetry with the quick check, the four small stores with the full integrity
+        check, decision 152), and puts the copy in place with an exchange through the pinned root
+        that keeps the displaced file until its identity is proven (decision 178). A start refuses
+        a store whose publication is unresolved, and recovery keeps both files where either holds
+        later changes (decision 191). The command trusts its own process and the folders of the
+        state root; a hostile process with write access to them is outside its promise.
+        `manual/cli.md`, `manual/troubleshooting.md` and `manual/databases.md`.
 - [ ] A check of the room of a redaction before its `UPDATE`, with a refusal that names the
       figures, as the migrations have. The `UPDATE` can write about as much as the table, and `ON`
       adds the pages that it frees.
