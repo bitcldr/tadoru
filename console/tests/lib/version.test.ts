@@ -1,6 +1,6 @@
-// The version of the server in the sidebar, under the link "Help": its words,
-// its place, and its read of GET /api/info. The tests run no browser, so the
-// place and the read come from the source.
+// The version of the server, as the last line of the footer of the sidebar:
+// its words, its place, its size, and its read of GET /api/info. The tests
+// run no browser, so the place and the read come from the source.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -35,18 +35,26 @@ test("the words of the version are the lines of the words table of the shell", (
   assert.equal(english("shell.versionBuild"), "Version {{version}} (build {{build}})")
 })
 
-test("the version sits under the link Help, in the same group of the sidebar", () => {
+test("the version is the last line of the footer of the sidebar, under the user menu", () => {
   const source = sourceOf("components/shell/sidebar.tsx")
-  assert.match(source, /<HelpLink \/>\s*<VersionLine \/>/)
+  assert.match(source, /<SidebarFooter>\s*<UserMenu session=\{session\} \/>\s*<VersionLine \/>\s*<\/SidebarFooter>/)
+  // It is apart from "Help": the group of the help link holds the link alone.
+  assert.match(source, /<SidebarGroupContent>\s*<HelpLink \/>\s*<\/SidebarGroupContent>/)
+  assert.equal(source.match(/<VersionLine \/>/g)?.length, 1)
 })
 
 test("the version line reads the info query, and shows nothing without an answer", () => {
   const source = sourceOf("components/shell/version-line.tsx")
   assert.match(source, /useQuery\(infoQuery\(\)\)/)
   assert.match(source, /info\.data \? versionPhrase\(info\.data\) : null/)
-  // Small gray type with tabular figures, as a line of fine print.
-  assert.match(source, /text-muted-foreground[^"]*text-xs/)
-  assert.match(source, /tabular-nums/)
+  // Small gray type at the weight of body text, with tabular figures, as a
+  // line of fine print. text-xs (12 px) is smaller than the text-sm (14 px)
+  // of the items of the sidebar.
+  const classes = source.match(/<p className="([^"]*)"/)?.[1]?.split(" ") ?? []
+  for (const name of ["text-muted-foreground", "text-xs", "font-normal", "tabular-nums"]) {
+    assert.ok(classes.includes(name), name)
+  }
+  assert.ok(!classes.some((name) => /^text-(sm|base)$|^font-(medium|semibold|bold)$/.test(name)), classes.join(" "))
 })
 
 // The top bar reads the info query again at each move, so the version is

@@ -100,14 +100,9 @@ on, put the pointer on the countdown, or move to it with the Tab key.
 "Help", low in the sidebar above the user menu, opens the Tadoru site,
 <https://tadorudns.com/>, in a new tab. The console stays open in its own tab, with your changes.
 
-Under "Help", a line in small gray type gives the version of the Tadoru server, for example
-"Version 0.1.0 (build c1847881)". The build is the first 8 characters of the commit that the
-server was built from. Give both when you report a problem. An older server does not give its
-version, and the line is empty.
-
 ## The user menu
 
-The user menu is at the bottom of the sidebar. Its button shows your user name and your role:
+The user menu is at the bottom of the sidebar, above the version line. Its button shows your user name and your role:
 "Administrator", "Operator" or "Viewer". Click it to open the menu. Its top shows your name and
 your role again, and when your session ends, such as "Logged in until 16:32". Then:
 
@@ -116,6 +111,15 @@ your role again, and when your session ends, such as "Logged in until 16:32". Th
   computer. On a phone, the three choices are in the menu itself, under "Theme".
 - "Log out" ends your session. With changes in a settings form, it asks "Leave this page?"
   first. [Logging In and Out](logging-in.md) tells more.
+
+## The version
+
+The last line of the sidebar, under the user menu, gives the version of the Tadoru server, for
+example "Version 0.1.0 (build c1847881)". Its gray type is smaller than the rest of the
+sidebar. The build is the first 8 characters of the commit that the server was built from. Give
+both when you report a problem. An older server does not give its version, and the line is
+empty. When you hide the sidebar, the line hides with it. On a phone, it is the last line of the
+sidebar when you open it.
 
 ## Pages that are not ready
 
