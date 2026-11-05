@@ -9549,3 +9549,109 @@ RP-P-007). It keeps ADR-320 as it is.
     its edge would no longer be read, and the maintainer kept the budget); a rewrite in place alone
     in rowid tables (2,842 bytes on the path of the current hour); a field of `GET /api/stats/hourly`
     (it answers a list, and a change of it breaks every reader).
+
+## ADR-330: `tadoru rewrite` copies each state store with the server stopped, checks the copy row by row, and renames it over the store (completes point 6 of ADR-324 and point 5 of ADR-328)
+
+Decided 2026-11-04 by the maintainer (decision 144, its questions Q1 to Q7 as the plan pass of
+Codex answered them, and decision 152), for the task of `10-web-console/06-query-log.md`, "A
+command that rewrites each state store with the server stopped" (plan pass RW-P-001 to RW-P-010).
+
+- **Context:**
+  - SQLite leaves copies of old values in pages still in use: the gaps of a page that a balance
+    rebuilds, a free page that comes back as a trunk of the free list, the tail of an overflow page
+    that a new row reuses. Neither `secure_delete` setting clears them (ADR-324, the third point of
+    its context). ADR-324 point 6 and ADR-328 point 5 left them out of reach "until a rewrite of
+    each state store with the server stopped". A release before those ADRs left more: rows that it
+    pruned, columns that it cleared, verifiers of removed accounts in free pages, and the old
+    spelling of the names that migration 11 of the query log folded.
+  - A full `VACUUM` in place needs room for two copies, writes a temporary copy outside the state
+    root, and may number again the rows of a table with no `INTEGER PRIMARY KEY`. The `seq` cursor
+    of `GET /api/accounts/history` is the `rowid` of `account_changes`, which has none.
+  - A store can be in write-ahead logging with frames that a killed process left, or in
+    rollback-journal mode, and another process can hold it open: an account command, a `sqlite3`
+    shell. A copy renamed over a store while a writer can still commit to the old file loses that
+    commit in silence.
+- **Decision:**
+  1. `tadoru rewrite [--only STORE]...`, with `STORE` one of `auth`, `control`, `serials`,
+     `record-times` and `telemetry`, repeatable. Without it, every store, in that order. It needs
+     the server stopped: it takes the lock of the state root, refuses the mark of a restore, and
+     takes `auth.gate` and `auth.lock` exclusive where `auth.sqlite` is chosen, in the order of a
+     restore (ADR-176). The claim, the mark and the locks go through the descriptor of the opened
+     root (`/proc/self/fd/N`), and after its open the claim must be on the file of that root, which
+     this process must hold open (maintainer decision 178). The path that the operator gave must
+     still name that root once they are held. Run as root over a root of another user, it refuses
+     before any lock or sweep. It never makes a root. It asks for
+     no confirmation, because every row stays.
+  2. The copy is `VACUUM INTO` a file `<store>.rewrite` that the command makes first, empty, at
+     0600, with `O_EXCL` and no link followed, under the descriptor of the root that it opened with
+     no link followed. Then the copy is flushed and takes the name of the store by an exchange,
+     `renameat2` with `RENAME_EXCHANGE` (decision 178). It first moves to an aside name with
+     `RENAME_NOREPLACE`, so a file that took that name is never replaced (decision 191). The aside
+     name holds the identities of the store and of the copy and the BLAKE3 digest of the copy as it
+     was checked. The file that had the name of the store goes where it is the held store. Where
+     another process put it there, it goes back only where the copy, under an exclusive lock of
+     SQLite, still has that digest and no journal or log beside it; otherwise both files stay. The
+     directory is flushed after. Linux, as the server is.
+     The room is about one copy, inside the state root, and no copy of a secret store goes outside
+     it: the connection uses `temp_store = MEMORY`, and the check sorts nothing.
+  3. One connection holds the source with an `EXCLUSIVE` lock from before the copy to after the
+     rename: `main.locking_mode = EXCLUSIVE` before its first read, `journal_mode = TRUNCATE`,
+     which folds a log into the file with `synchronous = FULL`, and `BEGIN EXCLUSIVE; COMMIT` for a
+     file that was in rollback-journal mode. No other process can then read the store, write it, or
+     open a journal or a log of it. The journal of 0 bytes that the hold leaves is unlinked while
+     the lock is held, and `TRUNCATE` keeps the close of the old file from deleting a journal by the
+     name of the store, which is then the journal of the new file. The directory is flushed after
+     the side files of the source go, because SQLite deletes the log with no flush of its own.
+  4. The check runs on the held connection, with the copy attached: `integrity_check` for
+     `auth.sqlite`, `control.sqlite`, `serials.sqlite` and `record_times.sqlite`, and `quick_check`
+     for `telemetry.sqlite` (decision 152); the page size, the user version and the
+     `application_id` of the source, incremental auto-vacuum and no free page; the same objects in
+     the schema; and every table row by row, each row with its rowid or its key, in the order of
+     its b-tree. The bundled SQLite keeps every rowid in `VACUUM INTO`. A later one that numbers the
+     rows again makes the rewrite refuse, and loses nothing. A full `VACUUM` in place of
+     `auth.sqlite` still needs `account_changes` to get a key of its own first.
+  5. The store must be at the newest schema of this build, hold the tables of its store and the
+     `application_id` that its store writes. An older schema is refused until a start brings it up,
+     because a migration that rewrites rows after the rewrite leaves new copies. The query log
+     forgets the count of the pages of its lists in the copy alone (ADR-323).
+  6. A copy that a rewrite left, and its side files, are deleted by the next rewrite and by the
+     start of the server under its claim, whether the store is there or not: a copy of
+     `auth.sqlite` holds verifiers. A file held aside goes where it is the old store, or the copy
+     with its digest unchanged under its lock. It goes back to the name of the store where it is a
+     file of another process beside a copy with its digest unchanged. Otherwise both stay. The
+     store is then unresolved: a rewrite refuses it, and the start of the server stops before any
+     store opens (decision 191). The sweep of `auth.sqlite` runs under the gate and the lock of the
+     accounts, at the start too, because an account command can write the copy.
+  7. The first refusal stops the run. A refusal says what it left: unchanged before the hold, the
+     same rows after it, or after the rename a name that points at a file the rewrite did not
+     check, a name that could not be read, or a flush of the directory that failed. The run lists
+     the stores that it rewrote, the one that refused, and the stores that it did not reach.
+  8. The promise: after a store is rewritten, its file holds the rows of the store and its schema,
+     with no free page, no unused space with an old value, and no write-ahead log. Every row stays,
+     with its rowid, so sessions, tokens and the cursors of the history stay valid, and the history
+     keeps the names by design. Out of reach: the blocks of the disk that held the old file, which
+     the rename frees with their bytes; snapshots of the file system; archives taken before, which a
+     restore brings back; and the copies that later writes leave.
+- **Consequences:**
+  - The server is stopped for the copy: about the time to read and write each store once. A
+    progress line on standard error comes every 5 seconds for a copy past 64 MiB.
+  - The inode of each store changes. No lock or link of the state root names one.
+  - A store is in rollback-journal mode after its rewrite, and its next open sets write-ahead
+    logging again, as every open does.
+  - What the command trusts (decision 191): its own process, and the folders of the state root
+    and above it. Its checks of identities find an accident, such as a directory moved by hand,
+    and another command of this server. A hostile process that can write those folders, which is
+    the user of the service or root (ADR-172), can still swap a file or a directory between two
+    steps. That is outside the promise of the command, and no check claims to keep it out.
+  - No test cuts the power. The tests kill a process at each gate, make each flush and the rename
+    fail, and hold the order of the steps. `docs/99-reference/manual-tests.md` names the power cut.
+  - Rejected: a check of the name of the store right before a plain `renameat` (another process
+    can put a file there after the check, and the rename deletes it with its rows, RW-R2-001); the
+    locks by a path, even one with no link in it (a directory above the root that moves sends them
+    to another root, RW-R2-002); a `VACUUM` in place (twice the room, a copy outside the state root, the rowids of a
+    table with no key); a migration that gives `account_changes` a key first (a durable change of a
+    secret store for what the row comparison guards); `journal_mode = DELETE` for the hold (its
+    close deletes the journal of a writer of the new file); a shared lock of the source after the
+    switch (a writer takes `RESERVED` and commits to the old file after the rename, RW-P-001); a
+    comparison of the sets of rowids (two entries can swap their values, RW-P-003); going on after
+    a refusal (the next store would run on a root whose cause is not known).

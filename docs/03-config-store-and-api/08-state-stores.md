@@ -287,6 +287,109 @@ to open stops the server only when it is `control` or `auth`; a broken
 `telemetry` disables the query log and logs an error, because losing the log is
 not worth losing DNS.
 
+### The rewrite with the server stopped
+
+`tadoru rewrite` writes each state store again as a new file that holds its rows and nothing
+else (ADR-330, `crates/state/src/rewrite.rs`). Every build leaves stale copies of deleted and
+cleared values in pages still in use, and neither `secure_delete` setting clears them (ADR-324
+point 6, ADR-328 point 5). The command takes `auth.sqlite`, `control.sqlite`, `serials.sqlite`,
+`record_times.sqlite` and `telemetry.sqlite` in that order. `owner.sqlite` is the lock and holds no
+row, and `leases.sqlite` goes in one list or the other with phase 15: a test fails until it does.
+
+The locks are those of a restore, in its order (ADR-176): the state root opened with no link
+followed, the claim of `owner.sqlite`, the mark of a restore, and `auth.gate` and `auth.lock`
+exclusive where `auth.sqlite` is chosen. The command never makes a root. Run as root over a root of
+another user, it refuses at the open, before any lock or sweep, as a restore does, because a lock
+file that it made would be root's. The claim, the mark of a restore and the locks of the accounts
+go through the descriptor of the opened root, by `/proc/self/fd/N`, which the kernel follows to the
+directory that the descriptor holds wherever it went (maintainer decision 178). SQLite resolves
+each link of a path in its own code, so `owner.sqlite` is made through the descriptor where it is
+missing, opened with no create, and after the open this process must hold the file of the opened
+root open. A directory above the root that moves by accident after the open therefore sends no lock,
+and makes no file, in another root. Once the locks are held, the path that the operator gave, with
+its links followed, and the path with no link in it must both still name the opened root.
+
+For each store, the steps are these:
+
+1. The copies that a rewrite left, `<store>.rewrite` and its side files, are unlinked first, a link
+   as a link, whether the store is there or not, and a file that a publication held aside is
+   sorted out (step 7). The start of the server does the same under its claim, before any store
+   opens.
+2. A look with no SQLite connection: the file is a regular file of this user, its header is read
+   through a descriptor opened with no link followed, and the sizes of its `-wal` and `-shm` are
+   read. These give the figures and the room. The files of a start that did not finish with
+   `serials.sqlite` or `record_times.sqlite` refuse that store here. Nothing is written.
+3. The hold. One connection opens the store with no create and no link followed, and sets
+   `main.locking_mode = EXCLUSIVE`, `temp_store = MEMORY` and `synchronous = FULL` before its first
+   read. In write-ahead logging, the first read then takes an `EXCLUSIVE` lock of the file and
+   keeps the index of the log in its own memory. `journal_mode = TRUNCATE` folds the log into the
+   file, flushes the file and deletes the log. `BEGIN EXCLUSIVE; COMMIT` takes the lock of a file
+   that was in rollback-journal mode already, and the exclusive locking mode keeps it. From here to
+   the rename no other process can read the file, write it, open a journal of it or switch it to
+   write-ahead logging. A stale `-shm`, and the journal of 0 bytes of this connection, are unlinked
+   while the lock is held, and the directory is flushed: SQLite deletes the log with no flush of
+   its own, and a log that a power cut brought back beside the new file would be read over it.
+4. The schema of this build: the newest version of its migrations, its tables and its
+   `application_id`. An older version is refused until a start brings it up, because a migration
+   that rewrites rows after the rewrite would leave new copies.
+5. The room, with the figures of now, then the copy: `<store>.rewrite` made empty at 0600 with
+   `O_EXCL` and no link followed, its descriptor kept, and `VACUUM main INTO` that file with
+   `auto_vacuum = INCREMENTAL` asked for.
+6. The copy is attached to the held connection, which alone can read the source. The query log
+   forgets the count of the pages of its lists in the copy (ADR-323), never in the source. Then the
+   check: `integrity_check` for the four small stores and `quick_check` for the query log
+   (maintainer decision 152); the page size, the user version and the `application_id` of the
+   source, `auto_vacuum` 2 and no free page; the same rows of `sqlite_schema`; and every table row
+   by row, each with its rowid or its key, in the order of its b-tree, two statements stepped
+   together. A copy whose two entries swap their values keeps every rowid and is refused. A copy
+   that fails is deleted.
+7. The copy is flushed through its descriptor, and the name of the store must still name the held
+   file. A check of a name cannot keep another process from putting a file there before the
+   rename, so the copy takes the name by an exchange (`renameat2` with `RENAME_EXCHANGE`, through
+   rustix, on the descriptor of the root; maintainer decision 178). The BLAKE3 digest of the copy
+   is taken after its flush. The copy first moves, with `RENAME_NOREPLACE`, to the aside name
+   `<store>.rewrite-aside-<device>-<inode of the store>-<inode of the copy>-<digest>`, and a file
+   that took that name refuses the store and stays (decision 191). The exchange then puts the copy
+   at the name of the store and the file that had the name at the aside name. That file goes where
+   it is the held store. Where it is a file of another process, it goes back by a second exchange
+   only where the copy is untouched: in rollback-journal mode, with no journal or log beside it,
+   and of its digest, read under an exclusive lock of SQLite that lasts until the copy is deleted.
+   Otherwise both files stay, and the refusal names both. The name of the store is then checked to
+   point at the checked copy, the directory is flushed, and the held connection closes, so the old
+   file goes with its lock.
+8. A sweep after a crash reads each aside name. The old store goes. The copy goes where it is
+   untouched. A file of another process goes back where the copy at the name of the store is
+   untouched, and the copy goes. Anything else stays: the store is unresolved, a rewrite refuses it
+   until a person decides, and the start of the server stops before it opens any store. A copy
+   that does not delete is said apart, and stops nothing. The sweep of `auth.sqlite` takes the gate
+   and the lock of the accounts, at the start too, because an account command can write the copy.
+
+The identities of the root, the store and the copy are checked at each step that opens by a path.
+The command trusts its own process and the folders of the state root and above it (decision 191).
+The checks find an accident and another command of this server. A hostile process that can write
+those folders, the user of the service or root (ADR-172), is outside the promise of the command.
+
+Two choices differ from the plan that the plan pass checked, after a probe of SQLite. The source
+is held in `TRUNCATE` mode, not `DELETE`: in `DELETE` mode under the exclusive locking
+mode, SQLite keeps the journal of the file open, and the close after the rename deletes the
+journal by its name, which is then the journal of a writer that opened the new file. A probe
+showed that writer's commit failing. In `TRUNCATE` mode the close truncates the journal through
+its descriptor, and the journal of the source is unlinked while the lock is held. And the copy is
+attached in the normal locking mode, so its journal goes at each commit: only this process, under
+the claim, knows its name, and the checks of its identity guard it.
+
+A refusal says what it left: unchanged, before the hold; the same rows, after the hold and before
+the rename, with the file in rollback-journal mode, which the next open sets back; or, after the
+rename, a name that points at a file the rewrite did not check, a name that could not be read
+after the rename, or a flush of the directory that failed. The first refusal stops the run, which lists the stores that it rewrote, the store that
+refused and the stores that it did not reach.
+
+The order of durability is the fold and the flush of the source, the flush of the directory after
+the side files of the source go, the flush of the copy, the rename and the flush of the directory. A power cut before the last leaves the old file or the new one,
+each whole, with the same rows. The tests kill a process at each gate, which holds what the kernel
+keeps, and make each flush and the rename fail. No test cuts the power: the order and the faults
+are the argument for it.
+
 ## What is built
 
 Three stores, their schemas and their durability. `ControlStore` came first
