@@ -118,7 +118,8 @@ export function afterChange(change: Change): Action[] {
   switch (change.kind) {
     case "settings": {
       const actions = [invalidate(keys.settings(change.file)), ...newRevision()]
-      if (change.file === "clients") return actions
+      // A device or a group of clients.toml changes what a search answers.
+      if (change.file === "clients") return [...actions, invalidate(keys.blockingSearches, false)]
       actions.push(invalidate(keys.health))
       if (change.file === "blocking") actions.push(invalidate(keys.blocking, false))
       return actions
@@ -145,7 +146,8 @@ export function afterChange(change: Change): Action[] {
     case "settings-conflict":
       return [invalidate(keys.settings(change.file)), invalidate(keys.newestRevisions)]
     case "blocklists":
-      return [invalidate(keys.blockingSources), invalidate(keys.health)]
+      // A new read of a list changes what a search answers.
+      return [invalidate(keys.blockingSources), invalidate(keys.health), invalidate(keys.blockingSearches, false)]
     case "cache-flush":
       return [reset(keys.cache, false)]
     case "log-clear":

@@ -399,6 +399,9 @@ this section only, through its second parameter.
       `features/search-lists/reads.ts`, and the pure rules of `features/search-lists/ask.ts` and
       `features/search-lists/answer.ts`. Add the words of the
       table to `i18n/locales/en/common.json`, with the words test. About 350 lines.
+- [x] 2b. A save of `clients.toml` and a refresh or an accept of a blocklist mark every search
+      stale, as the blocking switch does. A small commit of `lib/api/keys.ts`, its test and the
+      table "Changes" of `07-server-state.md`.
 - [ ] Build the page: the route in `app/router.tsx`, the group Tools with Search lists in
       `lib/navigation.ts`, its icon in `components/nav/page-icons.ts`, and the row in the sidebar
       table of `05-page-map.md`. Build the form, the facts, the stops, the table and each state.
