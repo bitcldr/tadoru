@@ -1,11 +1,15 @@
 import { useQuery } from "@tanstack/react-query"
+import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { DeviceTable, GroupTable } from "@/features/devices/tables"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { devicesQuery } from "@/lib/api/devices"
-import { deviceRows, groupRows, isUnnamed } from "@/features/devices/view"
+import { DEVICE_LISTS, deviceRows, groupRows, isUnnamed } from "@/features/devices/view"
+import { keyMaker } from "@/lib/drafts/list-changes"
+import { initialLists, withListsRead } from "@/lib/drafts/lists-draft"
+import { listsOfRead } from "@/lib/drafts/lists-read"
 import { problemMessage } from "@/lib/feedback/problem-message"
 
 // The devices page: the devices that clients.toml names, with their groups,
@@ -21,8 +25,21 @@ export function Devices() {
   const readAgain = () => void query.refetch()
 
   const { data: policy, error: problem } = query
+  // The draft of the read, with no edit yet.
+  const draft = useMemo(
+    () =>
+      policy === undefined
+        ? null
+        : withListsRead(
+            initialLists(DEVICE_LISTS, "clients"),
+            listsOfRead(DEVICE_LISTS, policy.file as Readonly<Record<string, unknown>>),
+            undefined,
+            keyMaker("device"),
+          ).state,
+    [policy],
+  )
   let body: React.ReactNode
-  if (policy === undefined) {
+  if (policy === undefined || draft === null) {
     body =
       problem && !reading ? (
         <Failure problem={problem} onRetry={readAgain} />
@@ -40,8 +57,8 @@ export function Devices() {
             {problemMessage(problem, t).title}
           </p>
         ) : null}
-        {isUnnamed(policy) ? <Empty title={t("devices.unnamed")} /> : <DeviceTable rows={deviceRows(policy)} />}
-        <GroupTable rows={groupRows(policy)} />
+        {isUnnamed(draft) ? <Empty title={t("devices.unnamed")} /> : <DeviceTable rows={deviceRows(draft, policy)} />}
+        <GroupTable rows={groupRows(draft, policy)} />
       </>
     )
   }

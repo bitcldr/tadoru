@@ -108,18 +108,21 @@ The design stays small, so a change after the review is cheap.
 
 ### The devices table
 
-- `deviceRows(draft)` in `features/devices/view.ts` gives the devices of the draft in the order of
-  the file. The row "Every other device" comes last, with the group `default`, because it is not
-  one device. It has no menu.
+- `deviceRows(draft, read)` in `features/devices/view.ts` gives the devices of the draft in the
+  order of the file, each removed device at its place. The row "Every other device" comes last,
+  with the group `default`, because it is not one device. It has no menu.
 - "Device": the name in the mono face. A changed row has a mark at its left edge, with the word
   "new", "changed" or "removed" for a screen reader, as on the Blocklists page.
 - "Group": the `group` of the entry, or `default` where the entry names none.
 - "Picked by": each address and each subnet in the mono face, in the order of the entry, then each
   listening address after the words "Arrived on". On a narrow screen the values wrap.
-- Each address that the read holds is a link to the query log with `?device=` and that address.
-  Its label for a screen reader is "Show the queries of 192.168.1.20". A subnet and a listening
-  address are no link, because the query log filters by one address. A new or changed entry has no
-  link until the save, because the server does not use it yet.
+- Each address that the read holds for the device is a link to the query log with `?device=` and
+  that address, in the form of the read. Two texts are one address where `addressForm` of
+  `lib/address-form.ts` gives them one form, such as `2001:0DB8::7` and `2001:db8::7`. Its label
+  for a screen reader is "Show the queries of 192.168.1.20". A subnet and a listening address are
+  no link, because the query log filters by one address. A new or changed entry has no link until
+  the save, because the server does not use it yet. A removed entry keeps its links, because the
+  server still uses it.
 - The menu of a row holds "Edit" and "Remove". "Remove" asks first: "Remove kids-tablet?", with
   "After the save, the queries of this device show as Every other device.". The row then stays,
   struck out, with "Undo", until the save.
@@ -490,7 +493,7 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
       with tests that hold them to `ClientsClient` and `ClientsGroup`. It also holds the inputs
       and the entry of each form, the lines of the text fields, the checks of "Done" and their
       words, `deviceEdited` and `groupEdited`. Tests in `tests/features/devices/entries.test.ts`.
-- [ ] 3b. Change `deviceRows`, `groupRows` and `isUnnamed` of `features/devices/view.ts` to take
+- [x] 3b. Change `deviceRows`, `groupRows` and `isUnnamed` of `features/devices/view.ts` to take
       the draft, and the first two the read too. Add `devicesOf` and `patternsNaming` there for
       the questions of a removal. The page makes a draft of each read. Tests in
       `tests/features/devices/view.test.ts`.
