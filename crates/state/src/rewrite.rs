@@ -46,12 +46,18 @@ mod check;
 mod check_tests;
 #[cfg(test)]
 mod fixture;
+mod hold;
 #[cfg(test)]
 pub(crate) mod hooks;
 #[cfg(test)]
 mod look_tests;
 #[cfg(test)]
 mod root_tests;
+#[cfg(test)]
+mod tests;
+
+#[allow(unused_imports, reason = "the stores call it from the next commit on")]
+pub(crate) use hold::rewrite_spec;
 
 /// What the name of a copy adds to the name of its store.
 pub const COPY_SUFFIX: &str = ".rewrite";
