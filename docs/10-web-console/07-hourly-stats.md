@@ -748,9 +748,10 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         list exact, and a cut list that is not exact and misses no name. Every answer of
         `top_blocked_at` in those tests and in the random rounds of the live read holds that a
         list that misses names is not exact.
-- [ ] The console fills its five waiting panels from the fields, and the pin of
+- [x] The console fills its five waiting panels from the fields, and the pin of
       `01-console-listener.md` moves to a console release that has them (needs the release
       workflow).
+      - Done on 2026-11-04: the pin `0.1.0-alpha.2` fills the five panels of the overview.
 
 ## Testing
 

@@ -30,3 +30,16 @@ state on an SD card, such as a Raspberry Pi of the home network. The SSD figures
       `benchmarks.md` with the commit hash: the update path at the 50th and the 99th percentile
       and its rate, with and without the sync of the witness, and a start with a store of
       100,000 rows.
+
+## The console release 0.1.0-alpha.2 in a browser
+
+From `10-web-console/`. A read of the code of the release found the routes in use. This check
+holds them in a browser. It needs a build with the `console` feature and the pin `0.1.0-alpha.2`,
+and Firefox and Chrome.
+
+- [ ] Each page of the page map loads with no violation of the policy in the developer console.
+- [ ] A reload of a page keeps the session. Before a login, the network panel shows no call that
+      needs a session, except `GET /api/session`.
+- [ ] Setup or login follows `GET /api/setup`, and the top bar shows the name of the node.
+- [ ] A settings form sends its `check` first, and "Use the default" sends `null`.
+- [ ] History reads the difference before a rollback, and "Load older revisions" reads more.

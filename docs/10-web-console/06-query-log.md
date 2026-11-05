@@ -949,8 +949,10 @@ what it adds too.
       adds the pages that it frees.
 - [ ] `auth.sqlite` and the other state stores zero what they delete: a deleted account or session
       leaves its bytes in the free pages of the file, and a backup copies them (ADR-324 point 7).
-- [ ] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
+- [x] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
       moves to a console release that has them (needs the release workflow).
+      - Done on 2026-11-04: the pin `0.1.0-alpha.2` has the filters, the pages by `before` and
+        the panel of the path.
 - [x] Migration 12 in `state`: `queries_by_duration`, the check of its room from the count of the
       rows and the free pages of the file, and the note of a restore of an archive at version 11.
 - [x] The sort in `state`: `Sort`, `Direction`, `Order` and `Reader::sorted`, the walk of the

@@ -415,8 +415,12 @@ the build. It also updates the manual page that names the route.
 - [x] Paging of `GET /api/accounts/history`: `seq` from the `rowid`, the order of the `rowid`,
       `before` and `limit`, and the doc comment of `AuthStore` on `VACUUM`. No migration.
       `manual/accounts.md` says how to read an older page. (#336)
-- [ ] The pinned console uses `running`, `restorable`, `changed`, the difference and the pages
+- [x] The pinned console uses `running`, `restorable`, `changed`, the difference and the pages
       (needs a console release that does). The browser check of `01-console-listener.md` covers it.
+      - Done on 2026-11-04 with the pin `0.1.0-alpha.2`, by a read of its code: the History page
+        reads the three fields, a rollback reads the difference first, and "Load older revisions"
+        reads the next page with `before`. The browser check of this release is in
+        `99-reference/manual-tests.md`.
 - [x] Follow-up hardening: a rollback to a kept generation that is a symbolic link. The fear was
       that the rollback reads `generations/<revision>/` through the link while `restorable` reads
       false. It does not: `walk::Directory::root` opens the directory with `O_NOFOLLOW`, as ADR-030

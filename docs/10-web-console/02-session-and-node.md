@@ -381,9 +381,13 @@ changes a type.
       because a stranger reads it. The cause goes to the log.
 - [x] The 500s of `POST /api/session` name no store error, as those of `POST /api/setup` do,
       because a stranger reads them. The cause goes to the log.
-- [ ] The pinned console uses these routes (needs a console release that does). The console
+- [x] The pinned console uses these routes (needs a console release that does). The console
       reads its session back after a reload, picks setup or login from `GET /api/setup`, and shows
       `GET /api/info` in the top bar. The browser check of `01-console-listener.md` covers it.
+      - Done on 2026-11-04 with the pin `0.1.0-alpha.2`, by a read of its code: the start reads
+        `GET /api/session`, the setup view reads `GET /api/setup`, and the top bar and the sidebar
+        read `GET /api/info` once a session exists. The browser check of this release is in
+        `99-reference/manual-tests.md`.
 
 ## Testing
 

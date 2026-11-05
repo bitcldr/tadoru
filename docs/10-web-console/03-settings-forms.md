@@ -861,8 +861,12 @@ the build. It also updates the manual page that names the route or the setting.
       body, and no new row in `/api/revisions`. (#332)
 - [x] `tadoru config validate` asks a running server through the dry run, and reads the file alone
       when no server answers. `manual/cli.md` says so. (#332)
-- [ ] The pinned console uses the schema, `null`, the arrays of tables and the dry run (needs a
+- [x] The pinned console uses the schema, `null`, the arrays of tables and the dry run (needs a
       console release that does). The browser check of `01-console-listener.md` covers it.
+      - Done on 2026-11-04 with the pin `0.1.0-alpha.2`, by a read of its code: the forms read
+        the schema from `GET /api/openapi.json`, "Use the default" sends `null`, the lists go
+        whole in one `PATCH /api/blocking`, and each form asks the `check` route first. The
+        browser check of this release is in `99-reference/manual-tests.md`.
 
 ## Testing
 

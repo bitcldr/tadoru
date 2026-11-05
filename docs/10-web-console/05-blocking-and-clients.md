@@ -525,6 +525,9 @@ the route too. Each task compiles and passes the full checks on its own.
       "Refresh all" on the new route with a console ADR that supersedes console ADR-021, and the
       search page. The pin of `01-console-listener.md` moves to a console release that has them
       (needs the release workflow).
+      - The pin `0.1.0-alpha.2` has the edit controls of the blocklists page and "Refresh all" on
+        the new route (console ADR-044). It still reads the devices without an edit, and it has no
+        search page, so this line waits for those two console tasks.
 
 ## Testing
 
