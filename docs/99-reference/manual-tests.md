@@ -47,3 +47,11 @@ and Firefox and Chrome.
 - [ ] Setup or login follows `GET /api/setup`, and the top bar shows the name of the node.
 - [ ] A settings form sends its `check` first, and "Use the default" sends `null`.
 - [ ] History reads the difference before a rollback, and "Load older revisions" reads more.
+
+## The live checks of the authoritative zones
+
+From `09-authoritative-zones/00-phase.md`, "Live checks", which holds the steps of each. They need a
+machine with a public address and a domain whose delegation points at it.
+
+- [ ] Check 1: a real public domain is served by Tadoru with correct SOA, NS and glue.
+- [ ] Check 2: ACME DNS-01 issues a certificate through our own hosted zone. Pass check 1 first.

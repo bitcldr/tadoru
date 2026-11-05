@@ -22,8 +22,11 @@ are no exit criteria, so they do not hold the end of the phase. The maintainer c
 console of phase 10. Then the maintainer runs them by hand, on a machine with a public address,
 and ticks them here. The maintainer chose this on 2026-10-22:
 
-- [ ] A real public domain is served by Tadoru with correct SOA/NS/glue (check 1 below).
-- [ ] ACME DNS-01 self-solve issues a certificate using our own hosted zone (check 2 below).
+- [x] A real public domain is served by Tadoru with correct SOA/NS/glue (check 1 below).
+- [x] ACME DNS-01 self-solve issues a certificate using our own hosted zone (check 2 below).
+
+Both moved to `99-reference/manual-tests.md`, where they stay open until a run passes, and the
+phase is done (the maintainer, 2026-11-05). The steps of each check stay below.
 
 The live checks of `01-zone-lookup.md` and `09-acme-dns01.md` point here, and they do not hold
 the end of the phase either.
