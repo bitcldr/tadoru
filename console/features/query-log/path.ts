@@ -6,17 +6,8 @@
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Query } from "../../lib/api/queries.ts"
 import { formatDuration } from "../../lib/format.ts"
-import type { Phrase } from "../../lib/phrase.ts"
-import { deviceName, HIDDEN_KEY, present, rcodeName, recordTypeInfoKey, typeName } from "../../lib/query-rows.ts"
-
-export type PathValues = Phrase["values"]
-
-// One line under a stop, such as the rule that blocked a name.
-export type PathLine = Phrase
-
-// One stop of the path. `details` holds the lines under it, in the order of
-// the screen. A part that the log does not hold gives no line.
-export type PathStop = PathLine & { details: PathLine[] }
+import type { PathLine, PathStop, PathValues } from "../../lib/path-line.ts"
+import { deviceName, HIDDEN_KEY, present, rcodeName } from "../../lib/query-rows.ts"
 
 export type AnswerPath = { device: PathStop; group: PathStop; decision: PathStop; answer: PathStop }
 
@@ -77,7 +68,7 @@ export function extendedErrorName(code: number): string | null {
 
 // The response codes that have a plain description in common.json, under
 // `queries.path.rcodeInfo`. The panel shows the description beside the short
-// word. The record types are in lib/query-rows.ts (recordTypeInfoKey).
+// word. The record types are in lib/path-line.ts (typeInfoKey).
 
 const RCODE_INFO = new Set([
   "NOERROR",
@@ -92,12 +83,6 @@ const RCODE_INFO = new Set([
   "NOTAUTH",
   "NOTZONE",
 ])
-
-// The key of the plain description of a record type, such as "IPv6
-// address" for AAAA, or null for a type with no description.
-export function typeInfoKey(qtype: number): string | null {
-  return recordTypeInfoKey(typeName(qtype))
-}
 
 // The key of the plain description of a response code, such as "The name
 // does not exist" for NXDOMAIN, or null for a code with no description.
@@ -230,59 +215,4 @@ function answerStop(row: Query, lang: string): PathStop {
   })
   const values = { code: rcodeName(row.rcode), count: row.answers, elapsed: formatDuration(row.elapsed_us, lang) }
   return stop("queries.path.answer", values, meaning === null ? errors : [meaning, ...errors])
-}
-
-// The values that hold a name, an address or a word of the server. The panel
-// shows them in the mono face, as the table shows names and addresses.
-const MONO_VALUES = new Set([
-  "device",
-  "address",
-  "via",
-  "group",
-  "policy",
-  "source",
-  "upstream",
-  "origin",
-  "rule",
-  "list",
-  "name",
-  "chain",
-])
-
-// A character that no name, address or text holds. It closes each side of a
-// marked value.
-const MARK = "\u0000"
-
-// One part of a line of the path: plain text, or a value in the mono face.
-export type TextPart = { text: string; mono: boolean }
-
-// The lines whose values are words, not names. The name of an extended DNS
-// error comes from the IANA registry.
-const PLAIN_LINES = new Set(["queries.path.extendedError"])
-
-// Gives the values of a line with each mono value as its own name between two
-// marks. The component gives these values to `t`, and then `splitMarks` finds
-// each value in the text. Numbers stay as they are, so a text keeps its
-// plural.
-export function markValues({ key, values }: PathLine): PathValues {
-  if (PLAIN_LINES.has(key)) return values
-  const marked: PathValues = {}
-  for (const [name, value] of Object.entries(values)) {
-    marked[name] = MONO_VALUES.has(name) && typeof value === "string" ? `${MARK}${name}${MARK}` : value
-  }
-  return marked
-}
-
-// Splits a text that `t` gave from `markValues` into its parts. `values` are
-// the values before `markValues`. A mark with no value can come only from a
-// broken text, and is left out, so it never shows as "undefined".
-export function splitMarks(text: string, values: PathValues): TextPart[] {
-  return text
-    .split(MARK)
-    .map((part, index): TextPart => {
-      if (index % 2 === 0) return { text: part, mono: false }
-      const value = values[part]
-      return { text: value === undefined ? "" : String(value), mono: true }
-    })
-    .filter((part) => part.text !== "")
 }

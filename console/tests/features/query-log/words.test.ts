@@ -5,7 +5,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Query } from "../../../lib/api/queries.ts"
-import { pathOf, rcodeInfoKey, typeInfoKey } from "../../../features/query-log/path.ts"
+import { pathOf, rcodeInfoKey } from "../../../features/query-log/path.ts"
+import { typeInfoKey } from "../../../lib/path-line.ts"
 import { english, laterWord, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/02-monitor/03-query-log.md"
