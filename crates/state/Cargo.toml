@@ -28,7 +28,9 @@ serde_json.workspace = true
 # a failure leaves the state root untouched.
 tempfile.workspace = true
 tadoru-core.workspace = true
-rusqlite.workspace = true
+# The progress handler of `hooks` lets a fold on a snapshot of its own end inside a statement when
+# the writer cancels it (ADR-325).
+rusqlite = { workspace = true, features = ["hooks"] }
 thiserror.workspace = true
 tracing.workspace = true
 # The sweep of a restore removes relative to directories it opened with no link followed, so a

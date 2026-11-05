@@ -2327,7 +2327,7 @@ fn write_rows(
 
         // The folding: every five minutes, so a dashboard is at most that far behind. A thread
         // of its own reads the pass on a snapshot, and the writer writes what it read (ADR-325).
-        if folding.turn(&connection, privacy) {
+        if folding.turn_if(&connection, privacy, !scrub.holds_the_fold()) {
             pruning.lists_changed();
         }
 
@@ -2344,6 +2344,9 @@ fn write_rows(
             // Only what is there now. A sender that keeps sending is not waited
             // for, because a shutdown that waits for the query path is a shutdown
             // that never finishes.
+            //
+            // The pass that reads ends first, so no thread of this writer outlives it.
+            folding.stop();
             drain(
                 &connection,
                 waiting,
@@ -2517,7 +2520,10 @@ fn do_work(
     folding: &mut folding::Folding,
     path: &Path,
 ) {
-    folding.moved();
+    folding.moved(match work {
+        Work::Fold { .. } => folding::Cancel::Fold,
+        _ => folding::Cancel::Redaction,
+    });
     let (column, purge, who, at, live, done) = match work {
         Work::Fold { done } => {
             let _ = done.send(aggregate(connection, privacy));

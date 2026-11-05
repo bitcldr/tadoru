@@ -67,6 +67,16 @@ fn questions(hour: i64, from: u8, to: u8) -> Vec<QueryRow> {
 
 /// A redaction of the names, with or without the purge of the lists, as the writer runs it.
 fn redact_names(log: &Log, folding: &mut Folding, purge: bool) -> Result<usize, StoreError> {
+    redact_names_owing(log, folding, purge, &mut scrub::Scrub::owed_at_start())
+}
+
+/// [`redact_names`], which owes its scrub to `scrub`.
+fn redact_names_owing(
+    log: &Log,
+    folding: &mut Folding,
+    purge: bool,
+    scrub: &mut scrub::Scrub,
+) -> Result<usize, StoreError> {
     let (done, answer) = std::sync::mpsc::channel();
     let work = Work::Redact {
         column: Column::Name,
@@ -76,15 +86,7 @@ fn redact_names(log: &Log, folding: &mut Folding, purge: bool) -> Result<usize, 
         live: Arc::clone(&log.live),
         done,
     };
-    let mut scrub = scrub::Scrub::owed_at_start();
-    do_work(
-        &log.writer,
-        work,
-        &log.privacy,
-        &mut scrub,
-        folding,
-        &log.path,
-    );
+    do_work(&log.writer, work, &log.privacy, scrub, folding, &log.path);
     answer.recv().unwrap()
 }
 
@@ -235,7 +237,8 @@ fn a_reader_sees_a_publication_whole() {
 }
 
 /// A pass that a thread read before a redaction with the purge of the lists is dropped, so no
-/// name that the redaction cleared comes back in a list. The next pass starts at once, and reads
+/// name that the redaction cleared comes back in a list. The redaction cancels no pass here, so
+/// the check alone drops it. The next pass starts at once, and reads
 /// the rows as the redaction left them. Break: no check of the generation, and the lists hold the
 /// names of the snapshot again.
 #[test]
@@ -244,6 +247,7 @@ fn a_pass_read_before_a_purge_is_dropped() {
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::Pending]);
     let mut folding = Folding::new(&log.path);
+    folding.keep_reading();
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
     assert_eq!(redact_names(&log, &mut folding, true).unwrap(), 4);
@@ -278,6 +282,7 @@ fn a_pass_read_before_a_failed_purge_is_dropped() {
         .unwrap();
     let held = held::at(&log.path, &[Stop::Pending]);
     let mut folding = Folding::new(&log.path);
+    folding.keep_reading();
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
     redact_names(&log, &mut folding, true).unwrap_err();
@@ -490,6 +495,245 @@ fn a_thread_that_cannot_start_folds_at_the_next_pass() {
     assert_eq!(bucket(&log.writer, HOUR).unwrap()[0], 4);
 }
 
+/// Turn the writer until the cancelled pass has ended, ten seconds at most.
+fn released(folding: &mut Folding, log: &Log) {
+    for _ in 0..2000 {
+        folding.turn(&log.writer, &log.privacy);
+        if !folding.cancelling() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the cancelled pass did not end in ten seconds");
+}
+
+/// A cancel that comes between two statements of the thread ends the next statement: the
+/// progress handler reads it there, where an interrupt with no statement running is lost. Here
+/// the thread is held between the bucket and the lists of an hour of 20,000 names. Break: no
+/// progress handler, and the read of the hour ends well.
+#[test]
+fn a_cancel_between_two_statements_ends_the_next_one() {
+    let log = log();
+    let rows: Vec<QueryRow> = (0..20_000)
+        .map(|at| QueryRow {
+            name: Some(format!("n{at}.example.")),
+            ..asked(HOUR + at, 1, 1, 0, Source::Forwarded)
+        })
+        .collect();
+    log.write(&rows);
+    let held = held::at(&log.path, &[Stop::InHour]);
+    let mut folding = Folding::new(&log.path);
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::InHour);
+    redact_names(&log, &mut folding, false).unwrap();
+    assert!(folding.cancelling());
+    held.go();
+
+    assert!(!held.ended(), "the read went on past the cancel");
+    released(&mut folding, &log);
+    assert_eq!(log.buckets(), 0);
+}
+
+/// A cancel that comes while the thread opens its connection ends the thread before its read
+/// transaction. Break: no check after the open, and the thread reads `pending`, where it stops.
+#[test]
+fn a_cancel_during_the_open_takes_no_snapshot() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let held = held::at(&log.path, &[Stop::Opened, Stop::Pending]);
+    let mut folding = Folding::new(&log.path);
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::Opened);
+    redact_names(&log, &mut folding, false).unwrap();
+    held.go();
+
+    assert!(!held.ended(), "the thread read past the cancel");
+}
+
+/// No second pass starts while a cancelled one has not ended, so one snapshot at most holds the
+/// log. After a redaction, the next pass starts as soon as the cancelled one ended. Break: go
+/// back to no pass at once at the cancel, and a second thread starts while the first is held.
+#[test]
+fn no_second_pass_starts_while_a_cancelled_one_ends() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let held = held::at(&log.path, &[Stop::InHour]);
+    let mut folding = Folding::new(&log.path);
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::InHour);
+    redact_names(&log, &mut folding, false).unwrap();
+    folding.due_now();
+    folding.turn(&log.writer, &log.privacy);
+    assert!(folding.cancelling());
+    assert!(!folding.reading());
+
+    held.go();
+    released(&mut folding, &log);
+    assert!(folding.reading(), "no pass after the redaction");
+    assert_eq!(answered(&mut folding, &log), "written");
+}
+
+/// A writer that stops cancels the pass that reads and waits for its thread to end, so no
+/// thread of the writer outlives it. The thread here sees the cancel 300 ms late. Break: no wait
+/// at the stop, and the thread runs on after the writer returned.
+#[test]
+fn a_writer_that_stops_waits_for_its_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+    let held = held::cancellable(
+        &dir.path().join(FILE),
+        &[Stop::Pending],
+        Duration::from_millis(300),
+    );
+    telemetry.store.reload(Retention::default(), true, true);
+    held.reached(Stop::Pending);
+    drop(telemetry);
+
+    assert!(
+        held.ended_now(),
+        "the thread of the pass outlived the writer"
+    );
+}
+
+/// A second cancel keeps the thread of the first, so the writer still waits for it to end
+/// (review R-FS-001). Break: drop what is not a pass that reads at a cancel, and the second
+/// redaction leaves no pass that ends.
+#[test]
+fn a_second_cancel_keeps_the_thread_of_the_first() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let held = held::at(&log.path, &[Stop::InHour]);
+    let mut folding = Folding::new(&log.path);
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::InHour);
+    redact_names(&log, &mut folding, false).unwrap();
+    redact_names(&log, &mut folding, false).unwrap();
+    assert!(folding.cancelling(), "the second cancel lost the thread");
+    held.go();
+    released(&mut folding, &log);
+}
+
+/// A stop after a cancel waits for the thread of the cancelled pass, here 300 ms late to see the
+/// cancel (review R-FS-001). Break: the same drop at the cancel of the stop, and the stop returns
+/// while the thread runs.
+#[test]
+fn a_stop_after_a_cancel_waits_for_its_thread() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let held = held::cancellable(&log.path, &[Stop::InHour], Duration::from_millis(300));
+    let mut folding = Folding::new(&log.path);
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::InHour);
+    redact_names(&log, &mut folding, false).unwrap();
+    folding.stop();
+    assert!(held.ended_now(), "the stop did not wait for the thread");
+}
+
+/// A thread that ends after the wait of the stop outlives it, as ADR-325 says: the stop returns
+/// after its wait, 1 s in the tests, and the thread ends later (review R-FS-003). Break: wait for
+/// the thread with no bound, and the stop takes the 2 s of the thread.
+#[test]
+fn a_thread_that_ends_after_the_wait_of_the_stop_outlives_it() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let held = held::cancellable(&log.path, &[Stop::Pending], Duration::from_secs(2));
+    let mut folding = Folding::new(&log.path);
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::Pending);
+    let started = Instant::now();
+    folding.stop();
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(900),
+        "the stop did not wait: {took:?}"
+    );
+    assert!(
+        took < Duration::from_millis(1800),
+        "the stop waited past its bound: {took:?}"
+    );
+    assert!(!held.ended_now(), "control: the thread still runs");
+    held.ended();
+}
+
+/// No pass starts while a redaction's scrub is owed, so the scrub ends before a new snapshot holds
+/// the log; then the next pass starts (review A-FS-001). Break: start a pass whatever the scrub,
+/// and a pass reads as soon as the cancelled one ended.
+#[test]
+fn no_pass_starts_while_a_scrub_is_owed() {
+    let log = log();
+    log.write(&questions(HOUR, 1, 4));
+    let held = held::at(&log.path, &[Stop::InHour]);
+    let mut folding = Folding::new(&log.path);
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::InHour);
+    let mut scrub = scrub::Scrub::owed_at_start();
+    redact_names_owing(&log, &mut folding, false, &mut scrub).unwrap();
+    held.go();
+    for _ in 0..2000 {
+        folding.turn_if(&log.writer, &log.privacy, !scrub.holds_the_fold());
+        if !folding.cancelling() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!folding.cancelling());
+    assert!(
+        !folding.reading(),
+        "a pass started while the scrub was owed"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while scrub.owed() {
+        assert!(Instant::now() < deadline, "the scrub did not end");
+        scrub.run(&log.writer, &log.path);
+    }
+    folding.turn_if(&log.writer, &log.privacy, !scrub.holds_the_fold());
+    assert!(folding.reading(), "no pass after the scrub");
+}
+
+/// The scrub of a start ends before the first pass takes its snapshot, on a file with free pages
+/// and rows that wait, through the writer loop (review A-FS-001). Break: start the pass whatever
+/// the scrub, and the snapshot holds the log of the scrub, which does not end while the pass
+/// reads.
+#[test]
+fn the_scrub_of_a_start_ends_before_the_first_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(TelemetryStore::open(dir.path(), Retention::default()).unwrap());
+    {
+        let connection = Connection::open(dir.path().join(FILE)).unwrap();
+        connection
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999)
+                 INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us,
+                                      source, kind, transport)
+                 SELECT ?1 + i, '192.0.2.1', 'n' || i || '.example.', 1, 0, 1, 100, 'forwarded',
+                        'query', 'udp'
+                 FROM n",
+                [now_millis() - 60_000],
+            )
+            .unwrap();
+        // About a sixth of the rows, so the open gives none of the pages back: the scrub does.
+        connection
+            .execute("DELETE FROM queries WHERE id <= 3500", [])
+            .unwrap();
+        checkpoint(&connection);
+        assert!(scrub::pragma(&connection, "freelist_count").unwrap() > 32);
+    }
+    let scrubbed = gate::Gate::hold(dir.path(), gate::Point::Scrubbed).unwrap();
+    let held = held::at(&dir.path().join(FILE), &[Stop::Pending]);
+    let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+    telemetry.store.reload(Retention::default(), true, true);
+
+    assert!(
+        scrubbed.reached(Duration::from_secs(10)),
+        "the scrub did not end before the pass"
+    );
+    drop(scrubbed);
+    held.reached(Stop::Pending);
+    held.go();
+    drop(telemetry);
+}
+
 /// A hook of the tests between the write of a bucket and the write of its lists, on this thread.
 pub(super) mod between_writes {
     use std::cell::RefCell;
@@ -520,8 +764,9 @@ pub(super) mod between_writes {
 pub(super) mod held {
     use std::cell::{Cell, RefCell};
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     /// Where the thread stops.
@@ -566,6 +811,11 @@ pub(super) mod held {
                 .recv_timeout(Duration::from_secs(10))
                 .expect("the thread did not end")
         }
+
+        /// Whether the thread has ended, with no wait.
+        pub(crate) fn ended_now(&self) -> bool {
+            self.ended.try_recv().is_ok()
+        }
     }
 
     /// The side of the thread.
@@ -575,6 +825,10 @@ pub(super) mod held {
         reached: Sender<Stop>,
         go: Receiver<()>,
         ended: Sender<bool>,
+        /// Where set, a stop also ends this long after a cancel, as a statement that sees the
+        /// cancel late.
+        lag: Option<Duration>,
+        cancel: Option<Arc<AtomicBool>>,
     }
 
     static WAITING: Mutex<Vec<(PathBuf, Points)>> = Mutex::new(Vec::new());
@@ -586,6 +840,15 @@ pub(super) mod held {
 
     /// Hold the next thread of the file at `path` at each of `stops`.
     pub(crate) fn at(path: &Path, stops: &[Stop]) -> Held {
+        with_lag(path, stops, None)
+    }
+
+    /// [`at`], where a cancel also ends a stop, `lag` after it.
+    pub(crate) fn cancellable(path: &Path, stops: &[Stop], lag: Duration) -> Held {
+        with_lag(path, stops, Some(lag))
+    }
+
+    fn with_lag(path: &Path, stops: &[Stop], lag: Option<Duration>) -> Held {
         let (reached_point, reached) = channel();
         let (go, go_point) = channel();
         let (ended_point, ended) = channel();
@@ -594,6 +857,8 @@ pub(super) mod held {
             reached: reached_point,
             go: go_point,
             ended: ended_point,
+            lag,
+            cancel: None,
         };
         WAITING
             .lock()
@@ -610,8 +875,12 @@ pub(super) mod held {
         Some(waiting.swap_remove(at).1)
     }
 
-    /// Make the stops of `points` the stops of this thread.
-    pub(in crate::telemetry) fn install(points: Option<Points>) {
+    /// Make the stops of `points` the stops of this thread, which `cancel` cancels.
+    pub(in crate::telemetry) fn install(points: Option<Points>, cancel: Arc<AtomicBool>) {
+        let points = points.map(|points| Points {
+            cancel: Some(cancel),
+            ..points
+        });
         CURRENT.with(|current| *current.borrow_mut() = points);
     }
 
@@ -627,7 +896,20 @@ pub(super) mod held {
             };
             points.stops.remove(at);
             let _ = points.reached.send(stop);
-            let _ = points.go.recv();
+            let (Some(lag), Some(cancel)) = (points.lag, points.cancel.as_ref()) else {
+                let _ = points.go.recv();
+                return;
+            };
+            loop {
+                match points.go.recv_timeout(Duration::from_millis(5)) {
+                    Err(RecvTimeoutError::Timeout) if cancel.load(Ordering::Acquire) => {
+                        std::thread::sleep(lag);
+                        return;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    _ => return,
+                }
+            }
         });
     }
 

@@ -124,6 +124,11 @@ snapshot. A pass that a redaction, a purge, a fold of the writer or a change of 
 switches overtakes is dropped, and the next pass starts at once. `fold_now` and the fold inside a
 redaction of `client` still run on the writer.
 
+The snapshot holds the write-ahead log. So the writer cancels the pass at a redaction, a purge or a
+fold of its own, and the thread ends within one statement. No other pass starts until it has
+ended, and none while the scrub of a redaction is owed, for a minute at most, so the scrub ends
+first. The writer that stops waits 5 seconds for it.
+
 ### The top lists are bounded per bucket
 
 `stats_domains` keeps the top 1000 domains of each hour and one `other` row
