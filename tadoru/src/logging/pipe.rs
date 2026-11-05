@@ -474,15 +474,20 @@ impl Drop for Line<'_> {
     }
 }
 
-/// Standard output as the thread of the log writes it.
-enum Output {
+/// Standard output as the thread of the log writes it, or standard error as the thread of
+/// [`super::Errors`] writes it.
+pub(super) enum Output {
     /// A descriptor of its own, written with no buffer.
     File(std::fs::File),
-    /// Standard output was closed at the start, so each line goes nowhere, as `Stdout` takes it.
+    /// The descriptor was closed at the start, so each write goes nowhere, as `Stdout` and
+    /// `Stderr` take it.
     Closed,
     /// Where a descriptor of its own is not to be had.
     #[cfg(not(unix))]
     Stdout(io::Stdout),
+    /// Where a descriptor of its own is not to be had.
+    #[cfg(not(unix))]
+    Stderr(io::Stderr),
 }
 
 impl Output {
@@ -490,18 +495,31 @@ impl Output {
         #[cfg(unix)]
         {
             use std::os::fd::AsFd as _;
-            match io::stdout().as_fd().try_clone_to_owned() {
-                Ok(descriptor) => Ok(Self::File(descriptor.into())),
-                Err(error)
-                    if error.raw_os_error() == Some(rustix::io::Errno::BADF.raw_os_error()) =>
-                {
-                    Ok(Self::Closed)
-                }
-                Err(error) => Err(error),
-            }
+            Self::of(io::stdout().as_fd())
         }
         #[cfg(not(unix))]
         Ok(Self::Stdout(io::stdout()))
+    }
+
+    pub(super) fn of_stderr() -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd as _;
+            Self::of(io::stderr().as_fd())
+        }
+        #[cfg(not(unix))]
+        Ok(Self::Stderr(io::stderr()))
+    }
+
+    #[cfg(unix)]
+    fn of(descriptor: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
+        match descriptor.try_clone_to_owned() {
+            Ok(descriptor) => Ok(Self::File(descriptor.into())),
+            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::BADF.raw_os_error()) => {
+                Ok(Self::Closed)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -512,6 +530,8 @@ impl Write for Output {
             Self::Closed => Ok(bytes.len()),
             #[cfg(not(unix))]
             Self::Stdout(stdout) => stdout.write(bytes),
+            #[cfg(not(unix))]
+            Self::Stderr(stderr) => stderr.write(bytes),
         }
     }
 
@@ -521,6 +541,8 @@ impl Write for Output {
             Self::Closed => Ok(()),
             #[cfg(not(unix))]
             Self::Stdout(stdout) => stdout.flush(),
+            #[cfg(not(unix))]
+            Self::Stderr(stderr) => stderr.flush(),
         }
     }
 }
