@@ -23,13 +23,17 @@ host that runs `differential/run.sh`.
 ## The cost of the serial witness on an SD card
 
 From task 20 of `12-zone-replication/01-serial-witness.md`. It needs a machine that keeps its
-state on an SD card, such as a Raspberry Pi of the home network. The SSD figures are in
-`benchmarks.md`.
+state on an SD card, such as a Raspberry Pi of the home network. The figures of an EBS volume
+built on SSDs are in `benchmarks.md`, and they stand for the SSD part (decision 153).
 
 - [ ] Run the ignored benchmark tests of task 20 on that machine, and add the figures to
       `benchmarks.md` with the commit hash: the update path at the 50th and the 99th percentile
       and its rate, with and without the sync of the witness, and a start with a store of
       100,000 rows.
+- [ ] Run the same tests on a machine whose state root is on a local SSD, and add its figures
+      beside those of the EBS volume.
+- [ ] On both machines, time a cold start with a store of 100,000 rows: reboot, or drop the page
+      cache, before the start, so the read of `serials.sqlite` comes from the device.
 
 ## The console release 0.1.0-alpha.2 in a browser
 

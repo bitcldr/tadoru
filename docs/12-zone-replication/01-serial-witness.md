@@ -3624,11 +3624,19 @@ sees. Its line says so with "(ADR-194)".
       no lock of the witness. `manual/api.md` generated again. Tests: no witness, no row, a seeded
       row and a later serial, a fenced row, a row past the bound, a stub zone, and reads while a
       writer holds the witness.
-- [ ] 20. Benchmarks of the cost.
+- [x] 20. Benchmarks of the cost.
       - The update path at the 50th and the 99th percentile and its rate, with and without the sync
         of the witness, on an SSD and on an SD card where one is at hand.
       - A start with a store of 100,000 rows.
       - `docs/99-reference/benchmarks.md` records them with the commit hash.
+      - What it built. Two ignored tests in `command/witness/tests/cost.rs`, and the section "What
+        the serial witness costs" of the benchmark page. The sync is turned off through the seam
+        `SerialWitness::lock_for_tests`, which only a build with debug assertions holds, so the
+        comparison runs in a release build with them on; no switch was added. The disk of the
+        machine is an EBS volume built on SSDs, and its figures count for the SSD part, named as
+        such (decision 153, the maintainer, 2026-11-04). No SD card is at hand.
+        `99-reference/manual-tests.md` holds what is left: the SD card, a local SSD, and a cold
+        start after a reboot on both.
 
 ## Testing
 

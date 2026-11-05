@@ -2073,9 +2073,10 @@ said 200,000, which takes 2.6 s.
 ## The live read at the default size, the fold of the busiest hour, and the lists by `dbstat`
 
 Measured 2026-11-04 in release mode, on the code of the commit that records it, on top of
-`62c1b457`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory,
-local NVMe disk). The load average was 2 to 25 from other builds, and each figure says where it
-matters. The tests are in `crates/state/src/telemetry/measure_tests.rs`, and both are ignored.
+`62c1b457`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory, an
+EBS volume reached through NVMe). The load average was 2 to 25 from other builds, and each figure
+says where it matters. The tests are in `crates/state/src/telemetry/measure_tests.rs`, and both are
+ignored.
 
 ### The live read and the fold, at 512 MiB of rows
 
@@ -2171,10 +2172,10 @@ names have piled up for years, and such a store pays this at each fold.
 ## The count of the pages of the lists, and the first measure off the writer
 
 Measured 2026-11-04 in release mode, on the code of the commit that records it, on top of
-`451958bd`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory,
-local NVMe disk). The load average was 1 to 2. The pass now reads the count of
-the pages of the lists that each write keeps (ADR-323), and the first measure after the upgrade
-runs on a thread of its own, on a read snapshot.
+`451958bd`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory, an
+EBS volume reached through NVMe). The load average was 1 to 2. The pass now reads the count of the
+pages of the lists that each write keeps (ADR-323), and the first measure after the upgrade runs on
+a thread of its own, on a read snapshot.
 
 `TADORU_LISTS_MIB=N cargo test --release -p state --lib -- --ignored the_measure_of_the_lists
 --nocapture`, in `crates/state/src/telemetry/measure_tests.rs`. It writes the lists of N MiB into a
@@ -2217,9 +2218,9 @@ the rows of 552 MiB above.
 ## What a redaction and its scrub cost
 
 Measured 2026-11-04 in release mode, on the code of the commit that records it, on top of
-`9ec6f6c6`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory,
-local NVMe disk). The load average was 3 to 7 for the log of 256 MiB and 13 to 19 for the log of
-2 GiB, from other builds, so the times of the larger log are rough. The test is
+`9ec6f6c6`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory, an
+EBS volume reached through NVMe). The load average was 3 to 7 for the log of 256 MiB and 13 to 19
+for the log of 2 GiB, from other builds, so the times of the larger log are rough. The test is
 `the_cost_of_a_redaction_and_its_scrub` in `crates/state/src/telemetry/scrub_tests.rs`, ignored:
 `TADORU_QUERIES_MIB=256 cargo test --release -p state --lib -- --ignored
 the_cost_of_a_redaction_and_its_scrub --nocapture`.
@@ -2273,10 +2274,10 @@ What the figures say:
 ## The fold of a busy hour on a snapshot of its own
 
 Measured 2026-11-04 in release mode, on the code of the commit that records it, on top of
-`fa0786b0`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory,
-local NVMe disk). The load average was 8 to 12 from other builds. The fold reads each pass on a
-thread of its own, and the writer writes what it read and then cuts the write-ahead log (ADR-325).
-The tests are in `crates/state/src/telemetry/measure_tests.rs`, and both are ignored.
+`fa0786b0`, on the machine of the sections above (16 cores of an AMD EPYC 9R14, 30 GB of memory, an
+EBS volume reached through NVMe). The load average was 8 to 12 from other builds. The fold reads
+each pass on a thread of its own, and the writer writes what it read and then cuts the write-ahead
+log (ADR-325). The tests are in `crates/state/src/telemetry/measure_tests.rs`, and both are ignored.
 
 ### A busy hour under rows that keep coming
 
@@ -2342,3 +2343,76 @@ The turn includes the cut of the log after the answer: the earlier runs, before 
 longest stop of the writer that the fold has left. A pass holds that many hours only when it
 catches up, after a restart or a cancel. The peak of 16 to 18 MiB holds what the pass read and the
 cache of the connection of the thread, inside the bound of 20 to 30 MB that the plan gave.
+
+## What the serial witness costs: the update path and a start with a full store
+
+Measured 2026-11-04 in release mode, on the code of the commit that records it, on top of
+`7e736656`, on the machine of the sections above (16 cores of an AMD EPYC 9R14). Its disk is an
+Amazon EBS volume reached through NVMe: storage built on SSDs, over the network, not a local SSD. A
+sync of 4 KiB to it took 2.9 ms at the median and 4.2 ms at the 99th percentile, at the time of
+these runs. The load average was 10 to 24 from the builds of other lanes, so the spread between runs
+is wide, and the numbers are rough. No SD card is at hand, so that part of task 20 of
+`12-zone-replication/01-serial-witness.md` waits for a device.
+
+The tests are ignored, in `crates/config/src/command/witness/tests/cost.rs`:
+
+```bash
+CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --release -p config --lib -- \
+  --ignored --nocapture --test-threads=1 witness::tests::cost
+```
+
+The update path without the sync turns the sync off on the connection of the witness, with
+`PRAGMA synchronous = OFF`, through the seam `SerialWitness::lock_for_tests`. That seam is only in
+a build with debug assertions, so the comparison runs in a release build with them on. The same
+command without the variable measures the update path with the sync alone, in a plain release
+build. Each run makes a root with one primary zone, starts it, and sends 500 dynamic updates one
+after the other, as one client does. Each update adds a record, so each one writes a transaction of
+the journal and moves the row of the witness, which the test checks. The two ways take turns, five
+runs each, so a change of the load falls on both. The time is that of `submit_update` alone, and the
+rate is the updates over the time of the whole run.
+
+### The update path
+
+Three test runs of the build with debug assertions, 2,500 updates of each way in each:
+
+| Test run | Load    | With the sync: p50, p99, rate | Without the sync: p50, p99, rate | Difference at p50 |
+| -------- | ------- | ----------------------------- | -------------------------------- | ----------------- |
+| 1        | 14 - 18 | 36.3 ms, 58.5 ms, 29/s        | 28.8 ms, 49.0 ms, 37/s           | 7.5 ms            |
+| 2        | 14 - 19 | 22.5 ms, 60.6 ms, 37/s        | 15.6 ms, 46.0 ms, 56/s           | 6.9 ms            |
+| 3        | 10 - 17 | 14.1 ms, 38.0 ms, 62/s        | 10.1 ms, 21.5 ms, 91/s           | 4.0 ms            |
+
+The plain release build, with the sync, three test runs: p50 38.5, 24.5 and 16.7 ms, p99 56.8, 52.6
+and 31.6 ms, 26, 35 and 57 updates a second, at loads of 11 to 19. That is within the spread of the
+build with debug assertions, so they cost little here beside the disk.
+
+What the figures say:
+
+- The sync of the witness costs 4 to 8 ms at the median of an update on this disk, a little more
+  than one sync of a small write to it, and 9 to 17 ms at the 99th percentile. An update without it
+  still takes 10 to 29 ms at the median. These tests do not split that time into its parts.
+- One client that waits for each answer gets 30 to 60 updates a second with the sync, against 37 to
+  91 without it. The update path has one writer, so several clients share that rate.
+- The load moves the figures by a factor of 2.5 between test runs, more than the sync does. A quiet
+  machine and a local SSD are both left to measure.
+
+### A start with a full witness
+
+The store holds 100,000 witness rows, with the tables of the quarantine and of the applied commands
+empty: the row of the zone and 99,999 rows of apexes that no zone holds, as a server keeps after its
+zones go. That file is 13.3 MB. The starts follow each other, so the page cache holds the file:
+these are warm starts. A cold start after a reboot is not measured. Five starts each, in the
+order of the binary: the open of the manager, `open_witness`, the recovery and the replay with its
+publish. The table gives the median of the five starts in one test run, for three test runs.
+
+| Rows    | `open_witness`      | The whole start     | `SerialWitness::open` and `read_all` |
+| ------- | ------------------- | ------------------- | ------------------------------------ |
+| 1       | 11.7, 10.9, 13.2 ms | 31.3, 27.0, 31.9 ms | 13.3, 9.8, 11.2 ms                   |
+| 100,000 | 189, 188, 187 ms    | 210, 210, 206 ms    | 91, 88, 90 ms                        |
+
+The plain release build gave 195, 196 and 187 ms for `open_witness` with 100,000 rows, and 223, 222
+and 204 ms for the whole start. The slowest start of all was 255 ms.
+
+- A full store adds about 180 ms to a start. About half of it is the open and the read of the rows
+  by the store. The rest is what `open_witness` does at a start beyond that read: the integrity
+  check of the file and the two prunes, of the applied commands and of the passed quarantine rows.
+- The fill took 2.5 s, in batches of 10,000 rows. A start does not pay it.
