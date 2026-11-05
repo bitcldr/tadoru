@@ -3,17 +3,17 @@
 > This page is a first draft. The maintainer has not yet approved the design of the devices page,
 > so the page and this text can change.
 
-The devices page shows each device that `clients.toml` names on the server, and the group of each
-device. It also shows each group and what the group blocks. Did the query log show a blocked query
-from a device? Then use this page to find the group of that device and the rules of the group. To
-open the page, click "Devices" in the sidebar.
+The devices page shows each device that `clients.toml` names on the server, the addresses that
+pick each device, and the group of each device. It also shows each group and what the group
+blocks. Did the query log show a blocked query from a device? Then use this page to find the group
+of that device and the rules of the group. To open the page, click "Devices" in the sidebar.
 
 The page reads the devices at two times: on open, and after a click on "Read again". It does not
 read again by itself.
 
 The page only shows the devices and the groups. You cannot add, change or remove a device or a
-group on this page, because the server cannot change `clients.toml` from the console yet. To
-change a device or a group, edit `clients.toml` on the server, then click "Read again".
+group on this page yet. To change a device or a group, edit `clients.toml` on the server, then
+click "Read again".
 
 ## The header
 
@@ -23,21 +23,26 @@ you changed `clients.toml`.
 
 ## The devices table
 
-The first table has one row for each device that `clients.toml` names, in the order of the server.
+The first table has one row for each device that `clients.toml` names, in the order of the file.
 
 - "Device": the name of the device in `clients.toml`.
 - "Group": the name of the group of the device.
+- "Picked by": the values that make a query come from this device, in the order of the file. First
+  come the addresses and the subnets of the device. Then, after the words "Arrived on", come the
+  addresses of this server that the device sends its queries to. Each query that arrives on such
+  an address is from this device. Use it to name a network rather than one machine.
+
+Each address that the server uses for the device is a link. Click it to open the query log with
+the queries of that address. A subnet and an address after "Arrived on" are no link, because the query log shows the
+queries of one address only.
 
 The last row is "Every other device". It is not one device. It is each device that `clients.toml`
 does not name, and the column "Group" gives the group of those devices.
 
-The page does not show the addresses of a device. The server does not send them to the console. So
-you cannot go from a device on this page to its queries on the query log.
-
 ## The groups table
 
-The second table has one row for each group, in the order of the server. The group `default` is
-first.
+The second table has one row for each group. The group `default` is first, then the other groups
+come in the order of the file.
 
 - "Group": the name of the group.
 - "Devices": how many rows of the devices table are in this group. "Every other device" counts as
@@ -74,14 +79,16 @@ only the settings that the group sets. A setting that the group does not set com
 
 ## On a phone
 
-On a narrow screen, the groups table shows no column titles. Each row shows the name of the group
+On a narrow screen, the devices table shows "Picked by" on its own line under the name of each
+device. The groups table shows no column titles. Each row shows the name of the group
 first. Under it, each part has its title before it, for example "Blocking On".
 
 ## When there is nothing to show
 
 "No devices are named yet. Name them in clients.toml on the server.": `clients.toml` names no
 device. The page shows this line in place of the devices table. The groups table still shows,
-because the group `default` applies to every device.
+because the group `default` applies to every device. After you edit `clients.toml` on the server,
+click "Read again".
 
 ## Errors
 

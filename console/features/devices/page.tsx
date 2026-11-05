@@ -1,45 +1,29 @@
-import { useQuery } from "@tanstack/react-query"
-import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { DeviceTable, GroupTable } from "@/features/devices/tables"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { devicesQuery } from "@/lib/api/devices"
+import { useListsEdit } from "@/hooks/use-lists-edit"
+import type { DevicePolicy } from "@/lib/api/devices"
 import { DEVICE_LISTS, deviceRows, groupRows, isUnnamed } from "@/features/devices/view"
-import { keyMaker } from "@/lib/drafts/list-changes"
-import { initialLists, withListsRead } from "@/lib/drafts/lists-draft"
-import { listsOfRead } from "@/lib/drafts/lists-read"
+import { CLIENTS_LISTS } from "@/lib/drafts/lists-save"
 import { problemMessage } from "@/lib/feedback/problem-message"
 
-// The devices page: the devices that clients.toml names, with their groups,
-// and the policy of each group. The design is a draft in
-// docs/03-filter/03-devices.md. The page is read-only, because the server
-// cannot write clients.toml yet (ADR-007). It does not poll (ADR-009). It
-// reads on open and on "Read again". The read is the query of devicesQuery.
+// The devices page: the devices that clients.toml names, with the addresses
+// that pick each one and its group, and the policy of each group. The design
+// is in docs/03-filter/03-devices.md (ADR-062). The page keeps the draft of
+// the two lists of the file, and has no edit control yet. It does not poll
+// (ADR-009). It reads on open and on "Read again".
 export function Devices() {
   const { t } = useTranslation()
+  const edit = useListsEdit(DEVICE_LISTS, "device", CLIENTS_LISTS)
+  const { state, panel, reading, readAgain } = edit
   // A failed read keeps the policy that the page had, with its problem.
-  const query = useQuery(devicesQuery())
-  const reading = query.isFetching
-  const readAgain = () => void query.refetch()
+  const policy = panel.data?.settings as DevicePolicy | undefined
+  const problem = panel.problem
 
-  const { data: policy, error: problem } = query
-  // The draft of the read, with no edit yet.
-  const draft = useMemo(
-    () =>
-      policy === undefined
-        ? null
-        : withListsRead(
-            initialLists(DEVICE_LISTS, "clients"),
-            listsOfRead(DEVICE_LISTS, policy.file as Readonly<Record<string, unknown>>),
-            undefined,
-            keyMaker("device"),
-          ).state,
-    [policy],
-  )
   let body: React.ReactNode
-  if (policy === undefined || draft === null) {
+  if (!state.loaded || policy === undefined) {
     body =
       problem && !reading ? (
         <Failure problem={problem} onRetry={readAgain} />
@@ -57,8 +41,8 @@ export function Devices() {
             {problemMessage(problem, t).title}
           </p>
         ) : null}
-        {isUnnamed(draft) ? <Empty title={t("devices.unnamed")} /> : <DeviceTable rows={deviceRows(draft, policy)} />}
-        <GroupTable rows={groupRows(draft, policy)} />
+        {isUnnamed(state) ? <Empty title={t("devices.unnamed")} /> : <DeviceTable rows={deviceRows(state, policy)} />}
+        <GroupTable rows={groupRows(state, policy)} />
       </>
     )
   }

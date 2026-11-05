@@ -121,6 +121,9 @@ test("the page and the tables use the keys of the screen", () => {
     "devices.unnamed",
     "devices.device",
     "devices.group",
+    "devices.pickedBy",
+    "devices.arrivedOn",
+    "devices.queriesOf",
     "devices.groups.devices",
     "devices.groups.blocking",
     "devices.groups.lists",
@@ -130,4 +133,20 @@ test("the page and the tables use the keys of the screen", () => {
   ]) {
     assert.ok(source.includes(`"${key}"`), `the devices page does not use ${key}`)
   }
+})
+
+// The page keeps the draft of clients.toml, and an address opens the query
+// log with ?device=. No control edits yet.
+test("the page starts the draft of clients.toml, and links an address to its queries", () => {
+  const read = (file: string) => readFileSync(new URL(`../../../features/devices/${file}`, import.meta.url), "utf8")
+  const page = read("page.tsx")
+  assert.match(page, /useListsEdit\(DEVICE_LISTS, "device", CLIENTS_LISTS\)/)
+  for (const control of ["edit.add", "edit.edit", "edit.remove", "SaveBar"]) {
+    assert.ok(!page.includes(control), `the page has ${control}`)
+  }
+  assert.match(read("tables.tsx"), /logHref\(\{ range: "1h", device: address\.link \}\)/)
+  assert.match(
+    read("tables.tsx"),
+    /getRowId: \(device\) => \(device\.kind === "named" \? device\.key : "every-other"\)/,
+  )
 })
