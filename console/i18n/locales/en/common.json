@@ -6,6 +6,13 @@
   },
   "login": {
     "title": "Log in to Tadoru",
+    "description": "Use your account on this server.",
+    "welcomeTitle": "Follow every answer.",
+    "welcomeDescription": "See the path of a query, control what your network blocks, and manage your DNS zones.",
+    "pathDevice": "Your device",
+    "pathPolicy": "Your rules",
+    "pathAnswer": "The answer",
+    "pathDescription": "A query follows a path from your device, through your rules, to its answer.",
     "user": "User name",
     "password": "Password",
     "submit": "Log in",

@@ -3,7 +3,10 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
+import { LogoMark } from "@/components/shell/logo"
 import { type FieldSpec, SessionForm } from "@/features/session/form"
+import { LoginControls } from "@/features/session/login-controls"
+import { LoginWelcome } from "@/features/session/login-welcome"
 import { buttonVariants } from "@/components/ui/button"
 import { useSetupView } from "@/features/session/use-setup-view"
 import { forgetAnswers } from "@/lib/api/end-session"
@@ -26,24 +29,43 @@ export function LoginPage() {
   const { t } = useTranslation()
   const view = useSetupView()
   return (
-    <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-6 px-4 py-8">
-      <h1 className="text-2xl font-semibold">{t("login.title")}</h1>
-      {view === "needed" || view === "new-token" ? (
-        <div className="flex flex-col items-start gap-3 rounded-lg border p-4">
-          <p role="status" className="text-sm">
-            {t("login.noAdmin")}
-          </p>
-          <NavLink to={SETUP_PATH} className={cn(buttonVariants({ variant: "outline" }))}>
-            {t("login.setUpNow")}
-          </NavLink>
+    <main className="mx-auto flex w-full max-w-6xl flex-1 items-center px-4 py-6 sm:px-6 lg:py-12">
+      <div className="grid w-full lg:min-h-160 lg:grid-cols-2 lg:overflow-hidden lg:rounded-2xl lg:border">
+        <LoginWelcome />
+        <div className="flex flex-col lg:min-h-160">
+          <div className="flex items-center justify-between pb-10 lg:justify-end lg:px-6 lg:pt-6 lg:pb-0">
+            <div className="flex items-center gap-2 lg:hidden">
+              <LogoMark className="size-8" />
+              <span className="text-lg">{t("app.name")}</span>
+            </div>
+            <LoginControls />
+          </div>
+          <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-6 py-6 lg:px-2 lg:py-16">
+            <div className="flex flex-col gap-2">
+              <h1 className="text-2xl font-semibold tracking-tight">{t("login.title")}</h1>
+              <p className="text-muted-foreground text-base">{t("login.description")}</p>
+            </div>
+            {view === "needed" || view === "new-token" ? (
+              <div className="flex flex-col items-start gap-3 rounded-lg border p-4">
+                <p role="status" className="text-sm">
+                  {t("login.noAdmin")}
+                </p>
+                <NavLink to={SETUP_PATH} className={cn(buttonVariants({ variant: "outline" }))}>
+                  {t("login.setUpNow")}
+                </NavLink>
+              </div>
+            ) : null}
+            <div className="[&_button[type=submit]]:h-11 [&_button[type=submit]]:w-full [&_input]:h-11 [&_input]:text-base">
+              <LoginForm />
+            </div>
+            {view === "unknown" ? (
+              <NavLink to={SETUP_PATH} className="text-sm underline underline-offset-4">
+                {t("login.setupLink")}
+              </NavLink>
+            ) : null}
+          </div>
         </div>
-      ) : null}
-      <LoginForm />
-      {view === "unknown" ? (
-        <NavLink to={SETUP_PATH} className="text-sm underline underline-offset-4">
-          {t("login.setupLink")}
-        </NavLink>
-      ) : null}
+      </div>
     </main>
   )
 }

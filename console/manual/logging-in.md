@@ -6,6 +6,9 @@ the pages that you see.
 
 ## Log in
 
+On a wide screen, an introduction to Tadoru sits beside the form. On a phone, the form fills the
+page. The theme control changes the appearance, and the help link opens the Tadoru help site.
+
 1. Open the console in your browser. The "Log in to Tadoru" page opens.
 2. In "User name", type the name of your account.
 3. In "Password", type your password.
