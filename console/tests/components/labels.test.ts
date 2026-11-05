@@ -18,26 +18,29 @@ const sourceOf = (file: string) => readFileSync(`${ROOT}/${file}`, "utf8")
 const HEADING = /<(h[1-6]|AlertDialogTitle|DialogTitle|SheetTitle|DrawerTitle)\b([^>]*)>/g
 const SEMIBOLD = /className="[^"]*\bfont-semibold\b[^"]*"/
 
-// A title at 400: the small gray title of a card of PanelSection is
-// the label of its number, not a heading (03-design-system.md, "Type").
-const CARD_FILE = "components/feedback/states.tsx"
-const CARD_TITLE = '<h2 className={card ? "text-muted-foreground text-sm" : "font-semibold"}>'
-
 test("every heading and every title of a dialog has the weight 600", () => {
   const files = sourceFiles().filter((path) => path.endsWith(".tsx") && !path.includes("/components/ui/"))
   for (const path of files) {
     const file = relative(ROOT, path)
     const source = readFileSync(path, "utf8")
     for (const match of source.matchAll(HEADING)) {
-      if (file === CARD_FILE && match[0] === CARD_TITLE) continue
       assert.match(match[2] ?? "", SEMIBOLD, `${file}: ${match[0]}`)
     }
   }
 })
 
-test("the title of a card keeps the weight 400", () => {
-  const source = sourceOf(CARD_FILE)
-  assert.equal(source.split(CARD_TITLE).length - 1, 1)
+// The title of a card of numbers is a heading at 600, which the test above
+// holds. The label of each number is small gray text at 400, not a heading
+// (03-design-system.md, "Type"; decision 145 of the maintainer).
+test("the label of a number of a card is small gray text at 400", () => {
+  const source = sourceOf("features/overview/cards.tsx")
+  const labels = [...source.matchAll(/<dt className="([^"]*)"/g)].map((match) => match[1] ?? "")
+  assert.equal(labels.length, 1, "the cards draw their labels in more than one place")
+  for (const label of labels) {
+    assert.match(label, /\btext-muted-foreground\b/)
+    assert.match(label, /\btext-sm\b/)
+    assert.doesNotMatch(label, /\bfont-(semibold|medium|bold)\b/)
+  }
 })
 
 // A record shown as a line of a zone file labels each part: the name, the

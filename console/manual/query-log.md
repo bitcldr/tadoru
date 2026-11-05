@@ -65,7 +65,8 @@ Each row is one query, and the newest query is at the top. The columns are:
 - "Name": the name that the device asked for. Put the pointer on a long name to see all of it.
 - "Type": the type of the question, such as A, AAAA or HTTPS.
 - "Result": what the server did, in one word. See "The result words" below.
-- "Time taken": how long the server took to answer.
+- "Time taken": how long the server took to answer. An answer that took less than 0.05 ms shows
+  "<0.1 ms".
 
 The rows scroll in their own box, and the column names stay at the top of the box.
 

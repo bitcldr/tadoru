@@ -40,17 +40,28 @@ export function formatBytes(bytes: number, lang: string): string {
 
 // A time in microseconds: "0.1 ms" below 1 ms, "14 ms" below 1 second, and
 // "1.2 s" from 1 second. The choice follows the rounded value, so 999.6 ms
-// gives "1.0 s" and not "1,000 ms".
+// gives "1.0 s" and not "1,000 ms". A time that rounds to 0.0 ms, 0 included,
+// gives "<0.1 ms", because "0.0 ms" says that the answer took no time.
 export function formatDuration(microseconds: number, lang: string): string {
+  const { value, unit } = durationParts(microseconds, lang)
+  return `${value} ${unit}`
+}
+
+// The number and the unit of formatDuration apart, so a card can draw the
+// unit smaller than the number.
+export function durationParts(microseconds: number, lang: string): { value: string; unit: "ms" | "s" } {
   const oneDecimal = new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
   const ms = microseconds / 1000
+  if (Math.round(ms * 10) < 1) {
+    return { value: `<${oneDecimal.format(0.1)}`, unit: "ms" }
+  }
   if (Math.round(ms * 10) < 10) {
-    return `${oneDecimal.format(ms)} ms`
+    return { value: oneDecimal.format(ms), unit: "ms" }
   }
   if (Math.round(ms) < 1000) {
-    return `${new Intl.NumberFormat(lang, { maximumFractionDigits: 0 }).format(ms)} ms`
+    return { value: new Intl.NumberFormat(lang, { maximumFractionDigits: 0 }).format(ms), unit: "ms" }
   }
-  return `${oneDecimal.format(ms / 1000)} s`
+  return { value: oneDecimal.format(ms / 1000), unit: "s" }
 }
 
 // The time of day of epoch milliseconds, in the zone of the browser.
