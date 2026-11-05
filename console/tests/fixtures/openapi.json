@@ -6246,6 +6246,117 @@
         }
       }
     },
+    "/api/stats/latency": {
+      "get": {
+        "tags": ["statistics"],
+        "summary": "How long the answers of a range of hours took: the 50th, 95th and 99th percentiles.",
+        "description": "Each figure is the band of time that holds it. Each hour keeps how many of its answers took\neach band of time, in 42 bands: under 0.1 ms, eight bands a decade up to 10 s, and 10 s or\nmore. The bands of the hours add up, so the exact percentile of the same answers is inside the\nband of the answer. Two edges next to each other differ by at most 34 %. The exact percentiles\nof each hour stay in `GET /api/stats/hourly`.\n\nAny range of hours, with no bound: the answer has one size. Hours that an older build counted\nkeep no bands, and are left out: `answers` against `queries` says so, and `since` names the\noldest hour that keeps them. The hour that holds now is counted as on `GET /api/stats/hourly`.\n\nRole: any role.",
+        "operationId": "latency",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "From this moment, in milliseconds since the Unix epoch. Left out, it means every hour that\nthe buckets still hold. There is no bound of hours.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "example": 1789134000000
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are\ninside, so the hour that starts at `to`, or holds it, is in the answer.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "example": 1789137600000
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The band of each percentile, and the answers that they count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Latency"
+                },
+                "example": {
+                  "answers": 51234,
+                  "counting": true,
+                  "p50": {
+                    "from_us": 0,
+                    "to_us": 100
+                  },
+                  "p95": {
+                    "from_us": 31600,
+                    "to_us": 42200
+                  },
+                  "p99": {
+                    "from_us": 10000000
+                  },
+                  "queries": 51300,
+                  "since": 1789134000000
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the query log failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/stats/top": {
       "get": {
         "tags": ["statistics"],
@@ -8247,13 +8358,13 @@
         ],
         "responses": {
           "200": {
-            "description": "One page of the records the zone serves and the records it turns off, with every update applied. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`",
+            "description": "One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag",
             "headers": {
               "etag": {
                 "schema": {
                   "type": "string"
                 },
-                "description": "The version of the records of this zone, opaque. Only a change of this zone moves it, and one version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match`"
+                "description": "The version of the records of this zone, opaque. Only a change of this zone moves it, and one version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match`. It names the records, not the times of their changes"
               }
             },
             "content": {
@@ -8269,6 +8380,7 @@
                       "record": "example.net. 3600 IN NS ns.example.net."
                     },
                     {
+                      "modified_at": 1793534400,
                       "off": true,
                       "record": "www.example.net. 300 IN A 192.0.2.9"
                     }
@@ -11074,6 +11186,89 @@
           }
         }
       },
+      "Latency": {
+        "type": "object",
+        "description": "How long the answers of a range of hours took, at the middle and at the tail.",
+        "required": ["answers", "queries", "counting"],
+        "properties": {
+          "answers": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many answers the figures count: the questions of the hours of the range that keep\ntheir bands of time.",
+            "minimum": 0
+          },
+          "counting": {
+            "type": "boolean",
+            "description": "Whether an hour of the range is still being counted, as `counting` of\n`GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding\nhas not reached all of its rows. Such an hour is counted from the query log, up to 10\nseconds behind it. Where the hour has more than 30,000 rows, or another read counts it for\nlonger than 1 second, it answers what was folded of it, which can be minutes behind, and\nnone of its questions before its first fold. It is true then too."
+          },
+          "p50": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LatencyBand",
+                "description": "The band of time that holds the median: at least half of the answers took less than its\n`to_us`, and fewer than half took less than its `from_us`. Absent where `answers` is 0."
+              }
+            ]
+          },
+          "p95": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LatencyBand",
+                "description": "The band that holds the 95th percentile, the same way."
+              }
+            ]
+          },
+          "p99": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LatencyBand",
+                "description": "The band that holds the 99th percentile, the same way."
+              }
+            ]
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many questions the range holds, as `GET /api/stats/hourly` sums them. More than\n`answers` where an hour keeps no bands: an hour that an older build counted, before the\nbands, and that no new row has reached; an hour of 2^31 questions or more; an hour with a\nnegative time, which only a damaged file holds; and an hour whose bands in the file do not\nread, or do not sum to its questions. Such an hour can come after `since` too.",
+            "minimum": 0
+          },
+          "since": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The start of the oldest hour of the range that keeps bands, in milliseconds since the Unix\nepoch. Absent where no hour of the range keeps them.",
+            "example": 1789134000000
+          }
+        }
+      },
+      "LatencyBand": {
+        "type": "object",
+        "description": "One band of time: the answers that took at least `from_us` and less than `to_us`.",
+        "required": ["from_us"],
+        "properties": {
+          "from_us": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The lower edge, in microseconds, inside the band. 0 for the band under 100 µs.",
+            "example": 1330,
+            "minimum": 0
+          },
+          "to_us": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The upper edge, in microseconds, outside the band. Absent for the last band, 10 s and more.",
+            "example": 1780,
+            "minimum": 0
+          }
+        }
+      },
       "LineOutcome": {
         "type": "string",
         "description": "What one line did: `applied` where it acted, `in_effect` where the zone was as it says.",
@@ -12428,6 +12623,13 @@
         "description": "One record of a zone, as a line of the master file.",
         "required": ["record", "off"],
         "properties": {
+          "modified_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the record last changed on this server, in seconds since 1970: added, given another\nlifetime, turned off or turned on. A note for a person, outside the version and the entity\ntag. Absent where the time is not known, such as for a record from before this build, after\na restore, or where the server could not keep the time exact. Each machine keeps its own.",
+            "example": 1793534400,
+            "minimum": 0
+          },
           "off": {
             "type": "boolean",
             "description": "Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it."

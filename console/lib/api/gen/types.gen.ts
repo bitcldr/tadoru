@@ -1986,6 +1986,56 @@ export type LastAttempt = {
 };
 
 /**
+ * How long the answers of a range of hours took, at the middle and at the tail.
+ */
+export type Latency = {
+    /**
+     * How many answers the figures count: the questions of the hours of the range that keep
+     * their bands of time.
+     */
+    answers: number;
+    /**
+     * Whether an hour of the range is still being counted, as `counting` of
+     * `GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding
+     * has not reached all of its rows. Such an hour is counted from the query log, up to 10
+     * seconds behind it. Where the hour has more than 30,000 rows, or another read counts it for
+     * longer than 1 second, it answers what was folded of it, which can be minutes behind, and
+     * none of its questions before its first fold. It is true then too.
+     */
+    counting: boolean;
+    p50?: null | LatencyBand;
+    p95?: null | LatencyBand;
+    p99?: null | LatencyBand;
+    /**
+     * How many questions the range holds, as `GET /api/stats/hourly` sums them. More than
+     * `answers` where an hour keeps no bands: an hour that an older build counted, before the
+     * bands, and that no new row has reached; an hour of 2^31 questions or more; an hour with a
+     * negative time, which only a damaged file holds; and an hour whose bands in the file do not
+     * read, or do not sum to its questions. Such an hour can come after `since` too.
+     */
+    queries: number;
+    /**
+     * The start of the oldest hour of the range that keeps bands, in milliseconds since the Unix
+     * epoch. Absent where no hour of the range keeps them.
+     */
+    since?: number | null;
+};
+
+/**
+ * One band of time: the answers that took at least `from_us` and less than `to_us`.
+ */
+export type LatencyBand = {
+    /**
+     * The lower edge, in microseconds, inside the band. 0 for the band under 100 µs.
+     */
+    from_us: number;
+    /**
+     * The upper edge, in microseconds, outside the band. Absent for the last band, 10 s and more.
+     */
+    to_us?: number | null;
+};
+
+/**
  * What one line did: `applied` where it acted, `in_effect` where the zone was as it says.
  */
 export type LineOutcome = 'applied' | 'in_effect';
@@ -3229,6 +3279,13 @@ export type RecordChange = {
  * One record of a zone, as a line of the master file.
  */
 export type RecordLine = {
+    /**
+     * When the record last changed on this server, in seconds since 1970: added, given another
+     * lifetime, turned off or turned on. A note for a person, outside the version and the entity
+     * tag. Absent where the time is not known, such as for a record from before this build, after
+     * a restore, or where the server could not keep the time exact. Each machine keeps its own.
+     */
+    modified_at?: number;
     /**
      * Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it.
      */
@@ -8006,6 +8063,58 @@ export type HourlyResponses = {
 
 export type HourlyResponse = HourlyResponses[keyof HourlyResponses];
 
+export type LatencyData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * From this moment, in milliseconds since the Unix epoch. Left out, it means every hour that
+         * the buckets still hold. There is no bound of hours.
+         */
+        from?: number;
+        /**
+         * To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are
+         * inside, so the hour that starts at `to`, or holds it, is in the answer.
+         */
+        to?: number;
+    };
+    url: '/api/stats/latency';
+};
+
+export type LatencyErrors = {
+    /**
+     * A range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading the query log failed
+     */
+    500: Problem;
+    /**
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)
+     */
+    503: Problem;
+};
+
+export type LatencyError = LatencyErrors[keyof LatencyErrors];
+
+export type LatencyResponses = {
+    /**
+     * The band of each percentile, and the answers that they count
+     */
+    200: Latency;
+};
+
+export type LatencyResponse = LatencyResponses[keyof LatencyResponses];
+
 export type TopData = {
     body?: never;
     path?: never;
@@ -8994,7 +9103,7 @@ export type RecordsError = RecordsErrors[keyof RecordsErrors];
 
 export type RecordsResponses = {
     /**
-     * One page of the records the zone serves and the records it turns off, with every update applied. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`
+     * One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag
      */
     200: RecordsPage;
 };
