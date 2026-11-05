@@ -1514,6 +1514,80 @@ pub(super) mod tests {
         }
     }
 
+    /// The record route writes the times of what it changes: a record that it adds takes the time
+    /// of its frame, one that it turns off takes the time of the turn and its off flag, and one
+    /// that it removes loses its row (ADR-307 Decision 5). Break: queue nothing in the settle of a
+    /// record change.
+    #[test]
+    fn a_record_change_writes_the_times_of_what_it_changes() {
+        let (_dir, manager, live) = serving();
+        manager.start_record_times();
+        let item = || {
+            zone::Item::new(
+                Name::from_text("h0.example.test.").unwrap(),
+                RData::A(std::net::Ipv4Addr::new(192, 0, 2, 9)),
+            )
+        };
+        let sent = |item: zone::Item| zone::Sent {
+            item,
+            text: String::from("h0.example.test. IN A 192.0.2.9"),
+        };
+        let times = |manager: &ConfigManager| {
+            manager
+                .times_known(&zone::ZoneId::new("example-test").unwrap())
+                .flatten()
+                .expect("the zone is known")
+        };
+        assert!(landed(&answer(
+            &manager,
+            &submission("example-test", "k1", None, "op"),
+            110
+        )));
+        let snapshot = live.snapshot();
+        let zone = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "example-test")
+            .unwrap();
+        let h0 = zone
+            .holds()
+            .find(|record| record.name == Name::from_text("h0.example.test.").unwrap())
+            .unwrap();
+        let digest = zone::RecordIdentity::of(h0).octets();
+        let row = |manager: &ConfigManager| times(manager).rows.get(&digest).copied();
+        assert_eq!(
+            row(&manager).map(|timed| (timed.at(), timed.off())),
+            Some((110, false))
+        );
+
+        let off = zone::Lists {
+            turn_off: vec![sent(item())],
+            ..zone::Lists::default()
+        };
+        let answered = answer(
+            &manager,
+            &submission_of("example-test", "k2", None, "op", off),
+            120,
+        );
+        assert!(landed(&answered), "{answered:?}");
+        assert_eq!(
+            row(&manager).map(|timed| (timed.at(), timed.off())),
+            Some((120, true))
+        );
+
+        let remove = zone::Lists {
+            remove: vec![sent(item())],
+            ..zone::Lists::default()
+        };
+        let answered = answer(
+            &manager,
+            &submission_of("example-test", "k3", None, "op", remove),
+            130,
+        );
+        assert!(landed(&answered), "{answered:?}");
+        assert_eq!(row(&manager), None, "a removal deletes the row");
+    }
+
     pub(in crate::command) fn submission(
         zone: &str,
         key: &str,

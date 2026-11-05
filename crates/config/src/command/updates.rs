@@ -1831,6 +1831,7 @@ impl ConfigManager {
             (&journal, published.revision),
             (place, history),
             carried,
+            None,
         );
         // The lists that started empty, now that the zones that hold them serve.
         emptied.log();
@@ -4146,6 +4147,7 @@ impl ConfigManager {
             history,
             header_base: reading.header.base,
             after: super::checkpoint::AfterBase::of(&reading, base, self.served_size(id)),
+            appended: Vec::new(),
         }))
     }
 
@@ -4199,6 +4201,7 @@ impl ConfigManager {
             history: history_start(&header),
             header_base: header.base,
             after: super::checkpoint::AfterBase::starting(self.served_size(id)),
+            appended: Vec::new(),
         })
     }
 
@@ -4212,6 +4215,12 @@ impl ConfigManager {
     /// revision do not wake. Nothing else publishes while the lock of the applier is held. Then
     /// the head is at the journal, and the size of the zone, the carried bound of the room and a
     /// zone due for a checkpoint are noted. Gives the change as it is served.
+    ///
+    /// The times of the records come from the zone before the append, `from` where the writer
+    /// gives it, else the zone that `live` serves, to the zone in `zones` (ADR-307 Decision 5). A
+    /// serial move gives its candidate, because `live` serves the zone stopped while it waits
+    /// (review R-RT3-001).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn serve_append(
         &self,
         live: &crate::live::Live,
@@ -4220,7 +4229,18 @@ impl ConfigManager {
         (journal, revision): (&OpenJournal, u64),
         (place, history): (JournalPlace, [u8; 32]),
         carried: super::room::Carried,
+        from: Option<&zone::Zone>,
     ) -> Served {
+        let snapshot = live.snapshot();
+        match (
+            from.or_else(|| snapshot.zones.iter().find(|zone| zone.id() == id)),
+            zones.iter().find(|zone| zone.id() == id),
+        ) {
+            (Some(before), Some(after)) => {
+                self.times_queue_frames(id, (before, after), &journal.appended);
+            }
+            _ => self.times_queue(super::record_times::Pending::Unknown(id.clone())),
+        }
         self.set_head(id, Head::Unsettled { known: place });
         live.publish_zones(Arc::new(zones), |zones| {
             if let Some(commit) = &self.zones_commit {
@@ -5276,6 +5296,9 @@ pub(super) struct OpenJournal {
     header_base: u64,
     /// The transactions after the base of the zone, which the triggers of a checkpoint count.
     after: super::checkpoint::AfterBase,
+    /// The transactions of the last append, which [`ConfigManager::serve_append`] gives the times
+    /// of the records from (ADR-307 Decision 5).
+    appended: Vec<Transaction>,
 }
 
 /// A journal at a place, with its digest there and the base of its header, under a revision:
@@ -5516,6 +5539,7 @@ impl OpenJournal {
         encoded: crate::journal::Encoded,
     ) -> Result<(Vec<JournalPlace>, [u8; 32]), Append> {
         let checksums = self.journal.append_encoded(encoded).map_err(append_error)?;
+        self.appended = transactions.to_vec();
         let mut places = Vec::with_capacity(transactions.len());
         for (transaction, checksum) in transactions.iter().zip(&checksums) {
             self.history = history_step(self.history, transaction.sequence, checksum);
@@ -5560,6 +5584,7 @@ impl OpenJournal {
         let checksum = self.journal.append(&transaction).map_err(append_error)?;
         self.history = history_step(self.history, sequence, &checksum);
         self.after.append(&transaction);
+        self.appended = vec![transaction];
         Ok((
             JournalPlace {
                 journal: self.id,
