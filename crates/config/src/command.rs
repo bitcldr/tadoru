@@ -507,9 +507,10 @@ pub use thaw::fail_next_thaw_append_for_tests;
 pub use thaw::{Thaw, ThawSerial};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
 pub use witness::{
-    FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind,
-    WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored,
-    frozen_past_restore, restore_holds_witness, restore_judgments, restore_settle_line,
+    FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,
+    WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,
+    WitnessRestored, frozen_past_restore, restore_holds_witness, restore_judgments,
+    restore_settle_line,
 };
 pub use witness::{
     MoveOutcome, OpenedWitness, STOP_BOUND, STOP_FENCED, STOP_FREEZE_UNCERTAIN, STOP_HISTORY_LOST,

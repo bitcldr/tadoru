@@ -207,23 +207,19 @@ pub(super) fn preview(
     // The records of the cuts and the remakes, from the copy of the ledger that the dry run
     // settled, so the check reads what the run reads and opens no database of this node.
     let manager = ConfigManager::open_beside(&scratch_roots(&scratch.join("here"))).ok();
+    // The running kind of each zone from the files of this node and the same copy of the ledger,
+    // for the way out of each refusal (SR-P-003).
+    let here = ConfigManager::open_beside_ledger_at(roots, &scratch.join("here")).ok();
     for refusal in
         config::frozen_past_restore(&roots.state.path, &restored, &preflight, manager.as_ref())
     {
-        preview.refused.insert(frozen_zone(&refusal).clone());
-        preview
-            .lines
-            .push(format!("with --yes, this restore is refused: {refusal}"));
+        preview.refused.insert(refusal.zone().clone());
+        preview.lines.push(format!(
+            "with --yes, this restore is refused: {}",
+            refusal.line_for(here.as_ref())
+        ));
     }
     Ok(preview)
-}
-
-/// The zone of a frozen journal that refuses a restore.
-fn frozen_zone(refusal: &config::FrozenPastRestore) -> &zone::ZoneId {
-    match refusal {
-        config::FrozenPastRestore::PastReach { zone, .. }
-        | config::FrozenPastRestore::Unread { zone, .. } => zone,
-    }
 }
 
 /// The preflight, under the claim and the lock of the prune and before the mark (ADR-317 point
@@ -303,7 +299,7 @@ pub(super) fn preflight(
         let refused: Vec<String> =
             config::frozen_past_restore(state_root, &restored, &preflight, manager.as_ref())
                 .iter()
-                .map(ToString::to_string)
+                .map(|refusal| refusal.line_for(manager.as_ref()))
                 .collect();
         if !refused.is_empty() {
             return Err(refused.join("\n"));

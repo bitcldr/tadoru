@@ -1054,3 +1054,28 @@ fn a_thaw_after_marks_out_of_order_still_says_to_start_first() {
     );
     assert!(!marked(&roots));
 }
+
+/// SR-P-003. A frozen journal past the reach of a thaw, of a zone that the running revision does not
+/// hold, read with the manager: the refusal names no thaw of the zone, which takes none here, and
+/// names a restore of another archive or a primary made at the id first, in the dry run and with
+/// `--yes`. Control: the zone that runs here keeps the thaw (the test above). Break: the words of
+/// a primary for a zone that is not here.
+#[cfg(debug_assertions)]
+#[test]
+fn a_refusal_for_a_zone_that_is_not_here_names_a_way_out_that_works() {
+    let (_dir, roots, archive) = frozen(Kind::Orphan, 1 + (1 << 31) - 1);
+    let said = previewed(&roots, &archive);
+    assert!(
+        said.contains("Zone home-arpa is not a zone of this server, so no thaw takes its journal"),
+        "{said}"
+    );
+    let error = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        error.contains(
+            "start the server and make zone home-arpa here as a primary zone, which takes its \
+             journal back"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("Thaw the zone first"), "{error}");
+}
