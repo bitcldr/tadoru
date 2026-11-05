@@ -1631,8 +1631,17 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
         each push. They checked each point of this line, in Firefox and in Chrome.
 - [ ] A test starts the server with empty `console_listen` and `api_listen` lists and holds that
       no port of the console or the API is bound, and a test holds that a build without the
-      `console` feature carries no console file. Exit criterion 2 needs them: today a test holds
-      only the refusal of `console_listen` in such a build and the defaults of the lists.
+      `console` feature carries no console file. Exit criterion 2 needs them (the control with the
+      feature needs the CI job of the image-build task, 01-console-listener.md:1617).
+      - Done: `tadoru/tests/doors_off.rs` (Linux only) reads the listening TCP sockets of the
+        child from `/proc`. With both lists empty, only the DNS port is bound. A control with an
+        `api_listen` address binds that port too. A second test searches the binary for each
+        hashed asset name and the tag of each file of the pin (the first 16 hex digits of its
+        digest), and a build without the feature holds none.
+      - Open: the arms for a build with the feature (the control of the second test, and the
+        `console_listen` address in the first) are written and were not run, because the pinned
+        release cannot be fetched on this machine. They need
+        `cargo test -p tadoru --features console --test doors_off` where the console is unpacked.
 - [x] `console_listen` takes port 5343 by default, not 8443 (ADR-169). The tests, the
       `node.toml` template, `manual/configuration.md`, `manual/console.md` and
       `manual/troubleshooting.md` change, and `manual/api.md` is generated again.
