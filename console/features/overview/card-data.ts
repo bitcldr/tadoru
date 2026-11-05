@@ -10,7 +10,8 @@ import type { OverviewRange } from "../../lib/polling/overview-range.ts"
 
 // Percentiles of hours cannot be added into one percentile of the range. So
 // the card gives p50, p95 and p99 of the newest hour with its start, and
-// the highest p95 of the range with the start of its hour. The newest hour is
+// the highest p95 of the range with the start of its hour. Percentiles of the
+// whole range wait for the server (decision 150). The newest hour is
 // the newest that the server sent, which can be hours or days before now,
 // because an hour with no queries has no bucket. With no hours, it is null.
 export type SlowestCard = {
@@ -20,6 +21,8 @@ export type SlowestCard = {
   newestHour: number
   worst: number
   worstHour: number
+  // How many hours the range has with queries.
+  hours: number
 }
 
 // The figures that come from the hours. The card "Rules on lists" comes
@@ -79,6 +82,7 @@ function slowestCard(hours: readonly Hour[]): SlowestCard | null {
     newestHour: newest.hour,
     worst: worst.p95_us,
     worstHour: worst.hour,
+    hours: hours.length,
   }
 }
 
@@ -89,9 +93,19 @@ export function hourTime(hour: number, range: OverviewRange): string {
   return range === "24h" ? formatHour(hour) : formatHourOfDate(hour)
 }
 
-// The times that the two lines of the slowest card name. The figure is the
-// p95 of the newest hour, so its line names the newest hour, which can differ
-// from the worst one.
-export function slowestTimes(slowest: SlowestCard, range: OverviewRange): { newest: string; worst: string } {
-  return { newest: hourTime(slowest.newestHour, range), worst: hourTime(slowest.worstHour, range) }
+// The line under the figures of the slowest card. "other" names the slowest
+// hour of the range, and "latest" says that the newest hour is the slowest,
+// so the card names that hour and its p95 once. A range of one hour has
+// nothing to compare, so it has no line.
+export type SlowestLine = { kind: "other"; time: string } | { kind: "latest" }
+
+// The times that the two lines of the slowest card name. The figures are of
+// the newest hour, so the line above them names the newest hour. Of two equal
+// hours, the oldest is the slowest, so a newest hour that only ties an older
+// one leaves the older one in the line.
+export function slowestTimes(slowest: SlowestCard, range: OverviewRange): { newest: string; line: SlowestLine | null } {
+  const newest = hourTime(slowest.newestHour, range)
+  if (slowest.hours === 1) return { newest, line: null }
+  if (slowest.worstHour === slowest.newestHour) return { newest, line: { kind: "latest" } }
+  return { newest, line: { kind: "other", time: hourTime(slowest.worstHour, range) } }
 }

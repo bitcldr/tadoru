@@ -97,7 +97,8 @@ test("the labels of the values use keys of the table", () => {
   for (const key of [
     "overview.cards.share",
     "overview.cards.latestHour",
-    "overview.cards.worstP95",
+    "overview.cards.slowestHour",
+    "overview.cards.latestSlowest",
     "overview.cards.p50Info",
     "overview.cards.p95Info",
     "overview.cards.p99Info",
@@ -107,23 +108,50 @@ test("the labels of the values use keys of the table", () => {
   }
 })
 
-// The three percentiles share the latest hour. The highest hourly p95 keeps
-// its own time, so the card does not imply a percentile for the whole range.
-test("the response time card names the latest hour and the worst hour", () => {
+// The three percentiles share the latest hour. The slowest hour of the range
+// keeps its own time, so the card does not imply a percentile for the whole
+// range (decision 150 of the maintainer). Where the latest hour is the
+// slowest, the line says so and names no second hour. A range of one hour
+// has no such line.
+test("the response time card names the latest hour and the slowest hour", () => {
   const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
   assert.match(source, /t\("overview\.cards\.latestHour", \{ time: times\.newest \}\)/)
-  assert.match(source, /t\("overview\.cards\.worstP95", \{ time: times\.worst, duration:/)
+  assert.match(source, /line\.kind === "other" \? \(\s*<Trans\s+i18nKey="overview\.cards\.slowestHour"/)
+  assert.match(source, /values=\{\{ time: line\.time, duration: formatDuration\(slowest\.worst, lang\) \}\}/)
+  assert.match(source, /:\s*\(\s*t\("overview\.cards\.latestSlowest"\)\s*\)/)
+  assert.match(source, /\{line \? \(/)
 })
 
-// The latest hour is the hour of all three figures, so its line sits under
-// them, in the row of the notes. Above them, it pushed the figures of this
-// card under the figures of the other two (the maintainer, 2026-11-04).
-test("the response time card names the latest hour under its three figures", () => {
+// The figures say which hour they are of where the eye meets them first: in
+// the row of the title, above the three figures, and not only in a note
+// under them (the maintainer, 2026-11-04). The title row is shared by the
+// three cards, so the figures still share one line.
+test("the response time card names the latest hour above its three figures", () => {
   const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
-  const p99 = source.indexOf("microseconds={slowest.p99}")
+  const aside = source.indexOf("aside={")
   const latest = source.indexOf('"overview.cards.latestHour"')
-  assert.ok(p99 > 0, "the card draws no p99")
-  assert.ok(latest > p99, "the latest hour comes before the figures")
+  const p50 = source.indexOf("microseconds={slowest.p50}")
+  assert.ok(p50 > 0, "the card draws no p50")
+  assert.ok(aside > 0 && aside < latest, "the latest hour is not in the row of the title")
+  assert.ok(latest < p50, "the latest hour does not come before the figures")
+})
+
+// The line of the slowest hour wraps on a narrow card. Its time stays whole,
+// so a date such as 2026-11-04 and its hour never break at the hyphen or the
+// space: the time is a span that does not wrap. The words give it the tag.
+test("the time of the slowest hour stays whole where its line wraps", () => {
+  const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
+  assert.match(source, /components=\{\{ time: <span className="whitespace-nowrap" \/> \}\}/)
+  assert.match(String(english("overview.cards.slowestHour")), /<time>\{\{time\}\}<\/time>/)
+})
+
+// The hour sits in the row of the title, away from the figures, so a screen
+// reader that reads the list of figures hears their hour as its description.
+test("the list of response times has the latest hour as its description", () => {
+  const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
+  assert.match(source, /const hourId = useId\(\)/)
+  assert.match(source, /<p id=\{hourId\}\s/)
+  assert.match(source, /<dl\s+aria-describedby=\{hourId\}\s/)
 })
 
 // Side by side, the cards share the rows of the title, the labels, the

@@ -71,6 +71,7 @@ test("response percentiles come from one newest hour, while the worst p95 keeps 
     newestHour: START + 2 * HOUR_MS,
     worst: 41_000,
     worstHour: START + HOUR_MS,
+    hours: 3,
   })
 })
 
@@ -83,15 +84,49 @@ test("the newest hour is the newest bucket, also when it is days old", () => {
   assert.equal(slowest?.newestHour, START + 30 * HOUR_MS)
 })
 
-// The figure of the card is the p95 of the newest hour, so its line names the
-// newest hour, and the line of the worst hour names the worst one.
-test("the lines of the slowest card name the newest hour and the worst hour apart", () => {
+// The figures of the card are of the newest hour, so the card names the
+// newest hour above them, and the line of the slowest hour names the slowest one.
+test("the lines of the slowest card name the newest hour and the slowest hour apart", () => {
   withZone("UTC", () => {
     const hours = [hour(0, { queries: 10, p95_us: 41_000 }), hour(30, { queries: 2, p95_us: 5_000 })]
     const slowest = overviewCards(hours).slowest
     assert.ok(slowest)
-    assert.deepEqual(slowestTimes(slowest, "7d"), { newest: "2026-10-19 06:00", worst: "2026-10-18 00:00" })
-    assert.deepEqual(slowestTimes(slowest, "24h"), { newest: "06:00", worst: "00:00" })
+    assert.deepEqual(slowestTimes(slowest, "7d"), {
+      newest: "2026-10-19 06:00",
+      line: { kind: "other", time: "2026-10-18 00:00" },
+    })
+    assert.deepEqual(slowestTimes(slowest, "24h"), { newest: "06:00", line: { kind: "other", time: "00:00" } })
+  })
+})
+
+// Where the newest hour is the slowest, the card names it and its p95 once,
+// above the figures. The line then says that the newest hour is the slowest.
+test("a range whose newest hour is the slowest names that hour once", () => {
+  withZone("UTC", () => {
+    const hours = [hour(0, { queries: 10, p95_us: 5_000 }), hour(3, { queries: 2, p95_us: 41_000 })]
+    const slowest = overviewCards(hours).slowest
+    assert.ok(slowest)
+    assert.deepEqual(slowestTimes(slowest, "24h"), { newest: "03:00", line: { kind: "latest" } })
+  })
+})
+
+// A range with one hour has nothing to compare, so it has no second line.
+test("a range of one hour has no line of the slowest hour", () => {
+  withZone("UTC", () => {
+    const slowest = overviewCards([hour(5, { queries: 3, p95_us: 7_000 })]).slowest
+    assert.ok(slowest)
+    assert.deepEqual(slowestTimes(slowest, "30d"), { newest: "2026-10-18 05:00", line: null })
+  })
+})
+
+// The oldest of two equal hours is the slowest, so a newest hour that only
+// ties an older one leaves the older one in the line.
+test("a newest hour that ties an older slowest hour leaves the older hour in the line", () => {
+  withZone("UTC", () => {
+    const hours = [hour(1, { queries: 4, p95_us: 9_000 }), hour(2, { queries: 4, p95_us: 9_000 })]
+    const slowest = overviewCards(hours).slowest
+    assert.ok(slowest)
+    assert.deepEqual(slowestTimes(slowest, "24h"), { newest: "02:00", line: { kind: "other", time: "01:00" } })
   })
 })
 

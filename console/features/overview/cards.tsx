@@ -1,4 +1,5 @@
-import { useTranslation } from "react-i18next"
+import { useId } from "react"
+import { Trans, useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
@@ -35,6 +36,8 @@ export function Cards({ hours, rules, range, retry }: CardsProps) {
   const cards = hours.data === null ? null : overviewCards(hours.data)
   const slowest = cards?.slowest
   const times = slowest ? slowestTimes(slowest, range) : null
+  const line = times?.line ?? null
+  const hourId = useId()
   const linkClass = "self-start text-sm underline underline-offset-4"
 
   return (
@@ -68,6 +71,13 @@ export function Cards({ hours, rules, range, retry }: CardsProps) {
       </Card>
       <Card
         title={t("overview.cards.responseTime")}
+        aside={
+          times ? (
+            <p id={hourId} className="text-muted-foreground text-sm tabular-nums">
+              {t("overview.cards.latestHour", { time: times.newest })}
+            </p>
+          ) : null
+        }
         panel={hours}
         retry={retry}
         link={
@@ -78,7 +88,10 @@ export function Cards({ hours, rules, range, retry }: CardsProps) {
       >
         {slowest && times ? (
           <div className="flex flex-col gap-1 xl:grid xl:grid-rows-subgrid">
-            <dl className="grid grid-cols-3 gap-x-3 gap-y-1 xl:row-span-2 xl:grid-rows-subgrid">
+            <dl
+              aria-describedby={hourId}
+              className="grid grid-cols-3 gap-x-3 gap-y-1 xl:row-span-2 xl:grid-rows-subgrid"
+            >
               <Stat label={<CodeTip info={t("overview.cards.p50Info")}>{t("overview.cards.p50")}</CodeTip>}>
                 <Duration microseconds={slowest.p50} lang={lang} />
               </Stat>
@@ -89,14 +102,24 @@ export function Cards({ hours, rules, range, retry }: CardsProps) {
                 <Duration microseconds={slowest.p99} lang={lang} />
               </Stat>
             </dl>
-            {/* The three figures share the latest hour, so its line sits in
-                the row of the notes, under all three, and not above them. */}
-            <div className="text-muted-foreground flex flex-col gap-1 text-sm tabular-nums">
-              <p>{t("overview.cards.latestHour", { time: times.newest })}</p>
-              <p>
-                {t("overview.cards.worstP95", { time: times.worst, duration: formatDuration(slowest.worst, lang) })}
+            {/* The latest hour is the hour of all three figures, so it sits
+                beside the title, above them. This line names the slowest hour
+                of the range, or says that the latest hour is the slowest. A
+                range of one hour has no such line. The time of the slowest
+                hour does not wrap, so its date and its hour stay together. */}
+            {line ? (
+              <p className="text-muted-foreground text-sm tabular-nums">
+                {line.kind === "other" ? (
+                  <Trans
+                    i18nKey="overview.cards.slowestHour"
+                    values={{ time: line.time, duration: formatDuration(slowest.worst, lang) }}
+                    components={{ time: <span className="whitespace-nowrap" /> }}
+                  />
+                ) : (
+                  t("overview.cards.latestSlowest")
+                )}
               </p>
-            </div>
+            ) : null}
           </div>
         ) : null}
         {cards && !slowest ? <p className="text-muted-foreground text-sm">{t("overview.noQueries")}</p> : null}
@@ -126,20 +149,24 @@ export function Cards({ hours, rules, range, retry }: CardsProps) {
 
 type CardProps = {
   title: string
+  // A short line beside the title, such as the hour of the figures. It sits
+  // in the row of the title, which the three cards share, so the figures of
+  // all three stay on one line where it wraps under the title.
+  aside?: React.ReactNode
   panel: Panel<unknown>
   retry: Retry
   link: React.ReactNode
   children: React.ReactNode
 }
 
-// One card: its title, then its body in the rows of the labels, the figures
-// and the notes, then its link under a line. The body is one element, the
-// figures or a state of the read, and it takes all three rows, so a state
-// never pushes the figures of another card. The link stays available while
+// One card: its title with an optional aside, then its body in the rows of
+// the labels, the figures and the notes, then its link under a line. The
+// body is one element, the figures or a state of the read, and it takes all
+// three rows, so a state never pushes the figures of another card. The link stays available while
 // the figures load or the read fails.
-function Card({ title, panel, retry, link, children }: CardProps) {
+function Card({ title, aside, panel, retry, link, children }: CardProps) {
   return (
-    <PanelSection title={title} className={"gap-4 xl:row-span-5 xl:grid xl:grid-rows-subgrid xl:gap-y-1"}>
+    <PanelSection title={title} aside={aside} className={"gap-4 xl:row-span-5 xl:grid xl:grid-rows-subgrid xl:gap-y-1"}>
       <div className="flex min-w-0 flex-col xl:row-span-3 xl:grid xl:grid-rows-subgrid xl:pt-3 xl:*:row-span-3">
         <PanelState panel={panel} retry={retry} loadingRows={2} loadingClass="h-7">
           {() => children}
