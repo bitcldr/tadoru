@@ -56,7 +56,9 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
    11.03. It shows the sections of the answer, the response code and the time it took. "Add to a
    zone" opens the record dialog of phase 06 with the records of the answer. Search lists
    (`/tools/search-lists/`) says which list or rule blocks a name for a device, with server
-   feature 10.05.
+   feature 10.05. Search lists comes ahead of the rest of this phase, because its route is in the
+   server now. The maintainer chose this on 2026-11-05 (decision 175). The file holds its design,
+   and the design of the DNS client joins it with server feature 11.03.
 5. `05-server-log.md` - a Monitor page, Server log (`/logs/`), with server feature 11.04. The
    server filters by level and by time, and the console never filters the loaded lines in the
    browser (ADR-015). The page polls while the tab is visible (ADR-009).

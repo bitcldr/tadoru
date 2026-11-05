@@ -79,8 +79,8 @@ all lower case, no final period, at most 72 characters on the subject line.
 
 The scope is the area of the console: `shell`, `session`, `api`, `feedback`, `release`,
 `overview`, `query-log`, `cache`, `blocking`, `blocklists`, `devices`, `settings`, `history`,
-`accounts`, `zones`. The scope `lint` is for the configuration of ESLint and its rules. The
-scope `plans` is for a plan in `docs/plans/`. A change that spans the console has no scope.
+`accounts`, `zones`, `search`. The scope `lint` is for the configuration of ESLint and its rules.
+The scope `plans` is for a plan in `docs/plans/`. A change that spans the console has no scope.
 
 The subject says what changed. The body says why, and what was considered and rejected.
 

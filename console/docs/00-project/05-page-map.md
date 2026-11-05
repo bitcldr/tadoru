@@ -208,8 +208,10 @@ The server cannot read these yet, so they are not in the navigation (ADR-007):
 - Cluster (`/settings/cluster/`), in the Settings group: start a cluster, and join, promote and
   remove a node. It arrives with phase 14 of the server.
 - A Tools group with "Search lists" (`/tools/search-lists/`): which list or rule blocks a name for
-  a device. It waits for a route of phase 10 of the server. "DNS client" (`/tools/dns-client/`)
-  asks any server over any transport, with phase 11 of the server.
+  a device. Its route came with feature 10.05 of the server. The page comes ahead of the rest of
+  phase 07 (decision 175, 2026-11-05), and `07-parity/04-tools.md` holds its design. Its row joins
+  the sidebar table in the task that builds it. "DNS client" (`/tools/dns-client/`) asks any
+  server over any transport, with phase 11 of the server.
 - Server log (`/logs/`), in the Monitor group: the recent lines of the log of the server, by
   level and by time. It arrives with phase 11 of the server.
 - Sign-in (`/settings/sign-in/`), in the Settings group: OIDC and LDAP for an administrator. It
