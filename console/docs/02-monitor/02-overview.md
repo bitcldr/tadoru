@@ -707,10 +707,12 @@ lists:
       maintainer (ADR-056).
 - [x] Say under a top list that some later hours of the range lost their names, from
       `names_missing` of `GET /api/stats/top`, beside the note of `names_since`.
-- [ ] Take the screenshots, in both themes, at 360 px and wide, of every state, and of the popup
+- [x] Take the screenshots, in both themes, at 360 px and wide, of every state, and of the popup
       opened by hover, tap and keyboard. Among them, the top blocked names with `blockedSince` and
       `blockedMissing` together, and with `blockedMissing` alone. Check the keyboard and touch
       paths by hand. This needs a browser.
+      The maintainer takes them by hand, so they moved to `99-reference/manual-tests.md` (the
+      maintainer, 2026-11-04).
 - [x] Draw the top blocked names from `GET /api/stats/top-blocked`, where the probe of the panel
       is ready, and let `WaitingPanel` show the content of a panel that draws. Compare the
       probes with the OpenAPI document of the server on `main` (54811de8): all five meet it.

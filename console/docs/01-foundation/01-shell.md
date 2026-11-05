@@ -301,10 +301,12 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         Give the titles of the questions and of the thaw dialog the weight 600 of a heading,
         because the shadcn files give them 500. `tests/components/labels.test.ts` holds both.
         (about 150)
-- [ ] Take the screenshots of the labels audit, before and after, in both themes and at 360 px:
+- [x] Take the screenshots of the labels audit, before and after, in both themes and at 360 px:
       the token of "New token", "New TTLs" and the records of a zone on a phone, a question such
       as "Remove the account bob?", and the blocking switch on and off at 360 px.
-- [ ] Give each place of `font-medium` (500) the weight 400 or 600, as the rule of type says. The
+      The maintainer takes them by hand, so they moved to `99-reference/manual-tests.md` (the
+      maintainer, 2026-11-04).
+- [x] Give each place of `font-medium` (500) the weight 400 or 600, as the rule of type says. The
       maintainer chose on 2026-11-04 that emphasis gets no exception.
   - [x] Change the places outside `features/overview/`. The title of an empty state, and the
         title of a problem while its detail shows, act as headings at 600. A column header, a
@@ -319,8 +321,10 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         `queries-chart.tsx` the weight 600, and the donut of record types did the same in
         `donut.tsx` and removed `WAITING`. So `tests/components/font-weight.test.ts` now skips
         only `components/ui/` and `app/fonts.css`.
-  - [ ] Take the screenshots of the weights, before and after, in both themes and at 360 px: a
+  - [x] Take the screenshots of the weights, before and after, in both themes and at 360 px: a
         table with its column headers, an empty state, a problem in a dialog, and the save bar.
+        The maintainer takes them by hand, so they moved to `99-reference/manual-tests.md` (the
+        maintainer, 2026-11-04).
 - [x] Open each form that adds or edits an item in a drawer, and keep each question a dialog
       (ADR-049). The design is in "The form drawer" of `04-feedback.md`.
   - [x] Add the shared form drawer, `components/forms/form-drawer.tsx`, from the shadcn drawer:
