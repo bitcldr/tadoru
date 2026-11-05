@@ -38,6 +38,7 @@ mod count_tests;
 mod filter;
 #[cfg(test)]
 mod fold_tests;
+mod folding;
 #[cfg(test)]
 mod hourly_tests;
 #[cfg(test)]
@@ -2264,16 +2265,10 @@ fn write_rows(
 ) {
     let mut batch = Vec::with_capacity(BATCH);
     let mut pruning = prune::Pruning::new();
-    // Set back by a whole interval, so the first pass folds rather than waiting five
-    // minutes. A restart then catches up whatever the last run left, and a dashboard
-    // opened a minute after a start has something to draw.
-    let mut last_fold = Instant::now()
-        .checked_sub(AGGREGATE_EVERY)
-        .unwrap_or_else(Instant::now);
-    // Set when a folding pass stopped at its bound, so the next one follows at once
-    // rather than in five minutes: a server catching up on a month of rows would
-    // otherwise take days to do it.
-    let mut more_to_fold = false;
+    // Due at once, so a restart catches up whatever the last run left, and a dashboard opened a
+    // minute after a start has something to draw. A pass that stops at its bound is followed at
+    // once, so a server catching up on a month of rows does not take days to do it.
+    let mut folding = folding::Folding::new();
     // Owed at the start, so a crash between a redaction and the end of its scrub, or a stop
     // while a reader held the log, is scrubbed now (ADR-324).
     let mut scrub = scrub::Scrub::owed_at_start();
@@ -2331,25 +2326,8 @@ fn write_rows(
         // The folding, on the writer thread because it writes. Every five minutes,
         // so a dashboard is at most that far behind and the pass is cheap
         // (`13-stats.md`).
-        if last_fold.elapsed() >= AGGREGATE_EVERY || more_to_fold {
-            more_to_fold = match aggregate(&connection, privacy) {
-                Ok(folded) => {
-                    if folded.hours > 0 {
-                        pruning.lists_changed();
-                        tracing::debug!(
-                            hours = folded.hours,
-                            folded_to = folded.folded_to,
-                            "folded the query log into hourly buckets"
-                        );
-                    }
-                    folded.more
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "could not fold the query log");
-                    false
-                }
-            };
-            last_fold = Instant::now();
+        if folding.turn(&connection, privacy) {
+            pruning.lists_changed();
         }
 
         // After the answer of a redaction, never before it: the answer says that the values are
@@ -7371,17 +7349,7 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
 /// The hours of the next pass, the last row that it folds, and whether rows wait past it. No
 /// hour where nothing is past the watermark, and then the row is the watermark.
 fn pending(connection: &Connection) -> Result<(Vec<i64>, i64, bool), StoreError> {
-    // `folded_rowid` keeps the name it had before migration 10, and it names an `id` of
-    // `queries`: the identifier that no row gets twice (`10-web-console/06-query-log.md`).
-    let watermark: i64 = connection
-        .query_row(
-            "SELECT folded_rowid FROM stats_watermark WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| StoreError::failed("reading the stats watermark", &error))?
-        .unwrap_or(0);
+    let watermark = watermark_of(connection)?;
 
     // The hours with something new in them, and how far this pass reaches. By
     // **insertion** order, because a row's own time is when its query arrived and a
@@ -7442,6 +7410,21 @@ fn pending(connection: &Connection) -> Result<(Vec<i64>, i64, bool), StoreError>
         .unwrap_or(watermark);
     // A pass that a 25th hour ended has rows behind it.
     Ok((hours, newest, stop.is_some()))
+}
+
+/// The last row that the folding reached, 0 before the first pass.
+fn watermark_of(connection: &Connection) -> Result<i64, StoreError> {
+    // `folded_rowid` keeps the name it had before migration 10, and it names an `id` of
+    // `queries`: the identifier that no row gets twice (`10-web-console/06-query-log.md`).
+    connection
+        .query_row(
+            "SELECT folded_rowid FROM stats_watermark WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(|watermark| watermark.unwrap_or(0))
+        .map_err(|error| StoreError::failed("reading the stats watermark", &error))
 }
 
 /// Fold every hour past the watermark, pass after pass, inside the transaction of the caller.
