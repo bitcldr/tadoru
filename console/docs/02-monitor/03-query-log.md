@@ -93,8 +93,8 @@ screen the poll bar goes under the chips. The page does not scroll to the side a
 ### The filters
 
 - `?range=` is `1h` (the default), `24h`, `7d` or `all`. Another value gives `1h`.
-- `?device=` is one IP address. `isAddress(text)` in `features/query-log/address.ts` checks IPv4 and
-  IPv6 before a read. An IPv6 address can end with an IPv4 address, but only at its end, never
+- `?device=` is one IP address. `isAddress(text)` in `lib/address-form.ts` checks IPv4 and IPv6
+  before a read. An IPv6 address can end with an IPv4 address, but only at its end, never
   before its `::`. The device field offers the top devices of the range ("The device field").
 - `?size=` is the count of rows on a page: `50`, `100` (the default) or `250`. Another value gives
   `100` ("Pages").
@@ -638,9 +638,10 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 - `tests/lib/polling/log-filters.test.ts`: each probe answers "waiting" for the fixture, and "ready"
   for a copy of the fixture with its parameter added. The filters of the query string, `logSpan`
   and `logHref`.
-- `tests/features/query-log/address.test.ts`: `isAddress` with IPv4, IPv6 and text that is not one
-  address. `deviceOf` with spaces and an empty field. `takesText` with each reason of Base UI that
-  the field takes, and with the reasons of a close, of Escape and of a move in the list.
+- `tests/lib/address-form.test.ts`: `isAddress` with IPv4, IPv6 and text that is not one address.
+- `tests/features/query-log/address.test.ts`: `deviceOf` with spaces and an empty field. `takesText`
+  with each reason of Base UI that the field takes, and with the reasons of a close, of Escape and
+  of a move in the list.
 - `tests/lib/query-rows.test.ts`: each row of the result table, the names of known and unknown
   numbers, and a row that a privacy setting cleared.
 - `tests/features/query-log/paging.test.ts`: `pageRead` of the newest page sends no `to` and no

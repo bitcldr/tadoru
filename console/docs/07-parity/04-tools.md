@@ -377,7 +377,7 @@ this section only, through its second parameter.
       and `Line` of the path panel go to `components/path/stops.tsx`. Its pure parts go to
       `lib/path-line.ts`: `PathLine`, `PathStop`, `splitMarks`, `markValues` and `typeInfoKey`.
       The tests move with them, and the query log does not change. A `refactor` commit.
-- [ ] 1b. Move to the core the rest that the page shares with two other pages (ADR-048.3).
+- [x] 1b. Move to the core the rest that the page shares with two other pages (ADR-048.3).
       `toAsciiName` and its rules go from `features/cache/view.ts` to `lib/dns-name.ts`. It gives
       no key of the cache page, so each page gives its own words. `isAddress` goes from
       `features/query-log/address.ts` to `lib/address-form.ts`. `isBusy` and `busyRetryMs` go

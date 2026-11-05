@@ -73,8 +73,9 @@ The design stays small, so a change after the review is cheap.
 ### The name
 
 - `?name=` holds the name. The root `.` is the default. The page reads it inside `<Suspense>`.
-- `toAsciiName(text)` in `features/cache/view.ts` turns a Unicode name into its A-label with the `URL`
-  API. An empty or broken name gives an error under the field, and no read.
+- `toAsciiName(text)` in `lib/dns-name.ts` turns a Unicode name into its A-label with the `URL` API.
+  An empty or broken name gives an error under the field, and no read. The page gives the words of
+  the error, because `toAsciiName` gives none.
 - A label of "Below this name" or of the breadcrumb comes from the server, in the presentation
   form of DNS. It can hold an escape such as `\032`, or a character that `toAsciiName` refuses.
   `cacheHref(name, true)` then adds `server=1` to the address. The page reads such a name with
@@ -132,7 +133,7 @@ The design stays small, so a change after the review is cheap.
   runs.
 - A 429 of a browse says that another browse runs. A browse that the page stopped, such as for a
   new name, still runs on the server. So after the first 429 of a read, the page waits one second
-  and reads once more (`busyRetryMs`). A second 429 shows. The rule is the `retry` of the query,
+  and reads once more (`busyRetryMs` of `lib/busy-retry.ts`). A second 429 shows. The rule is the `retry` of the query,
   so it covers a page of "Show more" too.
 - While "Read again" runs, the red line above the totals hides the problem of the read before, and
   a failed page of "Show more" never shows there (`alertProblem`).
@@ -259,10 +260,11 @@ in the form of the language, such as "4,120".
 
 - `tests/lib/api/cache.test.ts`: the parameters of a browse, the three bodies of a flush with the
   forgery token, and the problem of a 429 and of a 500 of type `snapshot-not-removed`.
-- `tests/features/cache/view.test.ts`: `toAsciiName` with each edge above, a name of 253 and of 254
-  octets, `serverName`, `crumbsOf`, `entryPart`, the keys of each entry kind and validation state,
-  `flushQuestion` for each target, `flushSummary` without the parts of 0, `flushedMessage` with
-  one, two and three parts, `appendBelow`, and `busyRetryMs`.
+- `tests/lib/dns-name.test.ts`: `toAsciiName` with each edge above, and a name of 253 and of 254
+  octets. `tests/lib/busy-retry.test.ts`: `isBusy` and `busyRetryMs`.
+- `tests/features/cache/view.test.ts`: `serverName`, `crumbsOf`, `entryPart`, the keys of each
+  entry kind and validation state, `flushQuestion` for each target, `flushSummary` without the
+  parts of 0, `flushedMessage` with one, two and three parts, and `appendBelow`.
 - `tests/features/cache/reads.test.ts`: the next page reads after the `more` of the page before.
   "Read again" reads each page with the `more` of the new pages, and stops where the new first page
   has none. A failed "Show more" keeps the view, and its problem shows in no alert, also while

@@ -33,9 +33,8 @@ export type PageSize = (typeof PAGE_SIZES)[number]
 const DEFAULT_SIZE: PageSize = 100
 
 // The filters of the page. `device` is the text of `?device=`, or `null` for
-// any device. The page checks it with `isAddress` of
-// features/query-log/address.ts before a read. `size` is the count of rows
-// on one page.
+// any device. The page checks it with `isAddress` of lib/address-form.ts
+// before a read. `size` is the count of rows on one page.
 export type LogFilters = { range: LogRange; device: string | null; sort: LogSort; order: LogOrder; size: PageSize }
 
 // The search of the query log, for its route: `?range=`, `?device=`,
