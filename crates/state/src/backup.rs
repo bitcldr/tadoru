@@ -209,6 +209,8 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 ///
 /// The cache snapshot, the compiled blocklists, the signed zone output and the
 /// secondary zone data are all left out, because the server rebuilds them.
+/// `record_times.sqlite` is left out too: the times are this node's, and a restore deletes the
+/// store, so every time after it is unknown rather than a time of another installation (ADR-307).
 /// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
 /// itself, and a copy from before a revocation trusts the revoked key again.
 ///
@@ -972,6 +974,11 @@ pub fn stage(
         }
     }
 
+    // The entries of the archive itself, beside the paths of its manifest: an entry that the
+    // manifest does not list is unpacked all the same, so the refusal of the names of the times
+    // of records reads the staged state root too (R-RT5-001).
+    unlisted_record_times(&directory.path().join("state"))?;
+
     let mut sealed = Vec::new();
     for entry in &manifest.entries {
         let staged = directory.path().join(inside(&entry.path));
@@ -1409,6 +1416,88 @@ pub fn would_remove_directories(
             .then_with(|| a.cmp(b))
     });
     Ok(going)
+}
+
+/// The names of the store of the times of records and of its side files, in the order a restore
+/// deletes them (ADR-307 point 8): the store first, then its `-wal`, its `-shm` and its
+/// `-journal`. The store is in WAL mode, so a `-journal` is what a switch of the journal mode that
+/// a crash cut short leaves, and SQLite replays it into a store that opens beside it. A crash
+/// between the deletes leaves side files with no store, which the next start moves aside before
+/// it makes a new store, and never a store with a log of rows that the restore meant to delete.
+fn record_times_names() -> [String; 4] {
+    let store = crate::record_times::FILE;
+    [
+        String::from(store),
+        format!("{store}-wal"),
+        format!("{store}-shm"),
+        format!("{store}-journal"),
+    ]
+}
+
+/// The store of the times of records and its side files that stand under `state_root`, for
+/// saying that a restore deletes them. A link at a name is listed as the link, which the delete
+/// removes.
+pub fn would_remove_record_times(state_root: &Path) -> Vec<PathBuf> {
+    record_times_names()
+        .iter()
+        .map(|name| state_root.join(name))
+        .filter(|path| std::fs::symlink_metadata(path).is_ok())
+        .collect()
+}
+
+/// The names of the times of records under the pinned state root `root` that stand as no file and
+/// no link, such as a directory, which the delete cannot remove: read with no link followed,
+/// before the mark, so the restore refuses while nothing is replaced (A-RT5-003).
+///
+/// # Errors
+///
+/// Where a name does not read for another cause than that it is not there.
+pub fn record_times_blockers(root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreError> {
+    use rustix::fs::FileType;
+    let mut found = Vec::new();
+    for name in record_times_names() {
+        let path = root.path().join(&name);
+        match rustix::fs::statat(
+            root.handle(),
+            name.as_str(),
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        ) {
+            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                FileType::RegularFile | FileType::Symlink => {}
+                _ => found.push(path),
+            },
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => return Err(failed_at("reading the times of records", &path, error)),
+        }
+    }
+    Ok(found)
+}
+
+/// Delete the store of the times of records, then its `-wal`, its `-shm` and its `-journal`, through the pinned
+/// state root, and flush the state root, under the mark of the restore and before any file is
+/// replaced (ADR-307 point 8). The times are this node's: an archive carries none, so after a
+/// restore every time is unknown, and no row of the installation that was here stays beside the
+/// records of the archive. A name that is not there is passed over, so a run after a crash
+/// deletes what the run before left, and flushes the deletes that it made and did not flush.
+///
+/// # Errors
+///
+/// Where a name stands and cannot be deleted, such as a directory under it, or the flush fails.
+pub fn remove_record_times(root: &PinnedRoot) -> Result<(), StoreError> {
+    for name in record_times_names() {
+        match rustix::fs::unlinkat(root.handle(), name.as_str(), rustix::fs::AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => {
+                return Err(failed_at(
+                    "deleting the times of records",
+                    &root.path().join(&name),
+                    error,
+                ));
+            }
+        }
+    }
+    rustix::fs::fsync(root.handle())
+        .map_err(|error| failed_at("deleting the times of records", root.path(), error))
 }
 
 /// The entries that would stop the sweep of a restore, for refusing before anything goes: each
@@ -2069,6 +2158,14 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
         ));
     }
 
+    // The times of records, under each name of the store, its side files and the names that a
+    // start moves it to: they are this node's, no backup writes them, and a restore deletes them
+    // (ADR-307 point 8). A planted entry would put rows of another installation in place, as times
+    // that no change of this node gave. Compared case-blind, as the locks are, below them too.
+    if first.starts_with(crate::record_times::FILE) {
+        return Err(refused(RECORD_TIMES_REFUSAL));
+    }
+
     // The copies of overwritten edits and the record of what this server wrote into the config
     // root belong to the node, and no backup writes them. A restore leaves both as they are, so
     // a planted entry can replace neither the only copy of an edit nor the record (R-RSC2-001).
@@ -2092,6 +2189,39 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
         return Err(refused(
             "spells a name that a backup writes in another case",
         ));
+    }
+    Ok(())
+}
+
+/// Why an archive that holds a name of the times of records is refused, after the name.
+const RECORD_TIMES_REFUSAL: &str = "is the store of the times of records of a node, which no \
+     archive holds and a restore deletes";
+
+/// Refuse a staged archive whose state root, `staged_state`, holds an entry under a name of the
+/// times of records, in any case, whether or not its manifest lists it: a file, a directory or a
+/// hard link, as `tar` unpacked it. Only the first part of a path is such a name, so a file below
+/// `generations/` that a zone names so stays.
+fn unlisted_record_times(staged_state: &Path) -> Result<(), StoreError> {
+    let unread = |error: std::io::Error| StoreError::failed("checking the archive", &error);
+    let names = match std::fs::read_dir(staged_state) {
+        Ok(names) => names,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(unread(error)),
+    };
+    for name in names {
+        let name = name.map_err(unread)?.file_name();
+        let name = name.to_string_lossy();
+        if name
+            .to_ascii_lowercase()
+            .starts_with(crate::record_times::FILE)
+        {
+            return Err(StoreError::failed(
+                "checking the archive",
+                &Message(format!(
+                    "{name} {RECORD_TIMES_REFUSAL}, so this archive is not one to unpack"
+                )),
+            ));
+        }
     }
     Ok(())
 }
@@ -4112,6 +4242,216 @@ mod tests {
         placed(&staged, &what.state_root).unwrap();
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# my save\n");
         assert_eq!(std::fs::read_to_string(&record).unwrap(), recorded);
+    }
+
+    /// An archive that names the store of the times of records, a side file of it, or a name that a
+    /// start moves it to, in any case, is refused, so a crafted archive cannot put rows of another
+    /// installation in place after the restore deleted them (ADR-307 point 8). A backup carries
+    /// none of them, the query log asked for too. The control: the archive as written stages.
+    /// Breaks: drop the refusal of the name, or list the store among the databases.
+    #[test]
+    fn an_archive_does_not_carry_the_times_of_records() {
+        let (dir, mut what) = a_server();
+        what.telemetry = true;
+        let store = crate::RecordTimes::open_at_start(&what.state_root)
+            .unwrap()
+            .store;
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        drop(store);
+        assert!(
+            backed
+                .manifest
+                .entries
+                .iter()
+                .all(|entry| !entry.path.to_string_lossy().starts_with("record_times")),
+            "{:?}",
+            backed.manifest.entries
+        );
+        for name in [
+            "record_times.sqlite",
+            "Record_Times.SQLITE",
+            "record_times.sqlite-wal",
+            "record_times.sqlite-shm",
+            "record_times.sqlite-journal",
+            "record_times.sqlite.damaged",
+            "record_times.sqlite.new",
+        ] {
+            let mut manifest = backed.manifest.clone();
+            let mut planted = manifest.entries[0].clone();
+            planted.path = PathBuf::from(name);
+            manifest.entries.push(planted);
+            let crafted = dir.path().join("crafted.tar.gz");
+            rewrite_with(&archive, &crafted, &manifest);
+            let error = stage(&crafted, "0.1.0", what.passphrase.as_ref())
+                .expect_err("a name of the times of records");
+            assert!(
+                error.to_string().contains("times of records of a node"),
+                "{name}: {error}"
+            );
+        }
+        stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+    }
+
+    /// What a test appends to an archive.
+    type Extra<'a> = Box<dyn FnOnce(&mut tar::Builder<Vec<u8>>) + 'a>;
+
+    /// The archive `from` again at `to`, with each entry that it holds and then what `extra`
+    /// appends, which its manifest does not list.
+    fn with_unlisted(from: &Path, to: &Path, extra: impl FnOnce(&mut tar::Builder<Vec<u8>>)) {
+        let mut writing = tar::Builder::new(Vec::new());
+        let file = std::fs::File::open(from).unwrap();
+        let mut reading = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        for entry in reading.entries().unwrap() {
+            let entry = entry.unwrap();
+            let header = entry.header().clone();
+            writing.append(&header, entry).unwrap();
+        }
+        extra(&mut writing);
+        let bytes = writing.into_inner().unwrap();
+        let mut gzip = flate2::write::GzEncoder::new(
+            std::fs::File::create(to).unwrap(),
+            flate2::Compression::default(),
+        );
+        std::io::Write::write_all(&mut gzip, &bytes).unwrap();
+        gzip.finish().unwrap();
+    }
+
+    /// An entry under a name of the times of records that the manifest does not list is refused
+    /// too: a regular file in another case, a directory, and a hard link to a listed file. The
+    /// control: an unlisted file of that name below `generations/`, as a zone can name one, stages.
+    /// Break: check the paths of the manifest alone (R-RT5-001).
+    #[test]
+    fn an_unlisted_entry_of_the_times_of_records_is_refused() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        let listed = inside(&backed.manifest.entries[0].path);
+        let file = |name: &str| {
+            let name = name.to_string();
+            move |writing: &mut tar::Builder<Vec<u8>>| {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(4);
+                header.set_mode(0o600);
+                header.set_cksum();
+                writing
+                    .append_data(&mut header, name, &b"rows"[..])
+                    .unwrap();
+            }
+        };
+        let directory = |writing: &mut tar::Builder<Vec<u8>>| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_size(0);
+            header.set_mode(0o700);
+            header.set_cksum();
+            writing
+                .append_data(
+                    &mut header,
+                    "state/record_times.sqlite-wal/",
+                    std::io::empty(),
+                )
+                .unwrap();
+        };
+        let link = |writing: &mut tar::Builder<Vec<u8>>| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Link);
+            header.set_size(0);
+            header.set_mode(0o600);
+            writing
+                .append_link(&mut header, "state/record_times.sqlite", &listed)
+                .unwrap();
+        };
+        let crafted = dir.path().join("crafted.tar.gz");
+        let cases: [(&str, Extra<'_>); 3] = [
+            ("a file", Box::new(file("state/Record_Times.SQLITE"))),
+            ("a directory", Box::new(directory)),
+            ("a hard link", Box::new(link)),
+        ];
+        for (case, extra) in cases {
+            with_unlisted(&archive, &crafted, extra);
+            let error = stage(&crafted, "0.1.0", what.passphrase.as_ref())
+                .expect_err(case)
+                .to_string();
+            assert!(
+                error.contains("times of records of a node"),
+                "{case}: {error}"
+            );
+        }
+        with_unlisted(
+            &archive,
+            &crafted,
+            file("state/generations/1/record_times.sqlite"),
+        );
+        stage(&crafted, "0.1.0", what.passphrase.as_ref()).unwrap();
+    }
+
+    /// A directory at a name of the times of records is a blocker, read with no link
+    /// followed; a file, a link and a name that is not there are none. Break: take every entry
+    /// that stands for a file.
+    #[test]
+    fn a_name_of_the_times_of_records_that_is_no_file_blocks_the_delete() {
+        let (dir, what) = a_server();
+        let root = &what.state_root;
+        let pinned = PinnedRoot::open(root).unwrap();
+        assert!(record_times_blockers(&pinned).unwrap().is_empty());
+        std::fs::write(root.join(crate::record_times::FILE), "a store\n").unwrap();
+        std::os::unix::fs::symlink(dir.path(), root.join("record_times.sqlite-wal")).unwrap();
+        assert!(record_times_blockers(&pinned).unwrap().is_empty());
+        let shm = root.join("record_times.sqlite-shm");
+        let journal = root.join("record_times.sqlite-journal");
+        std::fs::create_dir(&shm).unwrap();
+        std::fs::create_dir(&journal).unwrap();
+        assert_eq!(record_times_blockers(&pinned).unwrap(), [shm, journal]);
+    }
+
+    /// The delete of the times of records takes the store, its `-wal`, its `-shm` and its
+    /// `-journal`, a link at a
+    /// name as the link and not its target, and leaves a store moved aside as `.damaged`, which is
+    /// kept for a person. A second run finds nothing and succeeds, as a run after a crash does. The
+    /// listing of a preview names what stands, in the order of the delete. Breaks: delete the store
+    /// alone, leave the `-journal`, or refuse a name that is not there.
+    #[test]
+    fn the_times_of_records_go_with_their_side_files() {
+        let (dir, what) = a_server();
+        let root = &what.state_root;
+        let store = root.join(crate::record_times::FILE);
+        let wal = root.join("record_times.sqlite-wal");
+        let shm = root.join("record_times.sqlite-shm");
+        let journal = root.join("record_times.sqlite-journal");
+        let damaged = root.join(crate::record_times::DAMAGED_FILE);
+        let target = dir.path().join("elsewhere");
+        std::fs::write(&store, "a store\n").unwrap();
+        std::fs::write(&wal, "a log\n").unwrap();
+        std::fs::write(&journal, "a journal\n").unwrap();
+        std::fs::write(&target, "not the state root's\n").unwrap();
+        std::os::unix::fs::symlink(&target, &shm).unwrap();
+        std::fs::write(&damaged, "kept\n").unwrap();
+        assert_eq!(
+            would_remove_record_times(root),
+            [store.clone(), wal.clone(), shm.clone(), journal.clone()]
+        );
+        let pinned = PinnedRoot::open(root).unwrap();
+        remove_record_times(&pinned).unwrap();
+        for path in [&store, &wal, &shm, &journal] {
+            assert!(std::fs::symlink_metadata(path).is_err(), "{path:?}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "not the state root's\n"
+        );
+        assert_eq!(std::fs::read_to_string(&damaged).unwrap(), "kept\n");
+        assert!(would_remove_record_times(root).is_empty());
+        remove_record_times(&pinned).unwrap();
+        // A directory at a name stops the delete, with the words and the path that
+        // `manual/troubleshooting.md` gives.
+        std::fs::create_dir(&journal).unwrap();
+        let error = remove_record_times(&pinned).unwrap_err().to_string();
+        assert!(
+            error.starts_with("deleting the times of records: ")
+                && error.contains(&journal.display().to_string()),
+            "{error}"
+        );
     }
 
     /// A database's write-ahead log goes with the database it belonged to. Left

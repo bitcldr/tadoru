@@ -3027,13 +3027,7 @@ fn restore_reporting(
     // does not carry from the directories it owns, and the preview used to say nothing
     // about those: an operator saw the replacements and not the deletions. Found by
     // review.
-    let removing = state::backup::would_remove(&staged, &roots.state.path)
-        .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
-    // And the directories that the sweep removes once their files are gone, such as those of the
-    // generations past the archive's revision, so the preview and the sweep stay one plan.
-    let emptied = state::backup::would_remove_directories(&staged, &roots.state.path)
-        .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
-    print_lines(&deletions(&removing, &emptied));
+    print_lines(&deletion_lines(&staged, &roots.state.path)?);
     // An entry that is neither a file nor a directory, in a directory that goes, stops the
     // restore before its mark and before anything is removed, and the preview names it. Review
     // found the restore stopped after the sweep, at each run of the same archive.
@@ -3059,6 +3053,20 @@ fn restore_reporting(
     if let Err(refusal) = &ledger_here {
         if yes {
             return Err(refusal.clone());
+        }
+        reported(report, &format!("with --yes, {refusal}"))?;
+    }
+    // A name of the times of records that stands as no file, such as a directory, which their
+    // delete after the mark cannot remove: it refuses the restore before the mark, and the
+    // preview names it (A-RT5-003).
+    let times_blockers = state::backup::record_times_blockers(&pinned)
+        .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
+    if let Some(refusal) = times_refusal(&times_blockers) {
+        if yes {
+            return Err(refusal);
+        }
+        for line in times_blocker_lines(&times_blockers) {
+            reported(report, &line)?;
         }
         reported(report, &format!("with --yes, {refusal}"))?;
     }
@@ -3089,7 +3097,9 @@ fn restore_reporting(
         // refuses it: no entry stops the sweep, the ledger here is taken, the dry run of the
         // witness settled its copy of the ledger, and no frozen journal is past the reach of a
         // thaw (R-W14-001).
-        let above = blocked_restore(&blockers).is_some() || ledger_here.is_err();
+        let above = blocked_restore(&blockers).is_some()
+            || ledger_here.is_err()
+            || !times_blockers.is_empty();
         let judged = match &preview.ledger {
             _ if above || !preview.refused.is_empty() => Judged::StoppedAbove,
             restore_witness::DryLedger::Settled(ledger) => Judged::Over(ledger),
@@ -3169,6 +3179,13 @@ fn restore_reporting(
     // when the revision is recorded. Found by review.
     state::backup::mark_unfinished(&pinned, archive, &staged.manifest, &staged.sealed)
         .map_err(|error| error.to_string())?;
+    restore_step("after the mark")?;
+
+    // The times of records first, under the mark and before any file is replaced (ADR-307 point
+    // 8). They are this node's, and no archive carries them, so a row of the installation that
+    // was here would stand beside the records of the archive as a time that no change gave. At
+    // each run, so a run after a crash deletes what the run before left.
+    state::backup::remove_record_times(&pinned).map_err(|error| error.to_string())?;
     restore_step("before the files")?;
 
     let written =
@@ -3451,6 +3468,49 @@ fn deletions(files: &[PathBuf], directories: &[PathBuf]) -> Vec<String> {
     };
     lines.extend(listing(what, directories, ("directory", "directories")));
     lines
+}
+
+/// The lines of what a restore deletes in `state_root`: the times of records first, in the order
+/// of their delete, so the cut of a long list never hides them (A-RT5-001), then the files that
+/// the sweep removes, then its directories. The preview takes its lines from here, so a test reads
+/// what it says.
+fn deletion_lines(
+    staged: &state::backup::Staged,
+    state_root: &Path,
+) -> Result<Vec<String>, String> {
+    // The times of records, which no archive carries (ADR-307 point 8).
+    let mut removing = state::backup::would_remove_record_times(state_root);
+    removing.extend(
+        state::backup::would_remove(staged, state_root)
+            .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?,
+    );
+    // And the directories that the sweep removes once their files are gone, such as those of the
+    // generations past the archive's revision, so the preview and the sweep stay one plan.
+    let emptied = state::backup::would_remove_directories(staged, state_root)
+        .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
+    Ok(deletions(&removing, &emptied))
+}
+
+/// The lines of the preview that name the names of the times of records that stand as no file:
+/// none where `blockers` is empty.
+fn times_blocker_lines(blockers: &[PathBuf]) -> Vec<String> {
+    listing(
+        "this cannot delete",
+        blockers,
+        ("entry that is no file", "entries that are no file"),
+    )
+}
+
+/// The refusal of a restore where `blockers` stand at names of the times of records, naming the
+/// first, or `None` where nothing does.
+fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
+    let first = blockers.first()?;
+    Some(format!(
+        "the restore cannot delete {}, because it is no file. A restore deletes the times of \
+         records and their side files, and removes no directory at their names. Remove it by \
+         hand, then run the same archive again",
+        first.display()
+    ))
 }
 
 /// The lines of the preview that name the entries that stop a restore: a heading, in the singular
@@ -9496,6 +9556,8 @@ mod tests {
     /// The serial witness of a restore after the call: the dry run, the limit, and a stop at each
     /// step (task 17e2).
     mod restore_runs;
+    /// The times of records that a restore deletes and a backup leaves out (ADR-307 point 8).
+    mod restore_times;
     /// The serial witness of a restore: the ledger that it puts in place, and the claim of its dry
     /// run (task 17e1).
     mod restore_witness;

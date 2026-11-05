@@ -131,6 +131,15 @@ of what the server wrote into the config root, is never in the archive either. A
 an archive that names either one, in any case, so a crafted archive cannot replace them.
 [Troubleshooting](troubleshooting.md) says what they are and how to delete them.
 
+`record_times.sqlite` in the state root is the store of the time at which each record of a zone
+last changed. It is never in the archive, and its side files are not either. The server does not
+write the store yet. A restore with `--yes` deletes the file, then its `-wal`, its `-shm` and its
+`-journal`, before it replaces any other file. The preview lists them first under `this deletes`.
+Where one of these names is no file, such as a directory, the restore refuses before it replaces
+anything, and the preview names it. Where a restore stopped, a run of the same archive deletes them
+again. A restore refuses an archive that holds one of these names in any case, in its manifest or
+not. That includes a copy that a start moved aside.
+
 The root keys file, `trust-anchors.toml`, is never in the archive either, and a restore leaves
 the file of the machine as it is. The root can withdraw a key because somebody else holds it. A
 copy from before that withdrawal trusts the withdrawn key again. So each machine keeps the keys
