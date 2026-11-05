@@ -3,15 +3,24 @@ import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import type { BlockingSettings } from "../../../lib/api/settings.ts"
+import { groupEdited, groupInputs, groupOf } from "../../../features/devices/entries.ts"
 import {
   aboutRules,
+  BUILT_IN,
+  BUILT_IN_ENTRY,
   DEVICE_LISTS,
   deviceRows,
   devicesOf,
+  formStep,
   groupChoices,
+  groupRemoval,
+  groupRowId,
   groupRows,
   isUnnamed,
   patternsNaming,
+  questionPatterns,
+  refusedRowId,
+  removes,
   takenNames,
   undoAllowed,
 } from "../../../features/devices/view.ts"
@@ -27,6 +36,7 @@ import {
   refusalAbove,
   removeEntry,
   startListsSave,
+  undoRemove,
   waitingLists,
   withListsRead,
 } from "../../../lib/drafts/lists-draft.ts"
@@ -443,6 +453,28 @@ test("patternsNaming gives the patterns of blocking.toml that name the group, an
   assert.deepEqual(patternsNaming(null, "kids"), [])
 })
 
+test("questionPatterns reads again at each question, and a failed read gives no pattern, also after an older read", () => {
+  const blocking = { regex: [{ pattern: "^ads\\.", groups: ["kids"] }] } as BlockingSettings
+  assert.deepEqual(questionPatterns({ blocking, fetching: false, failed: false }, "kids"), {
+    loading: false,
+    patterns: ["^ads\\."],
+  })
+  assert.deepEqual(
+    questionPatterns({ blocking, fetching: true, failed: false }, "kids"),
+    { loading: true, patterns: [] },
+    "a repeat read shows the gray line, not the patterns of the older read",
+  )
+  assert.deepEqual(
+    questionPatterns({ blocking, fetching: false, failed: true }, "kids"),
+    { loading: false, patterns: [] },
+    "a failed repeat read keeps no pattern of the older read",
+  )
+  assert.deepEqual(questionPatterns({ blocking: null, fetching: true, failed: true }, "kids"), {
+    loading: true,
+    patterns: [],
+  })
+})
+
 const random = (bytes: Uint8Array<ArrayBuffer>) => bytes.fill(7)
 
 // The draft after a save of the edits that the server refused with the
@@ -557,10 +589,82 @@ test("a refusal group.kids.sources marks the group kids, and no other row", () =
   assert.equal(refusalAbove(state), null, "the row shows it, so it is not above")
 })
 
+test("a removal of a group with a device does not go into the draft, and names the devices", () => {
+  const removal = groupRemoval(DRAFT, "d-4")
+  assert.deepEqual(removal, { kind: "in-use", name: "kids", devices: ["kids-tablet"] })
+  assert.equal(removes(DRAFT, { list: "group", key: "d-4" }), false, "the confirm does not remove it")
+  const moved = editEntry(DRAFT, "client", "d-1", { name: "kids-tablet", addresses: ["192.168.1.20"] })
+  assert.deepEqual(groupRemoval(moved, "d-4"), { kind: "free", name: "kids" })
+  assert.deepEqual(groupRemoval(removeEntry(DRAFT, "client", "d-1"), "d-4"), { kind: "free", name: "kids" })
+  assert.equal(groupRemoval(DRAFT, "d-9"), null)
+})
+
+test("the form of default with no change adds no entry, and with a change adds default", () => {
+  const open = { list: "group", key: BUILT_IN }
+  const opened = groupInputs(BUILT_IN_ENTRY)
+  assert.equal(groupEdited(opened, { ...opened }), false)
+  assert.deepEqual(formStep(open, "group", false), { kind: "none" })
+  const changed = { ...opened, blocking: false }
+  assert.equal(groupEdited(opened, changed), true)
+  assert.deepEqual(formStep(open, "group", true), { kind: "add" })
+  const built = groupOf(changed, [], BUILT_IN_ENTRY)
+  assert.deepEqual(built, { ok: true, entry: { name: "default", sources: "all", blocking: false } })
+})
+
+test("formStep adds a new entry, edits an entry of its key, and ignores a form that is not open", () => {
+  assert.deepEqual(formStep({ list: "group", key: "new" }, "group", false), { kind: "add" })
+  assert.deepEqual(formStep({ list: "client", key: "d-2" }, "client", true), { kind: "edit", key: "d-2" })
+  assert.equal(formStep({ list: "client", key: "d-2" }, "group", true), null)
+  assert.equal(formStep(null, "group", true), null)
+})
+
 test("undoAllowed is false while another device of the draft holds the name of the removed one", () => {
   const removed = removeEntry(DRAFT, "client", "d-2")
   assert.equal(undoAllowed(removed, "client", "d-2"), true)
   const taken = addEntry(removed, "client", { name: "laptop", addresses: ["192.168.1.31"] }, keyMaker("n"))
   assert.equal(undoAllowed(taken, "client", "d-2"), false)
   assert.equal(undoAllowed(DRAFT, "client", "d-2"), false, "a row that is not removed has no Undo")
+})
+
+test("removes gives the confirm of a question: a device, the group default of the file, and a free group", () => {
+  assert.equal(removes(DRAFT, { list: "client", key: "d-1" }), true)
+  assert.equal(removes(DRAFT, { list: "group", key: "d-4" }), false)
+  const moved = editEntry(DRAFT, "client", "d-1", { name: "kids-tablet", addresses: ["192.168.1.20"] })
+  assert.equal(removes(moved, { list: "group", key: "d-4" }), true)
+  const policy = policyOf([group()], { group: [{ name: "default", sources: [] }] })
+  assert.equal(removes(draftOf(policy), { list: "group", key: "d-1", builtIn: true }), true)
+  assert.equal(removes(DRAFT, { list: "client", key: "d-9" }), false)
+})
+
+test("a device whose group the draft removed has no Undo, so no device comes back into a removed group", () => {
+  let draft = removeEntry(DRAFT, "client", "d-1")
+  assert.equal(removes(draft, { list: "group", key: "d-4" }), true)
+  draft = removeEntry(draft, "group", "d-4")
+  assert.equal(undoAllowed(draft, "client", "d-1"), false)
+  assert.deepEqual(devicesOf(draft, "kids"), [])
+  draft = undoRemove(draft, "group", "d-4")
+  assert.equal(undoAllowed(draft, "client", "d-1"), true, "the Undo of the group gives the device its Undo back")
+  assert.equal(undoAllowed(removeEntry(DRAFT, "client", "d-2"), "client", "d-2"), true, "default is always there")
+})
+
+test("undoAllowed is false for a removed group while a new group of the draft has its name", () => {
+  const removed = removeEntry(DRAFT, "group", "d-4")
+  assert.equal(undoAllowed(removed, "group", "d-4"), true)
+  const taken = addEntry(removed, "group", { name: "kids", sources: "all" }, keyMaker("n"))
+  assert.equal(undoAllowed(taken, "group", "d-4"), false)
+})
+
+test("groupRowId gives the group default one id, from the read and from the file", () => {
+  assert.equal(groupRowId({ key: null, name: "default" }), BUILT_IN)
+  assert.equal(groupRowId({ key: "d-7", name: "default" }), BUILT_IN)
+  assert.equal(groupRowId({ key: "d-4", name: "kids" }), "d-4")
+})
+
+test("refusedRowId gives the row id of the entry that a refusal names, with the one id of the group default", () => {
+  const withDefault = addEntry(DRAFT, "group", { name: "default", sources: "all" }, keyMaker("n"))
+  assert.equal(refusedRowId(withDefault, "n-1"), BUILT_IN, "the row of default has the id built-in")
+  assert.equal(refusedRowId(withDefault, "d-4"), "d-4")
+  const device = addEntry(DRAFT, "client", { name: "default" }, keyMaker("c"))
+  assert.equal(refusedRowId(device, "c-1"), "c-1", "a device named default keeps its key")
+  assert.equal(refusedRowId(DRAFT, "gone"), "gone")
 })

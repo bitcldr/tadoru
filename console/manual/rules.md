@@ -161,7 +161,7 @@ If it refuses them, its words show as "When the server refuses the change" above
 
 A group that the pattern names stays in the list, checked, even where `clients.toml` no longer
 holds it. The server refuses a save while a pattern names such a group. Check it off, or add the
-group to `clients.toml` first. If the page cannot read the groups, the panel says "The groups did not load.", with the
+group on the Devices page first. If the page cannot read the groups, the panel says "The groups did not load.", with the
 words of the server. It then shows only the groups that the pattern names.
 
 ## When there is nothing to show

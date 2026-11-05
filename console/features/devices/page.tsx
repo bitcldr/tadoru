@@ -1,41 +1,63 @@
+import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { DeviceForm } from "@/features/devices/device-form"
 import { GroupForm } from "@/features/devices/group-form"
+import { InUseDialog } from "@/features/devices/in-use-dialog"
 import { DeviceTable, GroupTable } from "@/features/devices/tables"
 import { Ask } from "@/components/feedback/ask"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
-import { EntryMenu, ListsReview, RefusalLines } from "@/components/forms/list-parts"
+import { EntryMenu, ListsReview, type MenuItem, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
 import { NavLink } from "@/components/nav/link"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import type { DevicePolicy } from "@/lib/api/devices"
+import { settingsQuery } from "@/lib/api/settings"
+import { DEFAULT_GROUP } from "@/features/devices/entries"
 import {
   aboutRules,
+  BUILT_IN,
+  BUILT_IN_ENTRY,
   DEVICE_LISTS,
   type DeviceRow,
   deviceRows,
+  formStep,
   groupChoices,
+  groupRemoval,
+  type GroupRow,
+  groupRowId,
   groupRows,
   isUnnamed,
+  questionPatterns,
+  type QuestionPatterns,
+  refusedRowId,
+  removes,
   takenNames,
   undoAllowed,
 } from "@/features/devices/view"
-import { nextShown, type Shown, takesDone } from "@/lib/form-close"
+import { nextShown, type Shown } from "@/lib/form-close"
 import { historyHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, type ListsState, refusalAbove, waitingLists } from "@/lib/drafts/lists-draft"
 import { CLIENTS_LISTS } from "@/lib/drafts/lists-save"
 import { canWrite } from "@/lib/session/store"
 
-// The open form of a device or of a group: its list, the key of its row or
-// "new", and the entry that it edits as it opened. The drawer keeps it while
-// it slides out, so its title does not change.
+// The open form of a device or of a group: its list, the key of its row,
+// "new", or BUILT_IN for the built-in group default, and the entry that it
+// edits as it opened. The drawer keeps it while it slides out, so its title
+// does not change.
 type Opened = { list: "client" | "group"; key: string; entry?: Entry }
+
+// The question before a removal: of a device, of a group, or of the group
+// default of the file, which "Use the built-in policy" removes.
+type Removing = { list: "client" | "group"; key: string; builtIn?: true }
+
+// A key of a form that names no entry of the draft.
+const unlisted = (key: string) => key === "new" || key === BUILT_IN
 
 // The devices page: the devices that clients.toml names, with the addresses
 // that pick each one and its group, and the policy of each group. The design
@@ -55,7 +77,9 @@ export function Devices() {
   const policy = panel.data?.settings as DevicePolicy | undefined
   const problem = panel.problem
   const [dialog, setDialog] = useState<Opened | null>(null)
-  const [removing, setRemoving] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<Removing | null>(null)
+  // The group whose "Remove" waits for its devices to move (decision 155).
+  const [inUse, setInUse] = useState<{ name: string; devices: string[] } | null>(null)
 
   // The control of a row that takes the focus after the render of a change:
   // the "Undo" of a removed row, or the menu button of a row.
@@ -72,11 +96,11 @@ export function Devices() {
   // The entry that the form edits, or null. An entry that went away, such as
   // by a pick of its list, closes its form.
   const editing =
-    dialog === null || dialog.key === "new"
+    dialog === null || unlisted(dialog.key)
       ? null
       : (draftOf(state, dialog.list).list.find((item) => item.key === dialog.key) ?? null)
-  if (dialog !== null && dialog.key !== "new" && editing === null) setDialog(null)
-  const open = dialog !== null && (dialog.key === "new" || editing !== null) ? dialog : null
+  if (dialog !== null && !unlisted(dialog.key) && editing === null) setDialog(null)
+  const open = dialog !== null && (unlisted(dialog.key) || editing !== null) ? dialog : null
   // Each drawer keeps its last form while it slides out (nextShown).
   const [shownDevice, setShownDevice] = useState<Shown<Opened>>(null)
   const nextDevice = nextShown(shownDevice, open?.list === "client" ? open : null)
@@ -84,23 +108,43 @@ export function Devices() {
   const [shownGroup, setShownGroup] = useState<Shown<Opened>>(null)
   const nextGroup = nextShown(shownGroup, open?.list === "group" ? open : null)
   if (nextGroup !== shownGroup) setShownGroup(nextGroup)
-  // "Done" adds or edits only in the open form of its list (takesDone).
-  function done(list: Opened["list"], entry: Entry) {
-    const form = takesDone(open?.list === list) ? open : null
-    if (form === null) return
-    if (form.key === "new") edit.add(list, entry)
-    else edit.edit(list, form.key, entry)
+  // "Done" adds or edits only in the open form of its list (formStep).
+  function done(list: Opened["list"], entry: Entry, edited = true) {
+    const step = formStep(open, list, edited)
+    if (step === null) return
+    if (step.kind === "add") edit.add(list, entry)
+    else if (step.kind === "edit") edit.edit(list, step.key, entry)
     setDialog(null)
   }
-  const keyOf = (form: Shown<Opened>) => (form === null || form.item.key === "new" ? null : form.item.key)
+  const keyOf = (form: Shown<Opened>) => (form === null || unlisted(form.item.key) ? null : form.item.key)
 
   const rows = policy === undefined ? [] : deviceRows(state, policy)
   // The question keeps its last name while it closes, so its words do not
   // change during the animation.
   const [asking, setAsking] = useState("")
-  const removed = rows.find((row) => row.kind === "named" && row.key === removing)
-  const removedName = removed?.kind === "named" ? removed.name : null
+  const removed = removing && draftOf(state, removing.list).list.find((item) => item.key === removing.key)
+  const removedName = removed ? String(removed.entry.name ?? "") : null
   if (removedName !== null && removedName !== asking) setAsking(removedName)
+  // The patterns of blocking.toml that name the group of the question
+  // (questionPatterns). The question keeps what it shows while it closes.
+  const askingGroup = removing?.list === "group" && removing.builtIn !== true
+  const blocking = useQuery({ ...settingsQuery("blocking"), enabled: askingGroup })
+  const [about, setAbout] = useState<QuestionPatterns>({ loading: false, patterns: [] })
+  const nextAbout = askingGroup
+    ? questionPatterns(
+        { blocking: blocking.data?.settings ?? null, fetching: blocking.isFetching, failed: blocking.isError },
+        asking,
+      )
+    : about
+  if (nextAbout.loading !== about.loading || nextAbout.patterns.join("\n") !== about.patterns.join("\n")) {
+    setAbout(nextAbout)
+  }
+  // `focus` is the id of the row whose control takes the focus after the
+  // question.
+  const ask = (next: Removing, focus = next.key) => {
+    asked.current = focus
+    setRemoving(next)
+  }
 
   const actions = (row: Extract<DeviceRow, { kind: "named" }>) =>
     row.mark === "removed" ? (
@@ -133,18 +177,79 @@ export function Devices() {
                   entry: devices.list.find((item) => item.key === row.key)?.entry,
                 }),
             },
-            {
-              label: t("devices.remove"),
-              destructive: true,
-              onClick: () => {
-                asked.current = row.key
-                setRemoving(row.key)
-              },
-            },
+            { label: t("devices.remove"), destructive: true, onClick: () => ask({ list: "client", key: row.key }) },
           ]}
         />
       </div>
     )
+
+  // The menu of a group: "Edit" and "Remove". The menu of default holds
+  // "Edit", and "Use the built-in policy" where the file holds a group
+  // default. The built-in group has no key, so its form opens with the
+  // values of the built-in policy.
+  const groupActions = (row: GroupRow) => {
+    const key = row.key
+    const id = groupRowId(row)
+    if (key !== null && row.mark === "removed") {
+      return (
+        <div data-row={id}>
+          {undoAllowed(state, "group", key) ? (
+            <Button
+              variant="outline"
+              size="sm"
+              data-focus="undo"
+              onClick={() => {
+                edit.undo("group", key)
+                focusLater(id, "menu")
+              }}
+            >
+              {t("devices.undo")}
+            </Button>
+          ) : null}
+        </div>
+      )
+    }
+    const entry = key === null ? BUILT_IN_ENTRY : draftOf(state, "group").list.find((item) => item.key === key)?.entry
+    const items: MenuItem[] = [
+      { label: t("devices.edit"), onClick: () => setDialog({ list: "group", key: key ?? BUILT_IN, entry }) },
+    ]
+    if (key !== null && row.name === DEFAULT_GROUP) {
+      items.push({
+        label: t("devices.useBuiltIn"),
+        destructive: true,
+        onClick: () => ask({ list: "group", key, builtIn: true }, id),
+      })
+    } else if (key !== null) {
+      items.push({
+        label: t("devices.remove"),
+        destructive: true,
+        onClick: () => {
+          const removal = groupRemoval(state, key)
+          if (removal?.kind === "in-use") {
+            asked.current = id
+            setInUse({ name: removal.name, devices: removal.devices })
+          } else if (removal?.kind === "free") ask({ list: "group", key }, id)
+        },
+      })
+    }
+    return (
+      <div data-row={id}>
+        <EntryMenu label={t("devices.rowActions", { name: row.name })} items={items} />
+      </div>
+    )
+  }
+
+  // The words of the question, which keep the last kind while it closes.
+  const [question, setQuestion] = useState(QUESTIONS.client)
+  const nextQuestion = removing === null ? question : QUESTIONS[removing.builtIn ? "builtIn" : removing.list]
+  if (nextQuestion !== question) setQuestion(nextQuestion)
+  // The focus goes back to the row of the question or of the dialog: its
+  // "Undo" after a removal, else its menu button.
+  const finalFocus = () => {
+    const key = asked.current
+    asked.current = null
+    return key === null ? true : (control(key, "undo") ?? control(key, "menu") ?? true)
+  }
 
   // A refusal that names no row shows above the devices table
   // (refusalAbove).
@@ -187,7 +292,7 @@ export function Devices() {
           <DeviceTable rows={rows} actions={writer ? actions : undefined} />
         )}
         <Conflict list="group" state={state} onPick={edit.pick} />
-        <GroupTable rows={groupRows(state, policy)} />
+        <GroupTable rows={groupRows(state, policy)} actions={writer ? groupActions : undefined} />
       </>
     )
   }
@@ -243,7 +348,7 @@ export function Devices() {
               finalFocus={() => {
                 const key = afterReview.current
                 afterReview.current = null
-                return key === null ? true : (control(key, "menu") ?? true)
+                return key === null ? true : (control(refusedRowId(state, key), "menu") ?? true)
               }}
               onSave={() =>
                 edit.save((revision) => ({
@@ -271,26 +376,53 @@ export function Devices() {
           entry={shownGroup.item.entry}
           taken={takenNames(state, "group", keyOf(shownGroup))}
           onClose={() => setDialog(null)}
-          onDone={(entry) => done("group", entry)}
+          // The focus goes back to the menu of the row, also of the row of
+          // default that the form of the built-in policy adds.
+          finalFocus={() => {
+            const { key, entry } = shownGroup.item
+            if (key === "new") return true
+            const id = groupRowId({ key: key === BUILT_IN ? null : key, name: String(entry?.name ?? "") })
+            return control(id, "menu") ?? true
+          }}
+          onDone={(entry, edited) => done("group", entry, edited)}
         />
       )}
       <Ask
         open={removing !== null}
         onOpenChange={(next) => (next ? undefined : setRemoving(null))}
-        question={t("devices.removeDevice", { name: asking })}
-        description={t("devices.removeDeviceLine")}
-        action={t("devices.remove")}
+        question={t(question.title, { name: asking })}
+        description={t(question.line)}
+        action={t(question.action)}
         onConfirm={() => {
-          if (removing !== null) edit.remove("client", removing)
+          // A device can join the group while the question shows (removes).
+          if (removing !== null && removes(state, removing)) edit.remove(removing.list, removing.key)
         }}
-        finalFocus={() => {
-          const key = asked.current
-          asked.current = null
-          return key === null ? true : (control(key, "undo") ?? control(key, "menu") ?? true)
-        }}
-      />
+        finalFocus={finalFocus}
+      >
+        {question === QUESTIONS.group && about.loading ? <Loading rows={1} className="h-5 w-48" /> : null}
+        {question === QUESTIONS.group && about.patterns.length > 0 ? (
+          <div className="text-ochre flex flex-col gap-1 text-sm">
+            <p>{t("devices.patternNames", { name: asking })}</p>
+            <ul className="flex flex-col gap-0.5">
+              {about.patterns.map((pattern) => (
+                <li key={pattern} className="font-mono break-all">
+                  {pattern}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </Ask>
+      <InUseDialog group={inUse} onClose={() => setInUse(null)} finalFocus={finalFocus} />
     </div>
   )
+}
+
+// The keys of the words of each question before a removal.
+const QUESTIONS = {
+  client: { title: "devices.removeDevice", line: "devices.removeDeviceLine", action: "devices.remove" },
+  group: { title: "devices.removeGroup", line: "devices.removeGroupLine", action: "devices.remove" },
+  builtIn: { title: "devices.builtIn", line: "devices.builtInLine", action: "devices.useBuiltIn" },
 }
 
 type ConflictProps = {

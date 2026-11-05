@@ -10,6 +10,7 @@ import type { BlockingSettings } from "../../lib/api/settings.ts"
 import { textOf } from "../../lib/blocking/names.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
 import { draftOf, type ListSpec, type ListsState, type Mark, type Row, rowsOf } from "../../lib/drafts/lists-draft.ts"
+import { takesDone } from "../../lib/form-close.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { DEFAULT_GROUP } from "./entries.ts"
 
@@ -244,6 +245,68 @@ export function isUnnamed(state: ListsState): boolean {
   return rowsOf(state, "client").length === 0
 }
 
+// What "Remove" of a group does (decision 155). A group that devices of the
+// draft are in cannot go: the dialog names those devices, and the draft
+// stays as it is, because the server refuses a device whose group is gone.
+// Else the page asks first. Null for a key that the draft does not hold.
+export type GroupRemoval = { kind: "in-use"; name: string; devices: string[] } | { kind: "free"; name: string }
+
+export function groupRemoval(state: ListsState, key: string): GroupRemoval | null {
+  const item = draftOf(state, "group").list.find((each) => each.key === key)
+  if (item === undefined) return null
+  const name = textOf(item.entry.name)
+  const devices = devicesOf(state, name)
+  return devices.length > 0 ? { kind: "in-use", name, devices } : { kind: "free", name }
+}
+
+// True where the confirm of a question removes its entry: a device, the
+// group default of the file ("Use the built-in policy"), or a group that no
+// device of the draft is in. The page asks it at the click on "Remove" in
+// the question too, because a device can join the group while the question
+// shows (decision 155).
+export function removes(
+  state: ListsState,
+  removing: { list: "client" | "group"; key: string; builtIn?: true },
+): boolean {
+  if (removing.list === "group" && removing.builtIn !== true) return groupRemoval(state, removing.key)?.kind === "free"
+  return draftOf(state, removing.list).list.some((item) => item.key === removing.key)
+}
+
+// The id of the row of a group, for its menu and its "Undo". The group
+// default has one id, whether it comes from the read or from the file, so
+// the focus finds its row after the form of the built-in policy adds it.
+export function groupRowId(row: Pick<GroupRow, "name" | "key">): string {
+  return row.key === null || row.name === DEFAULT_GROUP ? BUILT_IN : row.key
+}
+
+// The id of the row whose menu takes the focus after the review closes on
+// a refusal that names the entry of the key. A group takes the id of its
+// row (groupRowId), so the refusal of the group default finds its menu.
+export function refusedRowId(state: ListsState, key: string): string {
+  const group = draftOf(state, "group").list.find((item) => item.key === key)
+  return group === undefined ? key : groupRowId({ key, name: nameOf(group.entry) })
+}
+
+// The key of the form of the built-in group `default`, which the file does
+// not hold, and the entry that the form opens with: the values of the
+// built-in policy, every list and no part of its own.
+export const BUILT_IN = "built-in"
+export const BUILT_IN_ENTRY: Entry = { name: DEFAULT_GROUP, sources: "all" }
+
+// What "Done" of a form does: add an entry to its list, change the entry of
+// its key, or nothing. The form of the built-in `default` adds an entry
+// `default` only where its inputs changed. `open` is the open form, or null
+// while no form is open, also while a drawer slides out, and "Done" of a
+// form that is not the open one gives null.
+export type FormStep = { kind: "add" } | { kind: "edit"; key: string } | { kind: "none" }
+
+export function formStep(open: { list: string; key: string } | null, list: string, edited: boolean): FormStep | null {
+  if (open === null || !takesDone(open.list === list)) return null
+  if (open.key === "new") return { kind: "add" }
+  if (open.key === BUILT_IN) return edited ? { kind: "add" } : { kind: "none" }
+  return { kind: "edit", key: open.key }
+}
+
 // The names of the devices of the draft in the group, for the dialog of its
 // removal (decision 155). A removed device is not in the group.
 export function devicesOf(state: ListsState, group: string): string[] {
@@ -259,6 +322,20 @@ export function patternsNaming(blocking: BlockingSettings | null, group: string)
   return (blocking?.regex ?? []).filter((regex) => regex.groups?.includes(group) === true).map((regex) => regex.pattern)
 }
 
+// What the question before the removal of a group shows about the patterns
+// that name it. Each question reads blocking.toml again. While the read
+// runs, it shows one gray line and no pattern. A failed read gives no
+// pattern, also where an older read gave some.
+export type QuestionPatterns = { loading: boolean; patterns: readonly string[] }
+
+export function questionPatterns(
+  read: { blocking: BlockingSettings | null; fetching: boolean; failed: boolean },
+  group: string,
+): QuestionPatterns {
+  if (read.fetching) return { loading: true, patterns: [] }
+  return { loading: false, patterns: read.failed ? [] : patternsNaming(read.blocking, group) }
+}
+
 // The names that a new or edited entry of the list cannot take: the names of
 // the other entries of the draft. A removed entry goes with the save, so its
 // name is free, as for a rename by a removal and an add.
@@ -270,11 +347,15 @@ export function takenNames(state: ListsState, list: "client" | "group", key: str
 
 // True where "Undo" of a removed entry can put it back: no other entry of
 // its list in the draft holds its name, because the server refuses two
-// entries of one name. The page shows "Undo" only then.
+// entries of one name. A device also needs its group: default, or a group
+// of the draft, so a device never comes back into a group that the draft
+// removed (decision 155). The page shows "Undo" only then.
 export function undoAllowed(state: ListsState, list: "client" | "group", key: string): boolean {
   const row = rowsOf(state, list).find((each) => each.key === key)
   if (row?.mark !== "removed") return false
-  return !takenNames(state, list, key).includes(textOf(row.entry.name))
+  if (takenNames(state, list, key).includes(textOf(row.entry.name))) return false
+  const group = groupOf(row.entry)
+  return list === "group" || group === DEFAULT_GROUP || takenNames(state, "group", null).includes(group)
 }
 
 // One choice of the select "Group" of the form of a device. `inFile` is

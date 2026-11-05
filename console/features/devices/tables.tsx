@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
 import { PhoneLabel } from "@/components/tables/phone-label"
-import { type DeviceRow, type GroupRow } from "@/features/devices/view"
+import { type DeviceRow, type GroupRow, groupRowId } from "@/features/devices/view"
 import { problemText } from "@/lib/feedback/problem-message"
 import { formatCount } from "@/lib/format"
 import type { Mark } from "@/lib/drafts/lists-draft"
@@ -217,7 +217,7 @@ function Selectors({ device }: { device: DeviceRow }) {
   )
 }
 
-type GroupColumn = "name" | "devices" | "blocking" | "lists" | "rules" | "answer"
+type GroupColumn = "name" | "devices" | "blocking" | "lists" | "rules" | "answer" | "actions"
 
 // The class of the header and of the cells of each column. On a phone, the
 // header goes, the name takes the first line, and the other parts follow it,
@@ -229,14 +229,20 @@ const COLUMN_CLASS: Readonly<Record<GroupColumn, { head: string; cell: string }>
   lists: { head: "", cell: "min-w-0 max-md:basis-full" },
   rules: { head: "", cell: "whitespace-nowrap tabular-nums" },
   answer: { head: "", cell: "min-w-0" },
+  // On a phone, the menu or "Undo" sits at the top right of the row.
+  actions: {
+    head: "",
+    cell: "w-0 text-right whitespace-nowrap max-md:absolute max-md:top-1.5 max-md:right-2 max-md:w-auto",
+  },
 }
 
 // Each group and its policy, in the order of the server, `default` first.
 // The "Also" line under a row names the extra parts that the group sets.
 // On a phone, the header goes and each row stacks its parts. A changed row
 // has a mark at its left edge, and the row that a refusal names shows the
-// words of the server under it.
-export function GroupTable({ rows }: { rows: GroupRow[] }) {
+// words of the server under it. `actions` gives the menu or the "Undo" of a
+// group, for an operator and an admin only.
+export function GroupTable({ rows, actions }: { rows: GroupRow[]; actions?: (row: GroupRow) => ReactNode }) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const columns = useMemo(
@@ -245,7 +251,11 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
         groupHelper.accessor("name", {
           id: "name" satisfies GroupColumn,
           header: t("devices.group"),
-          cell: ({ row }) => <MarkedName name={row.original.name} mark={row.original.mark} />,
+          cell: ({ row }) => (
+            <div className={actions ? "max-md:pr-20" : undefined}>
+              <MarkedName name={row.original.name} mark={row.original.mark} />
+            </div>
+          ),
         }),
         groupHelper.display({
           id: "devices" satisfies GroupColumn,
@@ -320,11 +330,21 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
             )
           },
         }),
+        ...(actions
+          ? [
+              groupHelper.display({
+                id: "actions" satisfies GroupColumn,
+                header: "",
+                cell: ({ row }) => actions(row.original),
+              }),
+            ]
+          : []),
       ]),
-    [t, lang],
+    [t, lang, actions],
   )
-  // The key of the draft names the row, and the built-in group has none.
-  const table = useTable({ features, columns, data: rows, getRowId: (group) => group.key ?? `read-${group.name}` })
+  // The key of the draft names the row. The group default keeps one id, also
+  // when the file starts to hold it.
+  const table = useTable({ features, columns, data: rows, getRowId: groupRowId })
   const span = columns.length
   return (
     <div className="rounded-lg border">
@@ -350,7 +370,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
           return (
             <tbody
               key={row.id}
-              className={`border-b border-l-2 last:border-b-0 max-md:block ${markClass(mark, refused !== null)}`}
+              className={`border-b border-l-2 last:border-b-0 max-md:relative max-md:block ${markClass(mark, refused !== null)}`}
             >
               <tr
                 className={`align-top max-md:flex max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:px-3 max-md:pt-2.5 ${under ? "" : "max-md:pb-2.5"}`}
@@ -358,7 +378,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
                 {row.getAllCells().map((cell) => (
                   <td
                     key={cell.id}
-                    className={`px-3 pt-2.5 max-md:block max-md:p-0 ${under ? "" : "pb-2.5"} ${COLUMN_CLASS[cell.column.id as GroupColumn].cell}`}
+                    className={`${cell.column.id === "actions" ? "px-2 py-1.5" : `px-3 pt-2.5 ${under ? "" : "pb-2.5"}`} max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as GroupColumn].cell}`}
                   >
                     <table.FlexRender cell={cell} />
                   </td>

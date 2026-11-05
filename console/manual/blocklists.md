@@ -145,8 +145,8 @@ it, so you can make several changes and save them together.
   be there already. Click "Done", and the list goes to the end of the table.
 - The menu of a row, the button with three dots, holds "Edit", "Move up", "Move down" and "Remove".
   - "Edit" opens the same panel. The name of a list that the server already has does not change. To
-    rename a list, add a new list, change the groups that name the old one on the server, and then
-    remove the old list.
+    rename a list, add a new list, change the groups that name the old one on the Devices page, and
+    then remove the old list.
   - "Move up" and "Move down" move the list one place. The server tries the lists in this order.
   - "Remove" asks first. If a group of devices names the list, the question names the group. The
     server then refuses the save until the group stops naming the list. A removed list stays in the
