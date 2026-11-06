@@ -5,67 +5,72 @@ column are the IDs of `docs/99-reference/admin-portal-gaps.md` in the server rep
 such as (11.02) names the phase and the feature of the server that plans the request. The
 maintainer decides where each request goes there. This file only tracks what the console waits for.
 
-| Request                                                                                   | Gap    | Needed by                                    |
-| ----------------------------------------------------------------------------------------- | ------ | -------------------------------------------- |
-| `console_listen` with TLS, and the console embedded behind a Cargo feature                | A1, A2 | Every page                                   |
-| SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`                  | none   | Every page                                   |
-| `immutable` for the files of `assets/`, as for `_next/static/` (ADR-045)                  | none   | Every page, after the move to Vite           |
-| A dry run of a change: the forms use it, and wait for the server release                  | C5     | The forms of phase 04                        |
-| What each revision changed: History uses it, and waits for the release                    | C8     | The What column of the History page          |
-| What a rollback changes: History uses it, and waits for the release                       | C8     | The question of a History rollback           |
-| Paging of the account history: the page uses it, and waits for the release                | E14    | The Accounts page                            |
-| A field that says a pass runs, in `GET /api/blocking/sources` (ADR-044)                   | none   | Refresh all after a 202                      |
-| Query log filters by name, type, response and group                                       | D4     | The query log                                |
-| Sort of the query log by time taken (10.06 sort)                                          | none   | The query log                                |
-| The servers that recursion asked, in each row of the query log                            | none   | The path of one answer                       |
-| Routes that forward a per-node request to another node (14.09)                            | none   | Phase 05                                     |
-| The settings of `zone.toml` in `GET /api/zones/{id}`                                      | none   | The page of one zone                         |
-| A filter of the records of a zone by name and by type                                     | none   | The page of one zone                         |
-| Per record, the time of its last change (09.07)                                           | none   | The records table of a zone                  |
-| Per record, the time of its last answer                                                   | none   | The records table of a zone                  |
-| The entity tag of the new revision in `Applied`                                           | none   | A form after a save                          |
-| The body key of a refusal of `POST /api/zones`, in `setting`                              | none   | The Add zone dialog                          |
-| A read of `dnssec` and `rebind_protection` of a stub                                      | none   | The Add zone dialog, a stub page             |
-| The setting in the refusal of a negative value of a whole-number setting                  | none   | Every settings form                          |
-| A comment, an expiry time and a replace flag of a record (11.01)                          | none   | The record dialog, the records table         |
-| The switch `record_expiry` of a zone and its two refusals (11.01)                         | none   | The page of one zone, a rollback             |
-| The state of the expiry sweep of a zone, and its clock resume (11.01)                     | none   | The page of one zone                         |
-| An import of records into a zone that exists (11.01)                                      | none   | The page of one zone                         |
-| ipv4hint and ipv6hint of SVCB and HTTPS from the A and AAAA of the target                 | none   | The record dialog                            |
-| An upload of a list file (11.02)                                                          | C10    | The Blocklists page                          |
-| An import of names or patterns into your own entries, from a file (11.02)                 | C10    | The Rules page, Import from a file           |
-| An export of your own allow or block entries as a file (11.02)                            | C10    | The Rules page, Export                       |
-| The read and the delete of an uploaded list, and `uploaded` (11.02)                       | none   | The Blocklists page, a list row              |
-| The accept of a smaller list in the same upload, `list-shrinks` (11.02)                   | none   | The Blocklists page, Add list                |
-| `enabled` and `in_force` of the blocking state and the health (11.02)                     | none   | The blocking switch of the top bar           |
-| An add or a removal of one `[[block]]` or `[[allow]]` name, by its name                   | none   | The Rules page and the query log             |
-| The place of an entry, such as `source[2].url`, in each of its refusals                   | none   | The three blocking screens                   |
-| The place of an entry, such as `client[2].subnets`, in each refusal                       | none   | The devices page                             |
-| The keys of the read schema `Blocking` marked `required`                                  | none   | The blocking screens                         |
-| The defaults of the gates in the schema, with 1 for `min_rules` of a path                 | none   | The Blocking page, the source dialog         |
-| A source that allows its names, and the time of the next refresh (11.02)                  | none   | The Blocklists page                          |
-| A catalog of known blocklists (11.02)                                                     | none   | Add a known list                             |
-| One switch in `blocking.toml` that turns blocking on and off (11.02)                      | none   | The blocking switch                          |
-| A DNS client that asks any server over any transport (11.03)                              | none   | The DNS client page                          |
-| The line for a zone of each record of a DNS client answer, or the reason (11.03)          | E12    | The DNS client page, "Add to a zone"         |
-| The attempts of a DNS client query, with the outcome and the time of each (11.03)         | E12    | The DNS client page, the result              |
-| The refusals of the DNS client: the target, busy and the rate, with `Retry-After` (11.03) | E12    | The DNS client page, the form and its errors |
-| The recent lines of the server log, by level and by time (11.04)                          | D15    | The Server log page                          |
-| A catalog of public forwarders (11.05)                                                    | none   | The forwarders field                         |
-| The new settings of features 04 to 09 in the schema (11.04 to 11.09)                      | none   | The settings forms                           |
-| A write of a secret setting: a PKCS #12 or a proxy password (11.07, 11.08)                | none   | The This node page                           |
-| The newest release that the update check found (11.09)                                    | none   | The status icon                              |
-| TSIG keys (12.05), and catalog and secondary zones (12.07, 12.09)                         | none   | Phase 06                                     |
-| The warnings of a revision in the answers of a check and of a save                        | none   | The reviews of the settings forms            |
-| A dry run of a change of `zone.toml`, as `POST /api/server/check` does                    | none   | The review of the transfers of a zone        |
-| A code for the cause of a witness stop in its own field, beside `reason`                  | none   | The page of one zone, its state              |
-| A conversion of a zone to another kind, and the local root (12.09, 12.10)                 | none   | Phase 06                                     |
-| The signing of a zone and its keys (13.01, 13.03)                                         | none   | Phase 06                                     |
-| Start a cluster, and join, promote and remove a node (14.01)                              | none   | Phase 05                                     |
-| Groups, and permissions by section and by zone (16.01)                                    | none   | The Accounts page                            |
-| The sessions of every account, and a token for another account (16.02)                    | E11    | The Accounts page                            |
-| 2FA, OIDC and LDAP login (16.03, 16.04, 16.07)                                            | none   | Log in, Your account, Sign-in                |
-| A query of the audit log (16.05)                                                          | none   | The History page                             |
+| Request                                                                                         | Gap    | Needed by                                     |
+| ----------------------------------------------------------------------------------------------- | ------ | --------------------------------------------- |
+| `console_listen` with TLS, and the console embedded behind a Cargo feature                      | A1, A2 | Every page                                    |
+| SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`                        | none   | Every page                                    |
+| `immutable` for the files of `assets/`, as for `_next/static/` (ADR-045)                        | none   | Every page, after the move to Vite            |
+| A dry run of a change: the forms use it, and wait for the server release                        | C5     | The forms of phase 04                         |
+| What each revision changed: History uses it, and waits for the release                          | C8     | The What column of the History page           |
+| What a rollback changes: History uses it, and waits for the release                             | C8     | The question of a History rollback            |
+| Paging of the account history: the page uses it, and waits for the release                      | E14    | The Accounts page                             |
+| A field that says a pass runs, in `GET /api/blocking/sources` (ADR-044)                         | none   | Refresh all after a 202                       |
+| Query log filters by name, type, response and group                                             | D4     | The query log                                 |
+| Sort of the query log by time taken (10.06 sort)                                                | none   | The query log                                 |
+| The servers that recursion asked, in each row of the query log                                  | none   | The path of one answer                        |
+| Routes that forward a per-node request to another node (14.09)                                  | none   | Phase 05                                      |
+| The settings of `zone.toml` in `GET /api/zones/{id}`                                            | none   | The page of one zone                          |
+| A filter of the records of a zone by name and by type                                           | none   | The page of one zone                          |
+| Per record, the time of its last change (09.07)                                                 | none   | The records table of a zone                   |
+| Per record, the time of its last answer                                                         | none   | The records table of a zone                   |
+| The entity tag of the new revision in `Applied`                                                 | none   | A form after a save                           |
+| The body key of a refusal of `POST /api/zones`, in `setting`                                    | none   | The Add zone dialog                           |
+| A read of `dnssec` and `rebind_protection` of a stub                                            | none   | The Add zone dialog, a stub page              |
+| The setting in the refusal of a negative value of a whole-number setting                        | none   | Every settings form                           |
+| A comment, an expiry time and a replace flag of a record (11.01)                                | none   | The record dialog, the records table          |
+| The switch `record_expiry` of a zone and its two refusals (11.01)                               | none   | The page of one zone, a rollback              |
+| The state of the expiry sweep of a zone, and its clock resume (11.01)                           | none   | The page of one zone                          |
+| An import of records into a zone that exists (11.01)                                            | none   | The page of one zone                          |
+| ipv4hint and ipv6hint of SVCB and HTTPS from the A and AAAA of the target                       | none   | The record dialog                             |
+| An upload of a list file (11.02)                                                                | C10    | The Blocklists page                           |
+| An import of names or patterns into your own entries, from a file (11.02)                       | C10    | The Rules page, Import from a file            |
+| An export of your own allow or block entries as a file (11.02)                                  | C10    | The Rules page, Export                        |
+| The read and the delete of an uploaded list, and `uploaded` (11.02)                             | none   | The Blocklists page, a list row               |
+| The accept of a smaller list in the same upload, `list-shrinks` (11.02)                         | none   | The Blocklists page, Add list                 |
+| `enabled` and `in_force` of the blocking state and the health (11.02)                           | none   | The blocking switch of the top bar            |
+| An add or a removal of one `[[block]]` or `[[allow]]` name, by its name                         | none   | The Rules page and the query log              |
+| The place of an entry, such as `source[2].url`, in each of its refusals                         | none   | The three blocking screens                    |
+| The place of an entry, such as `client[2].subnets`, in each refusal                             | none   | The devices page                              |
+| The keys of the read schema `Blocking` marked `required`                                        | none   | The blocking screens                          |
+| The defaults of the gates in the schema, with 1 for `min_rules` of a path                       | none   | The Blocking page, the source dialog          |
+| A source that allows its names, and the time of the next refresh (11.02)                        | none   | The Blocklists page                           |
+| A catalog of known blocklists (11.02)                                                           | none   | Add a known list                              |
+| One switch in `blocking.toml` that turns blocking on and off (11.02)                            | none   | The blocking switch                           |
+| A DNS client that asks any server over any transport (11.03)                                    | none   | The DNS client page                           |
+| The line for a zone of each record of a DNS client answer, or the reason (11.03)                | E12    | The DNS client page, "Add to a zone"          |
+| The attempts of a DNS client query, with the outcome and the time of each (11.03)               | E12    | The DNS client page, the result               |
+| The refusals of the DNS client: the target, busy and the rate, with `Retry-After` (11.03)       | E12    | The DNS client page, the form and its errors  |
+| The recent lines of the server log, by level and by time (11.04)                                | D15    | The Server log page                           |
+| The cursors of the server log: `newer`, `older`, `reset`, `gap`, `lost` and `stopped` (11.04)   | D15    | Monitor, Server log, the poll and its notices |
+| The log file, its days and its total size, in `node.toml` (11.04)                               | D15    | This node, Logging and clock tab              |
+| The errors of a resolution, and local time, in `node.toml` (11.04)                              | none   | This node, Logging and clock tab              |
+| Statistics in memory and their room, in `node.toml`, with `waits_for_restart` (11.04)           | none   | This node, Logging and clock tab              |
+| The state of telemetry in the full health: the two places, `off`, `full` and `old_copy` (11.04) | none   | The status icon, This node                    |
+| A catalog of public forwarders (11.05)                                                          | none   | The forwarders field                          |
+| The new settings of features 04 to 09 in the schema (11.04 to 11.09)                            | none   | The settings forms                            |
+| A write of a secret setting: a PKCS #12 or a proxy password (11.07, 11.08)                      | none   | The This node page                            |
+| The newest release that the update check found (11.09)                                          | none   | The status icon                               |
+| TSIG keys (12.05), and catalog and secondary zones (12.07, 12.09)                               | none   | Phase 06                                      |
+| The warnings of a revision in the answers of a check and of a save                              | none   | The reviews of the settings forms             |
+| A dry run of a change of `zone.toml`, as `POST /api/server/check` does                          | none   | The review of the transfers of a zone         |
+| A code for the cause of a witness stop in its own field, beside `reason`                        | none   | The page of one zone, its state               |
+| A conversion of a zone to another kind, and the local root (12.09, 12.10)                       | none   | Phase 06                                      |
+| The signing of a zone and its keys (13.01, 13.03)                                               | none   | Phase 06                                      |
+| Start a cluster, and join, promote and remove a node (14.01)                                    | none   | Phase 05                                      |
+| Groups, and permissions by section and by zone (16.01)                                          | none   | The Accounts page                             |
+| The sessions of every account, and a token for another account (16.02)                          | E11    | The Accounts page                             |
+| 2FA, OIDC and LDAP login (16.03, 16.04, 16.07)                                                  | none   | Log in, Your account, Sign-in                 |
+| A query of the audit log (16.05)                                                                | none   | The History page                              |
 
 ## The cache of the console files
 
