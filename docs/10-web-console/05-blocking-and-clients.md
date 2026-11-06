@@ -527,7 +527,9 @@ the route too. Each task compiles and passes the full checks on its own.
       (needs the release workflow).
       - The pin `0.1.0-alpha.2` has the edit controls of the blocklists page and "Refresh all" on
         the new route (console ADR-044). It still reads the devices without an edit, and it has no
-        search page, so this line waits for those two console tasks.
+        search page. Both console tasks landed on 2026-11-05 and 2026-11-06 (the edit of the
+        devices, and the Search lists page), so this line waits only for a console release that
+        has them and for its pin.
 
 ## Testing
 
