@@ -205,6 +205,8 @@ impl Scrub {
         if !cut(connection, path)? {
             return Ok(Stepped::Held);
         }
+        #[cfg(test)]
+        points::run(points::Point::Cut);
         // 0 is a file made without auto-vacuum, where `incremental_vacuum` frees nothing. 1 gives
         // its pages back at each commit, so its free list is empty, and 2 is every file this server
         // made (`open.rs`).
@@ -218,6 +220,8 @@ impl Scrub {
         fail_a_chunk::run()?;
         room::incremental_vacuum(connection, self.chunk)
             .map_err(|error| StoreError::failed("giving back free pages", &error))?;
+        #[cfg(test)]
+        points::run(points::Point::Chunk);
         gate::reach(gate::Point::ScrubChunk, path);
         fail_a_read::run()?;
         let left = pragma(connection, "freelist_count")?;
@@ -424,3 +428,38 @@ mod fail_a_chunk {
 
 #[cfg(not(test))]
 use fail_a_chunk as fail_a_read;
+
+/// The points of a step of the scrub that a test watches: after the cut that begins it, and after
+/// its chunk, before the cut that ends it (ADR-333, the peak of a redaction).
+#[cfg(test)]
+pub(crate) mod points {
+    use std::cell::RefCell;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Point {
+        Cut,
+        Chunk,
+    }
+
+    type Hook = Box<dyn Fn(Point)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(hook: impl Fn(Point) + 'static) {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(crate) fn clear() {
+        HOOK.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    pub(super) fn run(point: Point) {
+        HOOK.with(|slot| {
+            if let Some(hook) = slot.borrow().as_ref() {
+                hook(point);
+            }
+        });
+    }
+}

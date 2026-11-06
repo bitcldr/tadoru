@@ -108,6 +108,8 @@ mod recount_tests;
 mod redact_exact_tests;
 #[cfg(test)]
 mod redact_figure_tests;
+#[cfg(test)]
+mod redact_room_tests;
 mod room;
 mod scrub;
 #[cfg(test)]
@@ -2686,6 +2688,46 @@ pub(crate) mod before_answer {
     }
 }
 
+/// The steps of a redaction that a test watches or holds: the start of its `UPDATE`, and the
+/// moment between the measure of its room and the decision (ADR-333).
+#[cfg(test)]
+pub(crate) mod redaction_steps {
+    use std::cell::RefCell;
+
+    /// A step of a redaction.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Step {
+        /// The measure of the room is done, and the free space is read once more for the decision.
+        Decision,
+        /// The room is checked, and the fold of a redaction of `client` comes next.
+        Fold,
+        /// The `UPDATE` that clears the column starts.
+        Update,
+    }
+
+    type Hook = Box<dyn Fn(Step)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(hook: impl Fn(Step) + 'static) {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(crate) fn clear() {
+        HOOK.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    pub(crate) fn run(step: Step) {
+        HOOK.with(|slot| {
+            if let Some(hook) = slot.borrow().as_ref() {
+                hook(step);
+            }
+        });
+    }
+}
+
 /// Clear one column in every row that has it, and write down that it happened.
 fn redact_column(
     connection: &Connection,
@@ -2735,16 +2777,25 @@ fn redact_column(
         .map_err(|error| StoreError::failed("starting a redaction", &error))?;
     // The room of the whole redaction, before its first write: the fold of `client` below writes
     // too. A refusal writes nothing (ADR-333).
-    if let Err(error) = room::redaction::room_of(connection, path, column, purge, privacy) {
-        let _ = connection.execute_batch("ROLLBACK");
-        return Err(error);
+    let refused = room::redaction::room_of(connection, path, column, purge, privacy)
+        .map(|room| room.refusal(path, column));
+    match refused {
+        Ok(None) => {}
+        Ok(Some(error)) | Err(error) => {
+            let _ = connection.execute_batch("ROLLBACK");
+            return Err(error);
+        }
     }
+    #[cfg(test)]
+    redaction_steps::run(redaction_steps::Step::Fold);
     if column == Column::Client
         && let Err(error) = keep_counts(connection, privacy)
     {
         let _ = connection.execute_batch("ROLLBACK");
         return Err(error);
     }
+    #[cfg(test)]
+    redaction_steps::run(redaction_steps::Step::Update);
     let cleared = match connection.execute(&statement, []) {
         Ok(cleared) => cleared,
         Err(error) => {

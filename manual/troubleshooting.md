@@ -2979,6 +2979,21 @@ After a redaction, and at each start, the server scrubs the files of the query l
 A redaction that fails changes no row, and says `could not clear a column` with its error. Its
 scrub still runs, and cuts the write-ahead log that it grew.
 
+## A redaction answers no-room
+
+`POST /api/queries/redact` answers 507 with the type `/problems/no-room` where the disk does not
+hold what the redaction can write. Nothing was cleared, and nothing was written down. The server
+log says `could not clear a column`, with the same figures.
+
+| The detail says                                                                     | What it means and what to do |
+| ----------------------------------------------------------------------------------- | ---------------------------- |
+| `a redaction of ... can write up to N bytes on the disk of the query log, where M are free` | The disk of the state root is short. Free some space there and ask again. A smaller `retention_mib` lets the prune remove old rows and give their space back first, which also makes the redaction smaller |
+
+The figure is an upper bound. Where the disk is nearly full, the server measures the rows and the
+index of the column for at most 5 seconds; on a very large log that measure can run out of time,
+and the server then refuses with the larger first figure. [The query log](query-log.md#privacy)
+says how the figure is made.
+
 ## The write-ahead log of the accounts is not cut
 
 After a change that removes a verifier or a session, the server folds the change into

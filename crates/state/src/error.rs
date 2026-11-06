@@ -69,6 +69,20 @@ pub enum StoreError {
         free: u64,
     },
 
+    /// A redaction of the query log found too little free space on the file system of the log for
+    /// what it can write, and wrote nothing (ADR-333).
+    #[error(
+        "{path}: a redaction of {column} can write up to {needed} bytes on the disk of the query \
+         log, where {free} are free. Nothing was cleared. Free some space on that disk, and ask \
+         again"
+    )]
+    NoRoomToRedact {
+        path: PathBuf,
+        column: &'static str,
+        needed: u64,
+        free: u64,
+    },
+
     /// A statement failed.
     #[error("{operation}: {problem}")]
     Failed {

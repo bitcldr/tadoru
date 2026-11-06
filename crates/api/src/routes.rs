@@ -4762,6 +4762,10 @@ pub struct Redacted {
 /// down in the query log's own record, because clearing a column is a thing somebody
 /// did.
 ///
+/// First it measures what it can write, about the size of the rows of the log and of the index of
+/// the column, and refuses with 507 `no-room` where the disk does not hold that: nothing is
+/// cleared, and the detail names both figures.
+///
 /// Role: `operator` or `admin`.
 #[utoipa::path(
     post,
@@ -4776,6 +4780,7 @@ pub struct Redacted {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A column this build does not know"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change anything, or a session cookie without its forgery token"),
+        (status = 507, body = Problem, content_type = "application/problem+json", description = "Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -4858,12 +4863,37 @@ async fn redact(
             })
             .into_response()
         }
-        Ok(Err(error)) => {
-            Problem::query_log("The column could not be cleared", NOTHING_TO_CLEAR, &error)
-                .into_response()
-        }
+        Ok(Err(error)) => match no_room(&error) {
+            Some(problem) => problem.into_response(),
+            None => Problem::query_log("The column could not be cleared", NOTHING_TO_CLEAR, &error)
+                .into_response(),
+        },
         Err(error) => Problem::storage("The column could not be cleared", error).into_response(),
     }
+}
+
+/// The 507 of a redaction that found too little room for what it can write, with both figures
+/// and without the path of the file (ADR-333). `None` for any other error.
+fn no_room(error: &state::StoreError) -> Option<Problem> {
+    let detail = match error {
+        state::StoreError::NoRoomToRedact {
+            column,
+            needed,
+            free,
+            ..
+        } => format!(
+            "a redaction of {column} can write up to {needed} bytes on the disk of the query \
+             log, where {free} are free. Nothing was cleared. Free some space on that disk, and \
+             ask again"
+        ),
+        _ => return None,
+    };
+    Some(Problem::new(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "no-room",
+        "There is not room to clear the column",
+        detail,
+    ))
 }
 
 /// One hour of the aggregates.
@@ -14409,6 +14439,57 @@ mod tests {
             rows.iter().all(|row| row["name"] == "www.example.com."),
             "{body}"
         );
+        drop((telemetry, writer));
+    }
+
+    /// A redaction with too little room for what it can write answers 507 `no-room`, with both
+    /// figures in its detail and no path of a file, and clears nothing (ADR-333). With room, the
+    /// same redaction clears. Break: answer the refusal through `Problem::query_log`, and the
+    /// status is 500.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_redaction_without_room_answers_no_room() {
+        let (_dir, mut state, _manager, _, writer) =
+            crate::testing::served_with_writer(Role::Admin);
+        let root = tempfile::tempdir().unwrap();
+        let telemetry = with_started_log(&mut state, root.path());
+        assert_eq!(
+            settled(&telemetry.store).await,
+            state::telemetry::Lifecycle::Ready
+        );
+        telemetry.log.record(state::QueryRow {
+            name: Some(String::from("www.example.com.")),
+            ..state::QueryRow::new(1_000, 1, 0, state::telemetry::Source::Forwarded)
+        });
+        let router = crate::testing::router(state, crate::Door::Socket);
+        wait_for_rows(&router, 1).await;
+        {
+            let _room = state::telemetry::gate::Room::report(
+                root.path(),
+                state::telemetry::gate::Reported::Free(1),
+            )
+            .unwrap();
+            let (status, body) = call(&router, redaction()).await;
+            assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
+            let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(refused["type"], "/problems/no-room", "{body}");
+            let detail = refused["detail"].as_str().unwrap();
+            assert!(detail.contains("where 1 are free"), "{detail}");
+            assert!(detail.contains("Nothing was cleared"), "{detail}");
+            assert!(
+                !detail.contains(&root.path().display().to_string()),
+                "{detail}"
+            );
+            assert_eq!(
+                telemetry
+                    .store
+                    .carrying(state::telemetry::Column::Name)
+                    .unwrap(),
+                1
+            );
+        }
+        let (status, body) = call(&router, redaction()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
         drop((telemetry, writer));
     }
 
