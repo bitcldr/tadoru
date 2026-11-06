@@ -13,6 +13,7 @@ const HOUR = {
   cached: 5,
   failed: 0,
   counting: false,
+  behind: false,
   p50_us: 800,
   p95_us: 14200,
   p99_us: 30000,
@@ -65,7 +66,7 @@ test("the top blocked names read ten rows of the range, under a key of the range
 // The times of the whole range, as the server gives them (decision 179 of the maintainer), with the
 // ends of the range, so the card can tell whether `since` is later than the first hour.
 test("the response times read the ends of the range at the time of the read, under a key of the range, with its ends", async () => {
-  const answer = { answers: 4, queries: 4, counting: true, since: 0, p50: { from_us: 0, to_us: 100 } }
+  const answer = { answers: 4, queries: 4, counting: true, behind: false, since: 0, p50: { from_us: 0, to_us: 100 } }
   const { calls, send } = stubFetch(() => json(answer))
   const query = latencyQuery("30d", send)
   assert.deepEqual(query.queryKey, ["stats", "latency", "30d"])

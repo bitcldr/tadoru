@@ -26,6 +26,7 @@ function hour(time: number, counts: Partial<Hour>): Hour {
     cached: 0,
     failed: 0,
     counting: false,
+    behind: false,
     p50_us: 0,
     p95_us: 0,
     p99_us: 0,

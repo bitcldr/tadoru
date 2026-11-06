@@ -4388,7 +4388,7 @@
       "post": {
         "tags": ["query log"],
         "summary": "Clear a column in the rows already written.",
-        "description": "Turning a privacy setting off stops new rows carrying a value (`12-privacy-levels.md`).\nThis clears the rows that are already there. It is written\ndown in the query log's own record, because clearing a column is a thing somebody\ndid.\n\nRole: `operator` or `admin`.",
+        "description": "Turning a privacy setting off stops new rows carrying a value (`12-privacy-levels.md`).\nThis clears the rows that are already there. It is written\ndown in the query log's own record, because clearing a column is a thing somebody\ndid.\n\nFirst it measures what it can write, about the size of the rows of the log and of the index of\nthe column, and refuses with 507 `no-room` where the disk does not hold that: nothing is\ncleared, and the detail names both figures.\n\nRole: `operator` or `admin`.",
         "operationId": "redact",
         "parameters": [
           {
@@ -4503,6 +4503,16 @@
           },
           "503": {
             "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4891,7 +4901,7 @@
             }
           },
           "409": {
-            "description": "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none",
+            "description": "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen primary zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4911,7 +4921,7 @@
             }
           },
           "422": {
-            "description": "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`",
+            "description": "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze (ADR-332). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6112,7 +6122,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "What happened, hour by hour.",
-        "description": "From the buckets, which are kept for five years (1826 days) after the hour they count, so they\noutlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in\nthe minutes after it ended, are counted from the query log where the buckets do not hold all of\nit yet, and `counting` marks them. One count of them answers every read of the statistics for\n10 seconds, so they can be that far behind the log. An older hour answers what was folded of\nit, or is absent, until the folding reaches it.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
+        "description": "From the buckets, which are kept for five years (1826 days) after the hour they count, so they\noutlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in\nthe minutes after it ended, are counted from the query log where the buckets do not hold all of\nit yet, and `counting` marks them. One count of them answers every read of the statistics for\n10 seconds, so they can be that far behind the log. Such an hour that the read did not count\nanswers what was folded of it, and `behind` marks it. An older hour answers what was folded of\nit, or is absent, until the folding reaches it.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
         "operationId": "hourly",
         "parameters": [
           {
@@ -6152,6 +6162,7 @@
                 "example": [
                   {
                     "authoritative": 40,
+                    "behind": false,
                     "blocked": 0,
                     "cached": 1201,
                     "counting": false,
@@ -6286,6 +6297,7 @@
                 },
                 "example": {
                   "answers": 51234,
+                  "behind": false,
                   "counting": true,
                   "p50": {
                     "from_us": 0,
@@ -8358,7 +8370,7 @@
         ],
         "responses": {
           "200": {
-            "description": "One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag",
+            "description": "One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag",
             "headers": {
               "etag": {
                 "schema": {
@@ -8383,6 +8395,12 @@
                       "modified_at": 1793534400,
                       "off": true,
                       "record": "www.example.net. 300 IN A 192.0.2.9"
+                    },
+                    {
+                      "modified_at": 1793534400,
+                      "off": false,
+                      "record": "pc.example.net. 3600 IN A 192.0.2.30",
+                      "refreshed_at": 1793620800
                     }
                   ],
                   "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d",
@@ -10899,13 +10917,28 @@
       "Hour": {
         "type": "object",
         "description": "One hour of the aggregates.",
-        "required": ["hour", "queries", "blocked", "cached", "failed", "p50_us", "p95_us", "p99_us", "counting"],
+        "required": [
+          "hour",
+          "queries",
+          "blocked",
+          "cached",
+          "failed",
+          "p50_us",
+          "p95_us",
+          "p99_us",
+          "counting",
+          "behind"
+        ],
         "properties": {
           "authoritative": {
             "type": ["integer", "null"],
             "format": "int64",
             "description": "How many this server answered from a zone that it holds: a `local` answer with the AA bit.\nAt most `local`. An alias of a zone that an upstream finished counts in `forwarded` or\n`recursed` alone. A question of an older build has no AA bit, so the count can be short in\nthe hour of an upgrade. Absent for an hour that an older build counted.",
             "minimum": 0
+          },
+          "behind": {
+            "type": "boolean",
+            "description": "Whether the hour answers what was folded of it, though rows of it wait that the answer did\nnot count: the hour holds more than 30 000 rows, or the read waited a second for another\ncount. Such an hour can be minutes behind the query log, and `counting` is true too. It is\n`false` for an hour counted from the query log, which is 10 seconds behind it at most, and\nfor every hour that the folding has reached. One exception: after a restart, until the\nfirst fold reaches the rows that the server wrote since, the read cannot tell which rows of\nan hour of more than 30 000 rows wait, so such an hour can read `true` though it is folded."
           },
           "blocked": {
             "type": "integer",
@@ -10921,7 +10954,7 @@
           },
           "counting": {
             "type": "boolean",
-            "description": "Whether the hour is still being counted. It is `true` for the hour that holds now, and for\nthe hour before it where rows of it wait for a fold. Such an hour comes from the query log,\nup to 10 seconds behind it, or from what was folded of it where the hour holds more than\n30 000 rows or the read waited a second for another count. An hour that reads `false` can\nstill change: a later fold, or a row written late into it, can move its counts."
+            "description": "Whether the hour is still being counted. It is `true` for the hour that holds now, and for\nthe hour before it where rows of it wait for a fold. Such an hour comes from the query log,\nup to 10 seconds behind it, or from what was folded of it where the hour holds more than\n30 000 rows or the read waited a second for another count. `behind` tells the two apart.\nAn hour that reads `false` can still change: a later fold, or a row written late into it,\ncan move its counts."
           },
           "devices": {
             "type": ["integer", "null"],
@@ -11189,7 +11222,7 @@
       "Latency": {
         "type": "object",
         "description": "How long the answers of a range of hours took, at the middle and at the tail.",
-        "required": ["answers", "queries", "counting"],
+        "required": ["answers", "queries", "counting", "behind"],
         "properties": {
           "answers": {
             "type": "integer",
@@ -11197,9 +11230,13 @@
             "description": "How many answers the figures count: the questions of the hours of the range that keep\ntheir bands of time.",
             "minimum": 0
           },
+          "behind": {
+            "type": "boolean",
+            "description": "Whether an hour of the range answers what was folded of it, though rows of it wait that the\nfigures do not count: the hour holds more than 30,000 rows, or another read counted it for\nlonger than 1 second. The figures can then be minutes behind the query log, and they hold\nnone of the questions of such an hour before its first fold. `counting` is true too."
+          },
           "counting": {
             "type": "boolean",
-            "description": "Whether an hour of the range is still being counted, as `counting` of\n`GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding\nhas not reached all of its rows. Such an hour is counted from the query log, up to 10\nseconds behind it. Where the hour has more than 30,000 rows, or another read counts it for\nlonger than 1 second, it answers what was folded of it, which can be minutes behind, and\nnone of its questions before its first fold. It is true then too."
+            "description": "Whether an hour of the range is still being counted, as `counting` of\n`GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding\nhas not reached all of its rows. Such an hour is counted from the query log, up to 10\nseconds behind it. Where the hour has more than 30,000 rows, or another read counts it for\nlonger than 1 second, it answers what was folded of it, which can be minutes behind, and\nnone of its questions before its first fold. It is true then too, and `behind` says so."
           },
           "p50": {
             "oneOf": [
@@ -12637,6 +12674,13 @@
           "record": {
             "type": "string",
             "description": "The record: owner, lifetime, class, type and data, with every name absolute. The data is in\nthe text form where the reader of a zone file takes it, and in the generic form of RFC 3597\notherwise, so the line reads back into the same record."
+          },
+          "refreshed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The time of the `;refreshed=` mark of a record that ages (ADR-156), in seconds since 1970.\nAbsent on a record that does not age, and on a record that is turned off. A refresh moves\nit and leaves `modified_at`. The mark is part of the files of the zone, so a refresh moves\nthe version and the entity tag, and one version gives one `refreshed_at`.",
+            "example": 1793534400,
+            "minimum": 0
           }
         }
       },
