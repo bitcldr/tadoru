@@ -2844,6 +2844,25 @@ export type NodePatch = {
 };
 
 /**
+ * The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.
+ */
+export type NsTtlRow = {
+    /**
+     * The lifetime of a new NS set, one that the zone does not serve, where an add names none,
+     * in seconds: `set`, else `ns_ttl` of `[zones]`, else the `default_ttl` of the zone, else
+     * `default_ttl` of `[zones]`. An add to a served NS set, the apex included, keeps the
+     * lifetime of that set.
+     */
+    in_force: number;
+    /**
+     * The `ns_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone
+     * inherits. Sent back as `ns_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and `null`
+     * clears it.
+     */
+    set: number | null;
+};
+
+/**
  * One new root key that waits out its 30 days.
  */
 export type PendingKeyHealth = {
@@ -5198,6 +5217,13 @@ export type ZoneRow = {
      */
     name: string;
     /**
+     * The lifetime of a new NS set, one that the zone does not serve, where an add names none,
+     * with the key of `zone.toml` that sets it. Present for a primary zone on
+     * `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no
+     * such key.
+     */
+    ns_ttl?: NsTtlRow;
+    /**
      * Why the zone is not served as usual, in plain words. Present with `serving` alone.
      */
     reason?: string | null;
@@ -7333,7 +7359,7 @@ export type RedactErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The query log is not running (`unavailable`), it is still opening its database (`query-log-starting`), or it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`). That last one cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
     /**
@@ -8742,7 +8768,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history
      */
     200: ZoneRow;
 };

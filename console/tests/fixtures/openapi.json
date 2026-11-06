@@ -4458,7 +4458,7 @@
       "post": {
         "tags": ["query log"],
         "summary": "Clear a column in the rows already written.",
-        "description": "Turning a privacy setting off stops new rows carrying a value (`12-privacy-levels.md`).\nThis clears the rows that are already there. It is written\ndown in the query log's own record, because clearing a column is a thing somebody\ndid.\n\nFirst it measures what it can write, about the size of the rows of the log and of the index of\nthe column, and refuses with 507 `no-room` where the disk does not hold that: nothing is\ncleared, and the detail names both figures.\n\nRole: `operator` or `admin`.",
+        "description": "Turning a privacy setting off stops new rows carrying a value (`12-privacy-levels.md`).\nThis clears the rows that are already there. It is written\ndown in the query log's own record, because clearing a column is a thing somebody\ndid.\n\nFirst it measures what it can write, about the size of the rows of the log and of the index of\nthe column, and refuses with 507 `no-room` where the disk does not hold that: nothing is\ncleared, and the detail names both figures.\n\nA redaction of `client` keeps the counts of each hour first, by the privacy settings. Before\nthe query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.\nA running server reads them before it serves the API, so it does not send this answer: it is\na guard.\n\nRole: `operator` or `admin`.",
         "operationId": "redact",
         "parameters": [
           {
@@ -4572,7 +4572,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The query log is not running (`unavailable`), it is still opening its database (`query-log-starting`), or it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`). That last one cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7362,7 +7362,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
+            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
             "headers": {
               "cache-control": {
                 "schema": {
@@ -12322,6 +12322,25 @@
         },
         "additionalProperties": false
       },
+      "NsTtlRow": {
+        "type": "object",
+        "description": "The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.",
+        "required": ["set", "in_force"],
+        "properties": {
+          "in_force": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The lifetime of a new NS set, one that the zone does not serve, where an add names none,\nin seconds: `set`, else `ns_ttl` of `[zones]`, else the `default_ttl` of the zone, else\n`default_ttl` of `[zones]`. An add to a served NS set, the apex included, keeps the\nlifetime of that set.",
+            "minimum": 0
+          },
+          "set": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The `ns_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone\ninherits. Sent back as `ns_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and `null`\nclears it.",
+            "minimum": 0
+          }
+        }
+      },
       "PendingKeyHealth": {
         "type": "object",
         "description": "One new root key that waits out its 30 days.",
@@ -14904,6 +14923,10 @@
           "name": {
             "type": "string",
             "description": "The apex of the zone, with its final dot."
+          },
+          "ns_ttl": {
+            "$ref": "#/components/schemas/NsTtlRow",
+            "description": "The lifetime of a new NS set, one that the zone does not serve, where an add names none,\nwith the key of `zone.toml` that sets it. Present for a primary zone on\n`GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no\nsuch key."
           },
           "reason": {
             "type": ["string", "null"],

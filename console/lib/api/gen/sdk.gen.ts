@@ -606,6 +606,11 @@ export const queries = <ThrowOnError extends boolean = false>(options?: Options<
  * the column, and refuses with 507 `no-room` where the disk does not hold that: nothing is
  * cleared, and the detail names both figures.
  *
+ * A redaction of `client` keeps the counts of each hour first, by the privacy settings. Before
+ * the query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.
+ * A running server reads them before it serves the API, so it does not send this answer: it is
+ * a guard.
+ *
  * Role: `operator` or `admin`.
  */
 export const redact = <ThrowOnError extends boolean = false>(options: Options<RedactData, ThrowOnError>): RequestResult<RedactResponses, RedactErrors, ThrowOnError> => (options.client ?? client).post<RedactResponses, RedactErrors, ThrowOnError>({

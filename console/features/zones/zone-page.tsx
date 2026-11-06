@@ -15,6 +15,7 @@ import { RecordDialog, type RecordDialogMode } from "@/features/zones/record-dia
 import { RecordsReview } from "@/features/zones/records-review"
 import { RECORDS_SHOWN } from "@/features/zones/record-pages"
 import { RecordsTable, type RecordsEditing } from "@/features/zones/records-table"
+import { NsTtlPanel } from "@/features/zones/ns-ttl-panel"
 import { StubPanel } from "@/features/zones/stub-panel"
 import { TransfersPanel } from "@/features/zones/transfers-panel"
 import { ReplaceDialog } from "@/features/zones/replace-dialog"
@@ -203,6 +204,7 @@ function ZoneBody({ id }: { id: string }) {
       <StaleProblem problem={error} />
       {stub && stubRow ? <StubPanel panel={stubPanel(stubRow, i18n.language)} /> : null}
       {zone.data.kind === "primary" ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
+      {zone.data.kind === "primary" ? <NsTtlPanel zone={zone.data} /> : null}
       {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
       {turnOnToEdit(zone.data, role) ? (
         <div className="flex flex-wrap items-center gap-3">

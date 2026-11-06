@@ -230,8 +230,8 @@ The header has these buttons:
   "Change a zone" below describe them.
 
 A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
-has no records and no download. A primary zone has the panel "Transfers and NOTIFY" under the
-header.
+has no records and no download. A primary zone has the panels "Transfers and NOTIFY" and "NS
+records" under the header.
 
 ## A stub zone
 
@@ -369,6 +369,27 @@ check a change of `zone.toml` before the save, so the review says nothing about 
 "Cancel" and the other ways to close work as in "Add zone": with a change, the first one turns
 "Cancel" into "Discard changes". While the save sends, nothing closes the panel. When the panel
 closes, the focus goes back to "Edit".
+
+## NS records
+
+An NS record names a name server of a zone: a server that answers for the names of the zone. The
+panel "NS records" shows "Lifetime of the NS records", the lifetime that this zone gives to a new
+set of NS records. The lifetime, or time to live, is how long other servers keep a copy of a
+record. On the server, the setting is `ns_ttl` in the file `zones/<zone-id>/zone.toml`. A stub
+zone has no such panel.
+
+The setting acts on the NS records that you add without a lifetime at a name that has no NS
+records yet, such as a delegation to a child zone. A new NS record beside the NS records of its
+name takes their lifetime. That is true for the name of the zone itself too. The NS records that
+the zone already has keep their lifetimes.
+
+- The value is the number of seconds of the zone, such as "3600 seconds", or "Not set".
+- "In force" under it is the lifetime that a new set of NS records gets now: the NS records that
+  you add without a lifetime at a name that has none. "From this zone" means that the zone sets
+  it. "From the DNS settings or the default time to live of the zone" means that the zone inherits
+  it. The server then takes "Lifetime of the NS records" of the DNS page. If that is not set, it
+  takes the default time to live of the zone, or else "Default time to live" of the DNS page. The link "DNS settings" opens the "Zones" tab of the DNS page.
+- Click the label to read what the setting does, and the title to read what an NS record is.
 
 ## ANAME records
 
