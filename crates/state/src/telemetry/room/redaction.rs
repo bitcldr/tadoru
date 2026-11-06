@@ -8,10 +8,13 @@
 //! nothing is lost, but the other state stores share that disk. So the redaction measures what it
 //! can write first.
 //!
-//! The figure is a sum of upper bounds, each of what one part of the redaction can write, from the
-//! header of the file and a few seeks of its indexes.
+//! The figure is a sum of upper bounds, each of what one part of the redaction can write. A quick
+//! figure reads the header and a few seeks of the indexes. Where it does not fit, an exact measure
+//! of the trees and of the waiting hours runs, for [`BUDGET`] at most; past it the quick figure
+//! decides. The free space is read again just before the decision.
 
 use std::path::Path;
+use std::time::Instant;
 
 use rusqlite::{Connection, params};
 
@@ -20,6 +23,9 @@ use crate::error::StoreError;
 use crate::telemetry::{
     Column, HOUR_MS, MAX_NAME_TEXT, Privacy, Reading, TOP_PER_HOUR, pages, scrub,
 };
+
+/// How long the exact measure may hold the writer (decision 186).
+pub(in crate::telemetry) const BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The bytes of the counts of one hour, its bucket and its types and codes, at most (ADR-320).
 const COUNTS_HOUR_BYTES: u64 = 2560;
@@ -37,6 +43,19 @@ pub(in crate::telemetry) const TEMP_ROW_BYTES: u64 = 64;
 
 /// The bytes of the `-shm` for each 4096 frames of the write-ahead log.
 const SHM_PER_4096_FRAMES: u64 = 32 * 1024;
+
+/// How the figure was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::telemetry) enum Found {
+    /// From the header and a few seeks of the indexes.
+    Quick,
+    /// From the pages of the trees that the redaction writes, and from the waiting hours.
+    Exact,
+    /// No row carries the column, so the `UPDATE` writes nothing.
+    NothingToClear,
+    /// The exact measure ran past [`BUDGET`], and the quick figure decides.
+    OutOfTime,
+}
 
 /// What a redaction can write, by part, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -117,6 +136,72 @@ struct Fold {
     freed_pages: u64,
     /// The largest temporary file of its sorts.
     temp: u64,
+}
+
+/// The size of a measure in a redaction.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::telemetry) struct Measured {
+    pub(in crate::telemetry) figure: Figure,
+    pub(in crate::telemetry) found: Found,
+}
+
+/// Measure what a redaction of `column` can write, inside its transaction and before its first
+/// write. `fits` says whether a figure fits; where it does not, the exact measure runs, and its
+/// figure, or the quick one past its time, is the answer.
+pub(in crate::telemetry) fn measure(
+    connection: &Connection,
+    column: Column,
+    purge: bool,
+    privacy: &Privacy,
+    fits: &dyn Fn(&Figure) -> Narrow,
+) -> Result<Measured, StoreError> {
+    let shape = shape(connection)?;
+    let reading = privacy.known().then(|| privacy.reading());
+    let folds = column == Column::Client && reading.is_some();
+    let hour_rows = match folds {
+        true => hour_rows(connection, &shape)?,
+        false => 0,
+    };
+    let quick = quick(
+        &shape,
+        hour_rows,
+        column,
+        purge,
+        folds.then_some(reading).flatten(),
+    );
+    match fits(&quick) {
+        Narrow::No => {
+            return Ok(Measured {
+                figure: quick,
+                found: Found::Quick,
+            });
+        }
+        Narrow::Yes => {}
+    }
+    Ok(
+        match exact(
+            connection,
+            &shape,
+            column,
+            purge,
+            folds.then_some(reading).flatten(),
+        )? {
+            Some((figure, found)) => Measured { figure, found },
+            None => Measured {
+                figure: quick,
+                found: Found::OutOfTime,
+            },
+        },
+    )
+}
+
+/// Whether the exact measure is worth its time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::telemetry) enum Narrow {
+    /// The quick figure decides: it fits, or the exact one could not make it fit.
+    No,
+    /// The quick figure does not fit, and the exact one can be smaller.
+    Yes,
 }
 
 /// The pages of the file and the bounds of its rows, from the header and six seeks: each
@@ -443,6 +528,251 @@ fn quick(
     )
 }
 
+/// The time of the exact measure: [`BUDGET`], or what a test sets on its thread.
+fn budget() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(budget) = tests::BUDGET.with(std::cell::Cell::get) {
+        return budget;
+    }
+    BUDGET
+}
+
+/// The figure from the trees themselves and the waiting hours, or `None` where the measure ran past
+/// its time.
+fn exact(
+    connection: &Connection,
+    shape: &Shape,
+    column: Column,
+    purge: bool,
+    folds: Option<Reading>,
+) -> Result<Option<(Figure, Found)>, StoreError> {
+    let deadline = Instant::now() + budget();
+    let out_of_time = || Instant::now() >= deadline;
+    connection.progress_handler(1000, Some(move || Instant::now() >= deadline));
+    let measured = measured(connection, shape, column, purge, folds, &out_of_time);
+    connection.progress_handler(1000, None::<fn() -> bool>);
+    match measured {
+        Ok(found) => Ok(Some(found)),
+        Err(_) if out_of_time() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The exact measure, which ends with an error where `stopped` answers true or SQLite interrupts.
+fn measured(
+    connection: &Connection,
+    shape: &Shape,
+    column: Column,
+    purge: bool,
+    folds: Option<Reading>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(Figure, Found), StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
+    let carried: bool = connection
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM queries WHERE {})",
+                column.carried()
+            ),
+            [],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    let fold = match folds {
+        Some(reading) => Some(waiting_fold(connection, shape, reading, stopped)?),
+        None => None,
+    };
+    let lists = match purge {
+        true => {
+            let tables: &[&str] = match column {
+                Column::Name => &["stats_domains", "stats_blocked"],
+                Column::Client => &["stats_clients"],
+            };
+            pages_of(trees_bytes(connection, tables, stopped)?, shape.page_size)
+        }
+        false => 0,
+    };
+    if !carried {
+        return Ok((
+            figure(shape, column, purge, 0, 0, lists, fold),
+            Found::NothingToClear,
+        ));
+    }
+    // `dbstat` names the overflow pages of a row with the tree of its table.
+    let table = pages_of(tree_bytes(connection, "queries", stopped)?, shape.page_size);
+    let index = pages_of(
+        tree_bytes(connection, column.index(), stopped)?,
+        shape.page_size,
+    );
+    Ok((
+        figure(shape, column, purge, table, index, lists, fold),
+        Found::Exact,
+    ))
+}
+
+/// The statement that reads the time of each waiting row, in the order of the key: a walk of the
+/// rows past the watermark with no sort, so the measure writes no temporary file (RC-R2-003).
+pub(in crate::telemetry) const WAITING_AT: &str = "SELECT at FROM queries
+  WHERE id > COALESCE((SELECT folded_rowid FROM stats_watermark WHERE id = 1), 0)";
+
+/// The statement that reads the rows of one hour that the fold counts, and their longest keys,
+/// with no sort.
+pub(in crate::telemetry) const HOUR_KEYS: &str =
+    "SELECT COUNT(*), COALESCE(MAX(length(CAST(name AS BLOB))), 0),
+            COALESCE(MAX(length(CAST(client AS BLOB))), 0)
+       FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'";
+
+/// The lists of an hour and the column of their key.
+const LISTS: [(&str, &str, bool); 3] = [
+    ("stats_domains", "name", true),
+    ("stats_blocked", "name", true),
+    ("stats_clients", "client", false),
+];
+
+/// What the fold of the waiting hours writes. It rebuilds an hour from all of its rows: its lists
+/// from the keys of its questions, which bound the new pages, and in place of the lists that the
+/// hour holds now, which it frees, whatever their size (RC-R2-001). The sorts: the one that finds
+/// the waiting hours, over every waiting row, an update too, and those of the lists of one hour at a
+/// time (RC-R2-002). No statement here sorts, so the measure itself writes no temporary file.
+fn waiting_fold(
+    connection: &Connection,
+    shape: &Shape,
+    reading: Reading,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Fold, StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
+    let mut hours = std::collections::BTreeSet::new();
+    let mut waiting = 0u64;
+    {
+        let mut statement = connection.prepare(WAITING_AT).map_err(failed)?;
+        let mut rows = statement.query([]).map_err(failed)?;
+        loop {
+            if waiting.is_multiple_of(1024) && stopped() {
+                return Err(StoreError::failed(
+                    "measuring a redaction",
+                    &"the measure ran out of its time",
+                ));
+            }
+            let Some(row) = rows.next().map_err(failed)? else {
+                break;
+            };
+            let at: i64 = row.get(0).map_err(failed)?;
+            hours.insert(at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS));
+            waiting += 1;
+        }
+    }
+    let mut fold = Fold {
+        temp: waiting.saturating_mul(PENDING_ROW_BYTES),
+        ..Fold::default()
+    };
+    let mut keys = connection.prepare(HOUR_KEYS).map_err(failed)?;
+    for hour in hours {
+        let (rows, name_key, client_key) = keys
+            .query_row(params![hour, hour + HOUR_MS], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?.unsigned_abs(),
+                    row.get::<_, i64>(1)?.unsigned_abs(),
+                    row.get::<_, i64>(2)?.unsigned_abs(),
+                ))
+            })
+            .map_err(failed)?;
+        // An hour of updates alone loses its lists, and gets none.
+        for (table, column, of_names) in LISTS {
+            let rewritten = rows == 0
+                || match of_names {
+                    true => reading.names,
+                    false => reading.clients,
+                };
+            if !rewritten {
+                continue;
+            }
+            let (held, longest): (i64, i64) = connection
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*), COALESCE(MAX(length(CAST({column} AS BLOB))), 0)
+                           FROM {table} WHERE hour = ?1"
+                    ),
+                    params![hour],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(failed)?;
+            fold.freed_pages = fold.freed_pages.saturating_add(list_pages(
+                held.unsigned_abs(),
+                longest.unsigned_abs(),
+                shape.page_size,
+            ));
+        }
+        if rows == 0 {
+            continue;
+        }
+        let entries = rows.saturating_add(1).min(LIST_ENTRIES);
+        fold.new_pages = fold.new_pages.saturating_add(hour_pages(
+            reading,
+            entries,
+            name_key,
+            entries,
+            client_key,
+            shape.page_size,
+        ));
+        let key = name_key.max(client_key);
+        fold.temp = fold.temp.max(sort_bytes(rows, rows, key));
+    }
+    Ok(fold)
+}
+
+/// The bytes of the pages of the tables `tables` and of every index on them, read a page a row so
+/// that `stopped` is asked each 1024 pages (a sum of `aggregate = 1` walks a whole tree in one
+/// step, review R-LM-003).
+fn trees_bytes(
+    connection: &Connection,
+    tables: &[&str],
+    stopped: &dyn Fn() -> bool,
+) -> Result<u64, StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
+    let mut total = 0u64;
+    for table in tables {
+        let trees: Vec<String> = connection
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE tbl_name = ?1 AND type IN ('table', 'index')",
+            )
+            .and_then(|mut statement| statement.query_map([table], |row| row.get(0))?.collect())
+            .map_err(failed)?;
+        for tree in trees {
+            total = total.saturating_add(tree_bytes(connection, &tree, stopped)?);
+        }
+    }
+    Ok(total)
+}
+
+/// The bytes of the pages of one tree.
+fn tree_bytes(
+    connection: &Connection,
+    tree: &str,
+    stopped: &dyn Fn() -> bool,
+) -> Result<u64, StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
+    let mut statement = connection
+        .prepare("SELECT pgsize FROM dbstat WHERE name = ?1")
+        .map_err(failed)?;
+    let mut rows = statement.query([tree]).map_err(failed)?;
+    let mut pages = 0u64;
+    let mut total = 0u64;
+    loop {
+        if pages.is_multiple_of(1024) && stopped() {
+            return Err(StoreError::failed(
+                "measuring a redaction",
+                &"the measure ran out of its time",
+            ));
+        }
+        let Some(row) = rows.next().map_err(failed)? else {
+            return Ok(total);
+        };
+        let bytes: i64 = row.get(0).map_err(failed)?;
+        total = total.saturating_add(bytes.unsigned_abs());
+        pages += 1;
+    }
+}
+
 /// The free space of the file system of the query log, or `None` with a warning where it cannot be
 /// read.
 pub(in crate::telemetry) fn free_space(path: &Path, stage: &str) -> Option<u64> {
@@ -461,7 +791,9 @@ pub(in crate::telemetry) fn free_space(path: &Path, stage: &str) -> Option<u64> 
 }
 
 /// Measure the room of a redaction of `column`, inside its transaction and before its first write,
-/// and write it to the log with the free space of the disk.
+/// and write it to the log with the free space of the disk. The free space is read before the
+/// measure, which decides whether the exact one runs, and again after it, whatever the first
+/// reading gave; a second reading that fails leaves the first.
 pub(in crate::telemetry) fn room_of(
     connection: &Connection,
     path: &Path,
@@ -469,19 +801,21 @@ pub(in crate::telemetry) fn room_of(
     purge: bool,
     privacy: &Privacy,
 ) -> Result<(), StoreError> {
-    let shape = shape(connection)?;
-    let folds = (column == Column::Client && privacy.known()).then(|| privacy.reading());
-    let rows = match folds {
-        Some(_) => hour_rows(connection, &shape)?,
-        None => 0,
+    let first = free_space(path, "before the measure");
+    let fits = |figure: &Figure| -> Narrow {
+        match first.is_some_and(|free| needed(figure, true) > free) {
+            true => Narrow::Yes,
+            false => Narrow::No,
+        }
     };
-    let figure = quick(&shape, rows, column, purge, folds);
-    let free = free_space(path, "before the redaction");
+    let measured = measure(connection, column, purge, privacy, &fits)?;
+    let free = free_space(path, "after the measure").or(first);
     tracing::info!(
         column = column.label(),
-        needed = needed(&figure, true),
+        needed = needed(&measured.figure, true),
         free,
-        temp = figure.temp,
+        temp = measured.figure.temp,
+        found = ?measured.found,
         "measured the room of a redaction"
     );
     Ok(())
@@ -490,7 +824,15 @@ pub(in crate::telemetry) fn room_of(
 /// What tests set and read of the figure.
 #[cfg(test)]
 pub(in crate::telemetry) mod tests {
+    use std::cell::Cell;
+    use std::time::Duration;
+
     use super::*;
+
+    thread_local! {
+        /// The time of the exact measure on this thread, in place of [`BUDGET`].
+        pub(in crate::telemetry) static BUDGET: Cell<Option<Duration>> = const { Cell::new(None) };
+    }
 
     /// The reading of the switches that a redaction of `column` folds with.
     fn folds(column: Column, privacy: &Privacy) -> Option<Reading> {
@@ -507,6 +849,25 @@ pub(in crate::telemetry) mod tests {
         let shape = shape(connection).unwrap_or_else(|error| panic!("{error}"));
         let rows = hour_rows(connection, &shape).unwrap_or_else(|error| panic!("{error}"));
         quick(&shape, rows, column, purge, folds(column, privacy))
+    }
+
+    /// The exact figure of a redaction of `column`, with no time limit.
+    pub(in crate::telemetry) fn exact_figure(
+        connection: &Connection,
+        column: Column,
+        purge: bool,
+        privacy: &Privacy,
+    ) -> (Figure, Found) {
+        let shape = shape(connection).unwrap_or_else(|error| panic!("{error}"));
+        measured(
+            connection,
+            &shape,
+            column,
+            purge,
+            folds(column, privacy),
+            &|| false,
+        )
+        .unwrap_or_else(|error| panic!("{error}"))
     }
 
     /// The pages of one list, for a test of its bound.

@@ -105,6 +105,8 @@ mod recount;
 #[cfg(test)]
 mod recount_tests;
 #[cfg(test)]
+mod redact_exact_tests;
+#[cfg(test)]
 mod redact_figure_tests;
 mod room;
 mod scrub;
@@ -1591,6 +1593,14 @@ impl Column {
                  OR client_group IS NOT NULL
                  OR transport IS NOT NULL"
             }
+        }
+    }
+
+    /// The index that holds this column, which its redaction rewrites.
+    pub(crate) const fn index(self) -> &'static str {
+        match self {
+            Self::Name => "queries_by_name",
+            Self::Client => "queries_by_client",
         }
     }
 
