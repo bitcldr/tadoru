@@ -26,6 +26,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | The entity tag of the new revision in `Applied`                            | none   | A form after a save                   |
 | The body key of a refusal of `POST /api/zones`, in `setting`               | none   | The Add zone dialog                   |
 | A read of `dnssec` and `rebind_protection` of a stub                       | none   | The Add zone dialog, a stub page      |
+| The setting in the refusal of a negative value of a whole-number setting   | none   | Every settings form                   |
 | A comment, an expiry time and a replace flag of a record (11.01)           | none   | The record dialog, the records table  |
 | A read of `ns_ttl` of `zone.toml` in `GET /api/zones/{id}` (11.01)         | none   | The page of one zone                  |
 | The switch `record_expiry` of a zone and its two refusals (11.01)          | none   | The page of one zone, a rollback      |
