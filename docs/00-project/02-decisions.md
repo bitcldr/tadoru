@@ -9794,6 +9794,9 @@ number is to confirm at landing.
     first figure is about twice the log without its lists, and the exact one about the size of the
     rows of the log.
   - The check holds the writer for up to 5 s more on a nearly full disk, and rows wait meanwhile.
+    Superseded in part by ADR-335: the first figure of a redaction of `client` walks the rows that
+    wait, with a cooperative budget of 2 s, whatever the free space, and points 2 and 3 count the
+    fold as ADR-335 says.
   - The figure is of one moment: another process can still fill the disk after it, and SQLite then
     rolls the redaction back, as before. The temporary directory is found in SQLite's own order; a
     build of SQLite with another order is outside the check.
@@ -9927,3 +9930,44 @@ draft). Zeus decisions 202 and 203 give the names of the zone clock.
   - `manual/zones.md`, `manual/api.md`, `manual/cli.md`, `manual/configuration.md`,
     `manual/observability.md`, `manual/backup.md` and `manual/troubleshooting.md` change with the
     tasks of the feature file.
+
+## ADR-335: The first figure of a redaction walks the rows that wait, and counts the fold whatever the switches (amends ADR-333)
+
+Decided 2026-11-06 by the maintainer (decision 227), with the tasks of the waiting hours and of the
+freed lists of `10-web-console/06-query-log.md` (reviews RC-R3-001 and RC-R3-002, plan pass
+RG-P-001 to RG-P-009, decisions 217, 226, 228 and 229). The number is to confirm at landing.
+
+- **Context:**
+  - ADR-333 point 3 has the quick figure read the header and a few seeks. Its waiting hours were a
+    range of time from the first waiting row, and the fold rebuilds the hour of every waiting row,
+    wherever the clock put it.
+  - ADR-333 point 2 counts the fold with full lists. The lists that it counted followed the privacy
+    switches, but the fold clears all three lists of an hour of updates alone, and a reload of the
+    switches does not wait for the writer.
+  - ADR-333 says that the check holds the writer for up to 5 s more on a nearly full disk. A walk of
+    the waiting rows holds it on every disk.
+- **Decision:**
+    1. Amends point 3. The quick figure of a redaction of `client` reads the times of the rows that
+     wait, in the order of their identifiers, at most 65,536 rows with a budget of 2 s, and follows
+     the passes of the fold over them: each hour of each pass is a rebuild. Past its bound or its
+     time, it counts every hour of the log, each waiting row as a rebuild, and every row of the log
+     in one hour, and the log says so.
+  2. Amends point 2. Both figures count the fold whatever the switches, known or not. Each rebuild
+     writes all three lists. The fold frees every list page that the file holds, or every live page
+     where that count is not known, and what it writes: no bound for each hour holds the lists of
+     an older build. Each rebuild changes the four count trees, an hour of updates alone too, at
+     five pages a level of a tree as deep as the bits of the live pages.
+  3. Amends the consequence on the writer. The walk holds the writer whatever the free space. Its
+     budget of 2 s is cooperative: the walk checks it after each read and before it answers, so a
+     walk past its time never counts as complete, but a read that blocks on the disk runs to its
+     end, and the seeks in each hour that it found follow it with no limit of time. Where the quick
+     figure does not fit, the exact measure holds the writer for up to 5 s on top.
+- **Why:** the figure stays an upper bound of what the fold writes, whatever the clock did, the
+  switches do and the history of the file holds, and the budget of the walk keeps a backlog from
+  holding the writer long, though not for a strict time.
+- **Consequences:**
+  - The first figure of a redaction of `client` grows by the lists of the file, and by about 30 MiB
+    a rebuild at pages of 4 KiB. On a nearly full disk the exact measure runs more often, and a
+    measure that does not end in time refuses more often. Past the bound of the walk, the first
+    figure can be far larger than the log, and the refusal names it.
+  - `manual/query-log.md` and `manual/troubleshooting.md` say so.

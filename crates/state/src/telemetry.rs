@@ -109,6 +109,8 @@ mod redact_exact_tests;
 #[cfg(test)]
 mod redact_figure_tests;
 #[cfg(test)]
+mod redact_fold_tests;
+#[cfg(test)]
 mod redact_room_tests;
 #[cfg(test)]
 mod redact_walk_tests;
@@ -2779,7 +2781,7 @@ fn redact_column(
         .map_err(|error| StoreError::failed("starting a redaction", &error))?;
     // The room of the whole redaction, before its first write: the fold of `client` below writes
     // too. A refusal writes nothing (ADR-333).
-    let refused = room::redaction::room_of(connection, path, column, purge, privacy)
+    let refused = room::redaction::room_of(connection, path, column, purge)
         .map(|room| room.refusal(path, column));
     match refused {
         Ok(None) => {}

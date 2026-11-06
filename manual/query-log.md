@@ -547,11 +547,15 @@ Nothing is cleared, and no record is written. For a redaction of `name`, the fir
 the header of the file and a few entries of its indexes, and is about twice the log without its
 lists. A redaction of `client` also folds the rows that wait. Its first figure reads those rows too,
 up to 65,536 of them, with a budget of 2 seconds, and finds the hours that they are in, whatever the
-clock of the machine did. It counts each time that the fold rebuilds an hour, with full lists of the
-longest names, written and freed: about 30 MiB at pages of 4 KiB. Where more rows wait, or the read
-takes longer, it counts every hour of the log, and each waiting row as a rebuild. This read holds
-the writer. It checks its budget after each row, so a slow read of the disk can run past it, and a
-seek in each hour that it found follows it, with no limit of time.
+clock of the machine did. It counts each time that the fold rebuilds an hour: all three lists of the
+hour at the longest names, written and freed, about 30 MiB at pages of 4 KiB, and the pages of its
+counts. It counts all three lists whatever the privacy switches, because a reload of the
+configuration can turn a switch on while the fold runs. It also counts as freed every list page that
+the file holds, or every live page of the file where that count is not known: the fold clears all
+the lists of an hour that holds only updates, with the switches on or off. Where more rows wait, or
+the read takes longer, it counts every hour of the log, and each waiting row as a rebuild. This read
+holds the writer. It checks its budget after each row, so a slow read of the disk can run past it,
+and a seek in each hour that it found follows it, with no limit of time.
 Where the first figure does not fit, the server measures the rows, the index and the waiting hours
 for 5 seconds at most, which gives a figure about the size of the rows of the log, and uses the
 first figure if the measure does not end in time. The server reads the free space before the
@@ -563,10 +567,6 @@ directory that SQLite uses for them: `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/us
 the first one that the server can write. Where that directory is on another disk, the redaction
 checks it on its own, also where the disk of the state root cannot be read. Where the server cannot
 read the free space of that disk, it does not check the temporary files, and the log says so.
-
-The check does not cover every case yet. The first figure can count too little where a redaction
-of `client` clears old lists of names with both privacy switches off. Before a redaction of a large
-log, keep free space of about twice the size of the log on the disk of the state root.
 
 A request that waits more than 20 seconds for the writer answers 503 `still-clearing`, and then
 the server log says whether the redaction cleared or was refused.

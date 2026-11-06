@@ -61,7 +61,7 @@ fn the_quick_figure_is_of_the_header() {
     let (page_size, count, free) = header(&log);
     let live = count - free;
     let frame = page_size + 24;
-    let figure = quick_figure(&log.writer, Column::Name, false, &log.privacy);
+    let figure = quick_figure(&log.writer, Column::Name, false);
     assert_eq!(figure.wal, 2 * live * frame);
     assert_eq!(figure.purge, 0);
     assert_eq!(figure.kept, 0);
@@ -76,7 +76,7 @@ fn the_quick_figure_is_of_the_header() {
     assert_eq!(figure.scrub, 3 * scrub::SCRUB_PAGES * frame);
     assert_eq!(figure.margin, room::ROOM_MARGIN);
     // A purge with the count of the lists not known counts every live page as a list.
-    let purged = quick_figure(&log.writer, Column::Name, true, &log.privacy);
+    let purged = quick_figure(&log.writer, Column::Name, true);
     assert_eq!(purged.purge, live * frame);
     // With the count known, the lists leave the quick bound of the table and the index.
     log.writer
@@ -85,7 +85,7 @@ fn the_quick_figure_is_of_the_header() {
             params![live / 2],
         )
         .unwrap();
-    let known = quick_figure(&log.writer, Column::Name, true, &log.privacy);
+    let known = quick_figure(&log.writer, Column::Name, true);
     assert_eq!(known.wal, 2 * (live - live / 2) * frame);
     assert_eq!(known.purge, (live / 2) * frame);
 }
@@ -102,11 +102,11 @@ fn the_quick_fold_is_of_the_waiting_rows() {
     log.fold();
     let hours = || backlog_of(&log.writer).hours;
     assert_eq!(hours(), 0);
-    let none = quick_figure(&log.writer, Column::Client, false, &log.privacy);
+    let none = quick_figure(&log.writer, Column::Client, false);
     assert_eq!(none.fold, 0, "{none:?}");
     log.write(&questions(HOUR, 1));
     assert_eq!(hours(), 1);
-    assert!(quick_figure(&log.writer, Column::Client, false, &log.privacy).fold > 0);
+    assert!(quick_figure(&log.writer, Column::Client, false).fold > 0);
     log.write(&questions(HOUR + HOUR_MS, 1));
     assert_eq!(hours(), 2);
 }
@@ -245,10 +245,6 @@ fn a_redaction_of_a_large_log_fits_a_half_full_disk() {
         5_000,
         5_000,
         Column::Client,
-        Some(Reading {
-            names: true,
-            clients: true,
-        }),
     );
     let half = 16 * 1024 * 1024 * 1024;
     assert!(room::redaction::needed(&figure, true) <= half, "{figure:?}");

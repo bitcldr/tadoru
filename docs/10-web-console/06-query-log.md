@@ -1026,10 +1026,27 @@ what it adds too.
         twice to their terms of both figures. It shows no extra page for the second rebuild, since
         SQLite rebuilds it in the pages that the first freed, so "count each hour once" is caught by
         the property test of the walk alone (RG-002, RG-A-001).
-- [ ] The lists that a fold frees in the quick figure, apart from the privacy switches. With both
+- [x] The lists that a fold frees in the quick figure, apart from the privacy switches. With both
       switches off, a fold of `client` clears the old lists of hours whose rows are gone, and the
       quick figure counts none of them. Charge the lists that the file holds, and let the exact
       figure narrow it (RC-R3-002, the maintainer, 2026-11-05).
+      - What it built (plan pass RG-P-001, RG-P-002, RG-P-005 and RG-P-006, reviews RG-001 and
+        RG-A-002 to RG-A-006, decisions 217, 226 and 227, ADR-335). The fold of each rebuild has
+        three parts in both figures. The lists that it writes are all three, whatever the switches:
+        a reload does not wait for the writer, so it can land after the measure, between two passes,
+        or as the first reload, and the fold of `client` is counted where the switches are not known
+        yet too (RG-P-002). The lists that it frees are every list page of the file (ADR-323, or
+        every live page where that count is not known) and what it writes, in both figures: no bound
+        for each hour holds the lists of an older build, and a count and a longest key do not bound
+        the pages of the rows of an hour that a file holds scattered through a tree, which a test
+        writes (RG-P-005, RG-001). The count trees (`stats_hourly`, `stats_kept`, `stats_qtypes`,
+        `stats_rcodes`) are charged apart for each rebuild, an empty hour too, at five pages a
+        level, the most that a balance of SQLite gives back, of a tree as deep as the bits of the
+        live pages, a depth with much slack (RG-P-001, RG-A-003). Tests hold the frames of a fold of
+        empty hours over large count tables, and of a fold that inserts into dense ones, to both
+        figures. The quick figure is at least the exact one in the fold and its sorts, which the
+        property test of the walk holds (RG-P-006). The caveat of `manual/query-log.md` goes, and
+        ADR-335 records the change to ADR-333.
 - [ ] A redaction of `client` before the first reload of the privacy switches folds none of the
       rows that wait (`fold_pending` returns at once), so their devices and transports are not
       kept in `stats_kept` before the rows are cleared. Fold them, or refuse the redaction until
