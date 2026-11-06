@@ -89,19 +89,22 @@ These fields are for a primary zone:
     fields "Name server" and "Addresses of the name server" show.
   - "From a zone file": you give the records in a file. Those two fields hide, and the panel does
     not send them. The field "Zone file" shows.
-- "Zone file": click "Choose a file", then pick a master file on your computer. It is the kind of
+- "Zone file": click "Choose a file", then pick a zone file on your computer: a text file with
+  every record of the zone, such as the line `nas 300 IN A 192.168.1.10`. It is the kind of
   file that "Download zone file" saves. The file must hold every record of the zone, the SOA and
   NS records too. It must be UTF-8 text with no `$INCLUDE` line. It can be 16 MiB at most. The
   panel shows the name and the size of the file, such as `home.arpa.zone, 12 KiB`. Does the name
   of the file end with `.zone`? Then the panel fills "Name" with the rest, such as `home.arpa`.
   Did you type a name before? Then the panel keeps it. When you click "Add zone", the panel
   reads the file. It sends the file to this server and nowhere else.
-- "Name server": the name of the main name server of the zone. Leave it empty to use the name
-  server of the DNS settings.
+- "Name server": the name of the main name server of the zone, such as `ns1.home.arpa`, for the NS
+  record of the new zone. Write a name, not an address. Leave it empty to use "Primary name
+  server" of the DNS settings.
 - "Addresses of the name server": one address on each line, 16 at most. If "Name server" is empty
   or inside the zone, this field shows. An example is `ns.home.arpa` in `home.arpa`. A name server
-  inside the zone needs its addresses on the server. A name server outside the zone needs none, so
-  leave the field empty.
+  inside the zone needs its addresses on the server, because a resolver must reach the server
+  before it can ask it anything. A name server outside the zone needs none, so leave the field
+  empty.
 - "Serial number scheme": how the server changes the serial number of the zone at each change.
   Pick one of four choices. Each choice has a line under it that says what it does.
   - "The scheme of the DNS settings": the zone uses "Serial number scheme" of the DNS settings.
@@ -122,8 +125,10 @@ These fields are for a stub zone:
 
 - "Source": how the stub finds its servers. Pick one of two choices. The fields below change with
   the choice, and the other choice keeps what you typed.
-  - "Learned from its primaries": this server asks the primaries for the servers of the zone. It
-    asks again at each refresh. The field "Primaries" shows.
+  - "Learned from its primaries": the primaries are the servers that hold the zone, such as the
+    DNS servers of an office domain. This server asks them for the servers of the zone. It asks
+    again at each refresh, so it learns a new server of the office at the next refresh. The field
+    "Primaries" shows.
   - "Servers that you list": you write the servers. This server keeps them in the files of the
     zone. The page of the zone then says "From its files". The rows of the servers show.
 - "Primaries": the addresses of the servers that the stub asks. Write one address on each line, such
@@ -197,7 +202,8 @@ reader is "More actions for home.arpa". Click it, then click "Remove zone".
 The page first reads the zone, so that the question is about the zone you saw. Then it asks "Remove
 the zone
 home.arpa?" The server stops answering for the zone. It deletes the files of the zone and keeps
-its journal. Click "Remove zone" to go on, or "Cancel".
+its journal, the file where it writes the changes of the zone. Click "Remove zone" to go on, or
+"Cancel".
 
 After the removal, the page shows the toast "Zone home.arpa removed" with "Show in History", and
 reads the list again.
@@ -286,12 +292,15 @@ The panel has four rows. Each of the first two rows starts with where its value 
     says "Nobody".
   - "Nobody": the zone tells no secondary server, whatever the DNS page says.
   - "Only these servers": the zone tells its own servers, one on each line under it.
-- "Last serial served": the newest serial that the server wrote down for the name of this zone,
-  such as 2026102104. The zone never serves a serial below it. A secondary server is up to date
-  when it holds the serial in the header of the page.
-- "First serial": the serial where the history of the zone starts. Every serial of the zone stays
-  less than 2^31 (2147483648) ahead of it. At that point the zone stops, until a command on the
-  server starts a new history.
+- "Last serial served": the last serial that a zone of this name served, such as 2026102104, also an
+  earlier zone of the same name. The zone never serves a serial below it, because a secondary server
+  takes a new copy only when the serial is higher. A secondary server is up to date when it holds
+  the serial in the header of the page.
+- "First serial": the serial where the history of this name starts, also for an earlier zone of the
+  same name. Every serial of the zone stays less than 2^31 (2147483648) ahead of it, because a
+  secondary server cannot compare two serials further apart. Few zones ever reach it: with the
+  scheme `unixtime` from the first serial on, it takes about 68 years. At that point the zone stops,
+  until a command on the server starts a new history.
 
 Click the label of a serial row to read what it means. The server keeps both serials in its serial
 witness, the record of the serials that each zone served, so that a serial never goes back. If the
@@ -733,15 +742,19 @@ off while a change or a read is in progress, so you cannot send two changes at o
 - "Turn on" turns the zone on at once, with no question. The server checks the zone against the
   other zones first. If it refuses, a toast shows its words. On success, the toast says "Zone
   home.arpa turned on" with "Show in History".
-- "Freeze" asks "Freeze home.arpa?" The server writes the updates of the zone into its files and
-  takes no update until you thaw it. Use this to edit the files of the zone on the server. The
+- "Freeze" asks "Freeze home.arpa?" The server writes the updates of the zone into its files, and
+  refuses updates and changes from this console until you thaw it. An update is a change that a
+  program sends over DNS, such as a DHCP server that adds the name of a new laptop. The zone still
+  answers questions. Use this to edit the files of the zone on the server. The
   toast says "Zone home.arpa frozen at serial 2026102103".
 - "Thaw" opens a dialog. The server reads the files of the zone again and serves them. The
-  dialog has one box, "Move the serial forward". When you changed the records and not the serial,
-  turn it on. Click "Thaw". The toast says "Zone home.arpa thawed as revision 44" with "Show in
-  History". If the server refuses the files, the dialog stays open and the focus moves to the
-  words. It shows the words of the server, which name the file and the line. The zone stays
-  frozen. Fix the file and click "Thaw" again.
+  dialog has one box, "Move the serial forward". When you changed the records in the files and not
+  the serial of the SOA record, turn it on. A secondary server copies the zone again only when the
+  serial is higher. The server then moves the serial by the scheme of the zone. It keeps the rest
+  of the file as you wrote it. Click "Thaw". The toast says "Zone home.arpa thawed as revision
+  44" with "Show in History". If the server refuses the files, the dialog stays open and the focus
+  moves to the words. It shows the words of the server, which name the file and the line. The zone
+  stays frozen. Fix the file and click "Thaw" again.
 - "Replace records from a file" opens a panel at the right side of the page, or from the bottom on
   a phone. It asks "Replace the records of home.arpa?" The server deletes every record of the
   zone, also the records that are off, and serves the records of your file in their place. The serial comes from the file. The panel offers "Download zone
