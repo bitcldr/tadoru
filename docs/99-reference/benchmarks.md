@@ -2487,3 +2487,51 @@ five times.
 | 10 years | 87,600 | 53 ms                |
 
 So `GET /api/stats/latency` needs no bound of hours.
+
+## The percentiles of an hour from one band
+
+Measured 2026-11-05 in release mode, on the machine of the sections above, at a load average of 1
+to 9, by `the_fold_of_the_busiest_hour` in `crates/state/src/telemetry/measure_tests.rs`:
+
+```bash
+TADORU_RUNS=5 cargo test --release -p state --lib -- --ignored the_fold_of_the_busiest_hour --nocapture
+```
+
+The hour holds 1,000,000 questions, and the store no other row. Each figure is the median of five
+folds of the same rows, or of five calls of `bucket_of`. Two runs of each tree give the two numbers.
+The trees:
+
+- Base: `7a54d963` with the measure added. Dirty: yes, `measure_tests.rs` alone.
+- One band: the commit that adds this section, `perf(state): read each percentile of an hour from
+  the rows of its band`. A commit cannot name its own hash. Dirty: no.
+
+| What                                               | Base           | One band     |
+| -------------------------------------------------- | -------------- | ------------ |
+| The fold, times even from 0 to 5 ms                | 11.8 s, 11.9 s | 6.4 s, 6.4 s |
+| `bucket_of` alone, the same rows                   | 7.7 s, 7.8 s   | 2.3 s, 2.3 s |
+| The fold, 70 % under 100 µs and the rest 10-100 ms | 8.0 s, 8.0 s   | 6.8 s, 6.8 s |
+| `bucket_of` alone, the same rows                   | 3.9 s, 4.0 s   | 2.6 s, 2.7 s |
+
+The lines that the measure printed, base first:
+
+```text
+even, 0 to 5 ms: the fold of 1000000 rows 11.820783983s, bucket_of 7.743116656s (p50 2499, p95 4749, p99 4949 µs)
+70 % under 100 µs: the fold of 1000000 rows 8.044930975s, bucket_of 3.936209557s (p50 70, p95 84993, p99 96993 µs)
+even, 0 to 5 ms: the fold of 1000000 rows 11.865828653s, bucket_of 7.766772069s (p50 2499, p95 4749, p99 4949 µs)
+70 % under 100 µs: the fold of 1000000 rows 8.04827183s, bucket_of 3.954788508s (p50 70, p95 84993, p99 96993 µs)
+even, 0 to 5 ms: the fold of 1000000 rows 6.431471907s, bucket_of 2.320021569s (p50 2499, p95 4749, p99 4949 µs)
+70 % under 100 µs: the fold of 1000000 rows 6.773888273s, bucket_of 2.649190269s (p50 70, p95 84993, p99 96993 µs)
+even, 0 to 5 ms: the fold of 1000000 rows 6.411437199s, bucket_of 2.325223761s (p50 2499, p95 4749, p99 4949 µs)
+70 % under 100 µs: the fold of 1000000 rows 6.760245823s, bucket_of 2.651082864s (p50 70, p95 84993, p99 96993 µs)
+```
+
+The base sorts every question of the hour once for each of the three figures. One band sorts the
+rows of one band: about 16 % of the hour for each figure where the times are even, and 70 % for the
+median where the cache answers most questions, which still cuts `bucket_of` by a third. Each read
+still walks the hour in the time index, so the cost left is that walk, three times. The fold less
+`bucket_of` is 4.08 to 4.12 s in every run of both trees. The read of a band does not use the index
+of the sort by time taken: that index holds the band of every hour of the log, so its walk would
+grow with `retention_mib` and not with the hour.
+
+An earlier pair of runs at a load average of 4 to 21, beside other lanes, gave 12.0 and 14.5 s for
+the fold of the base with even times, against 6.6 and 6.4 s with one band.

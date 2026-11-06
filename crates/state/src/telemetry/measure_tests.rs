@@ -1,7 +1,7 @@
 //! The measures of `10-web-console/07-hourly-stats.md`, "The measure of the live read at 512 MiB":
 //! the live read on a store of the size of the default, the fold of the busiest hour, the size of
 //! an hour of counts, and the measure of the lists by `dbstat`, also at the top of
-//! `retention_mib`. Ignored, because they measure: run each by hand in release mode, as
+//! `retention_mib`. Also the fold of the busiest hour alone, for the percentiles of one band. Ignored, because they measure: run each by hand in release mode, as
 //! `docs/99-reference/benchmarks.md` says. They write scratch databases of the size they are given.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -689,4 +689,73 @@ fn the_publication_of_a_full_pass() {
     folding.due_now();
     let took = publish(&mut folding);
     println!("the publication of one hour of full lists: {took:?}");
+}
+
+/// The fold of the busiest hour alone, and the count of it by `bucket_of`, which holds the exact
+/// percentiles: `TADORU_BUSY_ROWS` rows in one hour (1,000,000 by default), and no other row. Two
+/// shapes of the time that an answer took: the fixture of `the_live_read_at_the_size_of_the_log`,
+/// spread evenly from 0 to 5 ms, and a network that the cache answers, with 70 % of the answers
+/// under 100 µs and the rest from 10 to 100 ms. Each shape folds the hour `TADORU_RUNS` times (3
+/// by default) from the watermark of 0, after one fold that warms the cache, then times
+/// `bucket_of` alone as many times, and prints the median of each. `docs/99-reference/benchmarks.md`
+/// records five of each:
+/// `TADORU_RUNS=5 cargo test --release -p state --lib -- --ignored the_fold_of_the_busiest_hour --nocapture`
+#[test]
+#[ignore = "a measure, run by hand in release mode"]
+fn the_fold_of_the_busiest_hour() {
+    let busy_rows = i64::try_from(number("TADORU_BUSY_ROWS", 1_000_000)).unwrap();
+    let runs = number("TADORU_RUNS", 3);
+    let hour = HOUR - 2 * HOUR_MS;
+    let median = |mut times: Vec<std::time::Duration>| {
+        times.sort_unstable();
+        times[times.len() / 2]
+    };
+    for (shape, elapsed) in [
+        ("even, 0 to 5 ms", None),
+        (
+            "70 % under 100 µs",
+            Some("CASE WHEN id % 10 < 7 THEN id % 100 ELSE 10000 + (id * 7919) % 90000 END"),
+        ),
+    ] {
+        let log = log();
+        let connection = &log.writer;
+        insert_rows(connection, hour, 1, busy_rows, 100_000, 1, 1000);
+        if let Some(elapsed) = elapsed {
+            connection
+                .execute(&format!("UPDATE queries SET elapsed_us = {elapsed}"), [])
+                .unwrap();
+        }
+        let refold = || {
+            connection
+                .execute("UPDATE stats_watermark SET folded_rowid = 0", [])
+                .unwrap();
+            let started = Instant::now();
+            let folded = aggregate(connection, &log.privacy).unwrap();
+            assert_eq!(folded.hours, 1, "control: the pass folded the hour");
+            started.elapsed()
+        };
+        refold();
+        let folds: Vec<_> = (0..runs).map(|_| refold()).collect();
+        let reading = Reading {
+            names: true,
+            clients: true,
+        };
+        let counts: Vec<_> = (0..runs)
+            .map(|_| {
+                let started = Instant::now();
+                let bucket = bucket_of(&log.reader.connection, hour, reading).unwrap();
+                assert_eq!(bucket.queries, busy_rows, "control: every row counted");
+                started.elapsed()
+            })
+            .collect();
+        let bucket = bucket_of(&log.reader.connection, hour, reading).unwrap();
+        println!(
+            "{shape}: the fold of {busy_rows} rows {:?}, bucket_of {:?} (p50 {}, p95 {}, p99 {} µs)",
+            median(folds),
+            median(counts),
+            bucket.p50_us,
+            bucket.p95_us,
+            bucket.p99_us,
+        );
+    }
 }

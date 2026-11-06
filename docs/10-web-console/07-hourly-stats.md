@@ -362,7 +362,8 @@ The read is the same code as the folding:
 
 - `bucket_of(connection, hour, reading) -> Bucket` computes every count of one hour from the rows:
   the totals, the percentiles, the sources, the transports, `devices` and `failures`. `reading` is
-  one `Reading` of the privacy switches.
+  one `Reading` of the privacy switches. Each percentile sorts only the rows of the band of time
+  that holds its rank, where the hour keeps bands, and every row of the hour where it keeps none.
   Task 2 lands `bucket_of` without `reading`, because the totals and percentiles do not follow a
   switch. It gains `reading` with migration 15, where `devices` does.
 - `top_of(connection, hour, which, reading) -> Vec<Ranked>` computes one top list of one hour, with
@@ -800,10 +801,22 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         so it reads `true` too. The field is additive, so `CONTRACT_VERSION` stays 3 (ADR-020).
         The tests: a counted hour, an hour past `LIVE_ROWS`, a read past `LIVE_WAIT`, the hour of
         now after a fold, and a closed hour, for both reads.
-- [ ] The exact percentiles of an hour from the rows of its band alone: the bands say which band
+- [x] The exact percentiles of an hour from the rows of its band alone: the bands say which band
       holds the rank, so `ORDER BY elapsed_us` needs to sort only the rows of that band, where it
       sorts every row of the hour today. Tests that the figures stay equal to the sort of the whole
       hour, and a measure of the fold of the busiest hour (plan Q6, Zeus, 2026-11-05).
+      - What it built, beyond the line. `bucket_of` finds the band of each rank and the place of
+        the rank in it from the bands that it counted in the same snapshot, and reads the time at
+        that place among the rows of the band alone. The read walks the time index of the hour,
+        with `+elapsed_us`, because the index of the sort by time taken would walk the band
+        across every hour of the log, a cost that grows with `retention_mib`. An hour with no
+        bands, one of 2^31 questions or more or one with a negative time, sorts the whole hour as
+        before, and so does a band that holds fewer rows than its count, which one snapshot never
+        gives. The stored blob plays no part: the fold counts the bands from the rows. 300
+        random hours, with ties on the edges of the bands, hold the figures to a sort of every
+        time of the hour, and a count of the tests says that the bands answered them. The fold of
+        an hour of 1,000,000 rows went from 11.8 s to 6.4 s, and `bucket_of` from 7.7 s to 2.3 s
+        (`99-reference/benchmarks.md`, "The percentiles of an hour from one band").
 
 ## Testing
 
