@@ -5,7 +5,7 @@
 
 use super::live_tests::{HOUR, Log, asked, log};
 use super::room::redaction::shape;
-use super::room::redaction::tests::quick_figure;
+use super::room::redaction::tests::{pages_of_a_list, quick_figure};
 use super::*;
 
 /// A long path, so the row of a question takes overflow pages, which the redaction frees.
@@ -65,6 +65,7 @@ fn the_quick_figure_is_of_the_header() {
     assert_eq!(figure.wal, 2 * live * frame);
     assert_eq!(figure.purge, 0);
     assert_eq!(figure.kept, 0);
+    assert_eq!(figure.fold, 0);
     let new_maps = (live * 5).div_ceil(page_size) + 1;
     assert_eq!(
         figure.growth,
@@ -87,6 +88,66 @@ fn the_quick_figure_is_of_the_header() {
     let known = quick_figure(&log.writer, Column::Name, true, &log.privacy);
     assert_eq!(known.wal, 2 * (live - live / 2) * frame);
     assert_eq!(known.purge, (live / 2) * frame);
+}
+
+/// The quick figure folds the hours that the waiting rows can be in, not every hour of the log:
+/// one waiting row is one hour. Break: count every hour of the log as waiting, and a log of 20
+/// hours with one waiting row counts 20 hours of lists.
+#[test]
+fn the_quick_fold_is_of_the_waiting_rows() {
+    let log = log();
+    for hour in 1..=20 {
+        log.write(&questions(HOUR - hour * HOUR_MS, 3));
+    }
+    log.fold();
+    let none = quick_figure(&log.writer, Column::Client, false, &log.privacy);
+    assert_eq!(none.fold, 0, "{none:?}");
+    log.write(&questions(HOUR, 1));
+    let one = quick_figure(&log.writer, Column::Client, false, &log.privacy);
+    log.write(&questions(HOUR + 1, 1));
+    let two = quick_figure(&log.writer, Column::Client, false, &log.privacy);
+    assert!(one.fold > 0);
+    assert_eq!(
+        two.fold,
+        2 * one.fold,
+        "two waiting rows are two hours at most"
+    );
+}
+
+/// The rows of the waiting hours are counted from the hour before the first waiting row to the
+/// last, each hour at most up to its bound: two waiting hours give the larger of them, and a log
+/// whose waiting rows span more hours than the probe takes gives every row. Break: give every row
+/// of the log, and the two hours read 3,000 (review RC-R2-005).
+#[test]
+fn the_rows_of_the_waiting_hours_are_probed() {
+    let log = log();
+    log.write(
+        &(0..2000)
+            .map(|row| asked(HOUR - 5 * HOUR_MS + row, 1, 1, 0, Source::Forwarded))
+            .collect::<Vec<_>>(),
+    );
+    log.fold();
+    log.write(
+        &(0..600)
+            .map(|row| asked(HOUR - HOUR_MS + row, 1, 1, 0, Source::Forwarded))
+            .collect::<Vec<_>>(),
+    );
+    log.write(
+        &(0..400)
+            .map(|row| asked(HOUR + row, 1, 1, 0, Source::Forwarded))
+            .collect::<Vec<_>>(),
+    );
+    let probed = shape(&log.writer).unwrap();
+    assert_eq!(
+        room::redaction::hour_rows(&log.writer, &probed).unwrap(),
+        600
+    );
+    log.write(&[asked(HOUR + 30 * HOUR_MS, 1, 1, 0, Source::Forwarded)]);
+    let probed = shape(&log.writer).unwrap();
+    assert_eq!(
+        room::redaction::hour_rows(&log.writer, &probed).unwrap(),
+        3001
+    );
 }
 
 /// The shape of the file is a few seeks, whatever the rows: the SQLite steps of its statement do
@@ -127,4 +188,71 @@ fn the_shape_of_the_file_is_seeks() {
         many <= few + 50,
         "{few} steps for 100 rows, {many} for 20,000"
     );
+}
+
+/// The bound of a list holds the pages that SQLite gives it: 1,001 keys of 1,004 bytes, the
+/// longest name of a row with every byte escaped, in a table and the index of its primary key
+/// as the lists have, at pages of 4, 8 and 16 KiB. Break: leave the overflow pages out of the
+/// bound, and the index of the long keys passes it (review RC-002).
+#[test]
+fn the_bound_of_a_list_holds_its_pages() {
+    for page_size in [4096u64, 8192, 16384] {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(&format!(
+                "PRAGMA page_size = {page_size};
+                 CREATE TABLE list (hour INTEGER NOT NULL, name TEXT NOT NULL,
+                     queries INTEGER NOT NULL, blocked INTEGER NOT NULL,
+                     PRIMARY KEY (hour, name)) STRICT;"
+            ))
+            .unwrap();
+        let mut rng = 7u64;
+        for row in 0..1001u64 {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let name = format!("{:016x}{}", rng, "x".repeat(988));
+            connection
+                .execute(
+                    "INSERT INTO list VALUES (?1, ?2, ?3, ?4)",
+                    params![1_789_000_000_000i64, name, 2_000_000_000i64, row],
+                )
+                .unwrap();
+        }
+        let taken: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM dbstat WHERE name IN ('list', 'sqlite_autoindex_list_1')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let bound = pages_of_a_list(1001, 1004, page_size);
+        assert!(
+            taken.unsigned_abs() <= bound,
+            "{page_size}: {taken} pages, bound {bound}"
+        );
+    }
+}
+
+/// A log of 1 GiB with 4,194,304 rows, a current hour of 5,000 rows that a fold waits for, on a
+/// disk of 32 GiB that is half full: the quick figure of a redaction of `client` fits the 16 GiB
+/// free. Break: charge the sort of the fold with every row of the log, about 17 GiB, and it does
+/// not (review RC-R2-005).
+#[test]
+fn a_redaction_of_a_large_log_fits_a_half_full_disk() {
+    let figure = room::redaction::tests::quick_of(
+        4096,
+        262_144,
+        4_194_304,
+        720,
+        5_000,
+        5_000,
+        Column::Client,
+        Some(Reading {
+            names: true,
+            clients: true,
+        }),
+    );
+    let half = 16 * 1024 * 1024 * 1024;
+    assert!(room::redaction::needed(&figure, true) <= half, "{figure:?}");
 }
