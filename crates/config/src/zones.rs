@@ -883,6 +883,7 @@ pub fn overrides_of(
     let stub = matches!(checked.kind(), ZoneKind::Stub(_));
     for (key, set) in [
         ("default_ttl", raw.default_ttl.is_some()),
+        ("ns_ttl", raw.ns_ttl.is_some()),
         ("serial", raw.serial.is_some()),
         ("query_from", raw.query_from.is_some()),
         ("notify", raw.notify.is_some()),
@@ -899,18 +900,20 @@ pub fn overrides_of(
             ));
         }
     }
-    let default_ttl = raw
-        .default_ttl
-        .map(|ttl| {
+    let lifetime = |setting: &str, ttl: Option<u32>| {
+        ttl.map(|ttl| {
             crate::check::in_range(
                 meta,
-                "default_ttl",
+                setting,
                 ttl,
                 crate::zone_defaults::LIFETIME,
                 " seconds",
             )
         })
-        .transpose()?;
+        .transpose()
+    };
+    let default_ttl = lifetime("default_ttl", raw.default_ttl)?;
+    let ns_ttl = lifetime("ns_ttl", raw.ns_ttl)?;
     let serial = raw
         .serial
         .as_deref()
@@ -928,6 +931,7 @@ pub fn overrides_of(
         .transpose()?;
     let transfer = crate::transfer::rules_of(meta, "transfer.allow", raw.transfer.as_ref())?;
     Ok(zone::Overrides::new(default_ttl, serial, query_from)
+        .with_ns_ttl(ns_ttl)
         .with_transfer(transfer)
         .with_notify(notify))
 }
@@ -3709,9 +3713,12 @@ pub(crate) mod tests {
         };
         assert_eq!(read_meta(""), zone::Overrides::default());
         let all = read_meta(
-            "default_ttl = 600\nserial = \"date\"\nquery_from = [\"192.168.1.0/24\", \"fd00::/8\"]\n",
+            "default_ttl = 600\nns_ttl = 86400\nserial = \"date\"\n\
+             query_from = [\"192.168.1.0/24\", \"fd00::/8\"]\n",
         );
         assert_eq!(all.default_ttl(), Some(600));
+        assert_eq!(all.ns_ttl(), Some(86400));
+        assert_eq!(read_meta("default_ttl = 600\n").ns_ttl(), None);
         assert_eq!(all.serial(), Some(zone::SerialScheme::Date));
         assert_eq!(all.query_from().map(<[_]>::len), Some(2));
         assert_eq!(read_meta("query_from = []\n").query_from(), Some(&[][..]));
@@ -3781,6 +3788,12 @@ pub(crate) mod tests {
     fn a_wrong_key_of_the_zone_defaults_is_refused() {
         for (lines, key, said) in [
             ("default_ttl = 2147483648\n", "default_ttl", "2147483647"),
+            ("ns_ttl = 2147483648\n", "ns_ttl", "2147483647"),
+            (
+                "kind = \"stub\"\nns_ttl = 86400\n",
+                "ns_ttl",
+                "a key of a primary zone",
+            ),
             (
                 "serial = \"weekly\"\n",
                 "serial",

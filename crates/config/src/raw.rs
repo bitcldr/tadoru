@@ -444,9 +444,10 @@ pub struct Server {
     /// The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,
     /// the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.
     /// A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted
-    /// name, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each
-    /// dynamic update, `query_from` on each query, `transfer` on each zone transfer and `notify`
-    /// on each change of a serial, and a later release acts on the rest.
+    /// name, such as `zones.default_ttl`. Every key acts with no restart. `serial` acts on each
+    /// change that the server makes to a zone, `query_from` on each query, `transfer` on each zone
+    /// transfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each
+    /// record change and on `POST /api/zones`, and the rest on `POST /api/zones`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zones: Option<ZoneDefaults>,
 }
@@ -458,6 +459,11 @@ pub struct ZoneDefaults {
     /// The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and
     /// 3600 by default.
     pub default_ttl: Option<u32>,
+    /// The lifetime of the NS set of a primary or a stub that the API creates, and of an NS set
+    /// that the API adds without a lifetime, in seconds. 0 to 2147483647. Without it, an NS set takes
+    /// `default_ttl`, so the value of `default_ttl` is its default. A stub serves no lifetime of
+    /// its own, so for a stub `ns_ttl` sets only the text of its `records.zone`.
+    pub ns_ttl: Option<u32>,
     /// How the server moves the serial of a zone on each change it makes: `increment`, `unixtime`
     /// or `date`. `increment` by default, which never runs ahead of a date however many changes a
     /// day brings.
@@ -970,8 +976,12 @@ pub struct Zone {
     pub update: Option<ZoneUpdate>,
     /// The lifetime of a record that the API adds to this zone without one, in seconds, in place
     /// of `default_ttl` of `[zones]` in `server.toml`. Between 0 and 2147483647. On a primary
-    /// alone. This release reads and checks it, and a later release acts on it.
+    /// alone.
     pub default_ttl: Option<u32>,
+    /// The lifetime of an NS set that the API adds to this zone without a lifetime, in seconds, in
+    /// place of `ns_ttl` of `[zones]`. Between 0 and 2147483647. Without either, the NS set takes
+    /// `default_ttl`. On a primary alone.
+    pub ns_ttl: Option<u32>,
     /// How the server moves the serial of this zone, in place of `serial` of `[zones]`:
     /// `increment`, `unixtime` or `date`. On a primary alone.
     pub serial: Option<String>,
@@ -1234,6 +1244,7 @@ mod tests {
     fn zone_defaults_keys() -> Vec<String> {
         let example = ZoneDefaults {
             default_ttl: Some(3600),
+            ns_ttl: Some(86400),
             serial: Some(String::from("increment")),
             name_server: Some(String::from("ns1.example.net")),
             responsible: Some(String::from("hostmaster")),
@@ -1314,6 +1325,7 @@ mod tests {
                 aging: None,
             }),
             default_ttl: Some(3600),
+            ns_ttl: Some(86400),
             serial: Some(String::from("increment")),
             query_from: Some(vec![String::from("192.168.1.0/24")]),
             notify: Some(vec![String::from("192.0.2.53")]),

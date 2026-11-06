@@ -2,9 +2,12 @@
 
 use std::time::SystemTime;
 
-use dns_proto::{Name, Record, RecordType, Ttl};
+use dns_proto::{Name, RData, Record, RecordType, Ttl};
 
-use super::{Add, Edit, EditError, EditLine, EditList, Edited, Item, Lists, Outcome, Sent, SetTtl};
+use super::{
+    Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Item, Lists, Outcome, Sent,
+    SetTtl,
+};
 use crate::journal::Transaction;
 use crate::testing::{Draw, drawn_zone_with_aliases, sets_in_order};
 use crate::update::{Identity, identity};
@@ -14,19 +17,107 @@ fn ttl(seconds: u32) -> Ttl {
     Ttl::new(seconds).unwrap()
 }
 
-/// The one record of `line`, read in a zone at home.arpa with `$TTL 300`.
+/// The one record of `line`, read in a zone at home.arpa with `$TTL 300`: any record but the SOA
+/// and the NS record `ns` of the apex that the text around it holds, told by its owner and its
+/// data together, so a line can be an NS record, `ns.home.arpa.` as the server of a delegation
+/// too. A line that is that very record of the apex reads as it.
 fn record(line: &str) -> Record<'static> {
-    let text = format!("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n{line}\n");
-    let zone = Zone::read(
-        ZoneId::new("home-arpa").unwrap(),
-        Name::from_text("home.arpa").unwrap(),
-        &text,
-    )
-    .unwrap();
-    zone.holds()
-        .find(|record| !matches!(record.record_type(), RecordType::SOA | RecordType::NS))
-        .unwrap()
-        .clone()
+    let read = |head: &str| {
+        Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            &format!("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n{head}{line}\n"),
+        )
+    };
+    let apex = Name::from_text("home.arpa").unwrap();
+    let held = RData::Ns(Name::from_text("ns.home.arpa").unwrap());
+    let synthetic = |record: &Record<'_>| record.name == apex && record.rdata == held;
+    // The record of the apex twice is a zone that does not read.
+    let found = read("@ IN NS ns\n").ok().and_then(|zone| {
+        zone.holds()
+            .find(|record| record.record_type() != RecordType::SOA && !synthetic(record))
+            .cloned()
+    });
+    // The line is the record of the apex itself: the zone without the one around it holds it.
+    found.unwrap_or_else(|| {
+        read("")
+            .unwrap()
+            .holds()
+            .find(|record| synthetic(record))
+            .unwrap()
+            .clone()
+    })
+}
+
+/// The lifetime that the set of each add of `lists` has in `after`, where the change applied,
+/// read from the request and the zone before alone (ADR-095 Decision 3, ADR-334 point 9): the
+/// `set_ttl` item of the set, else the lifetime that `before` serves it with, else the lifetime
+/// that an add of the set states, else 600 for an NS set and 300 for any other. A set that a turn
+/// on names is passed over, because the `;off` line gives its lifetime. The answer counts the NS
+/// sets checked by the rule that gave each: `set_ttl`, served, stated, and the lifetime of NS.
+fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone, seed: u64) -> [usize; 4] {
+    let mut counted = [0; 4];
+    let same = |record: &Record<'_>, owner: &Name<'_>, rtype: RecordType| {
+        record.record_type() == rtype
+            && record
+                .name
+                .to_string()
+                .eq_ignore_ascii_case(&owner.to_string())
+    };
+    for add in &lists.add {
+        let (owner, rtype) = (add.item.item.owner(), add.item.item.record_type());
+        let set: Vec<u32> = after
+            .holds()
+            .filter(|record| same(record, owner, rtype))
+            .map(|record| record.ttl.seconds())
+            .collect();
+        let turned_on = lists.turn_on.iter().any(|line| {
+            line.item
+                .owner()
+                .to_string()
+                .eq_ignore_ascii_case(&owner.to_string())
+                && line.item.record_type() == rtype
+        });
+        if set.is_empty() || turned_on {
+            continue;
+        }
+        let named = lists.set_ttl.iter().find(|item| {
+            item.rtype == rtype
+                && item
+                    .owner
+                    .to_string()
+                    .eq_ignore_ascii_case(&owner.to_string())
+        });
+        let served = before.holds().find(|record| same(record, owner, rtype));
+        let stated = lists
+            .add
+            .iter()
+            .filter(|other| {
+                other.item.item.record_type() == rtype
+                    && other
+                        .item
+                        .item
+                        .owner()
+                        .to_string()
+                        .eq_ignore_ascii_case(&owner.to_string())
+            })
+            .find_map(|other| other.item.lifetime);
+        let (rule, wanted) = match (named, served, stated) {
+            (Some(item), _, _) => (0, item.ttl.seconds()),
+            (None, Some(record), _) => (1, record.ttl.seconds()),
+            (None, None, Some(ttl)) => (2, ttl.seconds()),
+            (None, None, None) if rtype == RecordType::NS => (3, 600),
+            (None, None, None) => (3, 300),
+        };
+        if rtype == RecordType::NS {
+            counted[rule] += 1;
+        }
+        assert!(
+            set.iter().all(|ttl| *ttl == wanted),
+            "seed {seed}: {owner} {rtype} is at {set:?}, and the rules give {wanted}"
+        );
+    }
+    counted
 }
 
 fn item_of(record: &Record<'static>) -> Item {
@@ -50,11 +141,17 @@ fn drawn_lists(draw: &mut Draw, zone: &Zone) -> Lists {
     off.sort_by_cached_key(identity);
     let mut lists = Lists::default();
     for at in 0..=draw.below(8) {
-        let new = record(&format!(
-            "n{} IN A 192.0.2.{}",
-            draw.below(3),
-            draw.below(250)
-        ));
+        // A record that may be new: an address, an NS record of a new delegation, one of the
+        // delegation `sub` that the zone serves, or one of the apex.
+        let server = draw.below(3);
+        let new = record(&match draw.below(5) {
+            0 => format!("cut{} IN NS ns{server}.example.net.", draw.below(2)),
+            1 => format!(
+                "{} IN NS ns{server}.example.net.",
+                ["sub", "@"][draw.below(2)]
+            ),
+            _ => format!("n{} IN A 192.0.2.{}", draw.below(3), draw.below(250)),
+        });
         let pool: &[Record<'static>] = match draw.below(3) {
             0 => &served,
             1 => &off,
@@ -215,7 +312,7 @@ fn edit_of(zone: &Zone, edit: &Edit) -> Result<Edited, EditError> {
     zone.edit(
         edit,
         SerialScheme::Increment,
-        ttl(300),
+        AddLifetimes::new(ttl(300)).with_ns(ttl(600)),
         SystemTime::UNIX_EPOCH,
     )
 }
@@ -228,6 +325,7 @@ fn edit_of(zone: &Zone, edit: &Edit) -> Result<Edited, EditError> {
 #[test]
 fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
     let (mut applied_count, mut unchanged_count, mut refused_count) = (0, 0, 0);
+    let mut ns_sets = [0; 4];
     for seed in 1..=800u64 {
         let mut draw = Draw(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
         // An ANAME, which no line of a request touches, and which the change and its replay keep,
@@ -237,7 +335,8 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
             serial_of(seed),
             "lb IN ANAME h1.home.arpa.\n\
              m1 IN A 192.0.2.201 ;refreshed=2026-10-01T00:00:00Z\n\
-             m2 60 IN TXT \"aged\" ;refreshed=2026-10-02T00:00:00Z\n",
+             m2 60 IN TXT \"aged\" ;refreshed=2026-10-02T00:00:00Z\n\
+             sub 900 IN NS ns.example.net.\n",
         );
         let lists = drawn_lists(&mut draw, &before);
         let Ok(edit) = Edit::new(lists.clone()) else {
@@ -269,6 +368,10 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
             Ok(Edited::Applied { applied, outcomes }) => {
                 assert_eq!(outcomes.lines().len(), edit.len());
                 assert!(!outcomes.unchanged() && !applied.change.is_empty());
+                let counted = check_lifetimes(&before, &lists, &applied.zone, seed);
+                for (sum, count) in ns_sets.iter_mut().zip(counted) {
+                    *sum += count;
+                }
                 // The serial moves once, by the scheme in use (RZ7-004).
                 assert_eq!(
                     applied.zone.soa().serial,
@@ -329,6 +432,14 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
         applied_count > 120 && unchanged_count > 20 && refused_count > 20,
         "{applied_count} {unchanged_count} {refused_count}"
     );
+    // And the NS sets of the adds reach each rule of their lifetime: a set_ttl item, the
+    // lifetime that the zone serves, the lifetime that an add states, and the lifetime of NS.
+    // The draws are fixed, so the counts are too: an NS set with a set_ttl item is rare.
+    let [named, served, stated, default] = ns_sets;
+    assert!(
+        named > 0 && served > 5 && stated > 5 && default > 5,
+        "{ns_sets:?}"
+    );
 }
 
 /// The seeds of the fuzz target `zone_edit`: a zone at home.arpa, a NUL, and the lines of a
@@ -362,6 +473,27 @@ fn seeds_for_the_zone_edit_target() {
             "cname-beside-data",
         ),
         ("replaces", "aalias IN CNAME ns\n", "replaces-record"),
+        // NS sets: a new delegation with no lifetime, which takes the lifetime of NS, one that
+        // states its lifetime, an add to the NS set of the apex, which keeps its lifetime, and a
+        // new delegation that a set_ttl item gives its lifetime.
+        (
+            "ns-sets",
+            "acut IN NS ns1.example.net.\nAcut2 86400 IN NS ns1.example.net.\n\
+             a@ IN NS ns2.example.net.\n",
+            "applied",
+        ),
+        // A delegation to the name server of the apex, and an add of the NS record of the apex
+        // that the zone serves, which is in effect (review NT-C-002).
+        (
+            "ns-in-zone",
+            "acut IN NS ns.home.arpa.\na@ IN NS ns\n",
+            "applied",
+        ),
+        (
+            "ns-set-ttl",
+            "acut IN NS ns1.example.net.\ntcut 7200 IN NS ns1.example.net.\n",
+            "applied",
+        ),
     ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_edit");
     let zone = Zone::read(

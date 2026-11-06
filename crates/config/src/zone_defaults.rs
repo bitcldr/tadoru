@@ -1,6 +1,7 @@
 //! `[zones]` of `server.toml`: the values a zone gets where nobody wrote one.
 //!
-//! The lifetime of a record that the API adds without one, the SOA of a zone that the API creates,
+//! The lifetime of a record that the API adds without one and of an NS set, the SOA of a zone that
+//! the API creates,
 //! the scheme of the serial, and the networks whose clients a zone answers. Each value is read and
 //! bounded here, so a revision that holds one out of its range is refused with the setting it
 //! names. See `09-authoritative-zones/08-zone-defaults.md`.
@@ -35,6 +36,7 @@ pub const SERIAL_WORDS: [&str; 3] = ["increment", "unixtime", "date"];
 /// bottom of `expire` ends that no file reaches.
 pub const RULES: &[Rule] = &[
     Rule::of("zones.default_ttl", &[between(LIFETIME)]),
+    Rule::of("zones.ns_ttl", &[between(LIFETIME)]),
     Rule::of("zones.serial", &[Limit::Choices(&SERIAL_WORDS)]),
     Rule::of("zones.name_server", &[]),
     Rule::of("zones.responsible", &[]),
@@ -65,6 +67,7 @@ pub const MAX_ADDRESSES: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZoneDefaults {
     default_ttl: u32,
+    ns_ttl: Option<u32>,
     serial: zone::SerialScheme,
     name_server: Option<dns_proto::Name<'static>>,
     responsible: Responsible,
@@ -82,6 +85,7 @@ impl Default for ZoneDefaults {
     fn default() -> Self {
         Self {
             default_ttl: 3600,
+            ns_ttl: None,
             serial: zone::SerialScheme::Increment,
             name_server: None,
             responsible: Responsible::LocalPart(String::from("hostmaster")),
@@ -104,6 +108,12 @@ impl ZoneDefaults {
     /// The lifetime of a record that the API adds without one, in seconds.
     pub fn default_ttl(&self) -> u32 {
         self.default_ttl
+    }
+
+    /// The lifetime of an NS set that the server writes, in seconds, where the table names one.
+    /// `None` leaves the NS set to `default_ttl`, as before the key existed.
+    pub fn ns_ttl(&self) -> Option<u32> {
+        self.ns_ttl
     }
 
     /// How the server moves the serial of a zone.
@@ -233,6 +243,10 @@ impl ZoneDefaults {
                 defaults.default_ttl,
                 LIFETIME,
             )?,
+            ns_ttl: raw
+                .ns_ttl
+                .map(|ttl| check::in_range(file, "zones.ns_ttl", ttl, LIFETIME, " seconds"))
+                .transpose()?,
             serial,
             name_server,
             responsible,
@@ -249,8 +263,9 @@ impl ZoneDefaults {
 
     /// The `records.zone` of a new primary zone at `apex`, for `POST /api/zones`
     /// (`09-authoritative-zones/08-zone-defaults.md`): `$TTL` of `default_ttl`, the SOA of the
-    /// table, an NS set of one name server, and the addresses of that server where it is inside
-    /// the zone.
+    /// table, an NS set of one name server at `ns_ttl` where the table names one, and the addresses
+    /// of that server where it is inside the zone, at `default_ttl`. Without `ns_ttl`, the NS line
+    /// is the line of before the key, with no lifetime of its own.
     ///
     /// The name server is `name_server` from the request, or else the one of the table. The first
     /// serial is the step of the scheme from 0 at `now`: 1 under `increment`, today's
@@ -312,8 +327,13 @@ impl ZoneDefaults {
         let mut text = format!(
             "$TTL {ttl}\n\
              @ {soa_ttl} IN SOA {server} {rname} ( {serial} {refresh} {retry} {expire} {minimum} )\n\
-             @ IN NS {server}\n",
+             @{ns_ttl} IN NS {server}\n",
             ttl = self.default_ttl,
+            // Between the owner and the class, so the line of a table without the key takes
+            // `$TTL` and is the line of before.
+            ns_ttl = self
+                .ns_ttl
+                .map_or_else(String::new, |ttl| format!(" {ttl}")),
         );
         for address in addresses {
             let rtype = match address {
@@ -579,6 +599,8 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
     fn from(zones: &ZoneDefaults) -> Self {
         Self {
             default_ttl: Some(zones.default_ttl),
+            // No default of its own, so the default file names it in prose and writes no key.
+            ns_ttl: zones.ns_ttl,
             serial: Some(String::from(serial_word(zones.serial))),
             // No default, so the default file names it in prose and writes no key.
             name_server: zones.name_server.as_ref().map(ToString::to_string),
@@ -752,7 +774,7 @@ mod tests {
     /// Every value of the table is read, and reads back the way the file wrote it.
     #[test]
     fn every_value_is_read() {
-        let text = "[zones]\ndefault_ttl = 600\nserial = \"date\"\n\
+        let text = "[zones]\ndefault_ttl = 600\nns_ttl = 86400\nserial = \"date\"\n\
                     name_server = \"ns1.example.net\"\nresponsible = \"first.last@example.com\"\n\
                     soa_ttl = 7200\nrefresh = 60\nretry = 30\nexpire = 90\nminimum = 0\n\
                     query_from = [\"192.168.1.0/24\", \"fd00::/8\"]\n";
@@ -768,6 +790,12 @@ mod tests {
             vec![String::from("192.168.1.0/24"), String::from("fd00::/8")]
         );
         assert_eq!(back.serial.as_deref(), Some("date"));
+        assert_eq!((zones.ns_ttl(), back.ns_ttl), (Some(86400), Some(86400)));
+        let without = read("[zones]\ndefault_ttl = 600\n").unwrap();
+        assert_eq!(
+            (without.ns_ttl(), raw::ZoneDefaults::from(&without).ns_ttl),
+            (None, None)
+        );
     }
 
     /// Each time stops at 2^31 - 1, the largest TTL (RFC 2181 section 8), and the refusal names the
@@ -778,6 +806,8 @@ mod tests {
         let max = MAX_LIFETIME;
         for at in [
             format!("[zones]\ndefault_ttl = {max}\n"),
+            format!("[zones]\nns_ttl = {max}\n"),
+            String::from("[zones]\nns_ttl = 0\n"),
             format!("[zones]\nsoa_ttl = {max}\n"),
             format!("[zones]\nminimum = {max}\n"),
             format!("[zones]\nexpire = {max}\n"),
@@ -791,6 +821,7 @@ mod tests {
         assert!(why.contains("zones.expire"), "{why}");
         for setting in [
             "default_ttl",
+            "ns_ttl",
             "soa_ttl",
             "refresh",
             "retry",
@@ -968,6 +999,52 @@ mod tests {
             zone.holds().count(),
             2,
             "the SOA and the NS set alone:\n{text}"
+        );
+    }
+
+    /// `ns_ttl` sets the NS set of a created zone alone: the address of its name server and `$TTL`
+    /// keep `default_ttl`. The control is the same table without the key, where the NS set takes
+    /// `default_ttl` (`11-console-parity/01-zone-editing.md`, "The lifetime of an NS set").
+    #[test]
+    fn a_created_zone_takes_ns_ttl_for_its_ns_set_alone() {
+        let four: std::net::IpAddr = "192.0.2.53".parse().unwrap();
+        let made = |table: &str| {
+            let defaults = read(&format!(
+                "[zones]\ndefault_ttl = 1800\nname_server = \"ns1.example.com\"\n{table}"
+            ))
+            .unwrap();
+            let text = defaults
+                .new_zone_text(&name("example.com"), None, &[four], None, noon())
+                .unwrap();
+            let zone = zone_of("example.com", &text);
+            let ns = set_of(&zone, "example.com", dns_proto::RecordType::NS);
+            let address = set_of(&zone, "ns1.example.com", dns_proto::RecordType::A);
+            (ns, address)
+        };
+        let server = dns_proto::RData::Ns(name("ns1.example.com"));
+        let address = vec![(1800, dns_proto::RData::A("192.0.2.53".parse().unwrap()))];
+        assert_eq!(
+            made("ns_ttl = 86400\n"),
+            (vec![(86400, server.clone())], address.clone())
+        );
+        assert_eq!(made(""), (vec![(1800, server)], address));
+    }
+
+    /// A table of today, with no `ns_ttl`, writes the octets of a new zone that the build before the
+    /// key wrote, so a server that upgrades makes the same zones.
+    #[test]
+    fn a_table_of_today_writes_the_zone_of_before() {
+        let defaults = read("[zones]\nname_server = \"ns1.example.com\"\n").unwrap();
+        let four: std::net::IpAddr = "192.0.2.53".parse().unwrap();
+        let text = defaults
+            .new_zone_text(&name("example.com"), None, &[four], None, noon())
+            .unwrap();
+        assert_eq!(
+            text,
+            "$TTL 3600\n\
+             @ 3600 IN SOA ns1.example.com. hostmaster.example.com. ( 1 3600 900 1209600 300 )\n\
+             @ IN NS ns1.example.com.\n\
+             ns1.example.com. IN A 192.0.2.53\n"
         );
     }
 

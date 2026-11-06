@@ -1158,13 +1158,13 @@ The `[zones]` table holds the values that a zone of yours gets where nobody wrot
 table, so write it below every setting of the file: a setting written after `[zones]` belongs to
 the table.
 
-This release reads and checks every value of the table. Four of them act: `serial` moves the
-serial of a zone on each dynamic update and on `tadoru zone thaw --serial-bump`, `query_from`
-decides who gets answers from your zones, `transfer` decides who can transfer them, and `notify`
-names the secondaries that hear of each change. The API
-uses the rest when it creates a primary zone (`POST /api/zones`): `default_ttl`, `name_server`,
+Every value of the table acts, with no restart. `serial` moves the serial of a zone on each change
+that the server makes, `query_from` decides who gets answers from your zones, `transfer` decides
+who can transfer them, and `notify` names the secondaries that hear of each change. `default_ttl`
+and `ns_ttl` give the lifetime of a record that `POST /api/zones/{id}/records` adds without one.
+The API uses the rest when it creates a primary zone (`POST /api/zones`): `default_ttl`, `name_server`,
 `responsible`, `soa_ttl`, `refresh`, `retry`, `expire` and `minimum` give the SOA record and the NS
-record of the new zone. `serial` gives its first serial too, unless the request names a scheme of
+record of the new zone, and `ns_ttl` gives the lifetime of that NS record. `serial` gives its first serial too, unless the request names a scheme of
 its own, as [The serial](zones.md#the-serial) says. A value out of its range is refused.
 
 ```toml
@@ -1176,27 +1176,36 @@ responsible = "hostmaster"
 query_from = ["0.0.0.0/0", "::/0"]
 ```
 
-| Setting          | Default                 | Range                                     | What it does                                             |
-| ---------------- | ----------------------- | ----------------------------------------- | -------------------------------------------------------- |
-| `zones`          |                         | A table                                   | The values a zone gets where nobody wrote one            |
-| `default_ttl`    | `3600`                  | 0 to 2147483647 seconds                   | The lifetime of a record that the API adds without one   |
-| `serial`         | `"increment"`           | `increment`, `unixtime` or `date`         | How the server moves the serial on each change it makes  |
-| `name_server`    |                         | A host name, not an IP                    | The primary name server of a zone that the API creates   |
-| `responsible`    | `"hostmaster"`          | A local part, or an address               | The mailbox of the person responsible for a created zone |
-| `soa_ttl`        | `3600`                  | 0 to 2147483647 seconds                   | The lifetime of the SOA record of a created zone         |
-| `refresh`        | `3600`                  | 60 to 2147483647 seconds                  | How often a secondary checks the serial                  |
-| `retry`          | `900`                   | 0 to 2147483647 seconds                   | How long a secondary waits after a failed check          |
-| `expire`         | `1209600`               | `refresh` + `retry` to 2147483647 seconds | How long a secondary serves the zone without a check     |
-| `minimum`        | `300`                   | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
-| `query_from`     | `["0.0.0.0/0", "::/0"]` | Up to 64 entries                          | The networks whose clients get answers from a zone       |
-| `notify`         | `[]`                    | Up to 16 addresses                        | The secondaries that a zone notifies of a change         |
-| `transfer`       |                         | A table that holds `allow`                | Who can transfer a zone. Without a rule, nobody          |
-| `transfer.allow` |                         | Up to 16 rules                            | The rules, one `[[zones.transfer.allow]]` each           |
+| Setting          | Default                    | Range                                     | What it does                                             |
+| ---------------- | -------------------------- | ----------------------------------------- | -------------------------------------------------------- |
+| `zones`          |                            | A table                                   | The values a zone gets where nobody wrote one            |
+| `default_ttl`    | `3600`                     | 0 to 2147483647 seconds                   | The lifetime of a record that the API adds without one   |
+| `ns_ttl`         | The value of `default_ttl` | 0 to 2147483647 seconds                   | The lifetime of an NS set that the server writes         |
+| `serial`         | `"increment"`              | `increment`, `unixtime` or `date`         | How the server moves the serial on each change it makes  |
+| `name_server`    |                            | A host name, not an IP                    | The primary name server of a zone that the API creates   |
+| `responsible`    | `"hostmaster"`             | A local part, or an address               | The mailbox of the person responsible for a created zone |
+| `soa_ttl`        | `3600`                     | 0 to 2147483647 seconds                   | The lifetime of the SOA record of a created zone         |
+| `refresh`        | `3600`                     | 60 to 2147483647 seconds                  | How often a secondary checks the serial                  |
+| `retry`          | `900`                      | 0 to 2147483647 seconds                   | How long a secondary waits after a failed check          |
+| `expire`         | `1209600`                  | `refresh` + `retry` to 2147483647 seconds | How long a secondary serves the zone without a check     |
+| `minimum`        | `300`                      | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
+| `query_from`     | `["0.0.0.0/0", "::/0"]`    | Up to 64 entries                          | The networks whose clients get answers from a zone       |
+| `notify`         | `[]`                       | Up to 16 addresses                        | The secondaries that a zone notifies of a change         |
+| `transfer`       |                            | A table that holds `allow`                | Who can transfer a zone. Without a rule, nobody          |
+| `transfer.allow` |                            | Up to 16 rules                            | The rules, one `[[zones.transfer.allow]]` each           |
 
 Each time is a number of seconds, and at most 2147483647, the largest lifetime a record can carry
 (RFC 2181). The timers of a SOA are 32-bit numbers, and this table holds them to the same bound by
 choice, so one rule covers every time in it. `refresh` is at least a minute. `expire` is at least `refresh` plus `retry`, because a
 secondary that stops serving the zone before its next check never gets to check it.
+
+`ns_ttl` is the lifetime of an NS set that the server writes: the NS set of a primary or of a
+static stub that `POST /api/zones` makes, and a new NS set that `POST /api/zones/{id}/records` adds
+with no lifetime. The addresses of the name server keep `default_ttl`. An NS set that the zone
+serves keeps its lifetime, and a dynamic update states its own. A stub serves no lifetime of its
+own, so for a stub `ns_ttl` sets only the text of its `records.zone`. Without `ns_ttl`, an NS set
+takes `default_ttl`, as before the key, so a server that upgrades writes the same zones. A change
+counts from the next request, with no restart.
 
 `serial` names how the server moves the serial of a zone on each change it makes. `increment` adds
 one. `unixtime` writes the current time, and `date` writes today as `YYYYMMDD00`, each where that is
@@ -1360,8 +1369,10 @@ where there is none.
 
 `PATCH /api/server` changes one key of the table by its dotted name, such as
 `{"zones.default_ttl": 600}`. The table sent whole as an object is refused. In the file as it
-ships, the first key of the table brings the commented `# [zones]` to life where it stands. That
-holds too where the file has `[[zones.transfer.allow]]` blocks and no `[zones]` header yet.
+ships, the first key of the table brings the commented `# [zones]` to life where it stands. A key
+that the file documents in prose alone, such as `ns_ttl` and `name_server`, goes under its
+paragraph. That holds too where the file has `[[zones.transfer.allow]]` blocks and no `[zones]`
+header yet.
 Where the file documents no `# [zones]`, the header and the key go right above the first block.
 `{"zones.default_ttl": null}` takes the key out of the table, and the header `[zones]` stays.
 
@@ -1925,17 +1936,20 @@ kind = "primary"
 | `dnssec`            | `"validate"`   | `validate` or `insecure`                | Whether the answers under a stub are validated |
 | `rebind_protection` | `true`         | `true` or `false`                       | Whether a stub refuses private addresses       |
 | `default_ttl`       | From `[zones]` | 0 to 2147483647 seconds                 | The lifetime of a record that the API adds     |
+| `ns_ttl`            | From `[zones]` | 0 to 2147483647 seconds                 | The lifetime of an NS set that the API adds    |
 | `serial`            | From `[zones]` | `increment`, `unixtime` or `date`       | How the server moves the serial of this zone   |
 | `query_from`        | From `[zones]` | Up to 64 entries                        | The networks whose clients get answers here    |
 
-`default_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]` table of
-`server.toml`, for this zone alone, and the value here wins over the table
+`default_ttl`, `ns_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]`
+table of `server.toml`, for this zone alone, and the value here wins over the table
 ([Defaults of a zone](#defaults-of-a-zone)). A key you leave out takes the value of the table. They
 are keys of a primary alone. `serial` acts on the next dynamic update and the next `zone thaw --serial-bump`,
 and `query_from` on the next query. `POST /api/zones` and `PUT /api/zones/{id}/import` with `name`
 write `serial` into the `zone.toml` of a new zone where the request names a scheme, and the first
 serial of `POST /api/zones` is the first step of that scheme. [The serial](zones.md#the-serial)
-says more. This release reads and checks `default_ttl` here, and a later release acts on it.
+says more. `default_ttl` and `ns_ttl` act on the next `POST /api/zones/{id}/records`. A new NS set
+there with no lifetime takes the most specific key: `ns_ttl` here, then `ns_ttl` of `[zones]`, then
+`default_ttl` here, then `default_ttl` of `[zones]`.
 
 A zone with a `query_from` narrower than the zone of an ANAME that points into it is refused,
 because the addresses of the ANAME go to every client of the owner's zone. That holds for every zone

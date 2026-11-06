@@ -922,11 +922,11 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: their own, so uncomment [zones] with them, and keep it below every setting
 #: above: a setting written after [zones] belongs to the table.
 #:
-#: This release reads and checks every value here. Four of them act: serial
-#: moves the serial of a zone on each dynamic update, query_from decides who
-#: gets answers from your zones, transfer decides who can transfer them, and
-#: notify names the secondaries that hear of each change. A later release
-#: creates zones with the rest.
+#: Every value here acts. serial moves the serial of a zone on each change the
+#: server makes, query_from decides who gets answers from your zones, transfer
+#: decides who can transfer them, and notify names the secondaries that hear of
+#: each change. default_ttl and ns_ttl give the lifetime of a record that the
+#: API adds, and POST /api/zones creates a zone with the rest.
 
 # [zones]
 
@@ -934,6 +934,11 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: 0 and 2147483647, the largest lifetime a record can carry.
 
 # default_ttl = 3600
+
+#: The lifetime of an NS set that the server writes, in seconds: the NS set of
+#: a zone or a stub that the API creates, and an NS set that the API adds
+#: without a lifetime, such as ns_ttl = 86400. Between 0 and 2147483647. No
+#: default of its own: without it, an NS set takes default_ttl, as before.
 
 #: How the server moves the serial of a zone on each change it makes. increment
 #: adds one. unixtime writes the time, and date writes today as YYYYMMDD00, each
@@ -944,8 +949,8 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 # serial = "increment"
 
 #: The primary name server of a zone that the API creates, which its SOA and its
-#: NS set name, such as ns1.example.net. No default: no name is right for every
-#: network, and a zone created without one is refused.
+#: NS set name, such as name_server = "ns1.example.net". No default: no name is
+#: right for every network, and a zone created without one is refused.
 
 #: The mailbox of the person responsible for a created zone. A local part, such
 #: as hostmaster, which the name of the zone completes, or a whole address, such
@@ -1671,7 +1676,8 @@ mod tests {
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`. `zones` is one of the 44, a table, and its own
-        // keys are counted next: ten, without `name_server`, which has no default either.
+        // keys are counted next: ten, without `name_server` and `ns_ttl`, which have no default
+        // either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
             44
@@ -1842,9 +1848,17 @@ mod tests {
             (ConfigFile::Blocking, ranges(crate::Blocking::RULES)),
         ];
 
+        // A setting with no default of its own has no line, so its prose names it with an example
+        // value, as `ns_ttl = 86400`, and that paragraph is the one to read.
+        let without_line = |file: ConfigFile, setting: &str| {
+            (matches!(file, ConfigFile::Server) && setting == "ns_ttl")
+                .then(|| prose_naming(file.default_text(), setting))
+                .flatten()
+        };
         for (file, ranges) in files {
             for (setting, low, high) in ranges {
                 let prose = prose_above(file.default_text(), setting)
+                    .or_else(|| without_line(file, setting))
                     .unwrap_or_else(|| panic!("{}: {setting} has no prose", file.name()));
                 assert!(
                     prose.contains(&low.to_string()),
@@ -1874,6 +1888,23 @@ mod tests {
             .copied()
             .collect();
         Some(block.join(" "))
+    }
+
+    /// The `#:` paragraph that names `setting` with an example, as `setting = `, or `None`.
+    fn prose_naming(text: &str, setting: &str) -> Option<String> {
+        let lines: Vec<&str> = text.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with("#:") && line.contains(&format!("{setting} = ")))?;
+        let start = lines[..at]
+            .iter()
+            .rposition(|line| !line.starts_with("#:"))
+            .map_or(0, |line| line + 1);
+        let end = lines[at..]
+            .iter()
+            .position(|line| !line.starts_with("#:"))
+            .map_or(lines.len(), |line| at + line);
+        Some(lines[start..end].join(" "))
     }
 
     /// Uncommented, it is valid TOML. This is what catches a default value with

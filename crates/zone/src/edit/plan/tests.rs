@@ -94,7 +94,7 @@ fn run(lists: Lists, default: u32) -> Result<Edited, EditError> {
     zone().edit(
         &Edit::new(lists).unwrap(),
         SerialScheme::Increment,
-        ttl(default),
+        AddLifetimes::new(ttl(default)),
         SystemTime::UNIX_EPOCH,
     )
 }
@@ -212,6 +212,89 @@ fn a_new_set_takes_the_default() {
         1200,
     );
     assert_eq!(at(&after, "new"), ids(&[a("new", 40, 900)]));
+}
+
+/// Rule 4 for the type NS (ADR-334 point 9): a new NS set that no line gives a lifetime takes the
+/// lifetime of NS, and a new set of another type in the same request keeps the default. The
+/// control is the same request with one lifetime for both. Rules 2 and 3 still come first: the
+/// NS set of the apex keeps the lifetime it is served with, and an add that states one gives it.
+#[test]
+fn a_new_ns_set_takes_the_lifetime_of_ns() {
+    let delegation = |server: &str, stated: Option<u32>| Sent {
+        item: Add {
+            item: Item::new(
+                name("deleg.home.arpa"),
+                RData::Ns(name(&format!("{server}.example.net"))),
+            ),
+            lifetime: stated.map(ttl),
+        },
+        text: String::from("a line"),
+    };
+    let apex = |server: &str| Sent {
+        item: Add {
+            item: ns_item(server),
+            lifetime: None,
+        },
+        text: String::from("a line"),
+    };
+    let lifetimes_of = |zone: &Zone, owner: &str, rtype: RecordType| -> Vec<u32> {
+        let owner = name(owner);
+        zone.holds()
+            .filter(|record| record.name == owner && record.record_type() == rtype)
+            .map(|record| record.ttl.seconds())
+            .collect()
+    };
+    let run_with = |lists: Lists, lifetimes: AddLifetimes| -> Zone {
+        match zone()
+            .edit(
+                &Edit::new(lists).unwrap(),
+                SerialScheme::Increment,
+                lifetimes,
+                SystemTime::UNIX_EPOCH,
+            )
+            .unwrap()
+        {
+            Edited::Applied { applied, .. } => applied.zone,
+            Edited::Unchanged { .. } => panic!("unchanged"),
+        }
+    };
+    let both = || Lists {
+        add: vec![
+            delegation("ns1", None),
+            delegation("ns2", None),
+            add("new", 40, None),
+            apex("ns4"),
+        ],
+        ..Lists::default()
+    };
+    let ns = AddLifetimes::new(ttl(1200)).with_ns(ttl(86400));
+    let after = run_with(both(), ns);
+    assert_eq!(
+        lifetimes_of(&after, "deleg.home.arpa", RecordType::NS),
+        [86400, 86400]
+    );
+    assert_eq!(at(&after, "new"), ids(&[a("new", 40, 1200)]));
+    assert_eq!(
+        lifetimes_of(&after, "home.arpa", RecordType::NS),
+        [300, 300, 300],
+        "the NS set of the apex is served at 300"
+    );
+    let control = run_with(both(), AddLifetimes::new(ttl(1200)));
+    assert_eq!(
+        lifetimes_of(&control, "deleg.home.arpa", RecordType::NS),
+        [1200, 1200]
+    );
+    let stated = run_with(
+        Lists {
+            add: vec![delegation("ns1", Some(900))],
+            ..Lists::default()
+        },
+        ns,
+    );
+    assert_eq!(
+        lifetimes_of(&stated, "deleg.home.arpa", RecordType::NS),
+        [900]
+    );
 }
 
 #[test]
@@ -349,7 +432,14 @@ fn a_set_ttl_item_of_a_new_set_acts() {
 #[test]
 fn glue_counts_as_served() {
     let zone = zone();
-    let plan_of = |lists: Lists| plan(&zone, &Edit::new(lists).unwrap(), ttl(3600)).unwrap();
+    let plan_of = |lists: Lists| {
+        plan(
+            &zone,
+            &Edit::new(lists).unwrap(),
+            AddLifetimes::new(ttl(3600)),
+        )
+        .unwrap()
+    };
     let added = plan_of(Lists {
         add: vec![add("ns.sub", 50, None)],
         ..Lists::default()
@@ -433,7 +523,13 @@ fn a_request_whose_every_line_is_in_effect_is_unchanged() {
 #[test]
 fn the_planner_keeps_one_ns_record_at_the_apex() {
     let zone = zone();
-    let plan_of = |lists: Lists| plan(&zone, &Edit::new(lists).unwrap(), ttl(3600));
+    let plan_of = |lists: Lists| {
+        plan(
+            &zone,
+            &Edit::new(lists).unwrap(),
+            AddLifetimes::new(ttl(3600)),
+        )
+    };
     let removed = Lists {
         remove: vec![sent(ns_item("ns")), sent(ns_item("ns2"))],
         ..Lists::default()
@@ -465,7 +561,13 @@ fn the_planner_keeps_one_ns_record_at_the_apex() {
 #[test]
 fn the_apex_keeps_an_ns_record_turned_on_in_the_request() {
     let zone = zone();
-    let plan_of = |lists: Lists| plan(&zone, &Edit::new(lists).unwrap(), ttl(3600));
+    let plan_of = |lists: Lists| {
+        plan(
+            &zone,
+            &Edit::new(lists).unwrap(),
+            AddLifetimes::new(ttl(3600)),
+        )
+    };
     let both = || vec![sent(ns_item("ns")), sent(ns_item("ns2"))];
     for lists in [
         Lists {
@@ -592,7 +694,7 @@ fn the_records_of_a_cut_count_as_served() {
             ..Lists::default()
         })
         .unwrap(),
-        ttl(3600),
+        AddLifetimes::new(ttl(3600)),
     )
     .unwrap();
     assert_eq!(
@@ -691,7 +793,7 @@ fn edit_matrix(lists: Lists) -> Result<Edited, EditError> {
     matrix().edit(
         &Edit::new(lists).unwrap(),
         SerialScheme::Increment,
-        ttl(300),
+        AddLifetimes::new(ttl(300)),
         SystemTime::UNIX_EPOCH,
     )
 }
@@ -747,7 +849,13 @@ fn an_alias_and_data_never_share_a_name() {
 #[test]
 fn a_line_that_replaces_a_served_record_is_refused() {
     let zone = matrix();
-    let planned = |lists: Lists| plan(&zone, &Edit::new(lists).unwrap(), ttl(300));
+    let planned = |lists: Lists| {
+        plan(
+            &zone,
+            &Edit::new(lists).unwrap(),
+            AddLifetimes::new(ttl(300)),
+        )
+    };
     let add0 = line(EditList::Add, 0);
     let new_alias = || at_item("alias", RData::Cname(name("ns.home.arpa")));
     let new_map = || at_item("map", RData::Dname(name("example.org")));
@@ -870,7 +978,7 @@ fn edit_on(zone: &Zone, lists: Lists) -> Result<Edited, EditError> {
     zone.edit(
         &Edit::new(lists).unwrap(),
         SerialScheme::Increment,
-        ttl(300),
+        AddLifetimes::new(ttl(300)),
         SystemTime::UNIX_EPOCH,
     )
 }
@@ -1109,7 +1217,13 @@ fn a_frame_of_exactly_the_cap_fits() {
 #[test]
 fn a_turn_on_that_replaces_a_served_record_is_refused() {
     let zone = matrix();
-    let planned = |lists: Lists| plan(&zone, &Edit::new(lists).unwrap(), ttl(300));
+    let planned = |lists: Lists| {
+        plan(
+            &zone,
+            &Edit::new(lists).unwrap(),
+            AddLifetimes::new(ttl(300)),
+        )
+    };
     let on = |item: Item| Lists {
         turn_on: vec![sent(item)],
         ..Lists::default()

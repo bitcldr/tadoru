@@ -168,7 +168,7 @@ fn edit(lists: Lists) -> Zone {
         .edit(
             &Edit::new(lists).unwrap(),
             SerialScheme::Increment,
-            Ttl::new(300).unwrap(),
+            crate::AddLifetimes::new(Ttl::new(300).unwrap()),
             now(),
         )
         .unwrap()
@@ -580,7 +580,7 @@ fn edited(zone: &Zone, lists: Lists) -> Applied {
         .edit(
             &Edit::new(lists).unwrap(),
             SerialScheme::Increment,
-            Ttl::new(300).unwrap(),
+            crate::AddLifetimes::new(Ttl::new(300).unwrap()),
             now(),
         )
         .unwrap()

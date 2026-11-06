@@ -4329,8 +4329,8 @@ fn set_in_text(
             setting,
             format!(
                 "names a key of [{parent}], and this file has no table {parent} and no commented \
-                 `# [{parent}]` with a commented `# {key} =` under it to write it at. Write the \
-                 table in the file and send the whole file"
+                 `# [{parent}]` that {key} can be written under. Write the table in the file and \
+                 send the whole file"
             ),
         )
         .into());
@@ -4786,9 +4786,11 @@ fn uncomment_default(text: &str, setting: &str, value: &str) -> Option<String> {
 /// The commented `# [table]` header and the commented `# key = ...` under it, turned into the table
 /// and the key, in place.
 ///
-/// `None` unless exactly one line holds the header, and exactly one line between it and the next
+/// `None` unless exactly one line holds the header, and at most one line between it and the next
 /// header, live or commented, comments out the key. With `live`, the header is the live `[table]`
-/// of a table the file holds already, and only the line of the key changes. Each line keeps the
+/// of a table the file holds already, and only the line of the key changes. A key with no default
+/// of its own, such as `ns_ttl`, has no commented line, and only prose documents it: then the line
+/// of the key goes where [`prose_place`] says, under the header that comes to life. Each line keeps the
 /// ending it had, so a file written with CRLF stays that way. The caller parses the result and
 /// refuses it where it holds more than the file and this one key.
 fn uncomment_table_default(
@@ -4831,14 +4833,37 @@ fn uncomment_table_default(
         }
         found = Some(number);
     }
-    let number = found?;
-    let mut written = String::with_capacity(text.len() + value.len());
+    // In place of the line at `number`, or as a new line before the line at `number`.
+    let (number, insert) = match found {
+        Some(number) => (number, false),
+        None if !live => (prose_place(&lines, at, key), true),
+        None => return None,
+    };
+    let end = match ending(lines[at]) {
+        "" => "\n",
+        end => end,
+    };
+    let mut written = String::with_capacity(text.len() + key.len() + value.len() + 4);
+    let new_line = |written: &mut String, next: Option<&&str>| {
+        if !written.is_empty() && !written.ends_with('\n') {
+            written.push_str(end);
+        }
+        written.push_str(&format!("{key} = {value}{end}"));
+        // A blank line keeps the key apart from the prose below it, as the file sets each
+        // setting apart.
+        if next.is_some_and(|next| !next.trim().is_empty()) {
+            written.push_str(end);
+        }
+    };
     for (line_at, line) in lines.iter().enumerate() {
+        if insert && line_at == number {
+            new_line(&mut written, Some(line));
+        }
         if line_at == at && !live {
             // The header comes to life with the comment after it, if it has one.
             let bare = line.trim_start().strip_prefix('#').unwrap_or(line);
             written.push_str(bare.trim_start());
-        } else if line_at == number {
+        } else if line_at == number && !insert {
             written.push_str(key);
             written.push_str(" = ");
             written.push_str(value);
@@ -4847,7 +4872,59 @@ fn uncomment_table_default(
             written.push_str(line);
         }
     }
+    if insert && number == lines.len() {
+        new_line(&mut written, None);
+    }
     Some(written)
+}
+
+/// Where the new line of `key` goes in the table whose commented header is line `at` of `lines`,
+/// where no commented line documents the key: after the one `#:` paragraph of the table that names
+/// `key = ` and the blank line under it, as the file sets out every setting, and else right under
+/// the header. A paragraph is a run of `#:` lines, so one that names the key on two of its lines
+/// is one paragraph. A key named by two paragraphs, or by none, goes under the header.
+fn prose_place(lines: &[&str], at: usize, key: &str) -> usize {
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(at + 1)
+        .find(|(_, line)| header_of(line).is_some())
+        .map_or(lines.len(), |(number, _)| number);
+    let prose = |number: &usize| lines[*number].starts_with("#:");
+    // The first line of the paragraph of each line that names the key.
+    let mut starts: Vec<usize> = (at + 1..end)
+        .filter(|number| names_in_prose(lines[*number], key))
+        .map(|number| {
+            (at + 1..=number)
+                .rev()
+                .take_while(prose)
+                .last()
+                .unwrap_or(number)
+        })
+        .collect();
+    starts.dedup();
+    let [start] = starts[..] else {
+        return at + 1;
+    };
+    let after = (start..end).find(|number| !prose(number)).unwrap_or(end);
+    match lines.get(after) {
+        Some(blank) if after < end && blank.trim().is_empty() => after + 1,
+        _ => after,
+    }
+}
+
+/// Whether `line` is prose of a default file, `#:`, that names `key = ` as a whole key: the sign
+/// before it is none of those a key holds, so `old-ns_ttl = 60` does not name `ns_ttl`.
+fn names_in_prose(line: &str, key: &str) -> bool {
+    let Some(prose) = line.strip_prefix("#:") else {
+        return false;
+    };
+    let pattern = format!("{key} = ");
+    prose.match_indices(&pattern).any(|(found, _)| {
+        prose[..found].chars().next_back().is_none_or(|before| {
+            !(before.is_ascii_alphanumeric() || matches!(before, '_' | '-' | '.'))
+        })
+    })
 }
 
 /// Whether the rewritten file holds what it held, plus the table `table` with the one key `key`.
@@ -12910,6 +12987,89 @@ mod tests {
         assert_eq!(server.zone_defaults().default_ttl(), 600);
         let another = set_in_text(path, &later, "zones.retry", "60").unwrap();
         assert_eq!(read(&another).zone_defaults().soa_times()[2], 60);
+    }
+
+    /// A key of `[zones]` that the file as it ships documents in prose alone, with no commented
+    /// line, because it has no default: `ns_ttl` and `name_server`. The commented `# [zones]`
+    /// comes to life in place, and the key goes under the paragraph that names it, set apart by a
+    /// blank line. The banner stays first, the file grows by those two lines alone, and it reads
+    /// with the value. A key of the live table after it still lands. The change was refused before,
+    /// because no commented `# ns_ttl =` line stood under the header. Review found it (NT-A-001).
+    #[test]
+    fn a_key_documented_in_prose_alone_is_written_under_its_paragraph() {
+        let shipped = crate::ConfigFile::Server.default_text();
+        let path = std::path::Path::new("server.toml");
+        let read = |text: &str| {
+            let raw: crate::raw::Server = toml::from_str(text).unwrap();
+            crate::Server::validate(raw, path).unwrap()
+        };
+        let before: Vec<&str> = shipped.lines().collect();
+        let header = before
+            .iter()
+            .position(|line| *line == "# [zones]")
+            .expect("the file documents the table");
+        for (key, value, named) in [
+            ("ns_ttl", "86400", "such as ns_ttl = 86400"),
+            (
+                "name_server",
+                "\"ns1.example.net\"",
+                "such as name_server = \"ns1.example.net\"",
+            ),
+        ] {
+            let after = set_in_text(path, shipped, &format!("zones.{key}"), value).unwrap();
+            let lines: Vec<&str> = after.lines().collect();
+            assert_eq!(lines.len(), before.len() + 2, "{key}:\n{after}");
+            assert_eq!(lines[0], before[0], "{key}: the banner moved");
+            assert_eq!(lines[header], "[zones]", "{key}");
+            let paragraph = before
+                .iter()
+                .position(|line| line.starts_with("#:") && line.contains(named))
+                .expect("the paragraph that names the key");
+            let end = (paragraph..before.len())
+                .find(|at| !before[*at].starts_with("#:"))
+                .unwrap();
+            // The paragraph, its blank line, the key, and a new blank line before the next.
+            assert_eq!(before[end], "", "{key}");
+            assert_eq!(lines[end], "", "{key}");
+            assert_eq!(lines[end + 1], format!("{key} = {value}"), "{key}");
+            assert_eq!(lines[end + 2], "", "{key}");
+            assert_eq!(lines[end + 3], before[end + 1], "{key}");
+            let server = read(&after);
+            match key {
+                "ns_ttl" => assert_eq!(server.zone_defaults().ns_ttl(), Some(86400)),
+                _ => assert_eq!(
+                    server
+                        .zone_defaults()
+                        .name_server()
+                        .map(ToString::to_string),
+                    Some(String::from("ns1.example.net."))
+                ),
+            }
+            let later = set_in_text(path, &after, "zones.default_ttl", "600").unwrap();
+            assert_eq!(read(&later).zone_defaults().default_ttl(), 600, "{key}");
+        }
+        // One paragraph that names the key on two of its lines is one paragraph, and the key goes
+        // after it. A key with a sign of a key before it, as `old-ns_ttl = 60`, names another key
+        // (review NT-C-001).
+        let twice = "#: banner\n\n# [zones]\n\n#: Use ns_ttl = 60 for a test,\n\
+                     #: or ns_ttl = 86400 to keep.\n\n#: The next.\n\n# retry = 900\n";
+        assert_eq!(
+            set_in_text(path, twice, "zones.ns_ttl", "60").unwrap(),
+            "#: banner\n\n[zones]\n\n#: Use ns_ttl = 60 for a test,\n#: or ns_ttl = 86400 to \
+             keep.\n\nns_ttl = 60\n\n#: The next.\n\n# retry = 900\n"
+        );
+        let other = "#: banner\n\n# [zones]\n\n#: Such as old-ns_ttl = 60.\n\n# retry = 900\n";
+        assert_eq!(
+            set_in_text(path, other, "zones.ns_ttl", "60").unwrap(),
+            "#: banner\n\n[zones]\nns_ttl = 60\n\n#: Such as old-ns_ttl = 60.\n\n\
+             # retry = 900\n"
+        );
+        // A key that no paragraph names goes right under the header that comes to life.
+        let bare = "#: banner\n\n# [zones]\n\n#: prose\n\n# retry = 900\n";
+        assert_eq!(
+            set_in_text(path, bare, "zones.ns_ttl", "60").unwrap(),
+            "#: banner\n\n[zones]\nns_ttl = 60\n\n#: prose\n\n# retry = 900\n"
+        );
     }
 
     /// A list of rules of transfers in the file as it ships writes `[[zones.transfer.allow]]` at the

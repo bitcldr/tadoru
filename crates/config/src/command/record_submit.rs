@@ -857,13 +857,13 @@ impl ConfigManager {
                 "the clock reads {serial_at}, before 1970"
             )));
         };
-        // Step 8: the planner and the engine, by the scheme and the default lifetime of the zone.
-        let (scheme, default_ttl) = match edit_settings(zone, &published.server) {
+        // Step 8: the planner and the engine, by the scheme and the default lifetimes of the zone.
+        let (scheme, lifetimes) = match edit_settings(zone, &published.server) {
             Ok(settings) => settings,
             Err(answer) => return answered(answer),
         };
         let edit = change.edit();
-        let (applied, outcomes) = match zone.edit(edit, scheme, default_ttl, at) {
+        let (applied, outcomes) = match zone.edit(edit, scheme, lifetimes, at) {
             Ok(zone::Edited::Unchanged { outcomes, serial }) => {
                 let outcomes = match record_outcomes(outcomes.lines(), serial) {
                     Ok(outcomes) => outcomes,
@@ -1323,23 +1323,28 @@ pub(in crate::command) fn version_octets(version: &str) -> Option<[u8; 16]> {
     Some(octets)
 }
 
-/// The scheme of the serial and the default lifetime of a change of `zone`: each from its
-/// `zone.toml`, else from `[zones]` of `server` (`08-zone-defaults.md`). A lifetime that is no
-/// lifetime is a defect, because config bounds it, so it is a `500`.
+/// The scheme of the serial and the default lifetimes of a change of `zone`: each from its
+/// `zone.toml`, else from `[zones]` of `server` (`08-zone-defaults.md`). A new NS set takes the
+/// most specific key: `ns_ttl` of `zone.toml`, then of `[zones]`, then `default_ttl` of
+/// `zone.toml`, then of `[zones]` (ADR-334 point 9). A lifetime that is no lifetime is a defect,
+/// because config bounds it, so it is a `500`.
 fn edit_settings(
     zone: &zone::Zone,
     server: &crate::server::Server,
-) -> Result<(zone::SerialScheme, dns_proto::Ttl), RecordChangeAnswer> {
+) -> Result<(zone::SerialScheme, zone::AddLifetimes), RecordChangeAnswer> {
     let defaults = server.zone_defaults();
-    let scheme = zone
-        .overrides()
-        .serial()
-        .unwrap_or_else(|| defaults.serial());
-    let seconds = zone
-        .overrides()
+    let overrides = zone.overrides();
+    let scheme = overrides.serial().unwrap_or_else(|| defaults.serial());
+    let seconds = overrides
         .default_ttl()
         .unwrap_or_else(|| defaults.default_ttl());
-    Ok((scheme, default_lifetime(seconds, zone.id())?))
+    let ns = overrides
+        .ns_ttl()
+        .or_else(|| defaults.ns_ttl())
+        .unwrap_or(seconds);
+    let lifetimes = zone::AddLifetimes::new(default_lifetime(seconds, zone.id())?)
+        .with_ns(default_lifetime(ns, zone.id())?);
+    Ok((scheme, lifetimes))
 }
 
 /// The default lifetime `seconds` of zone `id` as a lifetime. Config bounds it, so a value past
@@ -3582,10 +3587,10 @@ pub(super) mod tests {
                 .iter()
                 .find(|zone| zone.id().as_str() == "example-test")
                 .unwrap();
-            let Ok((scheme, ttl)) = edit_settings(zone, &snapshot.server) else {
+            let Ok((scheme, lifetimes)) = edit_settings(zone, &snapshot.server) else {
                 panic!("settings");
             };
-            (scheme, ttl.seconds())
+            (scheme, lifetimes.of(dns_proto::RecordType::A).seconds())
         };
         assert_eq!(settings(&live), (zone::SerialScheme::Increment, 3600));
         generation(
@@ -3678,6 +3683,141 @@ pub(super) mod tests {
                 ..
             })
         ));
+    }
+
+    /// An NS set that a change adds with no lifetime takes the most specific key, as each level
+    /// joins: `default_ttl` of `[zones]`, then of `zone.toml`, then `ns_ttl` of `[zones]`, which
+    /// wins over `default_ttl` of `zone.toml`, then `ns_ttl` of `zone.toml`. An A record of the same
+    /// change keeps the `default_ttl` in force at each level (ADR-334 point 9). Each change lands,
+    /// and the published zone serves both sets at those lifetimes. The keys hold through a
+    /// restart from the same roots, where the next change lands with them, and through a rollback
+    /// to them from distinct values of the server and the zone (review NT-002).
+    #[test]
+    fn an_ns_add_takes_the_most_specific_key() {
+        let (dir, manager, live) = serving();
+        // Each key adds a delegation and an address of its own, so each change acts.
+        let landed_at = |manager: &ConfigManager, live: &crate::live::Live, key: &str, now: i64| {
+            let cut = format!("d-{key}.example.test.");
+            let host = format!("a-{key}.example.test.");
+            let add = |owner: &str, rdata: RData<'static>, text: String| zone::Sent {
+                item: zone::Add {
+                    item: zone::Item::new(Name::from_text(owner).unwrap(), rdata),
+                    lifetime: None,
+                },
+                text,
+            };
+            let lists = zone::Lists {
+                add: vec![
+                    add(
+                        &cut,
+                        RData::Ns(Name::from_text("ns1.example.net.").unwrap()),
+                        format!("{cut} IN NS ns1.example.net."),
+                    ),
+                    add(
+                        &host,
+                        RData::A(std::net::Ipv4Addr::new(192, 0, 2, 9)),
+                        format!("{host} IN A 192.0.2.9"),
+                    ),
+                ],
+                ..zone::Lists::default()
+            };
+            let sent = submission_of("example-test", key, None, "op", lists);
+            let answered = answer(manager, &sent, now);
+            assert!(landed(&answered), "{key}: {answered:?}");
+            let snapshot = live.snapshot();
+            let zone = snapshot
+                .zones
+                .iter()
+                .find(|zone| zone.id().as_str() == "example-test")
+                .unwrap();
+            let ttl_of = |owner: &str, rtype: dns_proto::RecordType| {
+                let name = Name::from_text(owner).unwrap();
+                zone.holds()
+                    .find(|record| record.name == name && record.record_type() == rtype)
+                    .map(|record| record.ttl.seconds())
+            };
+            (
+                ttl_of(&cut, dns_proto::RecordType::NS),
+                ttl_of(&host, dns_proto::RecordType::A),
+            )
+        };
+        let server =
+            |text: &str| crate::command::tests::replace("server.toml", &format!("[zones]\n{text}"));
+        let at = |manager: &ConfigManager, key| landed_at(manager, &live, key, 300);
+        assert_eq!(at(&manager, "k1"), (Some(3600), Some(3600)), "the defaults");
+        generation(&manager, "zones-1", server("default_ttl = 900\n"), 100);
+        assert_eq!(
+            at(&manager, "k2"),
+            (Some(900), Some(900)),
+            "default_ttl of [zones]"
+        );
+        generation(&manager, "zone-1", meta("default_ttl = 600\n"), 110);
+        assert_eq!(
+            at(&manager, "k3"),
+            (Some(600), Some(600)),
+            "default_ttl of zone.toml"
+        );
+        generation(
+            &manager,
+            "zones-2",
+            server("default_ttl = 900\nns_ttl = 86400\n"),
+            120,
+        );
+        assert_eq!(
+            at(&manager, "k4"),
+            (Some(86400), Some(600)),
+            "ns_ttl of [zones]"
+        );
+        generation(
+            &manager,
+            "zone-2",
+            meta("default_ttl = 600\nns_ttl = 172800\n"),
+            130,
+        );
+        let both = manager.generations().current().unwrap().unwrap();
+        assert_eq!(
+            at(&manager, "k5"),
+            (Some(172_800), Some(600)),
+            "ns_ttl of zone.toml"
+        );
+        drop(manager);
+
+        // A restart from the same roots reads both keys again.
+        let (manager, live, _) = crate::command::updates::tests::restarted(&dir);
+        let at = |manager: &ConfigManager, key, now| landed_at(manager, &live, key, now);
+        assert_eq!(
+            at(&manager, "k6", 400),
+            (Some(172_800), Some(600)),
+            "restart"
+        );
+        // Distinct values of the server and the zone, then a rollback to the revision of both.
+        generation(
+            &manager,
+            "zones-3",
+            server("default_ttl = 1200\nns_ttl = 7200\n"),
+            410,
+        );
+        generation(&manager, "zone-3", meta(""), 420);
+        assert_eq!(at(&manager, "k7", 430), (Some(7200), Some(1200)), "after");
+        // A rollback lists a zone whose journal holds changes past the files that it puts back,
+        // so a change waits for its checkpoint. The settings that the next change of the zone
+        // plans with are those of the revision of both keys again.
+        generation(&manager, "back", Payload::Rollback { to: both }, 440);
+        let snapshot = live.snapshot();
+        let zone = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "example-test")
+            .unwrap();
+        let Ok((_, lifetimes)) = edit_settings(zone, &snapshot.server) else {
+            panic!("settings");
+        };
+        assert_eq!(
+            [dns_proto::RecordType::NS, dns_proto::RecordType::A]
+                .map(|rtype| lifetimes.of(rtype).seconds()),
+            [172_800, 600],
+            "rollback"
+        );
     }
 
     /// A refusal of a line on a zone that is not at its files changes no map of the zones at
@@ -4593,9 +4733,12 @@ pub(super) mod tests {
         let zone = served.zones.iter().find(|zone| zone.id() == &id).unwrap();
         let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(120);
         let ttl = dns_proto::Ttl::new(3600).unwrap();
-        let Ok(zone::Edited::Applied { applied, .. }) =
-            zone.edit(sent.change().edit(), zone::SerialScheme::Increment, ttl, at)
-        else {
+        let Ok(zone::Edited::Applied { applied, .. }) = zone.edit(
+            sent.change().edit(),
+            zone::SerialScheme::Increment,
+            zone::AddLifetimes::new(ttl),
+            at,
+        ) else {
             panic!("the change acts");
         };
         let frame = zone::journal::Transaction::change(

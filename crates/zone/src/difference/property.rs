@@ -190,8 +190,12 @@ fn the_difference_of_the_owners_of_a_change_is_the_whole_difference_and_applies(
             let applied = match draw.below(3) {
                 0 => match drawn_edit(&mut draw, &zone) {
                     Some(edit) => {
-                        match zone.edit(&edit, SerialScheme::Increment, Ttl::new(300).unwrap(), now)
-                        {
+                        match zone.edit(
+                            &edit,
+                            SerialScheme::Increment,
+                            crate::AddLifetimes::new(Ttl::new(300).unwrap()),
+                            now,
+                        ) {
                             Ok(Edited::Applied { applied, .. }) => *applied,
                             _ => continue,
                         }

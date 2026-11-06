@@ -72,8 +72,9 @@ pub use document::{Document, Rewrite};
 #[cfg(fuzzing)]
 pub use document::{MarksSeen, marks_for_fuzzing};
 pub use edit::{
-    Add, Edit, EditError, EditLine, EditList, EditRefusal, Edited, Item, Lists, MAX_CHANGE_OCTETS,
-    MAX_CHANGE_RECORDS, NotEditable, Outcome, Outcomes, RequestError, Sent, SetTtl,
+    Add, AddLifetimes, Edit, EditError, EditLine, EditList, EditRefusal, Edited, Item, Lists,
+    MAX_CHANGE_OCTETS, MAX_CHANGE_RECORDS, NotEditable, Outcome, Outcomes, RequestError, Sent,
+    SetTtl,
 };
 pub use expire::{Kept, NotSwept, Sweep, SweepOutcome};
 pub use learned_stub::{
@@ -1487,6 +1488,7 @@ pub struct Zone {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overrides {
     default_ttl: Option<u32>,
+    ns_ttl: Option<u32>,
     serial: Option<SerialScheme>,
     query_from: Option<Vec<dns_proto::IpNet>>,
     transfer: Option<TransferRules>,
@@ -1503,11 +1505,19 @@ impl Overrides {
     ) -> Self {
         Self {
             default_ttl,
+            ns_ttl: None,
             serial,
             query_from,
             transfer: None,
             notify: None,
         }
+    }
+
+    /// These values with `ns_ttl` of the zone's `zone.toml`, or with `None` where it names none,
+    /// so `ns_ttl` of `[zones]` decides, and else a `default_ttl` (ADR-334 point 12).
+    #[must_use]
+    pub fn with_ns_ttl(self, ns_ttl: Option<u32>) -> Self {
+        Self { ns_ttl, ..self }
     }
 
     /// These values with the `[[transfer.allow]]` rules of the zone's `zone.toml`, or with `None`
@@ -1527,6 +1537,11 @@ impl Overrides {
     /// The lifetime of a record that the API adds to the zone without one.
     pub fn default_ttl(&self) -> Option<u32> {
         self.default_ttl
+    }
+
+    /// The lifetime of an NS set that the API adds to the zone without one.
+    pub fn ns_ttl(&self) -> Option<u32> {
+        self.ns_ttl
     }
 
     /// How the server moves the serial of the zone.

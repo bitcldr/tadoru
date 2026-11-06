@@ -8,7 +8,8 @@ use dns_proto::{Name, Record, RecordType, Ttl};
 
 use super::engine::{Act, Step, Steps};
 use super::{
-    Edit, EditError, EditLine, EditList, EditRefusal, Item, MAX_CHANGE_OCTETS, MAX_CHANGE_RECORDS,
+    AddLifetimes, Edit, EditError, EditLine, EditList, EditRefusal, Item, MAX_CHANGE_OCTETS,
+    MAX_CHANGE_RECORDS,
 };
 use crate::journal::{JournalError, Transaction};
 use crate::update::{Applied, WKS, wks_head};
@@ -150,14 +151,14 @@ fn set_of(edit: &Edit, line: EditLine) -> SetKey {
     }
 }
 
-/// Plan `edit` against `zone`, with `default_ttl` for a new set that no line gives a lifetime.
+/// Plan `edit` against `zone`, with `lifetimes` for a new set that no line gives a lifetime.
 ///
 /// Each line is judged against the zone before the request, never against a part of it applied.
 /// The rules run in this order, and among the lines that break one, the line of the lowest rank
 /// answers: a name outside the zone; the table of each list (`turned-off`, `absent`); a `set_ttl`
 /// item whose set ends empty; two lifetimes of a new set, and an add at another lifetime than its
 /// set; and the NS set of the apex that the request leaves empty.
-pub(crate) fn plan(zone: &Zone, edit: &Edit, default_ttl: Ttl) -> Result<Plan, EditRefusal> {
+pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<Plan, EditRefusal> {
     let ranked = edit.ranked();
     if let Some(line) = ranked
         .iter()
@@ -234,7 +235,8 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, default_ttl: Ttl) -> Result<Plan, E
 
     // The lifetime of each set that an add or a turn on names, as the request leaves it: a set_ttl
     // item, else the lifetime that the zone served the set with, else the lifetimes of its adds
-    // and turns on, which must agree, else the default (ADR-095 Decision 3, rules 1 to 4).
+    // and turns on, which must agree, else the default of its type (ADR-095 Decision 3, rules 1
+    // to 4, and ADR-334 point 9 for the type NS).
     let given = |line: EditLine| -> Option<Ttl> {
         match line.list() {
             EditList::Add => edit.lists().add[line.index()].item.lifetime,
@@ -266,7 +268,7 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, default_ttl: Ttl) -> Result<Plan, E
             .or_else(|| before.sets.get(set).map(|(_, ttl)| ttl))
             .or_else(|| stated.get(set))
             .copied()
-            .unwrap_or(default_ttl)
+            .unwrap_or_else(|| lifetimes.of(set.1))
     };
     for line in ranked.iter().filter(|line| line.list() == EditList::Add) {
         if let Some(ttl) = given(*line)
@@ -355,16 +357,16 @@ impl Zone {
     /// stays. Otherwise the lines that act apply together, in the six steps of the engine, and the
     /// serial moves once by `scheme` at `now`. An add with no lifetime and a turn on take the
     /// lifetime of their set as the request leaves it, and a new set that no line gives one takes
-    /// `default_ttl`, the lifetime of an add of the API in `zone.toml` or `[zones]`.
+    /// the lifetime of its type in `lifetimes`, from `zone.toml` or `[zones]`.
     pub fn edit(
         &self,
         edit: &Edit,
         scheme: SerialScheme,
-        default_ttl: Ttl,
+        lifetimes: AddLifetimes,
         now: SystemTime,
     ) -> Result<Edited, EditError> {
         self.editable()?;
-        let plan = plan(self, edit, default_ttl).map_err(EditError::Refused)?;
+        let plan = plan(self, edit, lifetimes).map_err(EditError::Refused)?;
         if plan.outcomes.unchanged() {
             return Ok(Edited::Unchanged {
                 outcomes: plan.outcomes,
