@@ -457,7 +457,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The order of the sections of `node.toml` changes: "Behind a proxy" moves before "Encrypted
     DNS", so that each tab holds its sections in the order of the page.
 
-## ADR-025: Each setting has two columns on a wide screen
+## ADR-025: Each setting has two columns on a wide screen (point 2 and its consequence on the help superseded in part by ADR-065)
 
 - **Context:** The settings forms are one column, at most 48rem wide. On a wide screen, the
   inputs are narrow and most of the page is empty. On 2026-10-18, the maintainer asked for two
@@ -1870,3 +1870,46 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A new tab of a feature must join the copy of the table, or the test fails.
   - Another page can link to a setting with the same address.
   - The design is in `docs/01-foundation/09-search.md`.
+
+## ADR-065: The help of a wide setting goes across the row, under the label and the input (supersedes in part point 2 of ADR-025 and its consequence on the help)
+
+- **Context:** ADR-025 put the help, the line of the limits and the error in the left column of
+  a wide settings row, at most 26rem wide. On 2026-11-06, the maintainer saw that a long help,
+  such as the help of "Cache size", wraps after about 55 characters into a tall block, while the
+  space under the input stays empty (decision 274). The maintainer asked for the help to use the
+  width of the row, under the label and the input. The label and the input stay on the first
+  line.
+- **Decision:** This decision supersedes the part of point 2 of ADR-025 that puts the help, the
+  limits and the error in the left column. It also supersedes the consequence of ADR-025 that the
+  help of a wide row wraps after about 60 characters. The rest of ADR-025 stays.
+  1. When the form is 56rem wide or more, the row is a grid of two lines. The first line holds
+     the label in the left column, at most 26rem wide, and the input in the right column. The
+     second line holds the help, the line of the limits and the error, across both columns.
+  2. The help stops at 64rem (`max-w-5xl`). At 1366 px with the sidebar open, the row is about
+     63rem wide, so the help fills the whole row, as the picture of the maintainer shows. A line
+     there holds about 155 characters of `text-sm`. On a wider screen, the help stops at 64rem,
+     about 160 characters. Zeus chose this cap on 2026-11-06 while the maintainer was away
+     (decision 277), for the review of the maintainer.
+  3. Beside a tall input, such as a text area of a list, a list of tables or the choice of a
+     conflict, the label stays at the top of the first line, and the help starts under the
+     input.
+  4. The order of the parts in the page stays the same: the label, the input, the help, the
+     limits and the error. The help keeps its id, so `aria-describedby` of the input still
+     names it.
+  5. Under 56rem, each setting is one column, as before.
+- **Why not the whole row with no cap:** at 1920 px, the row is about 98rem wide, and a line of
+  the help of "Cache size" holds about 240 characters. The eye loses its place on the way back
+  to the start of the next line. The cap changes nothing at 1366 px and keeps the lines of a wide
+  screen near the length of 1366 px.
+- **Why not a cap of 48rem:** the first version of this change stopped the help at 48rem, about
+  120 characters. At 1366 px, the help then ended about a quarter of the row before its right
+  edge, and the maintainer had asked for the width of the row.
+- **Why not the help in the right column, under the input:** the help then starts at a different
+  place on each row, after a short input or a tall one. The help under both columns starts at the
+  left edge of the row, under its label, on every row.
+- **Consequences:**
+  - A row with a long help and a short input is much shorter. The help of "Cache size" takes 3
+    lines at 1366 px, where it took 7.
+  - The help of a row with a tall input starts under the input, lower than the label.
+  - The forms of the drawers stay one column. A field of a list of tables, in its drawer, keeps
+    its help under its input.

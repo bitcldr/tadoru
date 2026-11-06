@@ -38,13 +38,13 @@ type SettingProps = {
 
 // One setting of a form. It shows its label, its input, its help, the line
 // of its limits and its error, in that order (03-design-system.md). When the
-// form is 56rem wide or more, the row has two columns (ADR-025): the label,
-// the help, the limits and the error on the left, and the input on the
-// right. A grid puts each part in its column, so the order of the page stays
-// the same. A changed field has a mark at the left edge of the row in the
-// color primary, and "Changed" for screen readers. A field in conflict shows
-// both values above its input, and its mark is ochre until the user picks
-// one.
+// form is 56rem wide or more, the row is a grid (ADR-025, ADR-065): the label
+// on the left and the input on the right, and under both the help, the
+// limits and the error across the row. A grid puts each part in its place,
+// so the order of the page stays the same. A changed field has a mark at the
+// left edge of the row in the color primary, and "Changed" for screen
+// readers. A field in conflict shows both values above its input, and its
+// mark is ochre until the user picks one.
 export function Setting(props: SettingProps) {
   const { field, value, input, changed, error, refusal, conflict, writer, onInput, onPick } = props
   const { t } = useTranslation()
@@ -151,17 +151,20 @@ function UseDefault({ field, value, input, onInput }: Pick<SettingProps, "field"
 }
 
 // The classes of the row. Under 56rem of form (@4xl), the row is one
-// column, as wide as a line of text. From 56rem, the left column is about 60
-// characters of help text, and the input fills the rest. A thin line under
-// each row leads the eye from the label to its input.
+// column, as wide as a line of text. From 56rem, the first line holds the
+// label in a column of 26rem and the input in the rest. The help, the limits
+// and the error go under both, across the row. They stop at 64rem, about 160
+// characters, so that a line of a very wide screen stays easy to follow back
+// to its start (ADR-065).
+// A thin line under each row leads the eye from the label to its input.
 const ROW =
-  "max-w-3xl border-l-2 pl-3 @4xl:grid @4xl:max-w-none @4xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] @4xl:grid-rows-[auto_1fr] @4xl:gap-x-8 @4xl:gap-y-1 @4xl:border-b @4xl:pb-6 @4xl:last:border-b-0 @4xl:last:pb-0"
+  "max-w-3xl border-l-2 pl-3 @4xl:grid @4xl:max-w-none @4xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] @4xl:gap-x-8 @4xl:gap-y-2 @4xl:border-b @4xl:pb-6 @4xl:last:border-b-0 @4xl:last:pb-0"
 // A label beside an input starts lower, so that its line meets the middle
-// of the input.
-const LABEL = "@4xl:col-start-1 @4xl:row-start-1"
+// of the input. Beside a tall input, the label stays at the top.
+const LABEL = "@4xl:col-start-1 @4xl:row-start-1 @4xl:self-start"
 const LABEL_BESIDE_INPUT = "@4xl:pt-1.5"
-const CONTROL = "flex min-w-0 flex-col items-start gap-2 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1"
-const TEXT = "flex flex-col gap-2 @4xl:col-start-1 @4xl:row-start-2"
+const CONTROL = "flex min-w-0 flex-col items-start gap-2 @4xl:col-start-2 @4xl:row-start-1"
+const TEXT = "flex flex-col gap-2 @4xl:col-span-2 @4xl:col-start-1 @4xl:row-start-2 @4xl:max-w-5xl"
 
 type SettingInputProps = {
   id: string

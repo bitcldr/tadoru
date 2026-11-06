@@ -20,3 +20,27 @@ test("the line after Use the default comes from resetLine", () => {
   assert.match(SOURCE, /t\(resetLine\(field\)\)/)
   assert.doesNotMatch(SOURCE, /"settings\.goesToDefault"/)
 })
+
+// ADR-065: from 56rem of form, the label and the input share the first line,
+// and the help, the limits and the error go under both, across the row, up to
+// 64rem. The parts keep the order label, input, help in the page.
+const classes = (name: string) => SOURCE.match(new RegExp(`^const ${name} = "([^"]*)"`, "m"))?.[1]?.split(" ") ?? []
+
+test("the help of a wide row goes under the label and the input", () => {
+  const text = classes("TEXT")
+  for (const name of ["@4xl:col-span-2", "@4xl:col-start-1", "@4xl:row-start-2", "@4xl:max-w-5xl"]) {
+    assert.ok(text.includes(name), `TEXT has ${name}`)
+  }
+  const control = classes("CONTROL")
+  assert.ok(control.includes("@4xl:col-start-2") && control.includes("@4xl:row-start-1"))
+  assert.ok(!control.some((name) => name.startsWith("@4xl:row-span")), "the input stays on the first line")
+  assert.ok(classes("LABEL").includes("@4xl:row-start-1"))
+})
+
+test("the label, the input and the help keep their order in the page", () => {
+  const label = SOURCE.indexOf("<FieldLabel")
+  const control = SOURCE.indexOf("<div className={CONTROL}>")
+  const text = SOURCE.indexOf("<div className={TEXT}>")
+  assert.ok(label > 0 && label < control && control < text)
+  assert.match(SOURCE, /<div id=\{describedBy\}/)
+})

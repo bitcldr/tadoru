@@ -83,9 +83,9 @@ Each setting shows these parts, from top to bottom:
 4. The limits and the default, such as "From 0 to 10. Default: 2." A list says how many entries
    it takes, such as "Up to 64 entries.". A text field says how many characters it takes.
 
-On a wide screen, each setting is a row of two columns. The label, the help, the limits and an
-error are on the left. The field is on the right and fills the rest of the row. A thin line
-separates two settings. On a narrow screen, such as a phone, the parts stand one under the
+On a wide screen, each setting is a row of two columns. The label is on the left. The field is on
+the right and fills the rest of the row. The help, the limits and an error are under both, across
+the row. A thin line separates two settings. On a narrow screen, such as a phone, the parts stand one under the
 other, in the order above.
 
 The kind of field depends on the setting:

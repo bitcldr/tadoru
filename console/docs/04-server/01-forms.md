@@ -115,7 +115,8 @@ it. The choices below go past the page map, and the maintainer reviews them:
 - The sections are in tabs that group related sections (ADR-024). The maintainer asked for the
   tabs on 2026-10-18.
 - On a wide screen, each setting is a row of two columns (ADR-025). The maintainer asked for
-  them on 2026-10-18. The drawing below shows the narrow layout.
+  them on 2026-10-18. The help goes under the label and the input, across the row (ADR-065). The
+  maintainer asked for this on 2026-11-06. The drawing below shows the narrow layout.
 
 ```
 +----------------------------------------------------------------------------+
@@ -274,12 +275,15 @@ time, and `withRules` puts them on the field (ADR-031):
 - The sections are one column under the tabs. Each section has a heading and an id. "The tabs"
   below gives the rules of the tabs.
 - The form is a container (`@container`). When it is 56rem wide or more (`@4xl`), each setting
-  is a grid of two columns (ADR-025). The left column is at most 26rem wide and holds the label,
-  the help, the limits and the error. The right column holds the input and fills the rest. A
+  is a grid of two columns (ADR-025, ADR-065). On the first line, the left column is at most
+  26rem wide and holds the label, and the right column holds the input and fills the rest. A
   `text`, a `choice`, a `list`, `ports` and a `table` fill the column. A `switch` keeps its size
   at the start, and a `whole` field keeps its width with its unit. The conflict choice stays
-  above the input in the right column. A thin line separates two rows. Under 56rem, a setting
-  is one column, as before. The order of the parts in the page is the same in both layouts.
+  above the input in the right column. Beside a tall input, the label stays at the top. On the
+  second line, the help, the limits and the error go across both columns, and stop at 64rem,
+  about 160 characters, so a line of a very wide screen stays easy to read. A thin line separates two rows. Under
+  56rem, a setting is one column, as before. The order of the parts in the page is the same in
+  both layouts.
 - Each field shows its label, its input, its help, the line of its limits and its error, in that
   order (`03-design-system.md`). A `whole` field shows its unit after the input. `cache_bytes`
   and `delegation_bytes` also show the size in words, such as "64 MiB", with `formatBytes`.
@@ -722,6 +726,10 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Write the field in conflict, the merge after a 409 and the wait of the save bar (task 15).
 - [x] Put each setting in two columns on a wide screen, also for a viewer. Write ADR-025
       (task 15a).
+- [x] Put the help, the limits and the error of a wide setting under its label and its input,
+      across the row, up to 64rem. Write ADR-065, with the tests of the grid classes and of the
+      order of the parts in `tests/features/settings/field.test.ts`. The maintainer asked for
+      this on 2026-11-06 (decision 274).
 - [x] Give the header the who and the summary of the running revision (task 18). Note: the line
       went on 2026-11-06, as the last task says.
 - [x] Check the forms in Chrome against a scratch Tadoru, and write what the check found under
@@ -810,6 +818,10 @@ These are the words of the frame of the form. The words of each page, section an
   otherwise not. `tabOf` of a setting on each tab, and of a key that no field holds. `tabMarks`
   gives no mark, a change, and an error before a conflict before a change. `parseTab` of a known id, no id, an unknown id and `other`.
 - `tests/lib/feedback/toast.test.ts`: `saved` with an action and with none.
+- `tests/features/settings/field.test.ts`: from 56rem of form, the label and the input share the
+  first line of the grid, the help, the limits and the error span both columns on the second line
+  up to 64rem, and the input spans no second line (ADR-065). The label, the input and the help
+  keep their order in the page, and the help keeps the id that `aria-describedby` names.
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above.
   `tests/lib/plurals.test.ts` checks each text with a count for its `_one` form.
 - By hand: two browser tabs. A change of another setting keeps the edits, and a change of the same

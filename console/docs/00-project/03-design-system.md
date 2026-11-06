@@ -131,9 +131,11 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   another, and the form has the width of any form. When the form is gone, whatever closed it, the
   panel shows again where it was, and the focus goes back to the button that opened the form. The
   maintainer chose this on 2026-11-02.
-- A settings form is the exception (ADR-025). When the form is 56rem wide or more, each setting
-  is a row of two columns. The name, the help text and the error are on the left, at most about
-  60 characters wide. The input is on the right and fills the rest of the row. A thin line
+- A settings form is the exception (ADR-025, ADR-065). When the form is 56rem wide or more, each
+  setting is a row of two columns. The name is on the left, at most 26rem wide, and the input is
+  on the right and fills the rest of the row. The help text, the limits and the error go under
+  both, across the row. They stop at 64rem, about 160 characters, which is the whole row at
+  1366 px. On a wider screen, a longer line is hard to follow back to its start. Beside a tall input, the name stays at the top. A thin line
   separates two rows. Under 56rem, the setting is one column.
 
 ## Motion

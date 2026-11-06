@@ -232,7 +232,9 @@ is silent.
   reset sends `"zones.ns_ttl": null`. `showsNotSet` and `resetLine` say "Not set" and that the
   save takes the setting out, for a field with no default.
 - `tests/features/settings/field.test.ts`: the input of a setting takes its placeholder and the
-  line after "Use the default" from `showsNotSet` and `resetLine`.
+  line after "Use the default" from `showsNotSet` and `resetLine`. A wide row puts the help, the
+  limits and the error across both columns under the label and the input, up to 64rem, and keeps
+  the order of the parts (ADR-065).
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
   that each `server.toml` field has a label and a help that are not empty.
 - By hand: a save with its review list and its link to History, a 422 under its field, a turned
