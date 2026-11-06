@@ -583,14 +583,61 @@ pub async fn role(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    match admit(&state, &request) {
-        Ok(()) => next.run(request).await,
-        Err(problem) => problem.into_response(),
+    // One budget for the reads of the store of this request, the guard's and the handler's, so
+    // the body and the change keep their room in `REQUEST_TIMEOUT` (ADR-336 point 4).
+    let budget = state.auth_reads.budget();
+    crate::auth::with_budget(budget, async move {
+        let admitted = match admit(&request) {
+            Ok(Admission::Open) => Ok(()),
+            Ok(Admission::Prove(asked)) => asked.proved(&state).await,
+            Err(problem) => Err(problem),
+        };
+        match admitted {
+            Ok(()) => next.run(request).await,
+            Err(problem) => problem.into_response(),
+        }
+    })
+    .await
+}
+
+/// What the guard of the role does with a request, from its head alone.
+enum Admission {
+    /// An open row, or the kernel's word on the socket for a row that takes it.
+    Open,
+    /// A protected row: the caller is proved from these, and the role checked.
+    Prove(Asked),
+}
+
+/// What the proof of the caller of a protected row needs, taken from the request, so no borrow of
+/// the request is held while the store is read.
+struct Asked {
+    headers: axum::http::HeaderMap,
+    address: Option<std::net::IpAddr>,
+    changes: crate::auth::Changes,
+    needs: Needs,
+}
+
+impl Asked {
+    /// Prove the caller, off the workers of the runtime, and check the role of the row.
+    async fn proved(self, state: &crate::ApiState) -> Result<(), Problem> {
+        let (caller, _) = crate::auth::prove(
+            state,
+            &self.headers,
+            self.address,
+            crate::routes::now_seconds,
+            self.changes,
+        )
+        .await?;
+        match self.needs {
+            Needs::Open | Needs::Viewer | Needs::Own => Ok(()),
+            Needs::Operator => caller.may_write(),
+            Needs::Admin => caller.may_manage_accounts(),
+        }
     }
 }
 
-/// Whether the role guard lets `request` through to its handler.
-fn admit(state: &crate::ApiState, request: &axum::extract::Request) -> Result<(), Problem> {
+/// Whether the role guard lets `request` through as it is, or what it proves first.
+fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
     let extensions = request.extensions();
     let Some(door) = extensions.get::<Door>().copied() else {
         return Err(no_door());
@@ -604,7 +651,7 @@ fn admit(state: &crate::ApiState, request: &axum::extract::Request) -> Result<()
         return Err(no_route_row());
     };
     if route.needs == Needs::Open {
-        return Ok(());
+        return Ok(Admission::Open);
     }
     let headers = request.headers();
     if route.socket
@@ -615,26 +662,19 @@ fn admit(state: &crate::ApiState, request: &axum::extract::Request) -> Result<()
     {
         // The kernel's word stands for an operator (ADR-025), so it serves a row that needs a
         // viewer or an operator, and no other. A test holds the table to that as well.
-        return Ok(());
+        return Ok(Admission::Open);
     }
     let changes = if matches!(*request.method(), Method::GET | Method::HEAD) {
         crate::auth::Changes::No
     } else {
         crate::auth::Changes::Yes
     };
-    let address = extensions.get::<Remote>().map(|remote| remote.client);
-    let caller = crate::auth::caller(
-        state,
-        headers,
-        address,
-        crate::routes::now_seconds(),
+    Ok(Admission::Prove(Asked {
+        headers: headers.clone(),
+        address: extensions.get::<Remote>().map(|remote| remote.client),
         changes,
-    )?;
-    match route.needs {
-        Needs::Open | Needs::Viewer | Needs::Own => Ok(()),
-        Needs::Operator => caller.may_write(),
-        Needs::Admin => caller.may_manage_accounts(),
-    }
+        needs: route.needs,
+    }))
 }
 
 /// The budget of the bodies in flight of the open routes. A console path reads no body, so it
@@ -928,6 +968,11 @@ fn no_route_row() -> Problem {
 /// `proxy-header` of a TCP door comes before all of them, because its layer runs first.
 pub struct TheGuardAnswers;
 
+/// The reason of the 503 of a read of the accounts that ran out of its budget, the same text as the
+/// routes that read the store themselves declare.
+pub(crate) const ACCOUNTS_BUSY: &str =
+    "A read of the accounts did not end within 3 seconds (`accounts-busy`)";
+
 /// What each answer of the guard adds to its description.
 const BEFORE_THE_BODY: &str = "the guard answers that before it reads the body, so it comes before any 400 or 415 of the \
      body";
@@ -1015,6 +1060,8 @@ impl utoipa::Modify for TheGuardAnswers {
             if route.needs == Needs::Open {
                 continue;
             }
+            // The proof of the caller reads the store within the budget of the request (ADR-336).
+            add(&mut operation.responses, "503", ACCOUNTS_BUSY);
             let change = route.method != Method::GET;
             let unknown = if route.socket {
                 "No credentials, or none this server knows, and not the server's own uid or root on \

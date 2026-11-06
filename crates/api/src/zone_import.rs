@@ -1081,8 +1081,11 @@ mod tests {
     async fn a_large_body_waits_for_the_one_before_it_outside_the_budget() {
         use crate::guard::{OPEN_BUDGET, PROTECTED_BUDGET};
         let hold = std::sync::Arc::new(Hold::default());
-        let (_dir, state, manager, _token, _writer) =
+        let (_dir, mut state, manager, _token, _writer) =
             crate::testing::served_holding(Role::Operator, std::sync::Arc::clone(&hold));
+        // The clock is paused, and tokio moves it to the next timer while a read of the accounts
+        // runs on a thread of its own, so the reads of this test run on the thread of the request.
+        state.auth_reads = std::sync::Arc::new(crate::auth::Reads::inline());
         let _release = Release(std::sync::Arc::clone(&hold));
         let bodies = std::sync::Arc::clone(&state.bodies);
         let router = crate::testing::router(state, crate::Door::Socket);

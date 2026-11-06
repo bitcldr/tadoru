@@ -115,6 +115,7 @@ This takes no parameters and no body.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, too many failed attempts with this credential, or too many attempts at once |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared |
 
 ```bash
 curl -s --unix-socket $S \
@@ -203,7 +204,7 @@ This takes no parameters and no body.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing handed the API what runs, as in an API mounted without the server behind it |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing handed the API what runs, as in an API mounted without the server behind it. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -266,7 +267,7 @@ token.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Ending the session failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X DELETE --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
@@ -291,6 +292,7 @@ token is refused, because it has no session, and the socket proves nobody here.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No session: no cookie, a cookie this server does not know, or a session that ended. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "cookie: $JAR" \
@@ -450,6 +452,7 @@ Role: any role. On the socket, the server's own uid or root needs no credential.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and reading the generation failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -550,7 +553,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting or a list the server cannot use, or a key that `blocking.toml` does not take |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -591,7 +594,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use, or a key that `blocking.toml` does not take |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -654,7 +657,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` is named by its place, such as `regex[1].pattern`, and an entry of `source`, `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `"results_owed": true` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -700,7 +703,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A client, a group or a list the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`: a group naming a source it does not define, or a group gone that one of its `[[regex]]` rules names |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -741,7 +744,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`: a group naming a source it does not define, or a group gone that one of its `[[regex]]` rules names |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -785,7 +788,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A client, a group or a list the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`, with its file, setting and line, as the save refuses it. A group naming a source that `blocking.toml` does not define names the group, such as `group.kids.sources`. A group gone that a `[[regex]]` rule names names the rule in `blocking.toml`, such as `regex[0].groups`. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `"results_owed": true` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -823,6 +826,7 @@ Role: any role.
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and the running generation has no such file |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and reading the generation failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -919,7 +923,7 @@ Role: `operator` or `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -960,7 +964,7 @@ Role: `operator` or `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -1046,7 +1050,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `"results_owed": true`, because the save can answer otherwise |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -1088,6 +1092,7 @@ Role: any role.
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and the running generation has no such file |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and reading the generation failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -1209,7 +1214,7 @@ Role: `operator` or `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -1250,7 +1255,7 @@ Role: `operator` or `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -1350,7 +1355,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `"results_owed": true`, because the save can answer otherwise |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -1392,6 +1397,7 @@ lists and in `file`. It is policy rather than content: no query and no address t
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading `clients.toml` of the running revision failed, for either answer |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -1495,7 +1501,7 @@ This takes no parameters and no body.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -1566,7 +1572,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -1611,7 +1617,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The configuration without the zone would not be valid |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X DELETE --unix-socket $S -H "$A" \
@@ -1642,7 +1648,7 @@ Role: any role, or the server's own uid or root on the socket.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -1708,7 +1714,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | `name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -1751,7 +1757,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The zone takes no checkpoint, and the problem says why and what to do: it has no journal, its journal ends in a torn append, is damaged or belongs to another zone, or it serves its files and is not listed |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the checkpoint failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the server is stopping, or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Or the checkpoint did not settle inside the write timeout (`still-writing`): the answer names its command, and a repeat with the same key answers what it did. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the server is stopping, or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Or the checkpoint did not settle inside the write timeout (`still-writing`): the answer names its command, and a repeat with the same key answers what it did. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -1790,7 +1796,7 @@ Role: any role, or the server's own uid or root on the socket.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -1824,7 +1830,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the freeze failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -1878,7 +1884,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The text is no zone of this apex (`invalid-import`), such as a line that does not read or an `$INCLUDE` line, the name is not a domain name (`invalid-zone`), or the configuration with the zone would not be valid, such as a hand edit of a zone that takes updates, which no state of the zone lets an import make |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -1915,7 +1921,7 @@ Role: any role, or the server's own uid or root on the socket.
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The page names a version that moved, so it cannot come from the same records as the page before |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2004,7 +2010,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`RecordRefusal`](#schema-recordrefusal) as `application/problem+json` | A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first` |
 | 429 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | A quota of changes in 24 hours is full (`over-quota`). `Retry-After` says when its oldest change leaves the window. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Carries `retry-after`. |
 | 500 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The change did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal` |
-| 503 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Carries `retry-after`. |
+| 503 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Carries `retry-after`. |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -2068,7 +2074,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -2105,6 +2111,7 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2166,7 +2173,7 @@ Role: any role.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The refusal of a rollback to the revision, with the same type and fields: the row says `failed`, or its change was refused and the server could not write that, so the row still says `staged` (`revision N failed, so a rollback cannot reach it`), or the record names a file under a name that the walk of the config root skips, which an older build could write (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`) |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2235,7 +2242,7 @@ Role: `operator` or `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -2321,7 +2328,7 @@ Role: `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name or a role the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -2567,7 +2574,7 @@ Role: any role. The token acts as you, so it carries your role.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A label longer than 200 characters |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Writing the token failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -2656,7 +2663,7 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2722,7 +2729,7 @@ Role: `operator` or `admin`.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 | 507 | [`Problem`](#schema-problem) as `application/problem+json` | Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures |
 
 ```bash
@@ -2772,7 +2779,7 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2852,7 +2859,7 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2910,7 +2917,7 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2962,7 +2969,7 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3008,7 +3015,7 @@ names this network asked. A name the cache holds nothing at answers 200 with emp
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | `name` is not a name, `after` is not a label, or `limit` is outside 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another browse is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the browse outlasted the wait |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the browse outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3043,7 +3050,7 @@ counts what went. The record of a flush is a log line with the caller and the co
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | An unknown field, `name` and `all` together, neither, `all: false`, `below` with `all`, or a bad `name` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another flush is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | The memory is flushed, and the snapshot on disk can still hold what went, so the next start can load it again |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -3090,7 +3097,7 @@ command line asks for it.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | A pass inside the run panicked (`pass-failed`). The sources before it keep what their passes did |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -3154,7 +3161,7 @@ nothing: no counter, no log row, no switch.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | `client_name` names no client of the running revision (`no-client`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another search is running (`search-busy`). The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3177,7 +3184,7 @@ This takes no parameters and no body.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/json` | Nothing keeps the lists current, so there is nothing to report |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to report. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3243,7 +3250,7 @@ about bytes stay: they are what this machine can hold and read back.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/json` | The pass ended without an answer |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -3278,7 +3285,7 @@ The answer is the row this source has afterwards, which is the same shape `GET
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/json` | The pass ended without an answer |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -3301,6 +3308,7 @@ This takes no parameters and no body.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3340,7 +3348,7 @@ The switch is not a revision, so it has no audit row of its own.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A field missing, a field this body does not take, `seconds` outside 1 to 86400, or `seconds` together with `disabled: false` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \

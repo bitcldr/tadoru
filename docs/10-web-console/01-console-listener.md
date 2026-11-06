@@ -700,7 +700,8 @@ and the reservations of attempts in flight. `Attempts::allow` takes the keys of 
 under the one lock, checks every key: the two numbers together must be under its limit. Only where
 every key passes does it add one reservation to each, and it returns a `Reservation`. Where one key
 fails, it changes nothing and answers 429. So a hundred guesses at once cannot all pass before one
-of them is counted, which is why today's code counts on the way in.
+of them is counted, which is why the code counts on the way in. A token and a session take two
+reservations, one on each side of their read of the store, as the end of this section says.
 
 A `Reservation` ends in one of three ways, and each one changes the keys of that attempt alone:
 
@@ -730,10 +731,15 @@ A refused attempt drops nothing.
 
 A login and a change of one's own password call `Attempts::check` before they wait for the hashing
 permit, and reserve after it. So the logins that wait hold no room of the tries in flight, and a
-flood of them cannot refuse a good token. A token and a session reserve at once, because
-nothing but a read of the store comes between their reservation and its end. A setup token
-reserves at once too. A wrong one ends after a read of the store, and only the one real token
-waits for the permit with its reservation.
+flood of them cannot refuse a good token. A token and a session reserve the keys of their address
+before their read of the store, so the tries in flight from one address count against its limits
+and a flood from a few addresses is cut before it reads. They check the key of their identifier
+before the read, so an identifier past its limit costs no read, and reserve it after the read, in
+one step with the verdict. A read runs on a blocking thread and can wait seconds behind a write
+(ADR-336), so a reservation of the identifier held over it refused a busy client with one token as
+too many tries in flight, and the socket has no key of an address to bound that (decision 234). A
+setup token reserves at once. A wrong one ends after a read of the store, and only the one real
+token waits for the permit with its reservation.
 
 A login checks every key of the login class before it waits for the hashing permit. So a stranger
 past a limit costs no argon2id hash. The hashing permit of `10-auth-tokens.md` is the last bound:

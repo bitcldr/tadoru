@@ -707,6 +707,7 @@ pub struct Liveness {
     responses(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "On a TCP door, too many failed attempts with this credential, or too many attempts at once"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared"),
         (status = 200, body = Health, description = "The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}], "anchors": {"ok": true, "trusted": [20326, 38696], "last_success": 1789130000, "stale_at": 1789389200}}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}, "certificates": [{"ok": false, "state": "expires_soon", "file": "/etc/letsencrypt/live/dns.example.net/fullchain.pem", "expires_at": 1789900000}]}))),
 )]
 async fn health(
@@ -720,7 +721,9 @@ async fn health(
             return Json(Liveness { live: true }).into_response();
         }
         // The failures of a credential that health reads count under the client of the door too.
-        let read = auth::caller(&state, &headers, address, now_seconds(), auth::Changes::No);
+        let read = auth::prove(&state, &headers, address, now_seconds, auth::Changes::No)
+            .await
+            .map(|(caller, _)| caller);
         if let Err(problem) = read {
             let status = problem.status;
             let mut answer = problem.into_response();

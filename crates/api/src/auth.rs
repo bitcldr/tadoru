@@ -29,7 +29,7 @@ use crate::problem::Problem;
 mod reads;
 
 pub use reads::Reads;
-pub(crate) use reads::read;
+pub(crate) use reads::{read, with_budget};
 
 /// The cookie a logged-in browser sends.
 pub const COOKIE: &str = "tadoru_session";
@@ -362,22 +362,105 @@ fn proved(
             state, &presented, headers, address, now, changes,
         )?)
     } else {
-        return Err(unauthenticated(
-            "this request carries no credentials. Send Authorization: Bearer with \
-             an API token, or log in for a session cookie",
-        ));
+        return Err(no_credentials());
     };
+    let account = state
+        .auth
+        .account(proof.account())
+        .map_err(|error| Problem::storage("The account could not be read", error))?;
+    answered(proof, account)
+}
 
+/// Who is calling, and the row of the session where a session cookie proved them, with each read
+/// of the store on a blocking thread, within the budget of the request (ADR-336).
+///
+/// It keeps the order of the proof: the credential, its verdict and the forgery token, then the
+/// account. So a wrong secret or a missing forgery token never meets the read of the account.
+/// `now` is read after the read of the credential, so a credential that ends while its read waits
+/// is refused, and again after the read of the account, so a session that ends during that read is
+/// refused too. The keys of the address are reserved before the read, and the key of the identifier
+/// is checked before it and reserved after it, with the verdict ([`token_of`]). A read that runs
+/// out of the budget answers 503 `accounts-busy` and counts nothing.
+pub(crate) async fn prove(
+    state: &ApiState,
+    headers: &HeaderMap,
+    address: Option<std::net::IpAddr>,
+    now: impl Fn() -> i64,
+    changes: Changes,
+) -> Result<(Caller, Option<state::Session>), Problem> {
+    let proof = if let Some(presented) = bearer(headers) {
+        Proof::Token(token_of(state, &presented, address, &now).await?)
+    } else if let Some(presented) = cookie(headers) {
+        Proof::Session(session_of(state, &presented, headers, address, &now, changes).await?)
+    } else {
+        return Err(no_credentials());
+    };
+    let id = proof.account().to_string();
+    let account = match read(state, move |store| store.account(&id)).await? {
+        Ok(account) => account,
+        Err(error) => return Err(Problem::storage("The account could not be read", error)),
+    };
+    // The read of the account can wait too, and a session can end while it does.
+    if let Proof::Session(session) = &proof
+        && !session.usable_at(now())
+    {
+        return Err(no_session());
+    }
+    answered(proof, account)
+}
+
+/// The one answer to a session that proves nobody: not known, ended, or a wrong secret.
+fn no_session() -> Problem {
+    unauthenticated("that session is not one this server knows, or it has ended")
+}
+
+/// The reservations of one try of a token or a session: those of the keys of its address, taken
+/// before the read of the store, and that of the key of its identifier, taken after it.
+struct Try<'a> {
+    origin: Reservation<'a>,
+    credential: Reservation<'a>,
+}
+
+impl Try<'_> {
+    /// A wrong credential: a failure on every key.
+    fn failed(self) {
+        self.origin.failed();
+        self.credential.failed();
+    }
+
+    /// The credential proved a caller.
+    fn succeeded(self) {
+        self.origin.succeeded();
+        self.credential.succeeded();
+    }
+}
+
+/// The keys of a try of a credential, apart: those of its identifier, then those of its address.
+fn keys_of(presented: &Presented, address: Option<std::net::IpAddr>) -> (Vec<Key>, Vec<Key>) {
+    Key::of(Class::Credential, address, &presented.id)
+        .into_iter()
+        .partition(|key| key.clears)
+}
+
+/// The answer to a request with no credential at all.
+fn no_credentials() -> Problem {
+    unauthenticated(
+        "this request carries no credentials. Send Authorization: Bearer with \
+         an API token, or log in for a session cookie",
+    )
+}
+
+/// The caller that `proof` and the row of its account make.
+fn answered(
+    proof: Proof,
+    account: Option<state::Account>,
+) -> Result<(Caller, Option<state::Session>), Problem> {
     // One read, of one row. The name, the role and what proved the identity are one
     // object now (ADR-021), so this cannot see a role from one place and a
     // credential from another. The earlier design read the role from the published
     // configuration and the credential from the store, and a token whose account had
     // been renamed in between named nobody.
-    let Some(account) = state
-        .auth
-        .account(proof.account())
-        .map_err(|error| Problem::storage("The account could not be read", error))?
-    else {
+    let Some(account) = account else {
         // The row is gone and the credential that pointed at it should have gone
         // with it, by the cascade. Refusing rather than trusting the cascade, because
         // this is the check that decides whether a request acts.
@@ -423,16 +506,58 @@ fn from_token(
     address: Option<std::net::IpAddr>,
     now: i64,
 ) -> Result<String, Problem> {
-    let attempt = state
-        .attempts
-        .allow(&Key::of(Class::Credential, address, &presented.id))?;
-
-    let refuse = || unauthenticated("that API token is not one this server knows");
-    let Some(token) = state
+    // On the request thread, every key booked before the read, until the handlers prove their
+    // caller off the workers too.
+    let (credential, origin) = keys_of(presented, address);
+    let attempt = Try {
+        origin: state.attempts.allow(&origin)?,
+        credential: state.attempts.allow(&credential)?,
+    };
+    let token = state
         .auth
         .token(&presented.id)
-        .map_err(|error| Problem::storage("The token could not be read", error))?
-    else {
+        .map_err(|error| Problem::storage("The token could not be read", error))?;
+    judge_token(token, presented, attempt, now)
+}
+
+/// [`from_token`], with the read on a blocking thread and the clock read after it.
+async fn token_of(
+    state: &ApiState,
+    presented: &Presented,
+    address: Option<std::net::IpAddr>,
+    now: &impl Fn() -> i64,
+) -> Result<String, Problem> {
+    // The keys of the address are reserved before the read, so the tries in flight of one address
+    // count against its limits and a flood from a few addresses is cut before it reads. The key of
+    // the identifier is checked before the read, so a credential past its limit costs no read, and
+    // reserved after it, in one step with the verdict. So many requests of one credential at once
+    // are not refused as tries in flight: the socket has no key of an address (ADR-336 point 5).
+    let (credential, origin) = keys_of(presented, address);
+    state.attempts.check(&credential)?;
+    let origin = state.attempts.allow(&origin)?;
+    let id = presented.id.clone();
+    let token = match read(state, move |store| store.token(&id)).await {
+        // The reservations drop and count nothing: the store did not answer.
+        Err(problem) => return Err(problem),
+        Ok(Err(error)) => return Err(Problem::storage("The token could not be read", error)),
+        Ok(Ok(token)) => token,
+    };
+    let attempt = Try {
+        origin,
+        credential: state.attempts.allow(&credential)?,
+    };
+    judge_token(token, presented, attempt, now())
+}
+
+/// The account that `token`, the row of the identifier of `presented`, acts as at `now`.
+fn judge_token(
+    token: Option<state::Token>,
+    presented: &Presented,
+    attempt: Try<'_>,
+    now: i64,
+) -> Result<String, Problem> {
+    let refuse = || unauthenticated("that API token is not one this server knows");
+    let Some(token) = token else {
         attempt.failed();
         return Err(refuse());
     };
@@ -464,16 +589,58 @@ fn from_session(
     now: i64,
     changes: Changes,
 ) -> Result<state::Session, Problem> {
-    let attempt = state
-        .attempts
-        .allow(&Key::of(Class::Credential, address, &presented.id))?;
-
-    let refuse = || unauthenticated("that session is not one this server knows, or it has ended");
-    let Some(session) = state
+    // On the request thread, every key booked before the read, until the handlers prove their
+    // caller off the workers too.
+    let (credential, origin) = keys_of(presented, address);
+    let attempt = Try {
+        origin: state.attempts.allow(&origin)?,
+        credential: state.attempts.allow(&credential)?,
+    };
+    let session = state
         .auth
         .session(&presented.id)
-        .map_err(|error| Problem::storage("The session could not be read", error))?
-    else {
+        .map_err(|error| Problem::storage("The session could not be read", error))?;
+    judge_session(session, presented, headers, attempt, now, changes)
+}
+
+/// [`from_session`], with the read on a blocking thread and the clock read after it.
+async fn session_of(
+    state: &ApiState,
+    presented: &Presented,
+    headers: &HeaderMap,
+    address: Option<std::net::IpAddr>,
+    now: &impl Fn() -> i64,
+    changes: Changes,
+) -> Result<state::Session, Problem> {
+    // The checks and the reservations of `token_of`.
+    let (credential, origin) = keys_of(presented, address);
+    state.attempts.check(&credential)?;
+    let origin = state.attempts.allow(&origin)?;
+    let id = presented.id.clone();
+    let session = match read(state, move |store| store.session(&id)).await {
+        Err(problem) => return Err(problem),
+        Ok(Err(error)) => return Err(Problem::storage("The session could not be read", error)),
+        Ok(Ok(session)) => session,
+    };
+    let attempt = Try {
+        origin,
+        credential: state.attempts.allow(&credential)?,
+    };
+    judge_session(session, presented, headers, attempt, now(), changes)
+}
+
+/// `session`, the row of the identifier of `presented`, where it proves the caller at `now`, with
+/// the forgery check of a request that `changes` something.
+fn judge_session(
+    session: Option<state::Session>,
+    presented: &Presented,
+    headers: &HeaderMap,
+    attempt: Try<'_>,
+    now: i64,
+    changes: Changes,
+) -> Result<state::Session, Problem> {
+    let refuse = no_session;
+    let Some(session) = session else {
         attempt.failed();
         return Err(refuse());
     };
