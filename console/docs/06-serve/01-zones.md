@@ -26,7 +26,7 @@ Each route is on `main` of the server, from `09-authoritative-zones/07-zone-type
 | `POST /api/zones`              | `operator` or `admin` | Adds a primary zone, then reads the list     |
 | `DELETE /api/zones/{id}`       | `operator` or `admin` | Removes the zone, then reads the list        |
 | `GET /api/zones/{id}`          | Any role              | Shows the zone, and keeps the `ETag`         |
-| `PATCH /api/zones/{id}`        | `operator` or `admin` | Turns the zone off or on with `enabled`      |
+| `PATCH /api/zones/{id}`        | `operator` or `admin` | Turns the zone off or on, sets `ns_ttl`      |
 | `GET /api/zones/{id}/records`  | Any role              | Shows the records, one page after another    |
 | `POST /api/zones/{id}/records` | `operator` or `admin` | Saves the draft of records, then reads again |
 | `GET /api/zones/{id}/export`   | Any role              | Saves the zone file to the computer          |
@@ -313,8 +313,7 @@ An NS record names a name server of a zone. `ns_ttl` of `zone.toml` is the lifet
 set of the zone: the NS records that an add puts at a name that has none, where the add names no
 lifetime. An add to an NS set that the zone serves, the apex included, keeps the lifetime of that
 set. The NS records that the zone has keep their lifetimes. The maintainer asked for the field on
-2026-11-06 (decision 239), after `zones.ns_ttl` on the DNS page. The panel shows the value, and
-its "Edit" comes in a later task. The rules of its drawer come first, as below.
+2026-11-06 (decision 239), after `zones.ns_ttl` on the DNS page.
 
 `GET /api/zones/{id}` of a primary zone carries `ns_ttl`, an `NsTtlRow`: `set` is the key of
 `zone.toml`, or `null` where the zone inherits it, and `in_force` is the lifetime that a new NS set
@@ -327,7 +326,7 @@ are.
 
 ```
 +----------------------------------------------------------------------------+
-| NS records                                                                 |
+| NS records                                                          [Edit] |
 | Lifetime of the NS records   Not set                                       |
 |                              In force: 86400 seconds, from the DNS         |
 |                              settings or the default time to live of the   |
@@ -348,6 +347,11 @@ are.
 - The label has a tooltip with the help of the field, and the title a tooltip that says what an
   NS record is. The help follows decision 241: it gives enough context and a plain example, with
   the facts of the help of `zones.ns_ttl` on the DNS page.
+- "Edit" and "Thaw the zone first." follow `transfersEdit`, as in the panel of the transfers.
+  `useThawFocus` of `features/zones/use-thaw-focus.ts` moves the focus to the line in both panels.
+  One read takes "Edit" away from both panels at once, so only the panel whose "Edit" held the
+  focus moves it. A `focusin` listener of the page marks that button. Where the read comes before
+  the drawer closes, `finalFocus` of the drawer gives the line in place of "Edit", in both panels.
 
 "Edit" opens the form drawer "Lifetime of the NS records of home.arpa" (ADR-049):
 
@@ -870,7 +874,8 @@ the header of the records table and the fields of the record dialog.
 | `zones.form.ttlSet`            | Your changes give this name and type the TTL {{ttl}}. Leave TTL empty, or write {{ttl}}.                                                              |
 
 The panel "NS records" and its drawer use these words, and also `settings.notSet`,
-`settings.wholeNumber`, `settings.wholeTooLarge` and `zones.transfers.dnsSettings`.
+`settings.wholeNumber`, `settings.wholeTooLarge`, `settings.limits.rangeUnit`,
+`zones.transfers.dnsSettings`, `zones.transfers.moved` and `zones.transfers.review`.
 
 | Key                                | Text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -886,6 +891,9 @@ The panel "NS records" and its drawer use these words, and also `settings.notSet
 | `zones.nsTtl.inForceInherited`     | In force: {{count}} seconds, from the DNS settings or the default time to live of the zone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `zones.nsTtl.range`                | Enter a whole number from {{least}} to {{most}}.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `zones.nsTtl.saved`                | Lifetime of the NS records of {{name}} saved as revision {{revision}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `zones.nsTtl.titleOf`              | Lifetime of the NS records of {{name}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `zones.nsTtl.useInherited`         | Use the inherited value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `zones.nsTtl.goesToInherited`      | The save takes this setting out, so the zone inherits the value.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 ## Tasks
 
@@ -950,7 +958,7 @@ The panel "NS records" and its drawer use these words, and also `settings.notSet
       `nsTtlSaveBody` and `nsTtlStep` in `features/zones/ns-ttl.ts`, with their tests, and make
       the save of the transfers a save of any setting of `zone.toml`. No screen changes. Route:
       `PATCH /api/zones/{id}` with `ns_ttl`, on `main`.
-- [ ] Add "Edit" to the panel "NS records": the form drawer, "Use the inherited value", the
+- [x] Add "Edit" to the panel "NS records": the form drawer, "Use the inherited value", the
       review and the save. Update `manual/zones.md`. Route: `PATCH /api/zones/{id}` with
       `ns_ttl`, on `main`.
 

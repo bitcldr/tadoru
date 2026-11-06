@@ -391,6 +391,25 @@ the zone already has keep their lifetimes.
   takes the default time to live of the zone, or else "Default time to live" of the DNS page. The link "DNS settings" opens the "Zones" tab of the DNS page.
 - Click the label to read what the setting does, and the title to read what an NS record is.
 
+### Change the lifetime of the NS records
+
+An operator and an admin click "Edit" beside the title of the panel. The panel "Lifetime of the NS
+records of home.arpa" opens. A frozen zone has no "Edit". The panel says "Thaw the zone first." in
+its place. A viewer gets neither.
+
+1. Type the lifetime in seconds in "Lifetime of the NS records", such as `86400` for one day. The
+   range of the server shows under the help.
+2. To let the zone inherit the value again, click "Use the inherited value". The field then says
+   "Not set", and the line "The save takes this setting out, so the zone inherits the value."
+   shows.
+3. Click "Review". If the text is not a whole number, or is outside the range, the problem shows
+   under the field.
+4. The review shows the "Old value" and the "New value". Click "Save changes".
+
+The answers of the save are those of "Change the transfers of a zone" above. The toast of a save
+that works is "Lifetime of the NS records of home.arpa saved as revision 45". If the server refuses
+the value, its words show under the field, or above it.
+
 ## ANAME records
 
 An ANAME record gives a name the addresses of another name. Only this server reads it. A zone that

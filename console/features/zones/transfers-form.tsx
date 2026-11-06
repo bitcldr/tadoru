@@ -48,6 +48,8 @@ type TransfersDrawerProps = {
   onClose: () => void
   // The drawer has slid out.
   onClosed: () => void
+  // Where the focus goes as the drawer closes (FormDrawer).
+  finalFocus: () => HTMLElement | boolean | null
   // The name of the zone without its final dot.
   name: string
   // The rows of the panel that the drawer edits.
@@ -65,10 +67,16 @@ type TransfersDrawerProps = {
 // (ADR-049, ADR-051). The form lives inside the drawer, so each open starts
 // from the read. The design is in docs/06-serve/04-zone-replication.md,
 // under "Change the transfers of a zone".
-export function TransfersDrawer({ open, onClose, onClosed, name, ...rest }: TransfersDrawerProps) {
+export function TransfersDrawer({ open, onClose, onClosed, finalFocus, name, ...rest }: TransfersDrawerProps) {
   const { t } = useTranslation()
   return (
-    <FormDrawer open={open} title={t("zones.transfers.titleOf", { name })} onClose={onClose} onClosed={onClosed}>
+    <FormDrawer
+      open={open}
+      title={t("zones.transfers.titleOf", { name })}
+      onClose={onClose}
+      onClosed={onClosed}
+      finalFocus={finalFocus}
+    >
       <TransfersForm onClose={onClose} {...rest} />
     </FormDrawer>
   )
@@ -83,7 +91,7 @@ type Shown =
   | { kind: "refused"; problem: Problem; place: TransfersPlace }
   | { kind: "unknown"; body: TransfersBody }
 
-type FormProps = Omit<TransfersDrawerProps, "open" | "onClosed" | "name">
+type FormProps = Omit<TransfersDrawerProps, "open" | "onClosed" | "finalFocus" | "name">
 
 function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave }: FormProps) {
   const { t } = useTranslation()
