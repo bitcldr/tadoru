@@ -289,12 +289,20 @@ on" and the line "Some hours after 10:00 have no list" can show together, as on 
 The panel "How answered" shows a ring with the parts of all queries in the time range, by where
 each answer came from. The parts add up to the queries, so the percents add up to 100%. The list
 beside or under the ring gives each part with its number of queries and its percent. The parts keep
-one order, so a part keeps its place and its color. Under the name of each part, a line says what
-the part means:
+one order, so a part keeps its place and its color.
+
+Each line of the list is a button. Click or tap it, or press Enter or Space on it, and a box opens
+next to it. The box gives the name of the part, its number of queries, its share of the ring, what
+the part means and a fact about it. To close the box, press Escape, or click or tap outside it. The
+focus then goes back to the line. Where the box does not fit under its line, it moves up only as
+far as it must, over its line and the lines near it, so the ring stays in view. The parts mean this:
 
 - "Cached": "Answered from the cache, also past its time to live or from a denial proved before".
   The color is the color of "Cached" in the chart of queries. Because it holds those answers too,
-  it can be more than the card "Answered from cache" and the part "Cached" of the chart.
+  it can be more than the card "Answered from cache" and the part "Cached" of the chart. Its box
+  gives the number of each kind under "It holds": "In its time to live", "Past its time to live"
+  and "Made from a denial proved before". Many answers past their time to live can show an outage
+  of the upstream servers.
 - "Authoritative": "Answered from a zone of this server".
 - "Written by this server": "An answer with no zone, such as a refusal of this server". In the
   hour of an upgrade from an older Tadoru release, some answers from a zone can show here.
@@ -319,13 +327,15 @@ of queries, its percent and what it means. The box sits beside the ring, or unde
 is beside the ring. The part grows out of the ring, and the other parts fade. Its line in the list
 is shaded. To close the box on a phone, tap the part again, or tap outside the ring. Escape closes
 it too. The pointer on a line of the list shows the part on the ring the same way. With the
-keyboard or a screen reader, read the list: it holds all that the box shows.
+keyboard or a screen reader, use the lines of the list: their boxes hold all that the box of the
+ring shows.
 
 While the page reads the description of the server, the ring shows gray bars. An older server does
 not count the sources. Then the ring has the four parts of the chart of queries: "Cached", "Answered", "Blocked" and "Failed", biggest first. "Answered" is what is left
 of the queries, and a cached answer with an error counts in two parts, so these parts can add up to
 more than the queries. A line under the list then says "Authoritative, resolved and forwarded
-arrive with a later Tadoru release.".
+arrive with a later Tadoru release.". The box of each of these four parts gives what the part
+means and no fact.
 
 The rings use shades of gray for categories. "Cached" and "Blocked" keep the colors from the chart of queries.
 Each ring has its own list with names and counts. Use those names to identify parts with similar shades.

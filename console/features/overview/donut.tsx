@@ -1,13 +1,19 @@
+import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Pie, PieChart, type PieSectorShapeProps, Sector } from "recharts"
 
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
+import { Popover, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 import { formatCount } from "@/lib/format"
 import {
   type Donut as DonutData,
   donutSummary,
+  type GroupRow,
+  litPart,
+  openedAfter,
+  openPart,
   missingPhrase,
   type PartDetail,
   partDetail,
@@ -45,9 +51,10 @@ const LIFT = 6
 type Active = { key: string; on: "ring" | "legend" } | null
 
 // A donut of parts, with the queries in the hole. The legend
-// gives the words, the number, the percent and the meaning of each part, so a
-// color is never alone, and a keyboard or a screen reader misses nothing that
-// the tip of the ring shows. Recharts writes style attributes, which the
+// gives the words, the number and the percent of each part, so a color is
+// never alone. Each row is a button that opens a popover with the meaning of
+// its part and more facts (decision 216), so a keyboard or a screen reader
+// misses nothing that the tip of the ring shows. Recharts writes style attributes, which the
 // content security policy refuses in the HTML (ADR-017). So the ring draws
 // only in the browser, after its data arrives.
 export function Donut<Key extends string>({ title, panel, looks, missingKey, note, retry }: DonutProps<Key>) {
@@ -88,6 +95,10 @@ function Ring<Key extends string>({ donut, looks, title, missing }: RingProps<Ke
   const lang = i18n.language
   const { parts, total } = donut
   const [active, setActive] = useState<Active>(null)
+  // The part whose popover is open. Its part on the ring stays lit, while it is still a part.
+  const [opened, setOpened] = useState<string | null>(null)
+  const open = openPart(parts, opened)
+  const lit = litPart(parts, active?.key ?? null, opened)
   // The kind of the last pointer on the ring. A tap on a phone also sends
   // mouse events, so the handlers of the mouse act only for a mouse, and a
   // tap acts through the click.
@@ -95,6 +106,8 @@ function Ring<Key extends string>({ donut, looks, title, missing }: RingProps<Ke
   const ring = useRef<HTMLDivElement>(null)
   const data = parts.map((part) => ({ ...part, fill: looks[part.key].color }))
   const details = parts.map((part) => partDetail(part, looks[part.key], lang))
+  // What each part holds, in the order of the parts, where the donut gives it.
+  const holds = parts.map((part) => donut.groups?.[part.key])
   // The line for a screen reader: the queries, and the biggest part with its percent.
   const sums = donutSummary(donut, looks, missing, lang)
   const summary = sums
@@ -171,12 +184,12 @@ function Ring<Key extends string>({ donut, looks, title, missing }: RingProps<Ke
                   setActive((now) => (now?.on === "ring" && now.key === key ? null : { key, on: "ring" }))
                 }}
                 shape={(props: PieSectorShapeProps) => {
-                  const lit = active?.key === keyAt(props.index)
+                  const on = lit === keyAt(props.index)
                   return (
                     <Sector
                       {...props}
-                      outerRadius={lit ? OUTER + LIFT : OUTER}
-                      fillOpacity={active && !lit ? 0.45 : 1}
+                      outerRadius={on ? OUTER + LIFT : OUTER}
+                      fillOpacity={lit !== null && !on ? 0.45 : 1}
                     />
                   )
                 }}
@@ -191,27 +204,132 @@ function Ring<Key extends string>({ donut, looks, title, missing }: RingProps<Ke
           {onRing ? <Tip detail={onRing} /> : null}
         </div>
         <p className="sr-only">{summary}</p>
-        <ul aria-label={title} className="flex w-full min-w-0 flex-1 flex-col gap-1 text-sm">
-          {details.map((detail) => (
+        <ul aria-label={title} className="flex w-full min-w-0 flex-1 flex-col gap-0.5 text-sm">
+          {details.map((detail, index) => (
             <li
               key={detail.key}
               onMouseEnter={() => setActive({ key: detail.key, on: "legend" })}
               onMouseLeave={() => setActive(null)}
-              className={cn(
-                "grid grid-cols-[auto_1fr_auto_auto] items-center gap-x-1.5 rounded-sm px-1.5 py-0.5",
-                active?.key === detail.key && "bg-muted",
-              )}
             >
-              <span aria-hidden="true" className={`size-3 shrink-0 rounded-sm ${detail.swatch}`} />
-              <span>{textOf(detail.label, t)}</span>
-              <span className="tabular-nums">{detail.count}</span>
-              <span className="text-muted-foreground w-14 text-right tabular-nums">{detail.share}</span>
-              <span className="text-muted-foreground col-span-3 col-start-2">{textOf(detail.meaning, t)}</span>
+              <PartInfo
+                detail={detail}
+                rows={holds[index]}
+                lit={lit === detail.key}
+                open={open === detail.key}
+                onOpenChange={(next) => setOpened((now) => openedAfter(now, detail.key, next))}
+              />
             </li>
           ))}
         </ul>
       </div>
     </div>
+  )
+}
+
+type PartInfoProps = {
+  detail: PartDetail
+  // What the part holds, such as the kinds of answer of Cached, where the donut gives them.
+  rows: readonly GroupRow[] | undefined
+  // Whether the part is lit, by the pointer or by its open popover.
+  lit: boolean
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}
+
+// One row of the legend: the swatch, the words, the number and the percent of
+// its part, on a button. A click, a tap, Enter or Space opens its popover. A
+// resting pointer only lights the part, as before. Escape and a press outside
+// close the popover, and the focus goes back to the row. The popover gives the
+// words, the number and the percent with their labels, the meaning, what the
+// part holds, and its facts. It is never wider than the screen, so it fits at
+// 360 px.
+function PartInfo({ detail, rows, lit, open, onOpenChange }: PartInfoProps) {
+  const { t, i18n } = useTranslation()
+  const label = textOf(detail.label, t)
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            className={cn(
+              "focus-visible:ring-ring/50 grid w-full cursor-pointer grid-cols-[auto_1fr_auto_auto] items-center gap-x-1.5 rounded-sm px-1.5 py-1 text-left outline-none focus-visible:ring-3",
+              lit && "bg-muted",
+            )}
+          />
+        }
+      >
+        <span aria-hidden="true" className={`size-3 shrink-0 rounded-sm ${detail.swatch}`} />
+        <span>{label}</span>
+        <span className="tabular-nums">{detail.count}</span>
+        <span className="text-muted-foreground w-14 text-right tabular-nums">{detail.share}</span>
+      </PopoverTrigger>
+      <PartPopup>
+        <PopoverHeader className="gap-1">
+          <PopoverTitle className="flex items-center gap-1.5 font-semibold">
+            <span aria-hidden="true" className={`size-2.5 shrink-0 rounded-sm ${detail.swatch}`} />
+            {label}
+          </PopoverTitle>
+          <PopoverDescription>{textOf(detail.meaning, t)}</PopoverDescription>
+        </PopoverHeader>
+        <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 tabular-nums">
+          <dt className="text-muted-foreground">{t("overview.donut.info.queries")}</dt>
+          <dd className="text-right">{detail.count}</dd>
+          <dt className="text-muted-foreground">{t("overview.donut.info.share")}</dt>
+          <dd className="text-right">{detail.share}</dd>
+        </dl>
+        {rows && rows.length > 0 ? (
+          <div className="flex flex-col gap-0.5">
+            <p className="text-muted-foreground">{t("overview.donut.info.holds")}</p>
+            <ul className="flex flex-col gap-0.5">
+              {rows.map((row) => (
+                <li key={textOf(row.label, t)} className="grid grid-cols-[1fr_auto] gap-x-3">
+                  <span className="min-w-0 break-words">
+                    {textOf(row.label, t)}
+                    {row.info ? <span className="text-muted-foreground block">{textOf(row.info, t)}</span> : null}
+                  </span>
+                  <span className="text-right tabular-nums">{formatCount(row.count, i18n.language)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {detail.facts.map((fact) => (
+          <p key={fact.key}>{t(fact.key, fact.values)}</p>
+        ))}
+      </PartPopup>
+    </Popover>
+  )
+}
+
+// Where a popover does not fit under its row, it moves up only as far as it
+// must to fit on the screen, over its row and the rows near it. The default of
+// PopoverContent turns it to the top of the row, over the rows above and the
+// ring. So the ring stays in view. `sticky` lets it move past the top of its
+// row, so it is never cut at the bottom of the screen. The positioner of shadcn
+// takes no such option, so the popup is drawn here, with the look of
+// PopoverContent.
+const SHIFT = { side: "shift", align: "shift", fallbackAxisSide: "none" } as const
+
+function PartPopup({ children }: { children: React.ReactNode }) {
+  return (
+    <PopoverPrimitive.Portal>
+      <PopoverPrimitive.Positioner
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        collisionAvoidance={SHIFT}
+        sticky
+        className="isolate z-50"
+      >
+        <PopoverPrimitive.Popup
+          data-slot="popover-content"
+          className="bg-popover text-popover-foreground ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 z-50 flex w-72 max-w-(--available-width) origin-(--transform-origin) flex-col gap-3 rounded-lg p-3 text-sm shadow-md ring-1 outline-hidden duration-100"
+        >
+          {children}
+        </PopoverPrimitive.Popup>
+      </PopoverPrimitive.Positioner>
+    </PopoverPrimitive.Portal>
   )
 }
 
