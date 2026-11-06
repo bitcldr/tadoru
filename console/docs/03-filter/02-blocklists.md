@@ -162,6 +162,10 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
 - `attemptOf(last)` gives the key of the last pass: "Read", "Unchanged", "Recompiled", "Refused",
   "Unreachable", "Failed", or the word of the server for another state. No `last_attempt` gives
   "Not read yet".
+- `stateInfoKey(word)` gives the tip of a word of the state or of the last pass, in a `CodeTip`.
+  Only "Refused" has one, because the word alone does not say what was refused, or whether the
+  list still blocks. In "State", the list serves nothing. Under "Last read", the list keeps the
+  copy that it served before, if it has one.
 - Under the row, in small text, only the lines that apply:
   - The `problem` of the last pass, in the words of the server.
   - "Same list as hagezi-light", from `same_body_as`.
@@ -505,19 +509,28 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
 | `blocklists.dialog.gate.max_compiled_bytes`      | Largest compiled set, in bytes                                                                            |
 | `blocklists.dialog.gate.max_count_drift_percent` | Most rules short of the declared count, in percent                                                        |
 | `blocklists.dialog.help.id`                      | Lower case letters, digits and hyphens, 40 at most. The query log names each block by it.                 |
-| `blocklists.dialog.help.url`                     | The address of the list. It must start with https://.                                                     |
 | `blocklists.dialog.help.path`                    | A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already. |
-| `blocklists.dialog.help.format`                  | Most lists work with the first choice.                                                                    |
-| `blocklists.dialog.help.exceptions`              | The allow rules of this list cancel these blocks.                                                         |
 | `blocklists.dialog.help.subtree`                 | A rule for example.com also blocks ads.example.com.                                                       |
-| `blocklists.dialog.help.refresh_hours`           | Hours between two reads of this list. Empty takes the number of the file, 24 hours by default.            |
-| `blocklists.dialog.help.max_source_bytes`        | Empty takes the number of the file, 64 MiB by default.                                                    |
-| `blocklists.dialog.help.max_invalid_percent`     | Empty takes the number of the file, 20 percent by default.                                                |
-| `blocklists.dialog.help.min_rules`               | Empty takes the number of the file, 100 rules by default.                                                 |
-| `blocklists.dialog.help.min_share_percent`       | Empty takes the number of the file, 50 percent by default.                                                |
-| `blocklists.dialog.help.max_compiled_bytes`      | Empty takes the number of the file, 256 MiB by default.                                                   |
-| `blocklists.dialog.help.max_count_drift_percent` | Empty takes the number of the file, 5 percent by default.                                                 |
 | `blocklists.dialog.help.min_rules_path`          | The fewest block rules a copy must hold. Empty means 1 for a file.                                        |
+
+Each tip and each help of the table below says what its word or its field means for a user who does
+not know DNS well, and ends with an example where that helps (decision 241). A pipe of a text is
+written `\|` in the table.
+
+| Key                                              | Text                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `blocklists.stateInfo.refused`                   | The list blocks nothing now. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails "Fewest rules", which asks for 100 by default.                                                                                                       |
+| `blocklists.attemptInfo.refused`                 | A check of the server refused the copy of the last read. The list keeps the copy that it served before, if it has one. The line under the row says which check. For example, an error page of a proxy in place of the list holds too many lines that are not names.                                                                                                                 |
+| `blocklists.dialog.help.url`                     | The address of the list. It must start with https://, so that nobody on the way can change the list. For example, https://example.com/lists/ads.txt.                                                                                                                                                                                                                                |
+| `blocklists.dialog.help.format`                  | How the server reads the lines of the list. "Find the format of each line" reads plain names, hosts lines such as 0.0.0.0 ads.example.com, and Adblock Plus rules such as \|\|ads.example.com^. "Adblock Plus" reads only Adblock Plus rules and counts the other lines, so a list that changed its format shows in the counts of "Details". Most lists work with the first choice. |
+| `blocklists.dialog.help.exceptions`              | An allow rule of a list is a line such as @@\|\|good.example.com^. With "Blocks of this list only", it cancels only the blocks of this list. With "Blocks of every list", it cancels the blocks of all lists, so pick it only for a list that you trust. For example, an ads list can then allow a name that a malware list blocks.                                                 |
+| `blocklists.dialog.help.refresh_hours`           | Hours between two reads of this list, from 1 to 8760. A number here wins over the time that the list names itself. Empty takes "Read the lists every" of the Blocking settings, 24 hours by default, and then a list that names a shorter time of its own is read more often. For example, 6 reads the list four times a day.                                                       |
+| `blocklists.dialog.help.max_source_bytes`        | The most bytes that one copy of this list can hold. The server refuses a larger copy, and the list keeps its old copy. Empty takes "Largest copy" of the Blocking settings, 64 MiB by default. For example, 134217728 is 128 MiB, the highest value.                                                                                                                                |
+| `blocklists.dialog.help.max_invalid_percent`     | How much of a copy can be lines that are not names. Empty takes "Most unreadable lines" of the Blocking settings, 20 percent by default, and 100 turns the check off. For example, an error page of a proxy in place of the list is many such lines, so the server refuses it.                                                                                                      |
+| `blocklists.dialog.help.min_rules`               | The fewest block rules that a copy of this list must give. Empty takes "Fewest rules" of the Blocking settings, 100 by default. For example, a small list of 40 names needs 40 or less here.                                                                                                                                                                                        |
+| `blocklists.dialog.help.min_share_percent`       | How much of the rules of the old copy a new copy must still hold. Empty takes "Least share of the old copy" of the Blocking settings, 50 percent by default, and 0 turns the check off. For example, with 50, a copy that lost more than half of its names overnight is refused.                                                                                                    |
+| `blocklists.dialog.help.max_compiled_bytes`      | The most memory that the rules of this list can take, after the server builds them from the copy. Empty takes "Largest compiled set" of the Blocking settings, 256 MiB by default, which is also the highest value. For example, a list of 2.4 million names takes about 50 MiB.                                                                                                    |
+| `blocklists.dialog.help.max_count_drift_percent` | How far a copy can fall short of the count of rules that its own header gives. Empty takes "Most rules short of the count" of the Blocking settings, 5 percent by default, and 100 turns the check off. For example, a download that stopped half way falls short, so the server refuses it.                                                                                        |
 
 A text with a count also has a form for one, in the key that ends in `_one`, such as
 `blocklists.totalLists_one`: "{{count, number}} list". The size uses `formatBytes`, and the times
@@ -565,6 +578,10 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
 - [x] Show the "File" and the "Setting" of a refusal above the table of Blocklists, and above the
       tabs of Rules, after "Back". Export `RefusalLines` of `components/forms/list-parts.tsx` for
       it. Show them only for a refusal that does not show under a row already.
+- [x] Give "Refused" in "State" and under "Last read" a tip that says what was refused and
+      whether the list still blocks, and give the helps of the panel an example each: an address
+      of a list, the lines of each format, an allow rule, and the setting of the Blocking page that
+      an empty number takes (the maintainer, 2026-11-06, decision 241).
 
 ## Testing
 

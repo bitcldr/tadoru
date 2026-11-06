@@ -181,18 +181,14 @@ The labels of a record line are `recordLine.*` of "Record lines" in `01-foundati
 | `cache.empty`                    | The cache holds nothing for this name.                            |
 | `cache.emptyHelp`                | A device that asks for the name puts its answer here.             |
 | `cache.root`                     | All names                                                         |
-| `cache.rootHelp`                 | The root <dot>.</dot> ends every name. Open a name below.         |
-| `cache.rootHelpAlone`            | The root <dot>.</dot> ends every name. Look up a name above.      |
 | `cache.type`                     | Type                                                              |
 | `cache.what`                     | What                                                              |
 | `cache.ttl`                      | TTL                                                               |
 | `cache.ttlInfo`                  | Time to live: how long the answer stays in the cache              |
-| `cache.staleTtlInfo`             | The TTL that a client gets with a stale answer                    |
 | `cache.seconds`                  | {{ttl, number}} s                                                 |
 | `cache.timeLeft`                 | Time left                                                         |
 | `cache.soa`                      | Record of the zone (SOA)                                          |
 | `cache.dnssec`                   | DNSSEC                                                            |
-| `cache.dnssecInfo`               | Whether signatures of the zone prove that the answer is true      |
 | `cache.records`                  | Records                                                           |
 | `cache.noRecords`                | No records                                                        |
 | `cache.failed`                   | Failed                                                            |
@@ -235,6 +231,16 @@ The labels of a record line are `recordLine.*` of "Record lines" in `01-foundati
 | `cache.flushedPart.links`        | {{count, number}} links of trust                                  |
 | `cache.flushedPart.spans`        | {{count, number}} zones with proven gaps                          |
 
+The line of the root and each tip of the table below say what their word means for a user who
+does not know DNS well, with an example where that helps (decision 241).
+
+| Key                   | Text                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cache.rootHelp`      | The root <dot>.</dot> is the top of DNS, above com, org and net. Every name ends in it, so www.example.com in full is www.example.com with a final dot. Open a name below.                                                                                                                                                                                |
+| `cache.rootHelpAlone` | The root <dot>.</dot> is the top of DNS, above com, org and net. Every name ends in it, so www.example.com in full is www.example.com with a final dot. Look up a name above.                                                                                                                                                                             |
+| `cache.staleTtlInfo`  | The time to live that a device gets with a stale answer. A stale answer is past its own time to live, and the server sends it when no upstream answers in time, such as during an outage. "Lifetime of an old answer" in the DNS settings sets it, 30 seconds by default.                                                                                 |
+| `cache.dnssecInfo`    | Whether DNSSEC signatures prove that the answer is real. Secure: a chain of signatures runs from the root to the answer. Insecure: the zone is not signed, or the server does not check it. Bogus: the chain must be there, and it is broken. Indeterminate: the server cannot decide now, for example because of its clock. Unchecked: the check is off. |
+
 A text with a count also has a form for one, in the key that ends in `_one`, such as
 `cache.totals_one`: "{{count, number}} name". The format `number` of i18next groups the thousands
 in the form of the language, such as "4,120".
@@ -255,6 +261,9 @@ in the form of the language, such as "4,120".
       `labeledParts`, `lineTypeInfoKey` and the names of a zone moved from `features/zones/` to
       `components/records/` and `lib/record-line.ts` first (ADR-048). The records of an answer for
       a client network and the SOA of a denial take the labels too.
+- [x] Give the tips of the root, of a stale TTL and of DNSSEC more context: the root is the top of
+      DNS, a stale answer is past its time to live and goes out during an outage, and each DNSSEC
+      state says what it means (the maintainer, 2026-11-06, decision 241).
 
 ## Testing
 

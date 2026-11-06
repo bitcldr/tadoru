@@ -136,19 +136,22 @@ after another change.
 2. To add a pattern, click "Add a pattern". To change one, click the button with three dots at the
    end of its row, then "Edit".
 3. Fill in the panel, then click "Done":
-   - "Pattern": the expression. It matches anywhere in the name, in lower case and with no dot at
-     the end. So `ads\.` matches `img.ads.example.com`.
+   - "Pattern": a regular expression, a short text that describes the shape of a name. It matches
+     anywhere in the name, in lower case and with no dot at the end. A dot alone matches any
+     character, so write `\.` for a dot. So `ads\.` matches `img.ads.example.com`, and `^ads\.`
+     matches only a name whose first label is `ads`, such as `ads.example.com`.
    - "What a match does": "Block" or "Allow". An allow pattern wins over every block, the same as
      an allowed name.
    - "Match the names that the pattern does not match": the pattern applies to every other name. An
-     inverted block blocks every name that the pattern does not match.
+     inverted block blocks every name that the pattern does not match. For example, an inverted
+     block of `^school\.` for the group `kids` blocks every name whose first label is not `school`.
    - "Answer", for a block only: "The answer of the group", "The zero address", "No data",
      "NXDOMAIN", or "The addresses below". With the last one, give an "IPv4 address", an "IPv6
      address", or both.
    - "Types": the query types, one on each line, such as `A` or `AAAA`. Leave it empty for every
      type.
-   - "Groups": a check box for each group of devices of `clients.toml`. Leave all of them empty for
-     every group.
+   - "Groups": a check box for each group of the Devices page. Leave all of them empty for every
+     group.
    - "Note": why you add the pattern.
 4. To remove a pattern, click the button with three dots, then "Remove". The page asks first. Then
    the row stays, struck out, with "Undo", until the save.

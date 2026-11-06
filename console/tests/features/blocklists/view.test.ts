@@ -14,6 +14,7 @@ import {
   lastReadTime,
   passPhrase,
   rowLines,
+  stateInfoKey,
   stateOf,
   totalsOf,
   unreadParts,
@@ -86,6 +87,18 @@ test("attemptOf gives the word of each state of the last pass", () => {
   for (const state of ["read", "unchanged", "recompiled", "refused", "unreachable", "failed"] as const) {
     assert.deepEqual(attemptOf({ state, at: AT }), { key: `blocklists.attempt.${state}`, values: {} })
   }
+})
+
+// "Refused" does not say what was refused, or whether the list still
+// blocks, so it alone has a tip, in the State column and under "Last read".
+test("stateInfoKey gives a tip to Refused alone", () => {
+  assert.equal(stateInfoKey(stateOf(source({ state: "refused" }))), "blocklists.stateInfo.refused")
+  assert.equal(stateInfoKey(attemptOf({ state: "refused", at: AT })), "blocklists.attemptInfo.refused")
+  for (const state of ["ok", "empty"] as const) assert.equal(stateInfoKey(stateOf(source({ state }))), null)
+  for (const state of ["read", "unchanged", "recompiled", "unreachable", "failed"] as const) {
+    assert.equal(stateInfoKey(attemptOf({ state, at: AT })), null)
+  }
+  assert.equal(stateInfoKey(attemptOf(undefined)), null)
 })
 
 test("attemptOf gives the word of the server for a state that it does not know", () => {

@@ -16,6 +16,7 @@ import {
   intervalPhrase,
   passPhrase,
   rowLines,
+  stateInfoKey,
   stateOf,
   unreadParts,
 } from "../../../features/blocklists/view.ts"
@@ -132,6 +133,7 @@ test("each key that the helpers give has a text", () => {
       attemptOf({ state: state as never, at: 1 }),
     ),
     attemptOf(undefined),
+    ...[stateOf(source), attemptOf(source.last_attempt)].map((word) => ({ key: stateInfoKey(word) ?? "", values: {} })),
     ...lines,
     intervalPhrase(480),
     fetchedPhrase(source.serving),
