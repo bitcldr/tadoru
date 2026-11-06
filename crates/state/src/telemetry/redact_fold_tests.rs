@@ -286,7 +286,9 @@ fn a_switch_turned_on_between_passes_is_counted() {
 /// then folds the waiting rows: on a disk one byte short of the exact figure with the fold, the
 /// redaction refuses. Control: with that figure free, and the first reload at the step of the fold,
 /// it clears, and its frames stay under the figure. Break: count no fold where the switches are not
-/// known, and the short disk holds the figure, so the redaction clears (review RG-P-002).
+/// known, and the short disk holds the figure, so the redaction clears (review RG-P-002). The
+/// writer refuses such a redaction before its measure (decision 237), so only a call of
+/// `redact_column` that does not pass through it reaches this measure.
 #[test]
 fn the_switches_not_known_still_count_the_fold() {
     let (log, _) = lists_to_come_back();

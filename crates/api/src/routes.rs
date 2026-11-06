@@ -4824,6 +4824,11 @@ pub struct Redacted {
 /// the column, and refuses with 507 `no-room` where the disk does not hold that: nothing is
 /// cleared, and the detail names both figures.
 ///
+/// A redaction of `client` keeps the counts of each hour first, by the privacy settings. Before
+/// the query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.
+/// A running server reads them before it serves the API, so it does not send this answer: it is
+/// a guard.
+///
 /// Role: `operator` or `admin`.
 #[utoipa::path(
     post,
@@ -4839,7 +4844,7 @@ pub struct Redacted {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change anything, or a session cookie without its forgery token"),
         (status = 507, body = Problem, content_type = "application/problem+json", description = "Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), it is still opening its database (`query-log-starting`), or it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`). That last one cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
@@ -4921,6 +4926,19 @@ async fn redact(
             })
             .into_response()
         }
+        // The fold of a redaction of `client` needs the privacy switches, which the first reload
+        // of the configuration gives. It refused before it wrote anything (decision 237). The
+        // server serves the API only after that reload, so this answer is a guard.
+        Ok(Err(state::StoreError::PrivacyNotRead)) => Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "privacy-not-read",
+            "The privacy settings are not read yet",
+            "the query log has not read the privacy settings yet, and a redaction of client keeps \
+             the counts of each hour by them first. Nothing was cleared. The server reads them \
+             before it serves the API, so the configuration was not loaded: report this with the \
+             server log",
+        )
+        .into_response(),
         Ok(Err(error)) => match no_room(&error) {
             Some(problem) => problem.into_response(),
             None => Problem::query_log("The column could not be cleared", NOTHING_TO_CLEAR, &error)
@@ -14594,6 +14612,91 @@ mod tests {
         }
         let (status, body) = call(&router, redaction()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
+        drop((telemetry, writer));
+    }
+
+    /// A redaction of `client` before the log has read the privacy settings answers 503
+    /// `privacy-not-read`, and the row of an earlier run keeps its client; after the first reload
+    /// the same redaction clears that row. The document declares the type on the 503 of the
+    /// route. Breaks: answer the refusal through `Problem::query_log`, and the status is 500.
+    /// Leave out both checks of the store, and the first redaction clears the row. Leave the type
+    /// out of the declaration, and the document does not name it (decision 237).
+    #[tokio::test]
+    async fn a_redaction_of_clients_before_the_privacy_settings_answers_privacy_not_read() {
+        let (_dir, mut state, _manager, _, writer) =
+            crate::testing::served_with_writer(Role::Admin);
+        let root = tempfile::tempdir().unwrap();
+        // A row with a client from an earlier run, which the next run finds waiting.
+        {
+            let earlier =
+                state::TelemetryStore::open(root.path(), state::telemetry::Retention::default())
+                    .unwrap();
+            earlier
+                .store
+                .reload(state::telemetry::Retention::default(), true, true);
+            earlier.log.record(state::QueryRow {
+                client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
+                ..state::QueryRow::new(1_000, 1, 0, state::telemetry::Source::Forwarded)
+            });
+            let began = std::time::Instant::now();
+            while earlier
+                .store
+                .carrying(state::telemetry::Column::Client)
+                .unwrap()
+                < 1
+            {
+                assert!(began.elapsed() < LOG_OUTER, "the row was never written");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+        let telemetry =
+            state::TelemetryStore::start(root.path(), state::telemetry::Retention::default());
+        state.queries = Some(std::sync::Arc::new(telemetry.store.clone()));
+        state.query_log = Some(telemetry.log.clone());
+        assert_eq!(
+            settled(&telemetry.store).await,
+            state::telemetry::Lifecycle::Ready
+        );
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let clients = || {
+            signed()
+                .method("POST")
+                .uri("/api/queries/redact")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"column":"client"}"#))
+                .unwrap()
+        };
+
+        let (status, body) = call(&router, clients()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(refused["type"], "/problems/privacy-not-read", "{body}");
+        let detail = refused["detail"].as_str().unwrap();
+        assert!(detail.contains("Nothing was cleared"), "{detail}");
+        assert!(detail.contains("report this"), "{detail}");
+        assert_eq!(
+            telemetry
+                .store
+                .carrying(state::telemetry::Column::Client)
+                .unwrap(),
+            1
+        );
+
+        telemetry
+            .store
+            .reload(state::telemetry::Retention::default(), true, true);
+        let (status, body) = call(&router, clients()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let cleared: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(cleared["rows"], 1, "{body}");
+
+        let (_, body) = call(&router, get("/api/openapi.json")).await;
+        let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let declared =
+            document["paths"]["/api/queries/redact"]["post"]["responses"]["503"]["description"]
+                .as_str()
+                .unwrap_or_default();
+        assert!(declared.contains("`privacy-not-read`"), "{declared}");
         drop((telemetry, writer));
     }
 

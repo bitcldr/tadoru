@@ -1047,10 +1047,22 @@ what it adds too.
         figures. The quick figure is at least the exact one in the fold and its sorts, which the
         property test of the walk holds (RG-P-006). The caveat of `manual/query-log.md` goes, and
         ADR-335 records the change to ADR-333.
-- [ ] A redaction of `client` before the first reload of the privacy switches folds none of the
+- [x] A redaction of `client` before the first reload of the privacy switches folds none of the
       rows that wait (`fold_pending` returns at once), so their devices and transports are not
       kept in `stats_kept` before the rows are cleared. Fold them, or refuse the redaction until
       the switches are known (finding 8 of the plan of the room check).
+      - What it built (decision 237: refuse). The writer refuses a redaction of `client` while
+        the switches are not known. The check comes before the pragmas of the redaction, its
+        checkpoint and the measure of its room. So the refusal owes no scrub, clears nothing and
+        records nothing. It answers `StoreError::PrivacyNotRead`, and the route answers 503
+        `privacy-not-read`, which says to try again in a moment. The switches never go back to
+        not known, so a redaction that passes the check folds. `fold_pending` now refuses with the
+        same error, where it returned at once. So a call of `redact_column` past the writer cannot
+        clear rows whose counts it did not keep. A redaction of `name` folds nothing and keeps no
+        count, so it runs before the first reload as before. The server serves the API only after
+        its first commit. That commit reloads the switches first (`Reload::commit`). So a running
+        server does not send this refusal: it is a guard. Where it comes, the manual says to
+        report it (review ER-A-001).
 - [x] `auth.sqlite` and the other state stores zero what they delete: a deleted account or session
       leaves its bytes in the free pages of the file, and a backup copies them (ADR-324 point 7).
       - What it built (ADR-328, maintainer decision 144, plan pass AZ-P-001 to AZ-P-010).

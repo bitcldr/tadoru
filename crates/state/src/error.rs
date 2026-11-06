@@ -156,6 +156,16 @@ pub enum StoreError {
     #[error("the query log is not running: its database did not open, and the log says why")]
     Off,
 
+    /// A redaction of `client` came before the first reload of the privacy switches, and wrote
+    /// nothing. It keeps the counts of each hour from the rows that wait first, and that fold
+    /// needs the switches. The route answers 503 `privacy-not-read` for it. The server reloads the
+    /// switches before it serves the API, so this is a guard (`10-web-console/06-query-log.md`).
+    #[error(
+        "the query log has not read the privacy settings yet, and a redaction of client folds \
+         the rows that wait with them first. Nothing was cleared"
+    )]
+    PrivacyNotRead,
+
     /// A row of the serial witness holds a last serial at or past 2^31 from its first serial
     /// (ADR-194). No write makes such a row, so the file is damaged. It never reads as a row that
     /// is absent, which would let the apex start a new history. A read gives such a row apart, and

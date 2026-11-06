@@ -271,6 +271,97 @@ fn devices_follow_the_clients_switch() {
     assert_eq!(bucket(&telemetry, HOUR).devices, Some(4));
 }
 
+/// Before the first reload of the switches, a redaction of `client` is refused ahead of the measure
+/// of its room: a disk of one byte answers `PrivacyNotRead` too. It clears nothing and records
+/// nothing, and the rows of the last run that wait keep their clients. A redaction of `name` does
+/// not fold, so it clears then. After the first reload the redaction of `client` clears, and the
+/// hour keeps two devices, one over UDP and one over HTTPS (decision 237). Breaks: leave the check
+/// out of `do_work`, and the disk of one byte answers `NoRoomToRedact`. Leave out both checks, and
+/// the first redaction clears both rows. Refuse a redaction of `name` too, and the control fails.
+#[test]
+fn a_redaction_of_clients_before_the_first_reload_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = |at: i64, last: u8, transport: Transport| QueryRow {
+        client: Some(IpAddr::from([192, 0, 2, last])),
+        name: Some(String::from("www.example.com.")),
+        transport: Some(transport),
+        ..QueryRow::new(at, 1, 0, Source::Forwarded)
+    };
+    {
+        let last_run = opened(dir.path());
+        // Past the first pass of the writer, so the rows wait for the fold in the next run.
+        std::thread::sleep(BATCH_WAIT * 3);
+        last_run.log.record(from(HOUR + 1, 1, Transport::Udp));
+        last_run.log.record(from(HOUR + 2, 2, Transport::Https));
+        let reader = last_run.store.reader().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while reader.count().unwrap() < 2 {
+            assert!(Instant::now() < deadline, "the rows were never written");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+    let recorded = |column: &str| -> i64 {
+        telemetry
+            .store
+            .reader()
+            .unwrap()
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM redactions WHERE column_name = ?1",
+                [column],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    {
+        let _room = super::gate::Room::report(dir.path(), super::gate::Reported::Free(1)).unwrap();
+        let refused = telemetry.log.redact(Column::Client, false, "alice", 5000);
+        assert!(
+            matches!(refused, Err(StoreError::PrivacyNotRead)),
+            "{refused:?}"
+        );
+    }
+    let refused = telemetry.log.redact(Column::Client, true, "alice", 5000);
+    assert!(
+        matches!(refused, Err(StoreError::PrivacyNotRead)),
+        "{refused:?}"
+    );
+    assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 2);
+    assert_eq!(recorded("client"), 0);
+
+    assert_eq!(
+        telemetry
+            .log
+            .redact(Column::Name, false, "alice", 5000)
+            .unwrap(),
+        2
+    );
+    assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
+    assert_eq!(recorded("name"), 1);
+
+    telemetry.store.reload(Retention::default(), true, true);
+    assert_eq!(
+        telemetry
+            .log
+            .redact(Column::Client, false, "alice", 6000)
+            .unwrap(),
+        2
+    );
+    assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
+    assert_eq!(recorded("client"), 1);
+    let kept = bucket(&telemetry, HOUR);
+    assert_eq!((kept.queries, kept.devices), (2, Some(2)));
+    assert_eq!(
+        kept.breakdown.map(|parts| parts.transports),
+        Some(Transports {
+            udp: 1,
+            https: 1,
+            ..Transports::default()
+        })
+    );
+}
+
 /// A redaction of `client` keeps the device and transport counts of an hour, and the rows after
 /// it add to them. An hour is folded with two devices over HTTPS, and a third row over UDP waits
 /// unfolded. With the switch off, the redaction folds that row first and clears every row. A
