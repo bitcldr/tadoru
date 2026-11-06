@@ -2520,6 +2520,7 @@
       "action": "Action",
       "rule": "Rule",
       "where": "Where",
+      "kind": "Kind of rule",
       "decides": "decides"
     },
     "effect": {

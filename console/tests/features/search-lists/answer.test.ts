@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { matchRows, matchTabs, shownTab, stopsOf } from "../../../features/search-lists/answer.ts"
+import { cardLine, cardOpen, matchRows, matchTabs, shownTab, stopsOf } from "../../../features/search-lists/answer.ts"
 import type { SearchAnswer, SearchAsk, SearchMatch } from "../../../lib/api/search.ts"
 import { laterWord } from "../../helpers.ts"
 
@@ -146,6 +146,7 @@ test("a rule of a list links to the Blocklists page", () => {
       action: line("search.action.block"),
       rule: { kind: "rule", rule: "ads.example.com" },
       where: { ...line("search.where.list", { list: "hagezi-pro" }), link: { to: "/blocklists/" } },
+      origin: line("search.origin.source"),
       decides: true,
     },
   ])
@@ -284,4 +285,58 @@ test("shownTab keeps the tab of the address", () => {
   const rules = matchTabs(answer({ matches: [match({ origin: "regex", list: undefined })] }))
   assert.equal(shownTab("lists", rules), "lists")
   assert.equal(shownTab("rules", matchTabs(answer({ matches: [match({})] }))), "rules")
+})
+
+// The one line of a closed card: the list or the rule that leads it, and the key fact after what
+// it does. A blocklist leads with the list and gives the rule. Every other rule leads with the
+// rule and gives its place. "List hagezi-pro" and "Rule ads.example.com" name themselves, and the
+// place of a rule, such as "Patterns", takes the label "Where" (decision 215).
+test("cardLine leads a card of a blocklist with the list, and gives the rule", () => {
+  const [row] = matchRows(answer({ matches: [match({ effect: "decides" })] }))
+  assert.ok(row)
+  assert.deepEqual(cardLine(row, "lists"), {
+    lead: line("search.where.list", { list: "hagezi-pro" }),
+    fact: line("search.rule", { rule: "ads.example.com" }),
+    factLabel: null,
+  })
+})
+
+test("cardLine leads every other card with the rule, and gives its place", () => {
+  const [pattern] = matchRows(answer({ matches: [match({ origin: "regex", list: undefined, rule: "^ads\\." })] }))
+  assert.ok(pattern)
+  assert.deepEqual(cardLine(pattern, "rules"), {
+    lead: line("search.rule", { rule: "^ads\\." }),
+    fact: line("search.where.regex"),
+    factLabel: "search.matches.where",
+  })
+  const [relay] = matchRows(answer({ matches: [match({ origin: "private-relay", list: undefined, rule: undefined })] }))
+  assert.ok(relay)
+  assert.deepEqual(cardLine(relay, "rules"), {
+    lead: line("search.origin.private-relay"),
+    fact: line("search.where.builtIn"),
+    factLabel: "search.matches.where",
+  })
+})
+
+test("a card of a blocklist with no rule gives its origin in words", () => {
+  const [row] = matchRows(answer({ matches: [match({ rule: undefined })] }))
+  assert.ok(row)
+  assert.deepEqual(cardLine(row, "lists").fact, line("search.origin.source"))
+})
+
+// A tab with one rule opens its card at once. A tab with several shows each card closed. A click
+// turns a card from that start.
+test("cardOpen opens the one card of a tab, and closes each card of several", () => {
+  assert.equal(cardOpen(1, false), true)
+  assert.equal(cardOpen(1, true), false)
+  assert.equal(cardOpen(2, false), false)
+  assert.equal(cardOpen(5, true), true)
+})
+
+test("each row gives its origin in words, for the open card", () => {
+  const rows = matchRows(answer({ matches: [match({ origin: "group", list: undefined }), match({ origin: "feed" })] }))
+  assert.deepEqual(
+    rows.map((row) => row.origin),
+    [line("search.origin.group"), line("search.origin.other", { origin: "feed" })],
+  )
 })

@@ -103,21 +103,31 @@ or reads every list and `blocking.toml` by hand.
 | Rules that cover the name                                                  |
 | Only the lists that group kids uses are searched.                          |
 | [ Rules 2 ] [ Blocklists 3 ]                                               |
-| Effect                         Action  Rule              Where             |
-| Changes nothing                Block   ads\.             Patterns          |
-| Changes nothing                Block   ads.example.com   Own rules of ...  |
+| +------------------------------------------------------------------------+ |
+| | > Rule ^ads\.  Action Block  Effect Changes nothing  Where Patterns     | |
+| +------------------------------------------------------------------------+ |
+| +------------------------------------------------------------------------+ |
+| | v Rule ads.example.com  Action Block  Effect Changes nothing           | |
+| |   Where Own rules of group kids                                        | |
+| |   Effect        Changes nothing                                        | |
+| |   Action        Block                                                  | |
+| |   Rule          ads.example.com                                        | |
+| |   Kind of rule  An own rule of the group                               | |
+| |   Where         Own rules of group kids  (a link)                      | |
+| +------------------------------------------------------------------------+ |
 +----------------------------------------------------------------------------+
 ```
 
-The answer and the rules take the full width of the content area, and both tabs have the same
-width. On a phone, the three fields stack, and "Search" takes the full width under them. Each row
-of the table becomes two lines, as on the query log:
+The answer and the cards take the full width of the content area, and both tabs have the same
+width. On a phone, the three fields stack, and "Search" takes the full width under them. The
+button of each card puts the list or the rule on its first line, and the rest of the line under
+it:
 
 ```
 +------------------------------------+
-| Rule ads.example.com               |
-| Effect Decides  Action Block       |
-| Where List hagezi-pro              |
+| > List hagezi-pro                  |
+|   Action Block  Effect Decides     |
+|   Rule ads.example.com             |
 +------------------------------------+
 ```
 
@@ -231,13 +241,26 @@ type]` (`keys.blockingSearch`). The word "address" or "name" keeps an address an
   address wins also where it has no match, so a link and Back show what they named.
 - A tab with no match says "No rule outside the blocklists covers this name." or "No blocklist of
   group kids covers this name.".
-- Each tab holds a table of its matches, in the order of the answer, which is the order of the
-  test. Its columns:
+- Each tab holds a card for each of its matches, in the order of the answer, which is the order
+  of the test. The button of a card is one line:
+  - On "Blocklists": the list, such as "List hagezi-pro", then the action, the effect, and the
+    rule, such as "Rule ads.example.com".
+  - On "Rules": the rule, such as "Rule ads.example.com", or the origin in words for a built-in
+    name. Then the action, the effect, and the place, such as "Own rules of group kids".
+  - The line has no header, so each value that does not name itself has a short gray label, with
+    the words of the open card: "Action Block", "Effect Changes nothing" and "Where Patterns"
+    (decision 215). "List hagezi-pro", "Rule ads.example.com" and the words of a built-in name
+    name themselves. The values are not joined with a dot. At 360 px the line wraps.
+- A tab with one match shows its card open. A tab with several shows each card closed, so the
+  user sees all of them at once. A click, Enter or Space on the button opens or closes the card,
+  and the focus stays on the button. The button has `aria-expanded` and `aria-controls`. The
+  arrow turns. Its motion stops under `prefers-reduced-motion`. The cards keep their state when
+  the tab changes, and a new answer closes them again.
+- The open card lists the details, each with its label:
   - "Effect": "Decides", "Cancelled by an allow on its own list", "Cancels a block on its own
     list" or "Changes nothing".
   - "Action": "Block" or "Allow".
-  - "Rule": the rule in the mono face. `canary` and `private-relay` have no rule, so the cell
-    gives their origin in words.
+  - "Rule": the rule in the mono face. `canary` and `private-relay` have no rule.
   - "Where": the place of the rule, as a link to the page that changes it. A rule of a source is
     "List hagezi-pro", to `/blocklists/`. An entry of `blocking.toml` is "Blocked names" or
     "Allowed names", to `/rules/?tab=block` or `/rules/?tab=allow`. A pattern is "Patterns", to
@@ -245,11 +268,13 @@ type]` (`keys.blockingSearch`). The word "address" or "name" keeps an address an
   - `canary` and `private-relay` are "A built-in name", with no link. A group can turn each on,
     and a group that leaves it out takes the setting of `blocking.toml`. The answer does not say
     which of the two applied, so the page names no place.
-- The row that decides has a mark at its left edge, with the word "decides" for a screen reader.
-  The table carries no state color, because the stop of the decision carries it.
+  - "Kind of rule": the origin in words, such as "A pattern on the Rules page".
+  - A match with no rule leaves "Rule" out of the open card, because "Kind of rule" names it.
+- The card that decides has a mark at its left edge, with the word "decides" for a screen reader.
+  The cards carry no state color, because the stop of the decision carries it.
 - With no match, the section says "No rule on the lists of group kids covers this name.", and
   shows no tab.
-- On a narrow screen, each row is two lines, and each value has its label (`PhoneLabel`).
+- At 360 px, the button of a card wraps, and the details keep their two columns.
 
 ### The states of the page
 
@@ -298,11 +323,13 @@ The maintainer chose two links (decision 181):
 - `features/search-lists/reads.ts`: `searchQuery`, `isSearchBusy`, and `searchFailure`, which
   names the place of each refusal on the page.
 - `features/search-lists/answer.ts`: `stopsOf(answer, ask)` gives the two facts and the four stops as
-  phrases. `matchRows(answer)` gives the rows of the table, with their words and their links. Each
-  string of the schema has a word for an unknown value. `matchTabs(answer)` splits the rows into
-  the two tabs, and `shownTab(tab, tabs)` gives the tab that shows.
+  phrases. `matchRows(answer)` gives the rules that the cards show, with their words and their
+  links. Each string of the schema has a word for an unknown value. `matchTabs(answer)` splits
+  the rows into the two tabs, and `shownTab(tab, tabs)` gives the tab that shows.
+  `cardLine(row, tab)` gives the list or the rule that leads the button of a card, its key fact,
+  and the label of that fact. `cardOpen(count, turned)` says whether a card is open.
 - `features/search-lists/page.tsx`: the page, its read and its states. `form.tsx`: the form and
-  the device field. `path.tsx`: the facts and the stops. `matches.tsx`: the table.
+  the device field. `path.tsx`: the facts and the stops. `matches.tsx`: the tabs and the cards.
 - `searchHref(target)` of `lib/navigation.ts` gives the address of a search. The form uses it, and
   so do the links into the page.
 - The feature imports no other feature (ADR-048). The first task moves the parts that the cache
@@ -380,6 +407,7 @@ The maintainer chose two links (decision 181):
 | `search.matches.action`       | Action                                                                                                                                                          |
 | `search.matches.rule`         | Rule                                                                                                                                                            |
 | `search.matches.where`        | Where                                                                                                                                                           |
+| `search.matches.kind`         | Kind of rule                                                                                                                                                    |
 | `search.matches.decides`      | decides                                                                                                                                                         |
 | `search.effect.decides`       | Decides                                                                                                                                                         |
 | `search.effect.cancelled`     | Cancelled by an allow on its own list                                                                                                                           |
@@ -453,7 +481,7 @@ this section only, through its second parameter.
       opens on the tab of the rule that decides, else the rules first. The answer and the rules
       take the full width of the content area. A search of the same fields drops the tab. Update
       `manual/search-lists.md`. About 250 lines.
-- [ ] 4b. Show each rule of a tab as a card in place of a row of the table (the maintainer's
+- [x] 4b. Show each rule of a tab as a card in place of a row of the table (the maintainer's
       feedback, 2026-11-05). With several rules in a tab, each card is one line until a click,
       Enter or Space opens it. A single rule opens at once. The button of the card has
       `aria-expanded`. Update `manual/search-lists.md`. About 250 lines.
@@ -481,7 +509,9 @@ this section only, through its second parameter.
   match with no rule. An unknown `policy`, `decision`, `effect`, `action` and `origin`. The tab of
   each origin, in the order of the test. The tab that shows with a tab in the address. Without
   one: the tab of the rule that decides, on each tab. Where no rule decides: rules alone,
-  blocklists alone, both and none.
+  blocklists alone, both and none. The line of a card on each tab, with a rule and with no rule,
+  and the label of each value that does not name itself. A card that is open for one match and
+  closed for several, and a turn of each.
 - `tests/features/search-lists/words.test.ts`: holds `common.json` to the table above, with the
   checks of the other words tests.
 - `tests/lib/navigation.test.ts`: the group Tools and its page against the sidebar table.
@@ -493,7 +523,7 @@ this section only, through its second parameter.
 - Then make each refusal: a removed device (404), two searches at once (429), and a server with
   no search task (503).
 - Look at the page as a viewer, with the keyboard, in both themes and at 360 px. Open each tab,
-  reload, and go Back.
+  reload, and go Back. Open and close a card with Enter and with Space, and with a screen reader.
 
 ## Decisions
 
@@ -518,6 +548,10 @@ Zeus, the main agent, chose these:
    the list files, and "Rules" holds every other match. No match shows twice.
 7. The maintainer chose the tab that opens (decision 214): the tab of the rule that decides, and
    "Rules" first where no rule decides.
-8. Zeus chose that the label of each tab gives its count (decision 209).
+8. Zeus chose that the label of each tab gives its count, and that a tab with one match opens its
+   card at once (decision 209).
 9. The answer, the tabs and their rules take the full width of the content area, as the
    maintainer asked.
+10. Each rule is a card, as the maintainer asked. With several in a tab, each card is one line
+    that opens on a click, Enter or Space. Zeus chose that each value of that line has its label,
+    as the rule of labels asks (decision 215).
