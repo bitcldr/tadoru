@@ -78,6 +78,9 @@ the other page.
 | A new zone from a zone file, with its serial scheme                                                | Zones, "Add zone" (phase 06)                 | 11.01        |
 | An import into a zone that exists                                                                  | Zones, the zone page (phase 06)              | 11.01        |
 | A default TTL of NS records                                                                        | DNS, Zones tab (feature 01)                  | 11.01        |
+| A default TTL of NS records of one zone                                                            | Zones, the zone page, its form (phase 06)    | 11.01        |
+| The switch of the expiry times of a zone, `record_expiry`                                          | Zones, the zone page, its form (phase 06)    | 11.01        |
+| The state of the expiry sweep of a zone, and the resume of the zone clock                          | Zones, the zone page, its header (phase 06)  | 11.01        |
 | An upload of a list file, and a source that allows its names                                       | Blocklists, "Add list"                       | 11.02, 10.05 |
 | The catalog of known lists                                                                         | Blocklists, "Add a known list"               | 11.02        |
 | The time of the next refresh                                                                       | Blocklists, a column                         | 11.02        |
