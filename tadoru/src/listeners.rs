@@ -4339,6 +4339,7 @@ pub(crate) mod tests {
 
     /// Whether the DNS listener at `address` answers a query for `example.test` within a second,
     /// asked from this thread, so the runtime under test does no part of the asking.
+    #[cfg(debug_assertions)]
     fn answers_from_here(address: SocketAddr) -> bool {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         socket
