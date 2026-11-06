@@ -92,10 +92,22 @@ export type SourceKey = "cached" | "authoritative" | "written" | "blocked" | "fo
 // answers past their time to live and those made from proven denials too, so it says so. The other
 // parts take neutral category shades (ADR-060). Each part keeps its shade and place on the ring.
 // The words and counts of the legend name each part even where neighboring shades are close.
-// Each part by source has one fact in its popover, from the words of the server for its count.
-const sourceFacts = (key: string) => [phrase(`overview.parts.${key}.fact`)]
+// Each part by source has its facts in its popover, from the words of the server for its count:
+// what the part means in plain words, then an example of when it happens (decision 241). Cached
+// also says what its kinds of answer are. Forwarded and Resolved say that an answer that fails the
+// DNSSEC check counts in them. Written by this server has a line for each of three of its codes,
+// each with its example.
+const SOURCE_FACTS: Readonly<Partial<Record<SourceKey, readonly string[]>>> = {
+  cached: ["fact", "kinds", "example"],
+  forwarded: ["fact", "dnssec", "example"],
+  resolved: ["fact", "dnssec", "example"],
+  written: ["fact", "refused", "servfail", "formerr"],
+}
 
-const sourceLook = (key: string, look: { color: string; swatch: string }): PartLook => ({
+const sourceFacts = (key: SourceKey) =>
+  (SOURCE_FACTS[key] ?? ["fact", "example"]).map((name) => phrase(`overview.parts.${key}.${name}`))
+
+const sourceLook = (key: SourceKey, look: { color: string; swatch: string }): PartLook => ({
   label: phrase(`overview.parts.${key}.label`),
   meaning: phrase(`overview.parts.${key}.meaning`),
   facts: sourceFacts(key),
@@ -191,11 +203,11 @@ const CATEGORY = {
 } as const
 
 // A record type is a code, shown as it is, with its plain description of the query log beside it.
-// Its popover says what a record of the type holds.
+// Its popover says what a record of the type holds, then when a device asks for it (decision 241).
 const typeLook = (code: string, category: { color: string; swatch: string }): PartLook => ({
   label: code,
   meaning: phrase(`queries.path.typeInfo.${code}`),
-  facts: [phrase(`overview.typeParts.facts.${code}`)],
+  facts: [phrase(`overview.typeParts.facts.${code}`), phrase(`overview.typeParts.examples.${code}`)],
   ...category,
 })
 
@@ -245,6 +257,7 @@ export const TYPE_LOOKS: Readonly<Record<TypeKey, PartLook>> = {
   other: {
     label: phrase("overview.typeParts.other"),
     meaning: phrase("overview.typeParts.otherMeaning"),
+    facts: [phrase("overview.typeParts.otherExample")],
     ...CATEGORY.other,
   },
 }
@@ -272,10 +285,10 @@ export const TRANSPORT_LISTENERS: Readonly<Record<TransportKey, readonly { setti
 }
 
 // A transport has a short name, such as DoT, a meaning that says what it is, and the facts of its
-// popover, which name its settings and their ports. DNS over HTTPS has one fact for each of its
-// three settings.
+// popover: how it works in plain words, an example of a device that uses it (decision 241), then
+// its settings and their ports. DNS over HTTPS has one fact for each of its three settings.
 const TRANSPORT_FACTS: Readonly<Partial<Record<TransportKey, readonly string[]>>> = {
-  https: ["fact", "http3Fact", "proxyFact"],
+  https: ["about", "example", "fact", "http3Fact", "proxyFact"],
 }
 
 const transportLook = (key: TransportKey, category: { color: string; swatch: string }) => {
@@ -283,7 +296,7 @@ const transportLook = (key: TransportKey, category: { color: string; swatch: str
   return {
     label: phrase(`overview.transportParts.${key}.label`),
     meaning: phrase(`overview.transportParts.${key}.meaning`),
-    facts: (TRANSPORT_FACTS[key] ?? ["fact"]).map((name) => ({
+    facts: (TRANSPORT_FACTS[key] ?? ["about", "example", "fact"]).map((name) => ({
       key: `overview.transportParts.${key}.${name}`,
       values,
     })),

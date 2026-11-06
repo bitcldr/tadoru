@@ -468,14 +468,17 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   on a resting pointer, which still lights the part. Escape and a press outside close it, and the
   focus goes back to the row. The popover has the words and the swatch of the part as its title,
   the meaning as its description, the number as "Queries" and the percent as "Share of the ring",
-  what the part holds under "It holds" where the donut gives it, and the facts of the part. It is
+  the facts of the part, and then what the part holds under "It holds" where the donut gives it,
+  so a fact defines a term, such as the time to live, before a row uses it (decision 241). It is
   at most as wide as the screen, so it fits at 360 px. The meaning left the row and lives only in
   the popover, so the legend is shorter (decision 221 of the maintainer).
 - Where the popover does not fit under its row, it moves up only as far as it must to fit on the
   screen, over its row and the rows near it (`collisionAvoidance` with `shift`, and `sticky`). The
   default flips it to the top of the row, over the rows above and the ring. So the ring stays in
-  view. The positioner of `PopoverContent` takes no such option, so `donut.tsx` draws the popup
-  with its look.
+  view where the popover fits. The positioner of `PopoverContent` takes no such option, so `donut.tsx` draws the popup
+  with its look. A popover taller than the screen, such as the one of Written by this server
+  on a short phone, covers the ring and scrolls inside (`max-h-(--available-height)`), so no line
+  is cut off.
 - `openedAfter(now, key, open)` gives the part whose popover is open after a row opens or closes.
   A row that opens takes the place of another, and a row that closes clears only itself. The page
   draws a popover open only where `openPart(parts, opened)` gives its key, so a part that leaves
@@ -485,13 +488,26 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   code, a count, and a line of what it is where the row needs one. `sourcesDonut` gives the rows of
   Cached where an hour of the range has sources: "In its time to live" (`cached`), "Past its time
   to live" (`stale`) and "Made from a denial proved before" (`synthesized`). They add up to Cached.
-- Each part by source has one fact, from the words of the server for its count in `Hour` and in
-  its manual: what many stale answers can show, that an authoritative answer asked no other server,
-  with the zones of the user and names such as `localhost`, the answers with no zone such as
-  REFUSED, SERVFAIL or FORMERR, that a name blocked on its question reaches no upstream server
-  (the alias test of a blocklist runs after an upstream answered), that a forwarded one went to an
-  upstream server of the settings, and how a resolved one walks down from the closest servers
-  that it knows. The four parts of the chart on an older server have no fact.
+- Each part by source has its facts, from the words of the server for its count in `Hour` and in
+  its manual. The first fact says in plain words what the part means, and defines each term at
+  its first use, such as time to live (TTL), zone, upstream server and root server. The last
+  fact starts with "For example" and says when the part happens on a home network, and what the
+  user can do about it where that helps (decision 241). Cached also says what an answer past its
+  TTL and a denial proved before are, that the server counts a TTL as at most a day by default
+  (`maximum_ttl`), and that it keeps an answer three more days after that for an outage
+  (`stale_ttl`). Written by this server says that most of its answers hold only a
+  response code, and has one line for each of REFUSED, SERVFAIL and FORMERR, each with what it
+  means and an example: a device outside "Who can use the resolver" or "Who can use the
+  encrypted resolver", a server that did not reply in time, and a query with two questions.
+  Forwarded and Resolved each say that an answer that fails the DNSSEC check goes out as SERVFAIL
+  and counts in them: a Bogus answer keeps the source of its resolution, and is never Written by
+  this server. Blocked names each kind of rule that blocks, also a blocked name of the group of
+  the device, and still says that a name blocked on its question reaches no upstream server (the
+  alias test of a blocklist runs after an upstream answered). `SOURCE_FACTS` names the facts of each part. The four parts of the chart on
+  an older server have no fact.
+- The maintainer asked on 2026-11-06 for more context in each popover, with an example of when
+  the part happens, because some users do not know DNS well (decision 241). A long popover keeps
+  a short first sentence, and its example is a line of its own, so it reads at 360 px.
 - A part above 0 whose percent rounds to 0.0 shows "<0.1%", so a part that is there never reads
   as 0.
 - The hole of "How answered" gives the queries of the range, the number of the card "Queries", with
@@ -567,7 +583,8 @@ names of today.
   sorted by size. Each code has its plain description beside it, from `recordTypeInfoKey` of
   `lib/query-rows.ts`, such as "IPv6 address". It shows in the popover of the row, which touch and
   the keyboard open, and in the tip of the ring. The popover of each of the five types has a fact
-  that says what a record of the type holds. The popover of Other has its rows under "It holds"
+  that says what a record of the type holds, and an example of when a device asks for it
+  (decision 241). The popover of Other gives examples of the types that it can hold, and Other has its rows under "It holds"
   (`groups`): the five biggest types with their counts and their descriptions, the first by name
   in a tie, then the rest as one row, such as "3 more types", and the `other` of the server last,
   as "Rarer types". `typeInfo(name)` gives the description of a type, or a plain line for a number
@@ -579,8 +596,9 @@ HourTransports`, so a transport that a newer server adds fails the type check of
   a transport goes to Other, in `category-other` (decision 222 of the maintainer). The popover of
   Other gives the name and the count of each such transport, so the page never hides what it
   cannot name.
-- The popover of each of the five transports names the settings of the node where the server
-  answers it, by their labels on the page of the node, and the port that an address there takes
+- The popover of each of the five transports says first how the transport works, and gives an
+  example of a device that uses it, such as a phone with its "Private DNS" for DoT (decision 241).
+  Then it names the settings of the node where the server answers it, by their labels on the page of the node, and the port that an address there takes
   where it names none. `TRANSPORT_LISTENERS` holds them: `listen` with 5300 for UDP and TCP, and
   devices ask on 53, `tls_listen` with 853, `https_listen` with 443, `http3_listen` with UDP 443 and
   `http_listen` with 8053 for DoH, the local socket of DoH too, and `quic_listen` with 853. The
@@ -809,15 +827,15 @@ lists:
 | `overview.meaning.blocked`                     | Blocked by a blocklist                                                                                                                               |
 | `overview.meaning.failed`                      | SERVFAIL, a timeout, or no upstream that answered                                                                                                    |
 | `overview.donut.answered`                      | How answered                                                                                                                                         |
-| `overview.parts.cached.meaning`                | Answered from the cache, also past its time to live or from a denial proved before                                                                   |
+| `overview.parts.cached.meaning`                | Answered from the cache of this server, the answers that it got before                                                                               |
 | `overview.parts.authoritative.label`           | Authoritative                                                                                                                                        |
 | `overview.parts.authoritative.meaning`         | Answered from a zone of this server                                                                                                                  |
 | `overview.parts.resolved.label`                | Resolved                                                                                                                                             |
-| `overview.parts.resolved.meaning`              | Walked from the root by this server                                                                                                                  |
+| `overview.parts.resolved.meaning`              | Found by this server, from the root servers down                                                                                                     |
 | `overview.parts.forwarded.label`               | Forwarded                                                                                                                                            |
-| `overview.parts.forwarded.meaning`             | Asked of an upstream server                                                                                                                          |
+| `overview.parts.forwarded.meaning`             | Sent to an upstream server                                                                                                                           |
 | `overview.parts.written.label`                 | Written by this server                                                                                                                               |
-| `overview.parts.written.meaning`               | An answer with no zone, such as a refusal of this server                                                                                             |
+| `overview.parts.written.meaning`               | An answer that this server wrote itself, such as a refusal                                                                                           |
 | `overview.parts.failed_one`                    | {{count, number}} query failed with SERVFAIL.                                                                                                        |
 | `overview.parts.failed`                        | {{count, number}} queries failed with SERVFAIL.                                                                                                      |
 | `overview.parts.missing_one`                   | {{count, number}} query has no source. An older Tadoru release counted it.                                                                           |
@@ -833,24 +851,13 @@ lists:
 | `overview.donut.info.queries`                  | Queries                                                                                                                                              |
 | `overview.donut.info.share`                    | Share of the ring                                                                                                                                    |
 | `overview.donut.info.holds`                    | It holds                                                                                                                                             |
-| `overview.parts.cached.fact`                   | A stale answer goes out when no current answer came in time. Many of them can show an outage of the upstream servers.                                |
 | `overview.parts.cachedKinds.fresh`             | In its time to live                                                                                                                                  |
 | `overview.parts.cachedKinds.stale`             | Past its time to live                                                                                                                                |
 | `overview.parts.cachedKinds.synthesized`       | Made from a denial proved before                                                                                                                     |
-| `overview.parts.authoritative.fact`            | This server holds the zone and asked no other server. The Zones page lists your zones. The server also answers some names itself, such as localhost. |
-| `overview.parts.resolved.fact`                 | In the recursive mode, this server walks down from the root to the zone of the name. It starts at the closest servers that it already knows.         |
-| `overview.parts.forwarded.fact`                | The cache had no current answer, so this server asked an upstream server that its settings name.                                                     |
-| `overview.parts.written.fact`                  | It counts the answers that this server wrote with no zone, such as REFUSED, SERVFAIL or FORMERR.                                                     |
-| `overview.parts.blocked.fact`                  | A blocklist matched the name, so the device got the blocked answer. A name blocked on its question reaches no upstream server.                       |
 | `overview.typeParts.other`                     | Other                                                                                                                                                |
 | `overview.typeParts.otherMeaning`              | Every other record type                                                                                                                              |
 | `overview.typeParts.missing_one`               | {{count, number}} query has no record type. An older Tadoru release counted it.                                                                      |
 | `overview.typeParts.missing`                   | {{count, number}} queries have no record type. An older Tadoru release counted them.                                                                 |
-| `overview.typeParts.facts.A`                   | An A record holds an IPv4 address of the name.                                                                                                       |
-| `overview.typeParts.facts.AAAA`                | An AAAA record holds an IPv6 address of the name. A device with IPv6 often asks for A and AAAA together.                                             |
-| `overview.typeParts.facts.HTTPS`               | An HTTPS record tells a browser how to reach the HTTPS service of the name, such as its ports and whether it speaks HTTP/3.                          |
-| `overview.typeParts.facts.PTR`                 | A PTR record holds the name of an address. A device asks for it to show a name in place of an address.                                               |
-| `overview.typeParts.facts.TXT`                 | A TXT record holds free text, such as a proof of who owns a domain or the mail rules of the domain.                                                  |
 | `overview.typeParts.numbered`                  | A type with no name, by its number                                                                                                                   |
 | `overview.typeParts.unknown`                   | A type that this console does not describe                                                                                                           |
 | `overview.typeParts.more_one`                  | {{count, number}} more type                                                                                                                          |
@@ -867,13 +874,6 @@ lists:
 | `overview.transportParts.https.meaning`        | DNS over HTTPS, encrypted                                                                                                                            |
 | `overview.transportParts.quic.label`           | DoQ                                                                                                                                                  |
 | `overview.transportParts.quic.meaning`         | DNS over QUIC, encrypted                                                                                                                             |
-| `overview.transportParts.udp.fact`             | An address of "DNS addresses" in This node that names no port takes port {{listen}}. Devices ask on port 53.                                         |
-| `overview.transportParts.tcp.fact`             | It comes to the "DNS addresses" too, on port {{listen}} where an address names none. A client uses it for an answer too large for UDP.               |
-| `overview.transportParts.tls.fact`             | An address of "DNS over TLS addresses" in This node that names no port takes port {{tls_listen}}.                                                    |
-| `overview.transportParts.https.fact`           | An address of "DNS over HTTPS addresses" in This node that names no port takes port {{https_listen}}.                                                |
-| `overview.transportParts.https.http3Fact`      | Over HTTP/3, an address of "DNS over HTTP/3 addresses" that names no port takes UDP port {{http3_listen}}.                                           |
-| `overview.transportParts.https.proxyFact`      | A proxy can send it to the "Plain HTTP addresses", on port {{http_listen}} where an address names none, or to the local socket.                      |
-| `overview.transportParts.quic.fact`            | An address of "DNS over QUIC addresses" in This node that names no port takes UDP port {{quic_listen}}.                                              |
 | `overview.transportParts.other.label`          | Other                                                                                                                                                |
 | `overview.transportParts.other.meaning`        | A transport that this console does not know yet                                                                                                      |
 | `overview.transportParts.missing_one`          | {{count, number}} query has no transport. An older Tadoru release or the privacy settings left it out.                                               |
@@ -889,6 +889,56 @@ lists:
 | `overview.transports`                          | Transports                                                                                                                                           |
 | `overview.waiting`                             | Arrives with a later Tadoru release                                                                                                                  |
 | `overview.noQueries`                           | No queries in this range                                                                                                                             |
+
+The lines of the popovers of the donuts, under the meaning of a part (decisions 216 and 241):
+
+| Key                                       | Text                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `overview.parts.cached.fact`              | Each answer stays in the cache for its time to live (TTL), the seconds that the owner of the name sets. This server counts the TTL as at most a day by default. After that, it keeps the answer for three more days, so it can still answer when your internet link is down.                                                                                                                               |
+| `overview.parts.cached.kinds`             | An answer past its TTL goes out only when no new answer comes in time. A denial proved before is a signed proof that a range of names does not exist.                                                                                                                                                                                                                                                      |
+| `overview.parts.cached.example`           | For example, a phone opens the same site twice in a minute, and the second answer comes from the cache. Many answers past their TTL can show that your internet link or the upstream servers were down.                                                                                                                                                                                                    |
+| `overview.parts.authoritative.fact`       | A zone is a set of names and their records that this server holds, such as the names under home.arpa. This server answered from it and asked no other server. The Zones page lists your zones. This server also holds some names of its own, such as localhost, and counts them here.                                                                                                                      |
+| `overview.parts.authoritative.example`    | For example, a laptop asks for nas.home.arpa, and your zone home.arpa holds its address. The answer comes at once, even when your internet link is down.                                                                                                                                                                                                                                                   |
+| `overview.parts.written.fact`             | This server wrote this answer itself, with no zone behind it. Most of these answers hold only a response code, the word that says how the question went, such as these three:                                                                                                                                                                                                                              |
+| `overview.parts.written.refused`          | REFUSED: the server would not answer this question for this device. For example, a device outside "Who can use the resolver" in This node asks for a name on the internet. If the device is yours, add its address, or its subnet, a range of addresses, to that list, or to "Who can use the encrypted resolver" when it asks over DoT, DoH or DoQ.                                                       |
+| `overview.parts.written.servfail`         | SERVFAIL: the server could not get an answer. For example, no server that it asks replied in time.                                                                                                                                                                                                                                                                                                         |
+| `overview.parts.written.formerr`          | FORMERR: the question breaks the rules of DNS. For example, a program sent one query with two questions.                                                                                                                                                                                                                                                                                                   |
+| `overview.parts.blocked.fact`             | A rule matched the name: a blocklist, a blocked name or a pattern on the Rules page, or a blocked name of the group of the device. The device got the blocked answer, by default the one of "Answer to a blocked name" in Blocking, such as 0.0.0.0, so it cannot reach that name. A name that the device asked for, and that is blocked, never goes to an upstream server, the server that this one asks. |
+| `overview.parts.blocked.example`          | For example, a TV asks for the name of an ad server and gets 0.0.0.0, so it shows no ad. If a site that you need stops working, find its blocked names in the Query log, and add them to "Allowed names" on the Rules page.                                                                                                                                                                                |
+| `overview.parts.forwarded.fact`           | An upstream server is a resolver, a DNS server that finds answers for others, that this server asks, such as one of the "Forwarders" in DNS. The cache had no current answer, so this server sent the question there and passed the answer on.                                                                                                                                                             |
+| `overview.parts.forwarded.dnssec`         | An answer that fails the DNSSEC check, the check of the signatures that prove that an answer is real, goes out as SERVFAIL and counts here.                                                                                                                                                                                                                                                                |
+| `overview.parts.forwarded.example`        | For example, a laptop opens a site whose answer is not in the cache, or whose TTL ended. The server asks a forwarder, and then keeps the answer in the cache for the next device.                                                                                                                                                                                                                          |
+| `overview.parts.resolved.fact`            | In the recurse mode of "Resolution mode" in DNS, this server finds each answer itself, with no forwarder. It asks the root servers, the servers at the top of DNS, and then the servers of each level below. It starts at the closest servers that it already knows.                                                                                                                                       |
+| `overview.parts.resolved.dnssec`          | An answer that fails the DNSSEC check, the check of the signatures that prove that an answer is real, goes out as SERVFAIL and counts here.                                                                                                                                                                                                                                                                |
+| `overview.parts.resolved.example`         | For example, the first time a device asks for www.example.com, the server asks a root server where com is. It then asks a server of com where example.com is, and a server of example.com for the address.                                                                                                                                                                                                 |
+| `overview.typeParts.facts.A`              | An A record holds an IPv4 address of the name, four numbers such as 192.0.2.10.                                                                                                                                                                                                                                                                                                                            |
+| `overview.typeParts.examples.A`           | For example, a laptop asks for the A record of example.com before it opens the site.                                                                                                                                                                                                                                                                                                                       |
+| `overview.typeParts.facts.AAAA`           | An AAAA record holds an IPv6 address of the name, the newer and longer form, such as 2001:db8::10.                                                                                                                                                                                                                                                                                                         |
+| `overview.typeParts.examples.AAAA`        | For example, a phone asks for the A and the AAAA records of a site at the same time, and uses the address that connects first. Without IPv6 on your network, it uses the A record.                                                                                                                                                                                                                         |
+| `overview.typeParts.facts.HTTPS`          | An HTTPS record tells a browser how to reach the HTTPS service of the name, such as its ports and whether it speaks HTTP/3.                                                                                                                                                                                                                                                                                |
+| `overview.typeParts.examples.HTTPS`       | For example, a recent browser or an Apple device asks for it beside A and AAAA before it opens a site. Many names have no HTTPS record, and the answer is then empty.                                                                                                                                                                                                                                      |
+| `overview.typeParts.facts.PTR`            | A PTR record holds the name of an address, the reverse of an A record. A device asks for it to show a name in place of an address.                                                                                                                                                                                                                                                                         |
+| `overview.typeParts.examples.PTR`         | For example, a computer asks for the PTR record of 192.168.1.20 to show the name of that device. While "Answer private reverse names" in DNS is on, this server answers for private addresses itself, and no question goes to the internet. The answer is empty, unless a zone of yours holds the name.                                                                                                    |
+| `overview.typeParts.facts.TXT`            | A TXT record holds free text, such as a proof of who owns a domain or the mail rules of the domain.                                                                                                                                                                                                                                                                                                        |
+| `overview.typeParts.examples.TXT`         | For example, a mail server on your network asks for the TXT records of a domain to read which servers can send mail for it.                                                                                                                                                                                                                                                                                |
+| `overview.typeParts.otherExample`         | For example, MX names the mail servers of a domain, SRV names the host and the port of a service, and SOA gives the facts of a zone.                                                                                                                                                                                                                                                                       |
+| `overview.transportParts.udp.about`       | UDP sends each question as one short message, with no connection first. It is the fastest way to ask, and the most common.                                                                                                                                                                                                                                                                                 |
+| `overview.transportParts.udp.example`     | For example, most phones, TVs and computers ask over UDP. Some move to encrypted DNS by themselves when this server offers it.                                                                                                                                                                                                                                                                             |
+| `overview.transportParts.udp.fact`        | An address of "DNS addresses" in This node that names no port takes port {{listen}}. Devices ask on port 53, so give the address that they use with port 53.                                                                                                                                                                                                                                               |
+| `overview.transportParts.tcp.about`       | TCP opens a connection first, and then sends the question. It is slower than UDP, but it carries a large answer.                                                                                                                                                                                                                                                                                           |
+| `overview.transportParts.tcp.example`     | For example, a device asks again over TCP when an answer was too large for UDP, such as a long list of TXT records.                                                                                                                                                                                                                                                                                        |
+| `overview.transportParts.tcp.fact`        | It comes to the "DNS addresses" too, on port {{listen}} where an address names none.                                                                                                                                                                                                                                                                                                                       |
+| `overview.transportParts.tls.about`       | DoT sends DNS inside TLS, the encryption of HTTPS sites, on a port of its own. Others on the network cannot read the names that a device asks for.                                                                                                                                                                                                                                                         |
+| `overview.transportParts.tls.example`     | For example, an Android phone asks over DoT when its "Private DNS" names this server. The server needs a certificate for that name.                                                                                                                                                                                                                                                                        |
+| `overview.transportParts.tls.fact`        | An address of "DNS over TLS addresses" in This node that names no port takes port {{tls_listen}}.                                                                                                                                                                                                                                                                                                          |
+| `overview.transportParts.https.about`     | DoH sends DNS inside HTTPS, the way a browser loads a web page. Others on the network cannot read it, and it looks like other web traffic.                                                                                                                                                                                                                                                                 |
+| `overview.transportParts.https.example`   | For example, a browser whose secure DNS names the DoH address of this server, or an iPhone with an encrypted DNS profile for this server, asks over DoH.                                                                                                                                                                                                                                                   |
+| `overview.transportParts.https.fact`      | An address of "DNS over HTTPS addresses" in This node that names no port takes port {{https_listen}}.                                                                                                                                                                                                                                                                                                      |
+| `overview.transportParts.https.http3Fact` | Over HTTP/3, an address of "DNS over HTTP/3 addresses" that names no port takes UDP port {{http3_listen}}.                                                                                                                                                                                                                                                                                                 |
+| `overview.transportParts.https.proxyFact` | A proxy can send it to the "Plain HTTP addresses", on port {{http_listen}} where an address names none, or to the local socket.                                                                                                                                                                                                                                                                            |
+| `overview.transportParts.quic.about`      | DoQ sends DNS over QUIC, a newer encrypted transport on UDP. It is quick like UDP and encrypted like DoT.                                                                                                                                                                                                                                                                                                  |
+| `overview.transportParts.quic.example`    | For example, a device or an app that you set up with the DoQ address of this server asks over DoQ.                                                                                                                                                                                                                                                                                                         |
+| `overview.transportParts.quic.fact`       | An address of "DNS over QUIC addresses" in This node that names no port takes UDP port {{quic_listen}}.                                                                                                                                                                                                                                                                                                    |
 
 ## Tasks
 
@@ -980,6 +1030,9 @@ lists:
       chose the defaults). Give the parts of "How answered" their facts.
 - [x] Give the record types and the transports their facts in the popover, and Other its rows: the
       types that it holds, or the transports that this console does not know (decision 216).
+- [x] Give each part of the three donuts a plain description and an example of when it happens,
+      with each term defined at its first use, and the three codes of Written by this server each
+      with its example (the maintainer, 2026-11-06, decision 241).
 
 ## Testing
 
@@ -1052,10 +1105,10 @@ lists:
   neutral ramps of ADR-060, the tokens of `app/globals.css`, and `partDetail` with a code and with words.
   `donutSummary` gives the biggest part, the first of a tie, nothing for an empty donut, and "in
   all" only where every query has a part. `missingPhrase` gives no line for 0, and its count
-  otherwise. Each swatch is a whole literal of the source. Each part by source has one fact with
-  its text, and the parts of the chart have none. The rows of Cached add up to its part, and a
-  range with no sources or no cached answer gives none. Each of the five record types has one fact
-  with its text. Each transport names each of its settings by its label, with the port of the
+  otherwise. Each swatch is a whole literal of the source. Each part by source has its facts with
+  their text, the last one an example, and the parts of the chart have none. The rows of Cached add up to its part, and a
+  range with no sources or no cached answer gives none. Each of the five record types has a fact
+  and an example with their text, and Other has its example. Each transport says how it works, then gives its example, then names each of its settings by its label, with the port of the
   description of the setting in the OpenAPI document. The rows of Other give the
   five biggest types, the rest as one row and the `other` of the server last, and add up to Other.
   `typeInfo` gives a plain line for a number with no name and for a type that it does not know. A

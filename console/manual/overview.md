@@ -293,22 +293,38 @@ one order, so a part keeps its place and its color.
 
 Each line of the list is a button. Click or tap it, or press Enter or Space on it, and a box opens
 next to it. The box gives the name of the part, its number of queries, its share of the ring, what
-the part means and a fact about it. To close the box, press Escape, or click or tap outside it. The
+the part means, what its terms mean, and an example of when it happens. To close the box, press Escape, or click or tap outside it. The
 focus then goes back to the line. Where the box does not fit under its line, it moves up only as
-far as it must, over its line and the lines near it, so the ring stays in view. The parts mean this:
+far as it must, over its line and the lines near it, so the ring stays in view where the box
+fits. A box taller than the screen covers the ring and scrolls inside. The parts mean this:
 
-- "Cached": "Answered from the cache, also past its time to live or from a denial proved before".
-  The color is the color of "Cached" in the chart of queries. Because it holds those answers too,
-  it can be more than the card "Answered from cache" and the part "Cached" of the chart. Its box
+- "Cached": "Answered from the cache of this server, the answers that it got before". Each answer
+  stays for its time to live (TTL), which the server counts as at most a day by default. After
+  that, the server keeps the answer three more days, so it can still answer when your internet
+  link is down. Cached also holds the
+  answers past their TTL and those made from a denial proved before. The color is the color of
+  "Cached" in the chart of queries. Because it holds those answers too, it can be more than the
+  card "Answered from cache" and the part "Cached" of the chart. Its box
   gives the number of each kind under "It holds": "In its time to live", "Past its time to live"
   and "Made from a denial proved before". Many answers past their time to live can show an outage
   of the upstream servers.
-- "Authoritative": "Answered from a zone of this server".
-- "Written by this server": "An answer with no zone, such as a refusal of this server". In the
-  hour of an upgrade from an older Tadoru release, some answers from a zone can show here.
-- "Blocked": "Blocked by a blocklist". The color is the color of "Blocked" in the chart.
-- "Forwarded": "Asked of an upstream server".
-- "Resolved": "Walked from the root by this server".
+- "Authoritative": "Answered from a zone of this server". For example, a laptop asks for
+  `nas.home.arpa`, and your zone `home.arpa` holds it.
+- "Written by this server": "An answer that this server wrote itself, such as a refusal". Its box
+  gives three codes, each with an example. REFUSED: a device outside "Who can use the resolver"
+  in [This node](settings.md) asks for a name on the internet. SERVFAIL: no server that this one
+  asks replied in time. FORMERR: the question breaks the rules of DNS, such as one query with two
+  questions. In the hour of an upgrade from an older Tadoru
+  release, some answers from a zone can show here.
+- "Blocked": "Blocked by a blocklist". The color is the color of "Blocked" in the chart. Its box
+  says what to do when a site that you need stops working: find its names in the query log, and
+  add them to "Allowed names" on the [Rules](rules.md) page.
+- "Forwarded": "Sent to an upstream server", a resolver that this server asks, such as one of the
+  "Forwarders" in DNS.
+- "Resolved": "Found by this server, from the root servers down", in the recurse mode.
+
+An answer that fails the DNSSEC check, the check of the signatures that prove that an answer is
+real, goes out as SERVFAIL. It counts in "Forwarded" or "Resolved", where its answer came from.
 
 A failed query is in the part of its source, because a failure can come from any of them. A line
 under the list gives the number of queries that failed, for example "3 queries failed with
@@ -348,8 +364,9 @@ list opens a box with more. The parts keep one order, so a part keeps its place 
 parts are the types that the questions asked for:
 
 - "A" (IPv4 address), "AAAA" (IPv6 address), "HTTPS" (how to reach an HTTPS service), "PTR" (name
-  of an address) and "TXT" (free text). The box of each type says what a record of the type holds.
-- "Other": every other record type. Its box names the five types with the most queries, with the
+  of an address) and "TXT" (free text). The box of each type says what a record of the type holds,
+  and gives an example of when a device asks for it.
+- "Other": every other record type, such as MX or SRV. Its box names the five types with the most queries, with the
   number of queries and a description of each, for example "MX" (mail server). The rest of the
   types have one line, for example "3 more types". "Rarer types" is last: the server does not name
   the types past the 32 most frequent of an hour. A type with no name shows as its number, for
@@ -372,8 +389,9 @@ The ring "Transports" works as the ring "Record types" does. Its parts show how 
 - "Other": a transport that a later Tadoru release counts and this console does not know yet. Its
   box gives the name and the number of queries of each such transport.
 
-The box of each transport names the setting of [This node](settings.md) where the server answers
-it, and the port that an address there takes where it names no port:
+The box of each transport says how it works, and gives an example of a device that uses it, such
+as an Android phone with "Private DNS" for DoT. Then it names the setting of [This node](settings.md)
+where the server answers it, and the port that an address there takes where it names no port:
 
 - "UDP" and "TCP": "DNS addresses", port 5300. Devices ask on port 53, so give the address that
   they use with port 53.
