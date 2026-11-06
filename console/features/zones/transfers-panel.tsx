@@ -13,7 +13,7 @@ import { type ServerSettings, type Settings, settingsQuery } from "@/lib/api/set
 import type { ZoneRow } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
 import { Entries, TransfersDrawer } from "@/features/zones/transfers-form"
-import { useTransfersSave } from "@/features/zones/use-transfers-save"
+import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 import {
   CHOICE_WORDS,
   dnsView,
@@ -24,6 +24,7 @@ import {
   serialLines,
   showsPanel,
   type TransfersLimits,
+  type TransfersBody,
   type TransfersLine,
   transfersEdit,
   transfersLimits,
@@ -31,6 +32,8 @@ import {
   transfersNote,
   type TransfersRow,
   transfersRows,
+  type TransfersStep,
+  transfersStep,
 } from "@/features/zones/transfers"
 import { withoutFinalDot } from "@/lib/record-line"
 
@@ -70,7 +73,7 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
   const edit = transfersEdit(zone, role)
   const [open, setOpen] = useState(false)
   const name = withoutFinalDot(zone.name)
-  const save = useTransfersSave({ id: zone.id, name, tag })
+  const save = useZoneSettingsSave<TransfersBody, TransfersStep>({ id: zone.id, name, tag, step: transfersStep })
   // A read that freezes the zone, such as the read after a 409 zone-frozen,
   // takes "Edit" away. The focus that it held then goes to the line that
   // takes its place, whether the read comes before or after the drawer

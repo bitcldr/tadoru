@@ -500,11 +500,12 @@ function placeOf(problem: Problem): TransfersPlace {
 // closed page, and a failure with a status of KEPT_NOWHERE of
 // records-outcome.ts. After any other
 // answer, the next save takes a new key, so a save after a 409 zone-frozen
-// and a thaw does not get the old refusal again.
-export function transfersPendingAfter(
+// and a thaw does not get the old refusal again. The save of the lifetime
+// of the NS records takes the same rule (ns-ttl.ts).
+export function transfersPendingAfter<Body>(
   outcome: SentOutcome<Applied>,
-  pending: Pending<TransfersBody> | null,
-): Pending<TransfersBody> | null {
+  pending: Pending<Body> | null,
+): Pending<Body> | null {
   switch (outcome.kind) {
     case "unknown":
     case "aborted":

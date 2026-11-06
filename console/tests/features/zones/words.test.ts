@@ -102,7 +102,7 @@ test("the page and the table use the keys of the table", () => {
     "features/zones/stub-panel.tsx",
     "features/zones/transfers-panel.tsx",
     "features/zones/transfers-form.tsx",
-    "features/zones/use-transfers-save.ts",
+    "features/zones/use-zone-settings-save.ts",
     "features/zones/ns-ttl-panel.tsx",
     "features/zones/ns-ttl.ts",
     "features/zones/transfers.ts",
@@ -410,6 +410,8 @@ test("the page and the table use the keys of the table", () => {
     "zones.nsTtl.seconds",
     "zones.nsTtl.inForceOwn",
     "zones.nsTtl.inForceInherited",
+    "zones.nsTtl.range",
+    "zones.nsTtl.saved",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
