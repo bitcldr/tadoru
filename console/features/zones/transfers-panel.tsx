@@ -1,5 +1,5 @@
 import { type UseQueryResult, useQuery } from "@tanstack/react-query"
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
@@ -13,6 +13,7 @@ import { type ServerSettings, type Settings, settingsQuery } from "@/lib/api/set
 import type { ZoneRow } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
 import { Entries, TransfersDrawer } from "@/features/zones/transfers-form"
+import { useThawFocus } from "@/features/zones/use-thaw-focus"
 import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 import {
   CHOICE_WORDS,
@@ -74,20 +75,7 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
   const [open, setOpen] = useState(false)
   const name = withoutFinalDot(zone.name)
   const save = useZoneSettingsSave<TransfersBody, TransfersStep>({ id: zone.id, name, tag, step: transfersStep })
-  // A read that freezes the zone, such as the read after a 409 zone-frozen,
-  // takes "Edit" away. The focus that it held then goes to the line that
-  // takes its place, whether the read comes before or after the drawer
-  // has slid out.
-  const thaw = useRef<HTMLParagraphElement>(null)
-  const editShown = useRef(edit === "edit")
-  const focusThaw = () => {
-    const active = document.activeElement
-    if (active === null || active === document.body) thaw.current?.focus()
-  }
-  useEffect(() => {
-    if (editShown.current && edit === "thawFirst") focusThaw()
-    editShown.current = edit === "edit"
-  }, [edit])
+  const { thaw, editButton, focusThaw, finalFocus } = useThawFocus(edit)
   // The read of GET /api/server runs only where a row takes the value of
   // [zones]. The DNS page and the panel share its query, so the read is one
   // cache entry.
@@ -97,7 +85,7 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
       title={<CodeTip info={t("zones.transfers.titleInfo")}>{t("zones.transfers.title")}</CodeTip>}
       aside={
         edit === "edit" ? (
-          <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+          <Button ref={editButton} size="sm" variant="outline" onClick={() => setOpen(true)}>
             {t("zones.edit.edit")}
           </Button>
         ) : edit === "thawFirst" ? (
@@ -126,6 +114,7 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
           onClosed={() => {
             if (edit === "thawFirst") focusThaw()
           }}
+          finalFocus={finalFocus}
           name={name}
           rows={rows}
           replication={zone.replication}
