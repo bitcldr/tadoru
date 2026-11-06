@@ -212,6 +212,8 @@ fn write_new(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Secret, Se
 /// broken database rather than a bad change, so it says so in the log and the next
 /// change tries again.
 pub fn after_a_change(state_root: &Path, auth: &AuthStore, now: i64) {
+    #[cfg(test)]
+    gate::pass(state_root);
     match ensure(state_root, auth, now) {
         Ok(Setup::Written(_)) => tracing::warn!(
             path = %path(state_root).display(),
@@ -219,6 +221,92 @@ pub fn after_a_change(state_root: &Path, auth: &AuthStore, now: i64) {
         ),
         Ok(_) => {}
         Err(error) => tracing::error!(%error, "could not settle the setup token"),
+    }
+}
+
+/// A gate of a test in front of [`after_a_change`], one for each state root, so tests that run at
+/// once never meet the gate of another.
+#[cfg(test)]
+pub(crate) mod gate {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, LazyLock, Mutex};
+
+    /// One gate: how many settles reached it, how many went through, and whether it is open.
+    #[derive(Debug, Default)]
+    pub(crate) struct Gate {
+        open: Mutex<bool>,
+        opened: Condvar,
+        pub(crate) reached: AtomicUsize,
+        pub(crate) passed: AtomicUsize,
+    }
+
+    impl Gate {
+        /// Let every settle that waits, and every later one, through.
+        pub(crate) fn open(&self) {
+            *self
+                .open
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            self.opened.notify_all();
+        }
+    }
+
+    static GATES: LazyLock<Mutex<HashMap<PathBuf, Arc<Gate>>>> = LazyLock::new(Mutex::default);
+
+    /// A shut gate in front of the settles of one state root, held by the test. Dropped, on a
+    /// failure too, it opens and leaves the map, so no settle waits for ever.
+    pub(crate) struct Shut {
+        root: PathBuf,
+        pub(crate) gate: Arc<Gate>,
+    }
+
+    impl Drop for Shut {
+        fn drop(&mut self) {
+            self.gate.open();
+            GATES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&self.root);
+        }
+    }
+
+    /// A shut gate in front of the settles of `state_root`.
+    pub(crate) fn shut(state_root: &Path) -> Shut {
+        let gate = Arc::new(Gate::default());
+        GATES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(state_root.to_path_buf(), Arc::clone(&gate));
+        Shut {
+            root: state_root.to_path_buf(),
+            gate,
+        }
+    }
+
+    /// Wait at the gate of `state_root`, where a test put one.
+    pub(super) fn pass(state_root: &Path) {
+        let gate = GATES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(state_root)
+            .cloned();
+        let Some(gate) = gate else {
+            return;
+        };
+        gate.reached.fetch_add(1, Ordering::SeqCst);
+        let mut open = gate
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*open {
+            open = gate
+                .opened
+                .wait(open)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        gate.passed.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -754,3 +842,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod settle_tests;
