@@ -30,6 +30,7 @@ export type AnameRow = Gen.AnameRow
 export type ReplicationRow = Gen.ReplicationRow
 export type TransferRow = Gen.TransferRow
 export type TransferRuleRow = Gen.TransferRuleRow
+export type NsTtlRow = Gen.NsTtlRow
 
 // The body of a change of zone.toml: `enabled` (06-serve/01-zones.md), or
 // the rules of zone transfers and the notify list of a primary zone
@@ -49,8 +50,8 @@ export function readZones(signal?: AbortSignal, send?: typeof fetch): Promise<Re
 }
 
 // One zone, with `stub` for a stub zone, `anames` for a zone with ANAME
-// records, and `replication` for a primary zone: its rules of zone transfers
-// and its notify list. The answer carries the tag of its revision in its
+// records, and `replication` and `ns_ttl` for a primary zone: its rules of
+// zone transfers, its notify list, and the lifetime of its new NS sets. The answer carries the tag of its revision in its
 // ETag, which a change of the zone sends back in If-Match.
 export function readZone(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneRow>> {
   return call(one({ path: { id }, signal, fetch: send }))

@@ -2130,6 +2130,18 @@
       "removeServer": "Remove server {{number}}",
       "addresses": "Addresses"
     },
+    "nsTtl": {
+      "title": "NS records",
+      "titleInfo": "An NS record names a name server of the zone: a server that answers for the names of the zone. Other servers find those name servers through the NS records.",
+      "label": "Lifetime of the NS records",
+      "help": "An NS record names a name server of the zone: a server that answers for the names of the zone. The lifetime, or time to live, is how long other servers keep a copy of a record before they ask again. This setting gives the lifetime of NS records that you add without a lifetime at a name that has none yet, such as a delegation to a child zone. A new NS record beside the NS records of its name takes their lifetime, so a new name server of the zone itself does too. The NS records that the zone already has keep their lifetime. Name servers seldom change, so a long lifetime is usual, such as 86400 seconds (one day). If this setting is not set, the zone uses \"Lifetime of the NS records\" of the DNS settings, or else a default time to live.",
+      "seconds_one": "{{count}} second",
+      "seconds": "{{count}} seconds",
+      "inForceOwn_one": "In force: {{count}} second, from this zone",
+      "inForceOwn": "In force: {{count}} seconds, from this zone",
+      "inForceInherited_one": "In force: {{count}} second, from the DNS settings or the default time to live of the zone",
+      "inForceInherited": "In force: {{count}} seconds, from the DNS settings or the default time to live of the zone"
+    },
     "transfers": {
       "title": "Transfers and NOTIFY",
       "titleOf": "Transfers and NOTIFY of {{name}}",

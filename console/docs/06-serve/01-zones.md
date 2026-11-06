@@ -307,6 +307,48 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 - "Download zone file" saves the text of `exportZone` as `home.arpa.zone`, the name without its
   final dot.
 
+### The NS records of a zone
+
+An NS record names a name server of a zone. `ns_ttl` of `zone.toml` is the lifetime of a new NS
+set of the zone: the NS records that an add puts at a name that has none, where the add names no
+lifetime. An add to an NS set that the zone serves, the apex included, keeps the lifetime of that
+set. The NS records that the zone has keep their lifetimes. The maintainer asked for the field on
+2026-11-06 (decision 239), after `zones.ns_ttl` on the DNS page. The panel shows the value, and
+its "Edit" comes in a later task.
+
+`GET /api/zones/{id}` of a primary zone carries `ns_ttl`, an `NsTtlRow`: `set` is the key of
+`zone.toml`, or `null` where the zone inherits it, and `in_force` is the lifetime that a new NS set
+gets. The server takes `set`, else `ns_ttl` of `[zones]`, else the `default_ttl` of the zone, else
+`default_ttl` of `[zones]`. A stub has no `ns_ttl`, and `PATCH` refuses the key for a stub with 422.
+
+A panel "NS records" shows under "Transfers and NOTIFY". It is a panel of its own, because its
+setting is not a transfer and not a NOTIFY. The words of the panel of the transfers stay as they
+are.
+
+```
++----------------------------------------------------------------------------+
+| NS records                                                                 |
+| Lifetime of the NS records   Not set                                       |
+|                              In force: 86400 seconds, from the DNS         |
+|                              settings or the default time to live of the   |
+|                              zone                                          |
+|                              DNS settings                                  |
++----------------------------------------------------------------------------+
+```
+
+- `nsTtlRow(spec, zone)` of `features/zones/ns-ttl.ts` gives the row where
+  `hasField(spec, "ZoneRow", "ns_ttl")` holds and the read carries `ns_ttl` (ADR-013). Else there
+  is no panel, so a stub never shows one. While the OpenAPI document loads, the panel shows a gray
+  row, and it does not show if the document fails (ADR-007).
+- The value is "3600 seconds", or "Not set" where `set` is `null` (`nsTtlValue`).
+- The line under it is `inForceLine`: "In force: 3600 seconds, from this zone", or "In force: 86400
+  seconds, from the DNS settings or the default time to live of the zone". The read does not say
+  which link of the chain gives the value, so the second line names both places. A zone that
+  inherits also has the link "DNS settings" to `/settings/dns/?tab=zones`.
+- The label has a tooltip with the help of the field, and the title a tooltip that says what an
+  NS record is. The help follows decision 241: it gives enough context and a plain example, with
+  the facts of the help of `zones.ns_ttl` on the DNS page.
+
 ### The pages of the records
 
 `features/zones/paging.ts` holds the rule of the pages, as pure functions:
@@ -802,6 +844,22 @@ the header of the records table and the fields of the record dialog.
 | `zones.form.nameDoubled`       | This name becomes {{name}}. End it with a dot to keep it as it is.                                                                                    |
 | `zones.form.ttlSet`            | Your changes give this name and type the TTL {{ttl}}. Leave TTL empty, or write {{ttl}}.                                                              |
 
+The panel "NS records" uses these words, and also `settings.notSet` and
+`zones.transfers.dnsSettings`.
+
+| Key                                | Text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zones.nsTtl.title`                | NS records                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `zones.nsTtl.titleInfo`            | An NS record names a name server of the zone: a server that answers for the names of the zone. Other servers find those name servers through the NS records.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `zones.nsTtl.label`                | Lifetime of the NS records                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `zones.nsTtl.help`                 | An NS record names a name server of the zone: a server that answers for the names of the zone. The lifetime, or time to live, is how long other servers keep a copy of a record before they ask again. This setting gives the lifetime of NS records that you add without a lifetime at a name that has none yet, such as a delegation to a child zone. A new NS record beside the NS records of its name takes their lifetime, so a new name server of the zone itself does too. The NS records that the zone already has keep their lifetime. Name servers seldom change, so a long lifetime is usual, such as 86400 seconds (one day). If this setting is not set, the zone uses "Lifetime of the NS records" of the DNS settings, or else a default time to live. |
+| `zones.nsTtl.seconds_one`          | {{count}} second                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `zones.nsTtl.seconds`              | {{count}} seconds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `zones.nsTtl.inForceOwn_one`       | In force: {{count}} second, from this zone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `zones.nsTtl.inForceOwn`           | In force: {{count}} seconds, from this zone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `zones.nsTtl.inForceInherited_one` | In force: {{count}} second, from the DNS settings or the default time to live of the zone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `zones.nsTtl.inForceInherited`     | In force: {{count}} seconds, from the DNS settings or the default time to live of the zone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+
 ## Tasks
 
 - [x] Write the API types from the OpenAPI document of the server on `main`, and `lib/api/zones.ts`
@@ -855,6 +913,19 @@ the header of the records table and the fields of the record dialog.
       and `SchemeChoice`, with their tests. Remove the request from `server-requests.md`, and
       update `manual/zones.md`. The maintainer asked for it on 2026-11-06, in the panel and not in
       a dialog.
+- [x] Show the lifetime of the NS records of a primary zone, `ns_ttl` of its `zone.toml`, in the
+      panel "NS records" of the page of the zone, with the value in force: the API types from the
+      server on `main`, and `nsTtlRow`, `nsTtlValue` and `inForceLine` of
+      `features/zones/ns-ttl.ts` with their tests. Remove the request from `server-requests.md`,
+      and update `manual/zones.md`. Route: `GET /api/zones/{id}` with `ns_ttl`, on `main`. The
+      maintainer asked for it on 2026-11-06 (decision 239).
+- [ ] Write `nsTtlError`, `nsTtlBody`, `nsTtlEdited`, `nsTtlReview`, `nsTtlRebase`,
+      `nsTtlSaveBody` and `nsTtlStep` in `features/zones/ns-ttl.ts`, with their tests, and make
+      the save of the transfers a save of any setting of `zone.toml`. No screen changes. Route:
+      `PATCH /api/zones/{id}` with `ns_ttl`, on `main`.
+- [ ] Add "Edit" to the panel "NS records": the form drawer, "Use the inherited value", the
+      review and the save. Update `manual/zones.md`. Route: `PATCH /api/zones/{id}` with
+      `ns_ttl`, on `main`.
 
 ## Testing
 
@@ -873,6 +944,9 @@ the header of the records table and the fields of the record dialog.
 - `tests/lib/api/zones.test.ts`: `importZone` puts `serial` in the query beside `name`, and no
   `serial` without one. `addZone` sends the scheme in the body.
 - `tests/features/zones/outcome.test.ts`: a 400 of an add shows above the fields.
+- `tests/features/zones/ns-ttl.test.ts`: `nsTtlRow` of a read with `set` and with `null`, and no
+  row for a stub or for a schema without `ns_ttl`. `inForceLine` of a zone that sets the value and
+  of one that inherits it.
 - `tests/features/zones/words.test.ts`: each choice of `SERIAL_CHOICES` has its word and its line,
   and the choices hold each `SerialScheme` of the generated types.
 - `tests/lib/drafts/save.test.ts`: the `saved` outcome of `sendKeyed` carries the answer, and a
