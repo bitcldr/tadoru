@@ -1600,18 +1600,18 @@
     "empty": "The cache holds nothing for this name.",
     "emptyHelp": "A device that asks for the name puts its answer here.",
     "root": "All names",
-    "rootHelp": "The root <dot>.</dot> ends every name. Open a name below.",
-    "rootHelpAlone": "The root <dot>.</dot> ends every name. Look up a name above.",
+    "rootHelp": "The root <dot>.</dot> is the top of DNS, above com, org and net. Every name ends in it, so www.example.com in full is www.example.com with a final dot. Open a name below.",
+    "rootHelpAlone": "The root <dot>.</dot> is the top of DNS, above com, org and net. Every name ends in it, so www.example.com in full is www.example.com with a final dot. Look up a name above.",
     "type": "Type",
     "what": "What",
     "ttl": "TTL",
     "ttlInfo": "Time to live: how long the answer stays in the cache",
-    "staleTtlInfo": "The TTL that a client gets with a stale answer",
+    "staleTtlInfo": "The time to live that a device gets with a stale answer. A stale answer is past its own time to live, and the server sends it when no upstream answers in time, such as during an outage. \"Lifetime of an old answer\" in the DNS settings sets it, 30 seconds by default.",
     "seconds": "{{ttl, number}} s",
     "timeLeft": "Time left",
     "soa": "Record of the zone (SOA)",
     "dnssec": "DNSSEC",
-    "dnssecInfo": "Whether signatures of the zone prove that the answer is true",
+    "dnssecInfo": "Whether DNSSEC signatures prove that the answer is real. Secure: a chain of signatures runs from the root to the answer. Insecure: the zone is not signed, or the server does not check it. Bogus: the chain must be there, and it is broken. Indeterminate: the server cannot decide now, for example because of its clock. Unchecked: the check is off.",
     "records": "Records",
     "noRecords": "No records",
     "failed": "Failed",
@@ -1693,6 +1693,12 @@
       "failed": "Failed",
       "other": "{{state}}",
       "none": "Not read yet"
+    },
+    "stateInfo": {
+      "refused": "The list blocks nothing now. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails \"Fewest rules\", which asks for 100 by default."
+    },
+    "attemptInfo": {
+      "refused": "A check of the server refused the copy of the last read. The list keeps the copy that it served before, if it has one. The line under the row says which check. For example, an error page of a proxy in place of the list holds too many lines that are not names."
     },
     "sameAs": "Same list as {{id}}",
     "notStored": "The server did not save this list to disk. A restart loses it.",
@@ -1826,18 +1832,18 @@
       },
       "help": {
         "id": "Lower case letters, digits and hyphens, 40 at most. The query log names each block by it.",
-        "url": "The address of the list. It must start with https://.",
+        "url": "The address of the list. It must start with https://, so that nobody on the way can change the list. For example, https://example.com/lists/ads.txt.",
         "path": "A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already.",
-        "format": "Most lists work with the first choice.",
-        "exceptions": "The allow rules of this list cancel these blocks.",
+        "format": "How the server reads the lines of the list. \"Find the format of each line\" reads plain names, hosts lines such as 0.0.0.0 ads.example.com, and Adblock Plus rules such as ||ads.example.com^. \"Adblock Plus\" reads only Adblock Plus rules and counts the other lines, so a list that changed its format shows in the counts of \"Details\". Most lists work with the first choice.",
+        "exceptions": "An allow rule of a list is a line such as @@||good.example.com^. With \"Blocks of this list only\", it cancels only the blocks of this list. With \"Blocks of every list\", it cancels the blocks of all lists, so pick it only for a list that you trust. For example, an ads list can then allow a name that a malware list blocks.",
         "subtree": "A rule for example.com also blocks ads.example.com.",
-        "refresh_hours": "Hours between two reads of this list. Empty takes the number of the file, 24 hours by default.",
-        "max_source_bytes": "Empty takes the number of the file, 64 MiB by default.",
-        "max_invalid_percent": "Empty takes the number of the file, 20 percent by default.",
-        "min_rules": "Empty takes the number of the file, 100 rules by default.",
-        "min_share_percent": "Empty takes the number of the file, 50 percent by default.",
-        "max_compiled_bytes": "Empty takes the number of the file, 256 MiB by default.",
-        "max_count_drift_percent": "Empty takes the number of the file, 5 percent by default.",
+        "refresh_hours": "Hours between two reads of this list, from 1 to 8760. A number here wins over the time that the list names itself. Empty takes \"Read the lists every\" of the Blocking settings, 24 hours by default, and then a list that names a shorter time of its own is read more often. For example, 6 reads the list four times a day.",
+        "max_source_bytes": "The most bytes that one copy of this list can hold. The server refuses a larger copy, and the list keeps its old copy. Empty takes \"Largest copy\" of the Blocking settings, 64 MiB by default. For example, 134217728 is 128 MiB, the highest value.",
+        "max_invalid_percent": "How much of a copy can be lines that are not names. Empty takes \"Most unreadable lines\" of the Blocking settings, 20 percent by default, and 100 turns the check off. For example, an error page of a proxy in place of the list is many such lines, so the server refuses it.",
+        "min_rules": "The fewest block rules that a copy of this list must give. Empty takes \"Fewest rules\" of the Blocking settings, 100 by default. For example, a small list of 40 names needs 40 or less here.",
+        "min_share_percent": "How much of the rules of the old copy a new copy must still hold. Empty takes \"Least share of the old copy\" of the Blocking settings, 50 percent by default, and 0 turns the check off. For example, with 50, a copy that lost more than half of its names overnight is refused.",
+        "max_compiled_bytes": "The most memory that the rules of this list can take, after the server builds them from the copy. Empty takes \"Largest compiled set\" of the Blocking settings, 256 MiB by default, which is also the highest value. For example, a list of 2.4 million names takes about 50 MiB.",
+        "max_count_drift_percent": "How far a copy can fall short of the count of rules that its own header gives. Empty takes \"Most rules short of the count\" of the Blocking settings, 5 percent by default, and 100 turns the check off. For example, a download that stopped half way falls short, so the server refuses it.",
         "min_rules_path": "The fewest block rules a copy must hold. Empty means 1 for a file."
       }
     }
@@ -2553,12 +2559,12 @@
       "help": {
         "name": "It covers the names under it too, so ads.example.com also covers img.ads.example.com.",
         "note": "Why you added the name, for whoever reads blocking.toml later. The server does not read it.",
-        "pattern": "It matches anywhere in the name, in lower case and with no dot at the end. So ads\\. matches img.ads.example.com.",
-        "invert": "An inverted block blocks every other name, and an inverted allow allows every other name.",
+        "pattern": "A regular expression, a short text that describes the shape of a name. It matches anywhere in the name, in lower case and with no dot at the end. A dot alone matches any character, so write \\. for a dot. For example, ads\\. matches img.ads.example.com, and ^ads\\. matches only a name whose first label is ads, such as ads.example.com.",
+        "invert": "An inverted block blocks every name that the pattern does not match, and an inverted allow allows every such name. For example, an inverted block of ^school\\. for the group kids blocks every name whose first label is not school.",
         "answer": "What a blocked name gets. With the answer of the group, the group decides.",
         "address": "Give one address or both. A question of the other type gets an empty answer.",
         "types": "One query type on each line, such as A or AAAA. Empty means every type.",
-        "groups": "The groups of devices of clients.toml. None checked means every group."
+        "groups": "The groups of the Devices page that the rule applies to. None checked means every group. For example, check only kids to block a pattern for the devices of that group alone."
       }
     },
     "summary": {

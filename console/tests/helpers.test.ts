@@ -201,3 +201,22 @@ test("wordsTable reads every table of its section, with no header or separator r
     ["a.two", "Two, and a longer line."],
   ])
 })
+
+// A text with a pipe writes it as \| in its cell, also inside a code span, so
+// only a bare pipe ends a cell.
+test("wordsTable reads an escaped pipe as part of the text", () => {
+  const doc = [
+    "### Words on the screen",
+    "",
+    "| Key     | Text                       |",
+    "| ------- | -------------------------- |",
+    "| `a.one` | A rule such as \\|\\|ads^. |",
+    "| `a.two` | The line `@@\\|\\|good^`.  |",
+    "",
+    "## Tasks",
+  ].join("\n")
+  assert.deepEqual(wordsTable("unused.md", doc), [
+    ["a.one", "A rule such as ||ads^."],
+    ["a.two", "The line @@||good^."],
+  ])
+})

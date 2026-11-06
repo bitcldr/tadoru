@@ -32,8 +32,9 @@ The table has one row for each list:
   from. That is a web address, or a file in the configuration directory of the server.
 - "State": what the list does now.
   - "Serving" in green: the server blocks with the rules of this list.
-  - "Refused" in red: a check of the server refused the last copy of the list, so the list blocks
-    nothing.
+  - "Refused" in red: a check of the server refused the last copy of the list, and no older copy
+    of the list serves now, so the list blocks nothing. The word opens a short description: tap it,
+    click it, or press Enter on it.
   - "No rules" in red: the list blocks nothing for another reason. For example, the server did
     not get the list yet.
   - Another word in yellow-brown: a newer server sent a state that this console does not know.
@@ -48,7 +49,8 @@ The table has one row for each list:
   - "Read": the server got a new copy and serves it.
   - "Unchanged": the copy was the same as before.
   - "Recompiled": the server built the rules again from the copy that it has.
-  - "Refused": a check of the server refused the copy.
+  - "Refused": a check of the server refused the copy. The list keeps the copy that it served
+    before, if it has one. The word opens its description in the same way.
   - "Unreachable": the server did not reach the address of the list.
   - "Failed": the read failed for another reason.
   - "Not read yet": the server did not read the list yet.

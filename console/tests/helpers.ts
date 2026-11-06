@@ -269,10 +269,11 @@ export function wordsTable(docPath: string, text = readFileSync(join(ROOT, docPa
     .split("\n")
     .filter((line) => line.startsWith("|"))
     .map((line): [string, string] => {
+      // A cell writes a pipe of its text as \|, so only a bare pipe ends a cell.
       const [key = "", words = ""] = line
-        .split("|")
+        .split(/(?<!\\)\|/)
         .slice(1, 3)
-        .map((cell) => cell.trim().replaceAll("`", ""))
+        .map((cell) => cell.trim().replaceAll("`", "").replaceAll("\\|", "|"))
       return [key, words]
     })
     .filter(([key]) => key !== "Key" && !/^-+$/.test(key))

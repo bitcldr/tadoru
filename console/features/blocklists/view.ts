@@ -54,6 +54,18 @@ export function stateOf(source: SourceReport): StateWord {
   return { key: `blocklists.stateOf.${source.state}`, values: {}, color }
 }
 
+// The tip of a word of the State column or of the last read, as a key of
+// common.json, or null for a word that needs none. "Refused" alone has a tip,
+// because it does not say what was refused, and whether the list still blocks.
+const STATE_INFO: Readonly<Record<string, string>> = {
+  "blocklists.stateOf.refused": "blocklists.stateInfo.refused",
+  "blocklists.attempt.refused": "blocklists.attemptInfo.refused",
+}
+
+export function stateInfoKey(word: Phrase): string | null {
+  return STATE_INFO[word.key] ?? null
+}
+
 const ATTEMPT_STATES = new Set(["read", "unchanged", "recompiled", "refused", "unreachable", "failed"])
 
 // The word of the last pass. A state that a newer server sends shows as it

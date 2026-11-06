@@ -2,6 +2,7 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { type ReactNode, useId, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { CodeTip } from "@/components/feedback/code-tip"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import type { SourceReport } from "@/lib/api/blocklists"
 import type { JoinedRow, Mark, SourceRefusal } from "@/features/blocklists/edits"
@@ -13,6 +14,7 @@ import {
   lastReadTime,
   type RowLine,
   rowLines,
+  stateInfoKey,
   stateOf,
   type StateWord,
   unreadParts,
@@ -112,7 +114,12 @@ export function BlocklistTable({
               )
             }
             const word = stateOf(report)
-            return <span className={STATE_CLASS[word.color]}>{t(word.key, word.values)}</span>
+            const info = stateInfoKey(word)
+            return (
+              <CodeTip info={info === null ? null : t(info)} className={STATE_CLASS[word.color]}>
+                {t(word.key, word.values)}
+              </CodeTip>
+            )
           },
         }),
         helper.display({
@@ -147,6 +154,7 @@ export function BlocklistTable({
             if (row.original.report === null) return null
             const last = row.original.report.last_attempt
             const attempt = attemptOf(last)
+            const attemptInfo = stateInfoKey(attempt)
             const time = lastReadTime(last)
             return (
               <div className="flex flex-col max-md:flex-row max-md:flex-wrap max-md:gap-x-2">
@@ -156,7 +164,12 @@ export function BlocklistTable({
                     {time}
                   </span>
                 ) : null}
-                <span className="text-muted-foreground text-sm">{t(attempt.key, attempt.values)}</span>
+                <CodeTip
+                  info={attemptInfo === null ? null : t(attemptInfo)}
+                  className="text-muted-foreground w-fit text-left text-sm"
+                >
+                  {t(attempt.key, attempt.values)}
+                </CodeTip>
               </div>
             )
           },
