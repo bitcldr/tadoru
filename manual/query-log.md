@@ -531,11 +531,22 @@ The clearing is written down in the query log's own record: when, which column, 
 rows, and who asked. Clearing a column is a thing somebody did, so it is a thing the record
 holds.
 
-A redaction rewrites about the whole log, so it first measures what it can write, from the header
-of the file and a few entries of its indexes, and writes the figure to the server log with the free
-space of the disk of the state root. Where the disk looks short, the measure reads the rows, the
-index of the column and the hours that wait for 5 seconds at most, and the writer of the log waits
-meanwhile.
+A redaction rewrites about the whole log: each page of the rows and of the index of the column
+goes to the write-ahead log once. So it first measures what it can write, and refuses where the
+disk of the state root does not hold that, before it changes anything. The answer is 507 with the
+type `/problems/no-room`, and its detail names what the redaction can write and what is free.
+Nothing is cleared, and no record is written. The first figure reads only the header of the file
+and a few entries of its indexes, and is about twice the log without its lists. A redaction of
+`client` also folds the rows that wait, and the first figure counts each of their hours with full
+lists of the longest names, written and freed: about 60 MiB an hour at pages of 4 KiB. Where that
+does not fit, the server measures the rows, the index and the waiting hours for 5 seconds at most,
+which gives a figure about the size of the rows of the log, and uses the first figure if the
+measure does not end in time. The server reads the free space before the measure and again before
+its answer. Where it cannot read the free space of the disk of the state root, the redaction runs
+without that check, and the log says so.
+
+A request that waits more than 20 seconds for the writer answers 503 `still-clearing`, and then
+the server log says whether the redaction cleared or was refused.
 
 ### What a redaction clears from the file
 

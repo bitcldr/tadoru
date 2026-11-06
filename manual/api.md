@@ -2691,6 +2691,10 @@ This clears the rows that are already there. It is written
 down in the query log's own record, because clearing a column is a thing somebody
 did.
 
+First it measures what it can write, about the size of the rows of the log and of the index of
+the column, and refuses with 507 `no-room` where the disk does not hold that: nothing is
+cleared, and the detail names both figures.
+
 Role: `operator` or `admin`.
 
 | In | Name | Type | Required | Description |
@@ -2710,6 +2714,7 @@ Role: `operator` or `admin`.
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 507 | [`Problem`](#schema-problem) as `application/problem+json` | Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \

@@ -982,7 +982,19 @@ what it adds too.
               which the fold frees whatever their size (RC-R2-001). No statement of it sorts, so it
               writes no temporary file of its own (RC-R2-003). It stops at 5 s, past which the
               quick figure stands, and finds a column that no row carries any more.
-      - [ ] The refusal: 507 `no-room` where the disk of the log does not hold the redaction.
+      - [x] The refusal: 507 `no-room` where the disk of the log does not hold the redaction.
+            - What it built. `Room::refusal` decides on the free space read again after the
+              measure, or on the first reading where the second fails; a first reading that fails
+              is read again (RC-R2-004). Nothing is cleared, the fold does not run, and no
+              redaction is written down. The route answers 507 `no-room` with both figures and no
+              path. The tests watch the steps of a redaction through a hook (the decision, the
+              fold, the `UPDATE`). A child process measures, at pages of 4, 8 and 16 KiB, each
+              part against its own term: the frames at the commit, the growth of the file at the
+              first cut, the log of a chunk of the scrub, and the temporary files, beside 3 x 1024
+              free pages, with a fold of three hours of the longest names past a small cache, and
+              under a reader that holds the log. Not built: a statement that fails late, which no
+              path of the server has, and a refusal decided after the 20 s of the route, which
+              answers `still-clearing` as for every redaction.
       - [ ] SQLite's temporary directory checked on its own disk.
 - [x] `auth.sqlite` and the other state stores zero what they delete: a deleted account or session
       leaves its bytes in the free pages of the file, and a backup copies them (ADR-324 point 7).

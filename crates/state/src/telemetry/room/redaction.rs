@@ -790,17 +790,25 @@ pub(in crate::telemetry) fn free_space(path: &Path, stage: &str) -> Option<u64> 
     }
 }
 
-/// Measure the room of a redaction of `column`, inside its transaction and before its first write,
-/// and write it to the log with the free space of the disk. The free space is read before the
-/// measure, which decides whether the exact one runs, and again after it, whatever the first
-/// reading gave; a second reading that fails leaves the first.
+/// What a redaction can write, and what the disk holds, at the moment of the decision.
+#[derive(Debug, Clone)]
+pub(in crate::telemetry) struct Room {
+    pub(in crate::telemetry) measured: Measured,
+    /// The free space of the disk of the query log, or `None` where it could not be read.
+    pub(in crate::telemetry) free: Option<u64>,
+}
+
+/// Measure the room of a redaction of `column`, inside its transaction and before its first write.
+/// The free space is read before the measure, which decides whether the exact one runs, and again
+/// just before the answer, whatever the first reading gave: the other stores of the disk write
+/// meanwhile. A second reading that fails leaves the first (RC-R2-004).
 pub(in crate::telemetry) fn room_of(
     connection: &Connection,
     path: &Path,
     column: Column,
     purge: bool,
     privacy: &Privacy,
-) -> Result<(), StoreError> {
+) -> Result<Room, StoreError> {
     let first = free_space(path, "before the measure");
     let fits = |figure: &Figure| -> Narrow {
         match first.is_some_and(|free| needed(figure, true) > free) {
@@ -809,7 +817,9 @@ pub(in crate::telemetry) fn room_of(
         }
     };
     let measured = measure(connection, column, purge, privacy, &fits)?;
-    let free = free_space(path, "after the measure").or(first);
+    #[cfg(test)]
+    crate::telemetry::redaction_steps::run(crate::telemetry::redaction_steps::Step::Decision);
+    let free = free_space(path, "before the decision").or(first);
     tracing::info!(
         column = column.label(),
         needed = needed(&measured.figure, true),
@@ -818,7 +828,22 @@ pub(in crate::telemetry) fn room_of(
         found = ?measured.found,
         "measured the room of a redaction"
     );
-    Ok(())
+    Ok(Room { measured, free })
+}
+
+impl Room {
+    /// The refusal where the disk does not hold the redaction, or `None` where it does or where its
+    /// free space could not be read. The temporary files count on the disk of the log.
+    pub(in crate::telemetry) fn refusal(&self, path: &Path, column: Column) -> Option<StoreError> {
+        let free = self.free?;
+        let needed = needed(&self.measured.figure, true);
+        (needed > free).then(|| StoreError::NoRoomToRedact {
+            path: path.to_path_buf(),
+            column: column.label(),
+            needed,
+            free,
+        })
+    }
 }
 
 /// What tests set and read of the figure.
