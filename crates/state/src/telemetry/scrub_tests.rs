@@ -1710,14 +1710,15 @@ fn the_cost_of_a_redaction_and_its_scrub() {
                 connection
                     .pragma_update(None, "synchronous", "FULL")
                     .unwrap();
-                let answer = redact_column(&connection, column, true, "alice", 1, &everything());
+                let answer =
+                    redact_column(&connection, &path, column, true, "alice", 1, &everything());
                 connection
                     .pragma_update(None, "synchronous", "NORMAL")
                     .unwrap();
                 answer
             }
             _ => Redacting::begin(&connection).and_then(|_redacting| {
-                redact_column(&connection, column, true, "alice", 1, &everything())
+                redact_column(&connection, &path, column, true, "alice", 1, &everything())
             }),
         };
         let redacted = started.elapsed();

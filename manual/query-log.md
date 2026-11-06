@@ -531,6 +531,10 @@ The clearing is written down in the query log's own record: when, which column, 
 rows, and who asked. Clearing a column is a thing somebody did, so it is a thing the record
 holds.
 
+A redaction rewrites about the whole log, so it first measures what it can write, from the header
+of the file and a few entries of its indexes, and writes the figure to the server log with the free
+space of the disk of the state root.
+
 ### What a redaction clears from the file
 
 The answer of a redaction means that the values are cleared from every row, and that the change is

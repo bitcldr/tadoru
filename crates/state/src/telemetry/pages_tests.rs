@@ -189,7 +189,16 @@ fn step(log: &Log, rng: &mut StdRng, pool: &[String]) -> Step {
             } else {
                 Column::Client
             };
-            redact_column(connection, column, true, "test", HOUR, &log.privacy).unwrap();
+            redact_column(
+                connection,
+                &log.path,
+                column,
+                true,
+                "test",
+                HOUR,
+                &log.privacy,
+            )
+            .unwrap();
         }
         Step::Cut => {
             let share = dbstat_bytes(connection) * rng.random_range(40..100) / 100;
@@ -683,7 +692,16 @@ fn a_write_that_fails_after_its_count_keeps_the_old_count() {
     log.write(&rows_in(HOUR - HOUR_MS, 400, &pool[100..], 2));
     aggregate(&log.writer, &log.privacy).unwrap_err();
     assert_eq!(state_of(&log.writer), old, "the fold");
-    redact_column(&log.writer, Column::Name, true, "test", HOUR, &log.privacy).unwrap_err();
+    redact_column(
+        &log.writer,
+        &log.path,
+        Column::Name,
+        true,
+        "test",
+        HOUR,
+        &log.privacy,
+    )
+    .unwrap_err();
     assert_eq!(state_of(&log.writer), old, "the purge");
 
     let reopened = Connection::open(&path).unwrap();
@@ -697,7 +715,16 @@ fn a_write_that_fails_after_its_count_keeps_the_old_count() {
     let folded = count(&log.writer);
     assert_ne!(folded.pages, old.1.pages, "control: the fold took pages");
     assert_eq!(folded.pages, dbstat_pages(&log.writer));
-    redact_column(&log.writer, Column::Name, true, "test", HOUR, &log.privacy).unwrap();
+    redact_column(
+        &log.writer,
+        &log.path,
+        Column::Name,
+        true,
+        "test",
+        HOUR,
+        &log.privacy,
+    )
+    .unwrap();
     assert_eq!(count(&log.writer).pages, dbstat_pages(&log.writer));
 }
 
