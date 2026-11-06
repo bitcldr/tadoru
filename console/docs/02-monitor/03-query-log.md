@@ -306,8 +306,9 @@ The server sorts the rows (10.06 of the server). `GET /api/queries` takes `sort`
   "21:40:12". A longer range holds rows of more than one day, so it gives "10-18 21:40:12", and
   its column is wider. The full date and time are on hover.
 - An absent `name` or `client` shows "Hidden by privacy settings".
-- If `dropped_in_range` is above 0, an `ochre` line says "The server dropped 120 queries in this
-  time range."
+- If `dropped_in_range` is above 0, an `ochre` line says "The log is missing 120 queries of this
+  time range.", and why: a burst filled the queue of the log, and the answers still went out
+  (decision 241), as the server manual says of the queue of the log.
 
 ### The result of a row
 
@@ -360,14 +361,32 @@ of the time taken.
   - A blocked query with NXDOMAIN: "This server answered that the name does not exist, to block
     it." A blocked query with another code gives no line, because its code says nothing true of
     the name.
-  - A query with extended error 15, 16 or 17 (Blocked, Censored, Filtered): "An upstream filter
-    refused this name."
+  - A query with extended error 15, 16 or 17 (Blocked, Censored, Filtered): "The upstream
+    server, the server that this one asks, blocks this name itself."
   - A query with NOERROR and no record, from the cache, an upstream server, a recursion or a
     local zone: "The name exists, but has no record of this type." The same empty answer from
     another source, such as a synthesized one, gives no line.
-  - A query with YXDOMAIN: "An alias rewrite (DNAME) made a name that is too long."
+  - A query with YXDOMAIN: "A DNAME record, which renames a whole branch of names, made a name
+    that is too long."
   - Else the description of the code, such as "The name does not exist." for NXDOMAIN. A code
     that `rcodeInfoKey` does not know gives no line. An update keeps the meaning of RFC 2136.
+- `rcodeExample(row)` gives the second line under the answer, an example of when its code comes
+  (decision 241). A query with FORMERR, SERVFAIL, NXDOMAIN, NOTIMP or REFUSED gets the example of
+  its code, but only where the first line is the description of the code, so a block or a filter
+  gets none. An update with a code other than NOERROR gets one line that says what a dynamic
+  update is, whatever its code. Each example comes from the server: FORMERR for a query whose
+  question count is not one, SERVFAIL for no reply in time or a failed DNSSEC check, REFUSED for a
+  device outside `allow_recursion` or `encrypted_allow_recursion`, and NOTIMP for a request of another kind.
+- The result word has a plain description, `resultInfoKey(result)` in `lib/query-rows.ts`, the
+  key of the word under `queries.resultInfo` (decision 241). The path panel shows it in gray under
+  the result. The name of the column Result is `ResultTip` of `features/query-log/result-tip.tsx`:
+  a popover that opens as `CodeTip` does and lists each word of `RESULT_WORDS` with its
+  description. A phone has no column names, so its path panel is where it reads the meaning. A
+  tip on each result cell was rejected: the row is a button that opens the path panel, and a
+  second button in each row would put two stops of the keyboard in it.
+- The short descriptions of the types SOA, SVCB, CAA, DS and DNSKEY say more in the same few
+  words, because they show beside the code in the query log, the donut of record types, the Cache
+  page and the zones.
 - `typeInfoKey(qtype)` in `lib/path-line.ts` gives the plain description of a record type, such as
   "IPv6 address" for AAAA. A type that it does not know gives `null`, and the panel shows the type
   alone.
@@ -495,8 +514,6 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.elapsed`                   | Time taken                                               |
 | `queries.waiting`                   | Arrives with a later Tadoru release                      |
 | `queries.hidden`                    | Hidden by privacy settings                               |
-| `queries.dropped`                   | The server dropped {{count}} queries in this time range. |
-| `queries.dropped_one`               | The server dropped {{count}} query in this time range.   |
 | `queries.fresh.newest`              | {{count}} new queries. Show the newest                   |
 | `queries.fresh.newest_one`          | {{count}} new query. Show the newest                     |
 | `queries.fresh.newestMore`          | More than {{size}} new queries. Show the newest          |
@@ -578,11 +595,8 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.path.groupUnknown.*`       | Without the group. Update: Group not known               |
 | `queries.path.decision.blocked`     | Blocked                                                  |
 | `queries.path.decision.cache`       | Answered from the cache                                  |
-| `queries.path.decision.stale`       | Answered from the cache, past its time to live           |
 | `queries.path.decision.forwarded`   | Forwarded to an upstream server                          |
-| `queries.path.decision.recursed`    | Resolved                                                 |
 | `queries.path.decision.local`       | Answered from a local zone                               |
-| `queries.path.decision.synthesized` | Made by this server                                      |
 | `queries.path.decision.update`      | Dynamic update                                           |
 | `queries.path.decision.other`       | Source {{source}}                                        |
 | `queries.path.upstream`             | Upstream {{upstream}}                                    |
@@ -590,8 +604,7 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.path.origin.baseline`      | A rule of `blocking.toml`                                |
 | `queries.path.origin.group`         | A rule of the group                                      |
 | `queries.path.origin.regex`         | A pattern rule                                           |
-| `queries.path.origin.canary`        | The Firefox canary name                                  |
-| `queries.path.origin.private-relay` | A Private Relay name                                     |
+| `queries.path.origin.private-relay` | A name that Apple devices ask for to start Private Relay |
 | `queries.path.origin.other`         | Origin {{origin}}                                        |
 | `queries.path.rule`                 | Rule {{rule}}                                            |
 | `queries.path.list`                 | List {{list}}                                            |
@@ -601,6 +614,34 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.path.answer_one`           | {{code}}, {{count}} record, in {{elapsed}}               |
 | `queries.path.extendedError`        | Extended error {{code}}: {{name}}                        |
 | `queries.path.extendedErrorUnknown` | Extended error {{code}}                                  |
+
+The lines that say what a result, a code or a step of the path means, with an example where it helps (decision 241):
+
+| Key                                  | Text                                                                                                                                                                             |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queries.dropped`                    | The log is missing {{count}} queries of this time range. A burst filled the queue of the log, so their rows were not written. The devices still got their answers.               |
+| `queries.dropped_one`                | The log is missing {{count}} query of this time range. A burst filled the queue of the log, so its row was not written. The device still got its answer.                         |
+| `queries.resultTip`                  | What each result means                                                                                                                                                           |
+| `queries.resultTipFailed`            | Failed: SERVFAIL, REFUSED or another code                                                                                                                                        |
+| `queries.resultInfo.answered`        | Another server gave the answer: an upstream server that this server asks, or the name servers that it walks to from the root.                                                    |
+| `queries.resultInfo.cached`          | From the cache, the answers that this server got before, with no question to another server.                                                                                     |
+| `queries.resultInfo.local`           | This server answered from its own data: a zone of yours, its own names such as localhost, or signed proofs that it checked before, such as a proof that the name does not exist. |
+| `queries.resultInfo.blocked`         | A blocklist or a rule matched the name, so the device got the blocked answer.                                                                                                    |
+| `queries.resultInfo.failed`          | The answer holds the code of an error, so the device got no records.                                                                                                             |
+| `queries.resultInfo.stale`           | From the cache, past its time to live (TTL), because no new answer came in time. Many of them can show that your internet link was down.                                         |
+| `queries.resultInfo.update`          | A dynamic update: a program asked to change a zone, such as a DHCP server, the program that gives each device its address that adds the name of a new device.                    |
+| `queries.path.rcodeExample.FORMERR`  | For example, a program sent one query with two questions.                                                                                                                        |
+| `queries.path.rcodeExample.SERVFAIL` | For example, no server that this one asks replied in time, or the answer failed the DNSSEC check, the check of the signatures that prove that an answer is real.                 |
+| `queries.path.rcodeExample.NXDOMAIN` | For example, the name has a typo, such as exmaple.com.                                                                                                                           |
+| `queries.path.rcodeExample.NOTIMP`   | For example, a program sent a kind of request that this server does not take.                                                                                                    |
+| `queries.path.rcodeExample.REFUSED`  | For example, a device outside "Who can use the resolver" in This node, or "Who can use the encrypted resolver" for DoT, DoH or DoQ, asked for a name on the internet.            |
+| `queries.path.rcodeExample.update`   | This code answers a dynamic update: a change of a zone that a program sends over DNS, such as a DHCP server, the program that gives each device its address.                     |
+| `queries.path.decision.synthesized`  | Made by this server from signed proofs that it checked before, with no question to another server                                                                                |
+| `queries.path.decision.recursed`     | Resolved from the root servers down                                                                                                                                              |
+| `queries.path.decision.stale`        | Answered from the cache, past its time to live, because no new answer came in time                                                                                               |
+| `queries.path.origin.canary`         | The canary name, whose answer keeps Firefox on the DNS of this network                                                                                                           |
+| `queries.path.meaning.filtered`      | The upstream server, the server that this one asks, blocks this name itself.                                                                                                     |
+| `queries.path.meaning.nameTooLong`   | A DNAME record, which renames a whole branch of names, made a name that is too long.                                                                                             |
 
 ## Tasks
 
@@ -635,6 +676,10 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
       busiest devices of the range, takes a typed address, and keeps the check and its error.
 
 - [x] Add Last 30 days and preserve the range from Overview links, including slowest-first and device links.
+- [x] Say what each result word, each response code and each line of the path means, with an
+      example where it helps: a tip on the name of the column Result, a line under the result and
+      under the code in the path panel, and the reason of dropped rows (the maintainer,
+      2026-11-06, decision 241).
 
 ## Testing
 

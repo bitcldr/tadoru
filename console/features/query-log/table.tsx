@@ -5,6 +5,7 @@ import { type KeyboardEvent, type MouseEvent, type RefObject, useMemo, useRef, u
 import { useTranslation } from "react-i18next"
 
 import { PathPanel } from "@/features/query-log/path-panel"
+import { ResultTip } from "@/features/query-log/result-tip"
 import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Query } from "@/lib/api/queries"
@@ -264,7 +265,8 @@ function RowTable({ rows, box, phone, range, sort, onSort, onOpen }: RowTablePro
         }),
         helper.display({
           id: "result" satisfies ColumnId,
-          header: t("queries.resultLabel"),
+          // The name of the column opens what each result word means (decision 241).
+          header: () => <ResultTip />,
           cell: ({ row }) => <ResultCell row={row.original} />,
         }),
         helper.display({

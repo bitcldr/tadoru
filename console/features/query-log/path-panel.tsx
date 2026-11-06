@@ -17,7 +17,7 @@ import { formatAgo, formatDateTime } from "@/lib/format"
 import { type LogFilters, type LogRange, logHref } from "@/lib/polling/log-filters"
 import { pathOf } from "@/features/query-log/path"
 import { typeInfoKey } from "@/lib/path-line"
-import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib/query-rows"
+import { HIDDEN_KEY, present, type ResultColor, resultInfoKey, resultOf, typeName } from "@/lib/query-rows"
 import { ruleActionOf } from "@/features/query-log/rule-add"
 import { pathHidden, pathView } from "@/features/query-log/path-view"
 import { RuleButton } from "@/features/query-log/rule-button"
@@ -198,6 +198,9 @@ function Facts({ row, now }: { row: Query; now: number }) {
         />
         {t(result.key, result.values)}
       </dd>
+      {/* What the result means, in plain words (decision 241). A phone has no column names, so this
+          is where it reads what its result means. */}
+      <dd className="text-muted-foreground col-start-2">{t(resultInfoKey(result))}</dd>
     </dl>
   )
 }

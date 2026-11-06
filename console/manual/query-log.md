@@ -143,6 +143,11 @@ An answer that says the name does not exist (NXDOMAIN) is an answer, not a failu
 "Answered" or "Cached". Every other error code is a failure, for example "Failed: REFUSED" or
 "Failed: FORMERR".
 
+To read what each word means, put the pointer on the name of the column "Result", or click it or
+tap it. A box lists each word with a plain line, for example "Stale": from the cache, past its
+time to live (TTL), because no new answer came in time. A phone has no column names, so open the
+path of a row there: it says what its result means.
+
 ## The path of one answer
 
 To see how the server got the answer of one query, click its row. The panel "Path of this answer"
@@ -152,7 +157,8 @@ label:
 - "Name": the name that the device asked for.
 - "Type": the record type, with a short word of what it holds, for example "AAAA IPv6 address".
 - "Time": the date and time of the query, and how long ago it was, for example "2 minutes ago".
-- "Result": the result word of the row, with the dot of its color.
+- "Result": the result word of the row, with the dot of its color, and a gray line under it that
+  says what the word means.
 
 Under the list, four stops show the path, from top to bottom. Each stop has its label:
 
@@ -161,11 +167,13 @@ Under the list, four stops show the path, from top to bottom. Each stop has its 
 2. "Group and policy": the group and its policy, for example "Group kids. Blocking ran". The
    policy tells whether blocking ran for this device.
 3. "Decision": what the server did, for example "Answered from the cache", "Forwarded to an
-   upstream server" or "Resolved". If an upstream server answered, the line under the stop names
+   upstream server" or "Resolved from the root servers down". If an upstream server answered, the line under the stop names
    it.
 4. "Answer": the response code, the count of records and the time taken, for example
    "NXDOMAIN, 0 records, in 14 ms". The line under it says what the code means, for example
-   "The name does not exist." If the server added extended DNS errors, each one has a line, such
+   "The name does not exist.", and the next line gives an example of when the code comes, such
+   as "For example, the name has a typo, such as exmaple.com." A code of a dynamic update gets a
+   line that says what a dynamic update is. If the server added extended DNS errors, each one has a line, such
    as "Extended error 15: Blocked".
 
 If a rule blocked the name, the decision says "Blocked". The lines under it give the origin of the
@@ -174,7 +182,7 @@ and a list show in the mono face.
 
 The dot of the decision has the color of the result word. For example, it is red for "Blocked".
 
-The path ends at "Resolved". The server does not record the servers that it asked during a
+The path ends at "Resolved from the root servers down". The server does not record the servers that it asked during a
 recursion, so the panel cannot show them.
 
 If the console cannot read the devices of the server, the group stop shows the policy alone. The
@@ -282,8 +290,9 @@ At each read, the page asks the server for the queries that came in since the ne
 ## Dropped queries
 
 If the server gets more queries than it can write, it drops rows of the log. If it dropped rows
-in the time range, an orange line above the rows says so. For example: "The server dropped 120
-queries in this time range.". The page then misses those queries.
+in the time range, an orange line above the rows says so. For example: "The log is missing 120
+queries of this time range. A burst filled the queue of the log, so their rows were not written.
+The devices still got their answers.". The page then misses those queries.
 
 ## The reads of the page
 

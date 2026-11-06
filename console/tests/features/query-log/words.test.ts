@@ -32,6 +32,8 @@ const BUILT = [
   "queries.type",
   "queries.resultLabel",
   "queries.result.",
+  "queries.resultInfo.",
+  "queries.resultTip",
   "queries.time",
   "queries.elapsed",
   "queries.waiting",
