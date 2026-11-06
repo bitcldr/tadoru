@@ -745,6 +745,13 @@ pub struct RecordLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, example = 1_793_534_400)]
     pub modified_at: Option<u64>,
+    /// The time of the `;refreshed=` mark of a record that ages (ADR-156), in seconds since 1970.
+    /// Absent on a record that does not age, and on a record that is turned off. A refresh moves
+    /// it and leaves `modified_at`. The mark is part of the files of the zone, so a refresh moves
+    /// the version and the entity tag, and one version gives one `refreshed_at`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = 1_793_534_400)]
+    pub refreshed_at: Option<u64>,
 }
 
 /// The records of a zone at its head, in pages.
@@ -762,9 +769,9 @@ pub struct RecordLine {
         (
             status = 200,
             body = RecordsPage,
-            description = "One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag",
+            description = "One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag",
             headers(("etag" = String, description = "The version of the records of this zone, opaque. Only a change of this zone moves it, and one version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match`. It names the records, not the times of their changes")),
-            example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true, "modified_at": 1793534400}], "next": 2}),
+            example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true, "modified_at": 1793534400}, {"record": "pc.example.net. 3600 IN A 192.0.2.30", "off": false, "modified_at": 1793534400, "refreshed_at": 1793620800}], "next": 2}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, or a page after the first names no version"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The page names a version that moved, so it cannot come from the same records as the page before"),
@@ -839,7 +846,7 @@ pub async fn records(
         .into_iter()
         .skip(from)
         .take(limit)
-        .map(|line| line.timed(times))
+        .map(|line| line.timed(zone, times))
         .collect();
     let page = RecordsPage {
         zone: id.as_str().to_owned(),
@@ -984,7 +991,17 @@ enum LineOf<'z> {
 impl Line<'_> {
     /// The line with the time of its record in `times`, where `times` holds a row of the record
     /// with its lifetime and its off flag (ADR-307 Decision 10).
-    fn timed(self, times: Option<&config::command::record_times::KnownTimes>) -> RecordLine {
+    fn timed(
+        self,
+        zone: &zone::Zone,
+        times: Option<&config::command::record_times::KnownTimes>,
+    ) -> RecordLine {
+        // The mark of a record that ages is a time of the zone, so it needs no check of a version.
+        let refreshed_at = match self.of {
+            // A record turned off is not served, so the zone holds no time for it.
+            LineOf::Record(record) => zone.time_of(record).map(zone::Refreshed::get),
+            LineOf::Aname(..) => None,
+        };
         let modified_at = times.and_then(|times| match self.of {
             LineOf::Record(record) => {
                 times.modified_at(zone::RecordIdentity::of(record), record.ttl, self.line.off)
@@ -997,6 +1014,7 @@ impl Line<'_> {
         });
         RecordLine {
             modified_at,
+            refreshed_at,
             ..self.line
         }
     }
@@ -1012,6 +1030,7 @@ fn lines_of(zone: &zone::Zone) -> Vec<Line<'_>> {
             record,
             off,
             modified_at: None,
+            refreshed_at: None,
         };
         (
             owner.to_string().to_ascii_lowercase(),

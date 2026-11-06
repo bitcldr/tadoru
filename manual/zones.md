@@ -1099,6 +1099,18 @@ the server that stops the times, and a restart can take times away. So never kee
 version or the `ETag`: read the page again. A change through the API still takes the `ETag` as
 `If-Match`.
 
+## The refresh time in the API
+
+A record that ages has a `;refreshed=` mark ([The time of a refresh](#the-time-of-a-refresh)).
+`GET /api/zones/{id}/records` gives the time of that mark as `refreshed_at`, in seconds since 1970.
+A record that does not age has no `refreshed_at` at all, never `null` or 0, and neither has a record
+that is turned off. A refresh moves `refreshed_at` and leaves `modified_at`, because a refresh does
+not change the record. Unlike `modified_at`, `refreshed_at` is part of the files of the zone, so a refresh moves the
+version of the records and its `ETag`, and one version gives one `refreshed_at`. It is on each
+machine that holds the files of this primary, and a restore gives the times of the restored files.
+A secondary shows no `refreshed_at`. The advice to never keep a time by the version or the `ETag`
+is for `modified_at` alone.
+
 ## A static stub zone
 
 A stub zone is a zone on other servers, such as an Active Directory domain. This server knows the
