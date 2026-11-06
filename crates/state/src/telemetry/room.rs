@@ -19,6 +19,8 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension as _};
 
+pub(super) mod redaction;
+
 use crate::error::StoreError;
 
 /// The migration that copies `queries`.

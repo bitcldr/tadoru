@@ -9138,7 +9138,8 @@ task of `10-web-console/06-query-log.md`, "Follow-up hardening".
   - While a read holds the log, the prune by size deletes rows and gives no page back, so the file
     keeps its free pages until the read ends.
   - The redaction has no check of its room. A full disk fails it, nothing changes, and the scrub
-    cuts the log that it left. The check is an open task.
+    cuts the log that it left. The check is an open task. Superseded in part by ADR-333: a
+    redaction now measures its room first and refuses where the disk does not hold it.
   - Rejected: `ON` for every write (each prune would write each page that it frees once more, and
     the unused space inside pages in use would stay all the same); `FAST` and a scrub without `ON`
     (a backup between the commit and the end of the scrub copies the freed paths); a full `VACUUM`
@@ -9730,3 +9731,54 @@ Decided 2026-11-05 by the maintainer (decisions 171 to 174 and 190), for the ope
   zone, a parked task of `09-authoritative-zones/10-dynamic-updates-later.md`, must end each source
   of point 1 for its journal, point 2 included. `manual/troubleshooting.md`, `manual/zones.md`,
   `manual/cli.md` and `manual/backup.md` say what each writer does.
+
+## ADR-333: A redaction of the query log measures what it can write first, and refuses where the disk does not hold it (adds to ADR-324)
+
+Decided 2026-11-05 by the maintainer (decisions 169 and 186 to 189), with the task "A check of the
+room of a redaction" of `10-web-console/06-query-log.md` (plan pass RC-P-001 to RC-P-008). The
+number is to confirm at landing.
+
+- **Context:**
+  - A redaction rewrites about the whole table: each page of the rows and of the index of the
+    column goes to the write-ahead log once, and `secure_delete = ON` (ADR-324) writes the pages
+    that it frees too. A log of 2 GiB wrote 2 GiB of log (`99-reference/benchmarks.md`).
+  - Where the disk fills on the way, SQLite rolls the redaction back, so nothing is lost. But the
+    disk of the state root holds `control.sqlite`, `auth.sqlite`, `serials.sqlite` and the leases,
+    and the refusal said only that the disk was full. The migrations that rewrite rows refuse with
+    their figures instead.
+- **Decision:**
+  1. A redaction measures what it can write inside its transaction, after a checkpoint and before
+     its first write, the fold of a redaction of `client` included, and refuses where the disk does
+     not hold it. The refusal writes nothing and records no redaction.
+  2. The figure is a sum of upper bounds: the pages of `queries` and of the index of the column
+     once, the pages of that index again as new pages, the lists that a purge drops, `stats_kept`
+     and the fold of the waiting hours for `client` (each hour with full lists of the longest keys
+     in the quick figure, and of the keys of its rows in the exact one, written and freed), the
+     pointer-map pages and the `-shm`, the growth of the file at the checkpoint, one chunk of the
+     scrub at three pages a moved page, and a margin of 8 MiB.
+  3. A quick figure reads the header and a few seeks of the indexes, each a query of its own, and
+     counts the rows of the waiting hours up to a bound. Where it does not fit, an exact measure of
+     the trees and of the waiting hours, with no statement that sorts, runs for 5 seconds at most;
+     past that, the quick figure decides (decision 186). The free space is read again just before
+     the decision, whatever the first reading gave, and a second reading that fails leaves the
+     first. Each disk is judged on its own.
+  4. The temporary files of SQLite count too, on the disk of SQLite's temporary directory: 64
+     bytes a row for the `UPDATE` of either column, and the sorts of the fold of `client`, over
+     every waiting row and over the rows of one hour, the larger of the two. A refusal names that directory where it is another disk, and a disk that
+     cannot be read leaves the temporary files unchecked, with a warning (decision 188).
+  5. The route answers 507 `no-room` with both figures (decision 187). Where the free space cannot
+     be read, the redaction runs without the check, with a warning.
+- **Why:** a request to delete data stays honest: it either clears or says, with figures, why it
+  did not, and it cannot fill the disk that the other stores share. A bound from a few seeks keeps
+  the common case fast; the exact measure keeps a nearly full disk from refusing a small redaction;
+  its time limit keeps the writer from stopping for minutes.
+- **Consequences:**
+  - A redaction can be refused on a nearly full disk, and the data that it would clear stays. The
+    first figure is about twice the log without its lists, and the exact one about the size of the
+    rows of the log.
+  - The check holds the writer for up to 5 s more on a nearly full disk, and rows wait meanwhile.
+  - The figure is of one moment: another process can still fill the disk after it, and SQLite then
+    rolls the redaction back, as before. The temporary directory is found in SQLite's own order; a
+    build of SQLite with another order is outside the check.
+  - Where the route gives up after 20 seconds, it answers `still-clearing`, and the log holds the
+    refusal.

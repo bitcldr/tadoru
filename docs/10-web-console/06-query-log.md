@@ -956,7 +956,22 @@ what it adds too.
         `manual/cli.md`, `manual/troubleshooting.md` and `manual/databases.md`.
 - [ ] A check of the room of a redaction before its `UPDATE`, with a refusal that names the
       figures, as the migrations have. The `UPDATE` can write about as much as the table, and `ON`
-      adds the pages that it frees.
+      adds the pages that it frees. ADR-333, decisions 169, 186 to 189 and 194, plan pass RC-P-001
+      to RC-P-008, reviews RC-001 to RC-004, RC-A-001 to RC-A-013 and RC-R2-001 to RC-R2-007.
+      - [x] The quick figure of the table and the index, measured inside the transaction of the
+            redaction after a checkpoint and before its first write, and written to the log.
+            - What it built. `room::redaction::room_of` sums upper bounds, one a part: each page of
+              `queries` and of the index of the column once in the write-ahead log, and the pages
+              of that index again as new pages; the lists that a purge zeroes; the rows of
+              `stats_kept`; the pointer-map pages and the `-shm`; the growth of the file at the
+              checkpoint; one chunk of the scrub at three pages a moved page; a margin of 8 MiB;
+              and 64 bytes a row of temporary files for the `UPDATE`. It reads the header, the
+              count of the lists and four seeks, each a query of its own, which a test holds to a
+              few SQLite steps at any size (RC-001).
+      - [ ] The fold of a redaction of `client` in the quick figure.
+      - [ ] The exact figure, where the quick one does not fit the free space.
+      - [ ] The refusal: 507 `no-room` where the disk of the log does not hold the redaction.
+      - [ ] SQLite's temporary directory checked on its own disk.
 - [x] `auth.sqlite` and the other state stores zero what they delete: a deleted account or session
       leaves its bytes in the free pages of the file, and a backup copies them (ADR-324 point 7).
       - What it built (ADR-328, maintainer decision 144, plan pass AZ-P-001 to AZ-P-010).

@@ -159,6 +159,7 @@ fn a_purge_of_names_answers_none_until_a_later_hour_holds_names() {
     log.fold();
     redact_column(
         &log.writer,
+        &log.path,
         Column::Name,
         true,
         "alice",
@@ -230,7 +231,16 @@ fn a_live_list_that_names_nothing_replaces_the_folded_names() {
     let log = log();
     log.write(&[blocked(HOUR + 1, Some("ads.example."), 1)]);
     log.fold();
-    redact_column(&log.writer, Column::Name, false, "alice", NOW, &log.privacy).unwrap();
+    redact_column(
+        &log.writer,
+        &log.path,
+        Column::Name,
+        false,
+        "alice",
+        NOW,
+        &log.privacy,
+    )
+    .unwrap();
     assert_eq!(
         since(&log, HOUR, HOUR, NOW),
         [Some(HOUR); 3],
@@ -379,6 +389,7 @@ fn an_hour_that_a_purge_cleared_is_missing() {
     log.fold();
     redact_column(
         &log.writer,
+        &log.path,
         Column::Name,
         true,
         "alice",

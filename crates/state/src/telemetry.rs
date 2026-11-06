@@ -104,6 +104,8 @@ mod prune_tests;
 mod recount;
 #[cfg(test)]
 mod recount_tests;
+#[cfg(test)]
+mod redact_figure_tests;
 mod room;
 mod scrub;
 #[cfg(test)]
@@ -1569,6 +1571,29 @@ impl Column {
         }
     }
 
+    /// The rows that carry a value that a redaction of this column clears, as the `WHERE` of its
+    /// `UPDATE`.
+    pub(crate) const fn carried(self) -> &'static str {
+        match self {
+            Self::Name => {
+                "name IS NOT NULL
+                 OR block_rule IS NOT NULL
+                 OR block_name IS NOT NULL
+                 OR chain IS NOT NULL
+                 OR upstream IS NOT NULL
+                 OR path IS NOT NULL"
+            }
+            Self::Client => {
+                "client IS NOT NULL
+                 OR client_name IS NOT NULL
+                 OR via IS NOT NULL
+                 OR block_group IS NOT NULL
+                 OR client_group IS NOT NULL
+                 OR transport IS NOT NULL"
+            }
+        }
+    }
+
     /// The column a label names, or `None` for one this build does not know.
     pub fn from_label(label: &str) -> Option<Self> {
         match label {
@@ -2067,30 +2092,11 @@ impl TelemetryStore {
     /// Counting `name` by itself reported zero for a database that still holds names, which
     /// is the wrong direction for a privacy answer to be wrong in. Found by review.
     pub fn carrying(&self, column: Column) -> Result<u64, StoreError> {
-        let statement = match column {
-            Column::Name => {
-                "SELECT COUNT(*) FROM queries
-                  WHERE name IS NOT NULL
-                     OR block_rule IS NOT NULL
-                     OR block_name IS NOT NULL
-                     OR chain IS NOT NULL
-                     OR upstream IS NOT NULL
-                     OR path IS NOT NULL"
-            }
-            Column::Client => {
-                "SELECT COUNT(*) FROM queries
-                  WHERE client IS NOT NULL
-                     OR client_name IS NOT NULL
-                     OR via IS NOT NULL
-                     OR block_group IS NOT NULL
-                     OR client_group IS NOT NULL
-                     OR transport IS NOT NULL"
-            }
-        };
+        let statement = format!("SELECT COUNT(*) FROM queries WHERE {}", column.carried());
         let reader = self.reader()?;
         reader
             .connection
-            .query_row(statement, [], |row| row.get::<_, i64>(0))
+            .query_row(&statement, [], |row| row.get::<_, i64>(0))
             .map(|count| u64::try_from(count).unwrap_or(0))
             .map_err(|error| StoreError::failed("counting what is stored", &error))
     }
@@ -2617,7 +2623,7 @@ fn do_work(
         Work::Row(_) => return,
     };
     let answer = scrub::Redacting::begin(connection).and_then(|redacting| {
-        let answer = redact_column(connection, column, purge, &who, at, privacy);
+        let answer = redact_column(connection, path, column, purge, &who, at, privacy);
         drop(redacting);
         answer
     });
@@ -2673,6 +2679,7 @@ pub(crate) mod before_answer {
 /// Clear one column in every row that has it, and write down that it happened.
 fn redact_column(
     connection: &Connection,
+    path: &Path,
     column: Column,
     purge: bool,
     who: &str,
@@ -2696,40 +2703,39 @@ fn redact_column(
     // held the group to `store_clients` and these two did not. The transport goes too, because
     // on a network with one client of DNS over HTTPS it names that machine
     // (`10-web-console/07-hourly-stats.md`).
-    let statement = match column {
+    let cleared_columns = match column {
         Column::Name => {
-            "UPDATE queries
-                SET name = NULL, block_rule = NULL, block_name = NULL, chain = NULL,
-                    upstream = NULL, path = NULL
-              WHERE name IS NOT NULL
-                 OR block_rule IS NOT NULL
-                 OR block_name IS NOT NULL
-                 OR chain IS NOT NULL
-                 OR upstream IS NOT NULL
-                 OR path IS NOT NULL"
+            "name = NULL, block_rule = NULL, block_name = NULL, chain = NULL, upstream = NULL,
+             path = NULL"
         }
         Column::Client => {
-            "UPDATE queries
-                SET client = NULL, client_name = NULL, via = NULL, block_group = NULL,
-                    client_group = NULL, transport = NULL
-              WHERE client IS NOT NULL
-                 OR client_name IS NOT NULL
-                 OR via IS NOT NULL
-                 OR block_group IS NOT NULL
-                 OR client_group IS NOT NULL
-                 OR transport IS NOT NULL"
+            "client = NULL, client_name = NULL, via = NULL, block_group = NULL,
+             client_group = NULL, transport = NULL"
         }
     };
+    let statement = format!(
+        "UPDATE queries SET {cleared_columns} WHERE {}",
+        column.carried()
+    );
+    // The write-ahead log is folded in before the transaction, so the room that the check reads
+    // does not count the log of earlier writes that a checkpoint can give back (ADR-333).
+    room::checkpoint_now(connection, path);
     connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| StoreError::failed("starting a redaction", &error))?;
+    // The room of the whole redaction, before its first write: the fold of `client` below writes
+    // too. A refusal writes nothing (ADR-333).
+    if let Err(error) = room::redaction::room_of(connection, path, column, purge, privacy) {
+        let _ = connection.execute_batch("ROLLBACK");
+        return Err(error);
+    }
     if column == Column::Client
         && let Err(error) = keep_counts(connection, privacy)
     {
         let _ = connection.execute_batch("ROLLBACK");
         return Err(error);
     }
-    let cleared = match connection.execute(statement, []) {
+    let cleared = match connection.execute(&statement, []) {
         Ok(cleared) => cleared,
         Err(error) => {
             let _ = connection.execute_batch("ROLLBACK");
