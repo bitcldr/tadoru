@@ -533,7 +533,9 @@ holds.
 
 A redaction rewrites about the whole log, so it first measures what it can write, from the header
 of the file and a few entries of its indexes, and writes the figure to the server log with the free
-space of the disk of the state root.
+space of the disk of the state root. Where the disk looks short, the measure reads the rows, the
+index of the column and the hours that wait for 5 seconds at most, and the writer of the log waits
+meanwhile.
 
 ### What a redaction clears from the file
 

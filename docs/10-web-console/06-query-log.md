@@ -976,7 +976,12 @@ what it adds too.
               row, an update too, and those of one hour at a time, whose rows are counted up to
               200,000 an hour in at most 24 hours (RC-R2-002, RC-R2-005). A log of 1 GiB with a
               small waiting hour fits a half-full disk of 32 GiB, which a test holds.
-      - [ ] The exact figure, where the quick one does not fit the free space.
+      - [x] The exact figure, where the quick one does not fit the free space.
+            - What it built. A measure of the trees, page by page, and of each waiting hour: the
+              keys of its questions, which bound the new lists, and the lists that it holds now,
+              which the fold frees whatever their size (RC-R2-001). No statement of it sorts, so it
+              writes no temporary file of its own (RC-R2-003). It stops at 5 s, past which the
+              quick figure stands, and finds a column that no row carries any more.
       - [ ] The refusal: 507 `no-room` where the disk of the log does not hold the redaction.
       - [ ] SQLite's temporary directory checked on its own disk.
 - [x] `auth.sqlite` and the other state stores zero what they delete: a deleted account or session
