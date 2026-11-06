@@ -534,8 +534,9 @@ and HTTPS, write `@` or a name in the zone. For DS, write the name of a delegate
 `lab`.
 
 An SRV record has "Priority", "Weight", "Port" and "Target". Priority and Weight start at 0. A
-lower priority is tried first. Among records of the same priority, a higher weight gets more of the
-clients. Each number is from 0 to 65535. The target `.` says that this name does not offer the
+lower priority is tried first, so a record with 20 is a backup of one with 10. Among records of the
+same priority, a higher weight gets more of the clients: weights 60 and 40 split the clients about
+60 to 40. Each number is from 0 to 65535. The target `.` says that this name does not offer the
 service.
 
 A URI record has "Priority", which starts at 10, "Weight", which starts at 1, and "URI". The URI
@@ -550,20 +551,25 @@ the panel writes `.`.
 
 A NAPTR record is a rule that rewrites a string into a name or a URI. It has "Order", which starts
 at 100, and "Preference", which starts at 10. "Flags", "Service" and "Regular expression" are
-strings, and each can be empty. The flags hold letters and digits only. "Replacement" is a name.
+strings, and each can be empty. The flags hold letters and digits only. `S` says that the
+next name of the rule has SRV records, `A` that it has A or AAAA records, `U` that the regular
+expression gives a URI, and `P` that the service says what comes next. Empty flags lead to more
+NAPTR rules. "Replacement" is a name.
 Leave it empty for the root. A record has a regular expression or a replacement, not both.
 
 A CAA record names the certificate authorities that can issue certificates for a name. "Critical"
 starts off. "Tag" offers `issue`, `issuewild`, `iodef`, `issuemail` and "Another tag". "Another tag"
 adds "Tag name", which holds letters and digits only. For `issue`, `issuewild` and `issuemail`, the
 value is "Authority", such as `letsencrypt.org`. For `iodef` it is "Report address", a `mailto:`,
-`http://` or `https://` URL. A record with flags other than 0 and 128 opens as text. The server
-checks the authority.
+`http://` or `https://` URL, such as `mailto:security@example.com`. A certificate authority can
+report there a request for a certificate that the record refused. A record with flags other than 0
+and 128 opens as text. The server checks the authority.
 
 A DS record holds a digest of the key of a delegated zone. It has "Key tag", "Algorithm", "Digest
 type" and "Digest". "Algorithm" starts on "Pick one", because a wrong algorithm breaks the record
 with no error. "Digest type" starts at SHA-256 (2). Each choice shows its name and its number, such
-as `ECDSAP256SHA256 (13)`.
+as `ECDSAP256SHA256 (13)`. Whoever runs the delegated zone gives you these values as a DS record,
+such as `12345 13 2` and the digest.
 
 An SSHFP record holds the fingerprint of a key of an SSH server. It has "Algorithm", which starts on
 "Pick one", "Fingerprint type", which starts at SHA-256 (2), and "Fingerprint". On the SSH server,
@@ -639,11 +645,14 @@ rows. "Add a parameter" adds a row of "Key" and "Value", and each row has a butt
   IPv6 address in its short form, as the server writes it, so `2001:DB8:0::1` becomes
   `2001:db8::1`. The panel does not fill the hints from the A and AAAA records of the target.
 - `ech`: the configuration of Encrypted Client Hello, in base64, as the TLS server of the service
-  gives it. An empty `ech` gets a note: the server takes it, but a client cannot use it.
+  gives it. Encrypted Client Hello hides the name of the site in the first message of a TLS
+  connection, so that the network cannot read it. An empty `ech` gets a note: the server takes it,
+  but a client cannot use it.
 - `dohpath`: the path of a DNS over HTTPS service, as a URI template, such as `/dns-query{?dns}`.
   The path starts with `/`, closes each `{` with a `}`, and holds the variable `dns` in braces. The
   server checks this in every SVCB and HTTPS record. The panel writes the path in quotes.
-- "Another key": a key with no name, for a use that the list does not hold. Write its number,
+- "Another key": a key with no name, for a use that the list does not hold, such as a key that a
+  newer standard adds. The numbers from 65280 to 65534 are for private use. Write its number,
   from 8 to 65534, in "Key number", and any text, or nothing, in "Value". The panel writes the key
   as `key65000="value"`, or as `key65000` with no value.
 
