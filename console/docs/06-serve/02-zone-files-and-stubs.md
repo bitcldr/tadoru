@@ -23,10 +23,10 @@ hand.
 
 Each route is on `main` of the server, in API contract 2.
 
-| Route                        | Role                  | What the page does with the answer                                       |
-| ---------------------------- | --------------------- | ------------------------------------------------------------------------ |
-| `POST /api/zones`            | `operator` or `admin` | Adds a primary or a stub, then reads the list                            |
-| `PUT /api/zones/{id}/import` | `operator` or `admin` | With `name`, adds a zone from the file. Without it, replaces the records |
+| Route                        | Role                  | What the page does with the answer                                                          |
+| ---------------------------- | --------------------- | ------------------------------------------------------------------------------------------- |
+| `POST /api/zones`            | `operator` or `admin` | Adds a primary or a stub, then reads the list                                               |
+| `PUT /api/zones/{id}/import` | `operator` or `admin` | With `name`, adds a zone from the file, with its `serial`. Without it, replaces the records |
 
 `POST /api/zones` now takes `kind`, `primaries` and `servers`:
 
@@ -53,6 +53,10 @@ Each route is on `main` of the server, in API contract 2.
 - With the query `name`, it makes the primary zone `id` at that apex, in one revision. Its
   `zone.toml` takes the kind `primary`, and its `records.zone` takes the text. A 409 `zone-exists`
   names an id in use, also the id of a stub.
+- The query `serial` goes with `name` alone: `increment`, `unixtime` or `date`. The new
+  `zone.toml` takes it as its `serial`, and the SOA of the text keeps its serial until the first
+  change. A 400 names a `serial` that is no scheme, or a `serial` without `name`. Without
+  `serial`, the zone takes `zones.serial` of `server.toml`.
 - Without `name`, the text replaces every record of the zone `id`. Every other master file of the
   zone goes, so a zone of several files becomes one `records.zone`. A 404 names an id with no
   primary zone, also the id of a stub.
@@ -80,11 +84,12 @@ Each route is on `main` of the server, in API contract 2.
 `removeZone`. Each takes the guard of its rule, as those two do:
 
 ```ts
-// Makes the primary zone `id` at the apex `name` from the text of a master
-// file. The list has no tag, so the import sends a key and no If-Match.
+// Makes the primary zone `id` at the apex `name` of the query from the text
+// of a master file, with the scheme `serial` of the query where it names one.
+// The list has no tag, so the import sends a key and no If-Match.
 export function importZone(
   id: string,
-  name: string,
+  query: NewImport,
   text: string,
   guard: KeyGuard,
   send?: typeof fetch,
@@ -95,8 +100,9 @@ export function importZone(
 export function replaceRecords(id: string, text: string, guard: Guard, send?: typeof fetch): Promise<Result<Applied>>
 ```
 
-- `importZone` puts `name` in the query. `replaceRecords` sends no query. The SDK puts the id in
-  the path with `encodeURIComponent`.
+- `importZone` puts `name` in the query, and `serial` where the query names one. `NewImport` is
+  the query type of the generated `ImportData`, with `name` required. `replaceRecords` sends no
+  query. The SDK puts the id in the path with `encodeURIComponent`.
 - Both send the string as plain text in UTF-8: the content type is `text/plain` with
   `charset=utf-8`. They call `import_` of the SDK, which sends the string as it is. The first
   design gave `request` an option `text`, and that function is gone (`07-server-state.md`).
@@ -126,7 +132,8 @@ ADR-008 keeps configuration out of text editors in the console. A zone file is n
 is the records of the zone, in the standard text of RFC 1035. The server parses the whole file,
 tests it against the other zones, and refuses it whole with its line. The console does not edit the
 text. It sends a file that the user chose, as the file is. The import writes `zone.toml` from the
-defaults of the server, and the console never sends TOML.
+defaults of the server and the serial scheme that the user chose, and the console never sends
+TOML.
 
 ### The Add dialog
 
@@ -144,6 +151,12 @@ defaults of the server, and the console never sends TOML.
 | Name server            [                    ]    |
 | Addresses of the name server                     |
 |                        [                    ]    |
+|                                                  |
+| Serial number scheme                             |
+|           (o) The scheme of the DNS settings     |
+|           ( ) increment                          |
+|           ( ) unixtime                           |
+|           ( ) date                               |
 |                              [Cancel] [Add zone] |
 +--------------------------------------------------+
 ```
@@ -159,6 +172,8 @@ the body holds only the fields that show.
 - For a primary, Records is a vertical radio group with two choices. They are "Start with an SOA and
   an NS record" and "From a zone file". The first shows Name server and its addresses, as now. The
   second shows the file field.
+- For a primary, Serial number scheme follows, for both choices of Records. `01-zones.md`, "Add a
+  zone", has the field.
 - For a stub, Source is a vertical radio group with two choices: "Learned from its primaries" and
   "Servers that you list". Each choice has one line of help under it. The help of the second says
   that the server keeps the servers in the files of the zone. So the word "From its files" on the
@@ -182,8 +197,9 @@ the body holds only the fields that show.
 component keeps the chosen `File` apart from the draft, because a `File` is not text that a test can
 compare. `addBody(draft)` gives the body of `POST /api/zones` for a primary with defaults and for a
 stub. The body of a primary stays as it is today, with no `kind`, so the request of today does not
-change. For an import, the component reads the file first. Then `importBody(draft, text)` gives `{
-id, name, text }`, which is the body that the key compares.
+change. For an import, the component reads the file first. Then `importBody(draft, text)` gives
+`{ id, name, text, serial? }`, which is the body that the key compares. So a new scheme gives a new
+key. `importQuery(body)` gives the query `{ name, serial? }` of `importZone`.
 
 ### A stub that learns its servers
 
@@ -273,11 +289,13 @@ id, name, text }`, which is the body that the key compares.
 - `nameFromFile(fileName)` fills Name from a file name that ends with `.zone`, such as
   `home.arpa.zone`, which "Download zone file" saves. Name then fills Id, as it does as the user
   types. A name that the user typed stays. Another file name fills nothing.
-- The send is `importZone(id, name, text, { idempotencyKey })`, through `sendKeyed` with no `etag`.
+- The send is `importZone(id, importQuery(body), text, { idempotencyKey })`, through `sendKeyed`
+  with no `etag`.
   A resend after a lost answer sends the same text with the same key.
-- The import writes no serial scheme. The `zone.toml` of the new zone takes the scheme of `[zones]`
-  in `server.toml`. A `PATCH` of `serial` after the add is a later feature, because no route reads
-  the key.
+- The import sends the serial scheme of the panel in the query `serial`, and no `serial` for "The
+  scheme of the DNS settings". The server writes it into the `zone.toml` of the new zone, and the
+  SOA of the file keeps its serial until the first change. `01-zones.md`, "Add a zone", has the
+  field. A `PATCH` of `serial` after the add is a later feature, because no route reads the key.
 - `fileSize(bytes, lang)` gives the size in KiB or MiB, with one decimal at any size, by
   `Intl.NumberFormat`. A file under 1 KiB shows its bytes, such as "6 B", and never "0 KiB". The
   units match the limit of the server. The line "too large" asks for
@@ -473,7 +491,8 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 - `tests/lib/api/zones.test.ts`: a text body goes as it is, as plain text in UTF-8. A JSON body
   still goes as JSON.
 - `tests/lib/api/zones.test.ts`: `importZone` sends `PUT` with the id encoded in the path and `name`
-  in the query. It sends a key and no `If-Match`. `replaceRecords` sends no query, and the tag in
+  in the query, and `serial` beside it where the query names one. It sends a key and no
+  `If-Match`. `replaceRecords` sends no query, and the tag in
   `If-Match`. Both send the forgery token and the text. A 409, a 413 and a 422 give the problem of
   the server.
 - `tests/features/zones/view.test.ts`: `insideZone` of the apex, of `dc1.corp.example`, of

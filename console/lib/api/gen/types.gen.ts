@@ -2258,6 +2258,7 @@ export type NewZone = {
      * list.
      */
     primaries?: Array<string> | null;
+    serial?: null | SerialScheme;
     /**
      * The servers of a static stub, which its `records.zone` keeps: the NS set of its apex, and
      * the addresses of each server inside the zone. One to eight.
@@ -3760,6 +3761,11 @@ export type SearchRule = {
      */
     rule?: string;
 };
+
+/**
+ * How the server moves the serial of a zone (`09-authoritative-zones/08-zone-defaults.md`).
+ */
+export type SerialScheme = 'increment' | 'unixtime' | 'date';
 
 /**
  * `server.toml`: how this server resolves.
@@ -8523,7 +8529,7 @@ export type CreateErrors = {
      */
     415: Problem;
     /**
-     * The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address
+     * The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address
      */
     422: Problem;
     /**
@@ -9011,13 +9017,19 @@ export type ImportData = {
          * its records are replaced.
          */
         name?: string;
+        /**
+         * How the server moves the serial of the new zone, as `serial` of its `zone.toml`. Only with
+         * `name`: a replace keeps the `zone.toml` of the zone. The SOA of the text keeps its serial,
+         * and the scheme moves it at the next change. Left out, `zones.serial` of `server.toml`.
+         */
+        serial?: SerialScheme;
     };
     url: '/api/zones/{id}/import';
 };
 
 export type ImportErrors = {
     /**
-     * The id is not the id of a zone, a query this route does not take, a body that is not UTF-8, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * The id is not the id of a zone, a query this route does not take, a `serial` that is no scheme or that comes without `name`, a body that is not UTF-8, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**

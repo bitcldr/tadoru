@@ -58,8 +58,11 @@ Each route is on `main` of the server, from `09-authoritative-zones/07-zone-type
   `stub` for a stub zone and `anames` for a zone with ANAME records.
 - `kind` is `primary` or `stub`. `state` is `dynamic`, `static` or `frozen`. `serving` is `off`,
   `stopped`, `at_files` or `unsettled`, and it is absent for a zone that serves as usual.
-- `POST /api/zones` takes `{ id, name, name_server?, addresses? }`. It makes a primary zone with
-  the defaults of the `[zones]` table of `server.toml`.
+- `POST /api/zones` takes `{ id, name, name_server?, addresses?, serial? }`. It makes a
+  primary zone with the defaults of the `[zones]` table of `server.toml`. `serial` is a
+  `SerialScheme`: `increment`, `unixtime` or `date`. The zone writes it into its `zone.toml`, and
+  its first serial is the first step of that scheme. A stub with `serial` is a 422
+  `invalid-zone`.
 - `GET /api/zones/{id}/records` gives at most 1000 lines a page. A page after the first sends
   `from` and `version` of the page before. A 409 says that the records moved. A line is the text
   of a master file, such as `www.home.arpa. 300 IN A 192.168.1.10`, and `off` marks a line that
@@ -194,6 +197,18 @@ still shows its toast. The form has one column:
   server inside the zone. The console cannot read the default name server, and it can be inside
   the zone. Help text: "If the name server is inside the zone, the server needs its addresses.
   When the name server is outside the zone, leave it empty."
+- Serial number scheme: a primary alone, under the fields of its records, for a zone of the
+  defaults and for a zone from a file. `SchemeChoice` of `features/zones/scheme-choice.tsx` is a
+  radio group of four choices, each with one line under it. "The scheme of the DNS settings" is
+  the first choice, and the panel then sends no `serial`, so the zone follows `zones.serial` of
+  `server.toml`, also after a change of it. `increment`, `unixtime` and `date` are the words of
+  `zone.toml`, in the mono type. `addBody` sends the scheme in the body of a primary, and never in
+  the body of a stub, which the server refuses. `importBody` keeps it, and `importQuery` gives the
+  query `{ name, serial? }` of the import. So a change of the scheme gives a new key. The choice
+  counts as a change for `addEdited`. The server gives a refusal of `serial` no `setting` (see
+  `server-requests.md`), so a 422 `invalid-zone` and a 400 show above the fields, as every other
+  refusal of an add does. The maintainer asked for the choice on 2026-11-06, in the panel of
+  today and not in a dialog.
 - The final dot of each name goes first. Then inside the zone means the name of the zone, or a
   name that ends with a dot and the name of the zone. So `ns.home.arpa` is inside `home.arpa`, and
   `myhome.arpa` is not.
@@ -631,6 +646,16 @@ the header of the records table and the fields of the record dialog.
 | `zones.nameServerHelp`         | Leave it empty to use the name server of the DNS settings.                                                                                            |
 | `zones.addresses`              | Addresses of the name server                                                                                                                          |
 | `zones.addressesHelp`          | If the name server is inside the zone, the server needs its addresses. When the name server is outside the zone, leave it empty.                      |
+| `zones.serialScheme`           | Serial number scheme                                                                                                                                  |
+| `zones.serialSchemeHelp`       | How the server changes the serial number of the zone at each change. A zone from a file keeps the number of its SOA record until the first change.    |
+| `zones.schemeWord.default`     | The scheme of the DNS settings                                                                                                                        |
+| `zones.schemeWord.increment`   | increment                                                                                                                                             |
+| `zones.schemeWord.unixtime`    | unixtime                                                                                                                                              |
+| `zones.schemeWord.date`        | date                                                                                                                                                  |
+| `zones.schemeInfo.default`     | The zone uses the scheme of the DNS settings, also after a change of those settings.                                                                  |
+| `zones.schemeInfo.increment`   | Adds one at each change.                                                                                                                              |
+| `zones.schemeInfo.unixtime`    | The time of the change, in seconds since 1 January 1970. If that number is not higher than the old one, the server adds one to the old one.           |
+| `zones.schemeInfo.date`        | The date of the change in UTC, then two digits, such as 2026110600. A second change on the same day adds one.                                         |
 | `zones.added`                  | Zone {{name}} added                                                                                                                                   |
 | `zones.addUnknown`             | The server did not say whether it added the zone. Click "Add zone" to ask again. The same request cannot apply twice.                                 |
 | `zones.rowActions`             | More actions for {{name}}                                                                                                                             |
@@ -824,6 +849,12 @@ the header of the records table and the fields of the record dialog.
 - [x] Label each part of a record that shows as a line of a zone file: "Name", "TTL", "Type" and
       "Data", in "New records", "New TTLs", the review and the line of the record dialog. The
       maintainer asked for it on 2026-11-04.
+- [x] Offer the serial scheme of a new primary in the Add zone panel, and send it in `POST
+/api/zones` and in the import of a new zone: the API types from the server on `main`,
+      `importZone` with its query, `serial` of `AddDraft`, `addBody`, `importBody`, `importQuery`
+      and `SchemeChoice`, with their tests. Remove the request from `server-requests.md`, and
+      update `manual/zones.md`. The maintainer asked for it on 2026-11-06, in the panel and not in
+      a dialog.
 
 ## Testing
 
@@ -834,6 +865,16 @@ the header of the records table and the fields of the record dialog.
   `serial_bump`. Otherwise it sends no body. `readRecords` sends `from` and `version` for a page
   after the first. `exportZone` asks for `text/dns` and gives the text. A 404, a 409 and a 422 each
   give the problem of the server.
+- `tests/features/zones/add.test.ts`: a primary sends the chosen serial scheme, and "The scheme
+  of the DNS settings" sends none. A stub never sends one. A change of the scheme gives a new key,
+  and the choice counts as a change.
+- `tests/features/zones/import.test.ts`: `importBody` keeps the chosen scheme, and a new scheme
+  gives a new key. `importQuery` gives `serial` only for a chosen scheme.
+- `tests/lib/api/zones.test.ts`: `importZone` puts `serial` in the query beside `name`, and no
+  `serial` without one. `addZone` sends the scheme in the body.
+- `tests/features/zones/outcome.test.ts`: a 400 of an add shows above the fields.
+- `tests/features/zones/words.test.ts`: each choice of `SERIAL_CHOICES` has its word and its line,
+  and the choices hold each `SerialScheme` of the generated types.
 - `tests/lib/drafts/save.test.ts`: the `saved` outcome of `sendKeyed` carries the answer, and a
   change with no `etag` sends no `If-Match`. The tests of the forms and the rollback still pass.
 - `tests/features/zones/view.test.ts`: `zoneState` of a stub, of each `serving`, of each `state`, of an

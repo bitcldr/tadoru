@@ -1939,6 +1939,20 @@
     "nameServerHelp": "Leave it empty to use the name server of the DNS settings.",
     "addresses": "Addresses of the name server",
     "addressesHelp": "If the name server is inside the zone, the server needs its addresses. When the name server is outside the zone, leave it empty.",
+    "serialScheme": "Serial number scheme",
+    "serialSchemeHelp": "How the server changes the serial number of the zone at each change. A zone from a file keeps the number of its SOA record until the first change.",
+    "schemeWord": {
+      "default": "The scheme of the DNS settings",
+      "increment": "increment",
+      "unixtime": "unixtime",
+      "date": "date"
+    },
+    "schemeInfo": {
+      "default": "The zone uses the scheme of the DNS settings, also after a change of those settings.",
+      "increment": "Adds one at each change.",
+      "unixtime": "The time of the change, in seconds since 1 January 1970. If that number is not higher than the old one, the server adds one to the old one.",
+      "date": "The date of the change in UTC, then two digits, such as 2026110600. A second change on the same day adds one."
+    },
     "added": "Zone {{name}} added",
     "addUnknown": "The server did not say whether it added the zone. Click \"Add zone\" to ask again. The same request cannot apply twice.",
     "rowActions": "More actions for {{name}}",

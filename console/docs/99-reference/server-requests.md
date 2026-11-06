@@ -27,7 +27,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | The body key of a refusal of `POST /api/zones`, in `setting`               | none   | The Add zone dialog                   |
 | A read of `dnssec` and `rebind_protection` of a stub                       | none   | The Add zone dialog, a stub page      |
 | A comment, an expiry time and a replace flag of a record (11.01)           | none   | The record dialog, the records table  |
-| The serial scheme of a new zone, by `POST` and by the import (11.01)       | none   | The Add zone dialog                   |
 | `ns_ttl` in `[zones]`, and in `zone.toml` with its read (11.01)            | none   | DNS Zones tab, the page of one zone   |
 | The switch `record_expiry` of a zone and its two refusals (11.01)          | none   | The page of one zone, a rollback      |
 | The state of the expiry sweep of a zone, and its clock resume (11.01)      | none   | The page of one zone                  |

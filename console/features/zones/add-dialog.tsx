@@ -10,6 +10,7 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
 import { KindBar } from "@/features/zones/kind-bar"
 import { RecordsChoice } from "@/features/zones/records-choice"
+import { SchemeChoice } from "@/features/zones/scheme-choice"
 import { addressesIdOf } from "@/features/zones/stub-servers"
 import { StubSource } from "@/features/zones/stub-source"
 import { ZoneFileField } from "@/features/zones/zone-file-field"
@@ -22,6 +23,7 @@ import {
   addEdited,
   EMPTY_ADD,
   importBody,
+  importQuery,
   dropPending,
   pendingAfterSend,
   missingAddress,
@@ -51,12 +53,12 @@ type AddZoneProps = {
 }
 
 // "Add zone": the kind, the name, the id and, for a primary, the name server
-// and, where the server needs them, its addresses. A stub takes its
-// primaries or the servers that the user lists. The form opens in the form
-// drawer beside the list (ADR-049), and lives inside it, so closing it drops
-// what the user typed. With a change, the first Cancel asks for a second
-// click. While the add is in flight, nothing closes the drawer. An unknown
-// outcome keeps the drawer and the key.
+// and, where the server needs them, its addresses, or a zone file, and the
+// serial scheme. A stub takes its primaries or the servers that the user
+// lists. The form opens in the form drawer beside the list (ADR-049), and
+// lives inside it, so closing it drops what the user typed. With a change,
+// the first Cancel asks for a second click. While the add is in flight,
+// nothing closes the drawer. An unknown outcome keeps the drawer and the key.
 //
 // The add in flight belongs to this part, which stays on the page, and not
 // to the form, which goes with each close. The back gesture of a phone
@@ -169,7 +171,8 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
       if (!read.ok) return refuseFile(read.error)
       text = read.text
     }
-    const body = fromFile ? importBody(draft, text) : addBody(draft)
+    const imported = fromFile ? importBody(draft, text) : null
+    const body = imported ?? addBody(draft)
     const sent = sentFor(pendingRef.current, "add", "", body)
     pendingRef.current = startPending(pendingRef.current, "add", "", sent)
     setProblem(null)
@@ -179,7 +182,8 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
     // The add reads the list again after its outcome (zoneChange).
     const send = () =>
       sendKeyed(
-        (guard) => (fromFile ? importZone(body.id, body.name, text, guard) : addZone(addBody(draft), guard)),
+        (guard) =>
+          imported ? importZone(imported.id, importQuery(imported), text, guard) : addZone(addBody(draft), guard),
         undefined,
         sent.key,
         { signal: signal() },
@@ -296,6 +300,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
                   ) : null}
                 </>
               )}
+              <SchemeChoice value={draft.serial} onChange={(serial) => setDraft({ ...draft, serial })} />
             </>
           )}
         </fieldset>

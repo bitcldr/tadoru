@@ -13,6 +13,10 @@ export type ZoneRow = Gen.ZoneRow
 export type NewZone = Gen.NewZone
 export type NewStubServer = Gen.NewStubServer
 export type NewZoneKind = Gen.NewZoneKind
+export type SerialScheme = Gen.SerialScheme
+// The query of the import of a new zone: its apex, and the scheme of its
+// serial where the user chose one.
+export type NewImport = NonNullable<Gen.ImportData["query"]> & { name: string }
 export type RecordsPage = Gen.RecordsPage
 export type RecordLine = Gen.RecordLine
 export type RecordChange = Gen.RecordChange
@@ -105,19 +109,18 @@ export function freezeZone(id: string, guard: KeyGuard, send?: typeof fetch): Pr
   return call(freeze({ path: { id }, ...keyed(guard), fetch: send }))
 }
 
-// Makes the primary zone `id` at the apex `name` from the text of a master
-// file. The list has no tag, so the import sends a key and no If-Match.
+// Makes the primary zone `id` at the apex `name` of the query from the text
+// of a master file, with the scheme `serial` of the query where it names one.
+// The list has no tag, so the import sends a key and no If-Match.
 export function importZone(
   id: string,
-  name: string,
+  query: NewImport,
   text: string,
   guard: KeyGuard,
   send?: typeof fetch,
 ): Promise<Result<Applied>> {
   const { headers, signal } = keyed(guard)
-  return call(
-    import_({ path: { id }, query: { name }, body: text, headers: { ...headers, ...TEXT }, signal, fetch: send }),
-  )
+  return call(import_({ path: { id }, query, body: text, headers: { ...headers, ...TEXT }, signal, fetch: send }))
 }
 
 // Replaces every record of the zone `id` with the text of a master file. It
