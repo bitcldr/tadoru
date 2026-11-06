@@ -1226,23 +1226,34 @@
     "transportParts": {
       "udp": {
         "label": "UDP",
-        "meaning": "Plain DNS over UDP, which anybody on the network can read"
+        "meaning": "Plain DNS over UDP, which anybody on the network can read",
+        "fact": "An address of \"DNS addresses\" in This node that names no port takes port {{listen}}. Devices ask on port 53."
       },
       "tcp": {
         "label": "TCP",
-        "meaning": "Plain DNS over TCP, which anybody on the network can read"
+        "meaning": "Plain DNS over TCP, which anybody on the network can read",
+        "fact": "It comes to the \"DNS addresses\" too, on port {{listen}} where an address names none. A client uses it for an answer too large for UDP."
       },
       "tls": {
         "label": "DoT",
-        "meaning": "DNS over TLS, encrypted"
+        "meaning": "DNS over TLS, encrypted",
+        "fact": "An address of \"DNS over TLS addresses\" in This node that names no port takes port {{tls_listen}}."
       },
       "https": {
         "label": "DoH",
-        "meaning": "DNS over HTTPS, encrypted"
+        "meaning": "DNS over HTTPS, encrypted",
+        "fact": "An address of \"DNS over HTTPS addresses\" in This node that names no port takes port {{https_listen}}.",
+        "http3Fact": "Over HTTP/3, an address of \"DNS over HTTP/3 addresses\" that names no port takes UDP port {{http3_listen}}.",
+        "proxyFact": "A proxy can send it to the \"Plain HTTP addresses\", on port {{http_listen}} where an address names none, or to the local socket."
       },
       "quic": {
         "label": "DoQ",
-        "meaning": "DNS over QUIC, encrypted"
+        "meaning": "DNS over QUIC, encrypted",
+        "fact": "An address of \"DNS over QUIC addresses\" in This node that names no port takes UDP port {{quic_listen}}."
+      },
+      "other": {
+        "label": "Other",
+        "meaning": "A transport that this console does not know yet"
       },
       "missing_one": "{{count, number}} query has no transport. An older Tadoru release or the privacy settings left it out.",
       "missing": "{{count, number}} queries have no transport. An older Tadoru release or the privacy settings left it out."
@@ -1251,7 +1262,20 @@
       "other": "Other",
       "otherMeaning": "Every other record type",
       "missing_one": "{{count, number}} query has no record type. An older Tadoru release counted it.",
-      "missing": "{{count, number}} queries have no record type. An older Tadoru release counted them."
+      "missing": "{{count, number}} queries have no record type. An older Tadoru release counted them.",
+      "facts": {
+        "A": "An A record holds an IPv4 address of the name.",
+        "AAAA": "An AAAA record holds an IPv6 address of the name. A device with IPv6 often asks for A and AAAA together.",
+        "HTTPS": "An HTTPS record tells a browser how to reach the HTTPS service of the name, such as its ports and whether it speaks HTTP/3.",
+        "PTR": "A PTR record holds the name of an address. A device asks for it to show a name in place of an address.",
+        "TXT": "A TXT record holds free text, such as a proof of who owns a domain or the mail rules of the domain."
+      },
+      "numbered": "A type with no name, by its number",
+      "unknown": "A type that this console does not describe",
+      "more_one": "{{count, number}} more type",
+      "more": "{{count, number}} more types",
+      "serverOther": "Rarer types",
+      "serverOtherInfo": "Past the 32 most frequent types of an hour, which the server does not name"
     },
     "devices": "Active devices per hour",
     "devicesCount": "Devices",

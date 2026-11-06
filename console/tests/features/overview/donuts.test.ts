@@ -20,9 +20,11 @@ import {
   SOURCES_DONUT,
   sourcesDonut,
   TRANSPORT_DONUT,
+  TRANSPORT_LISTENERS,
   TRANSPORT_LOOKS,
   transportsDonut,
   TYPES_DONUT,
+  typeInfo,
   TYPE_LOOKS,
   typesDonut,
 } from "../../../features/overview/donuts.ts"
@@ -345,6 +347,56 @@ test("each swatch of a donut is written out in full in the source", () => {
   }
 })
 
+// Decision 216: the popover of a record type says what a record of that type holds.
+test("each record type of the ring has a fact for its popover, with its text", () => {
+  for (const key of ["A", "AAAA", "HTTPS", "PTR", "TXT"] as const) {
+    assert.deepEqual(TYPE_LOOKS[key].facts, [{ key: `overview.typeParts.facts.${key}`, values: {} }])
+    assert.equal(typeof english(`overview.typeParts.facts.${key}`), "string", key)
+  }
+  // Other says what it holds in its rows, not in a fact.
+  assert.equal(TYPE_LOOKS.other.facts, undefined)
+})
+
+// The popover of Other names the types that it holds, biggest first, the first five by name in a
+// tie, then the rest as one row, and the other of the server last.
+test("typesDonut gives the rows of Other: its types, the rest, and the rarer types of the server", () => {
+  const donut = typesDonut([
+    hour(0, { queries: 30, qtypes: { A: 10, MX: 6, NS: 5, other: 2, SRV: 4, CAA: 1 } }),
+    hour(1, { queries: 6, qtypes: { MX: 2, DS: 1, TYPE65280: 1, NEWTYPE: 1, AAAA: 1 } }),
+  ])
+  assert.deepEqual(donut.groups?.other, [
+    { label: "MX", count: 8, info: { key: "queries.path.typeInfo.MX", values: {} } },
+    { label: "NS", count: 5, info: { key: "queries.path.typeInfo.NS", values: {} } },
+    { label: "SRV", count: 4, info: { key: "queries.path.typeInfo.SRV", values: {} } },
+    { label: "CAA", count: 1, info: { key: "queries.path.typeInfo.CAA", values: {} } },
+    { label: "DS", count: 1, info: { key: "queries.path.typeInfo.DS", values: {} } },
+    { label: { key: "overview.typeParts.more", values: { count: 2 } }, count: 2 },
+    {
+      label: { key: "overview.typeParts.serverOther", values: {} },
+      count: 2,
+      info: { key: "overview.typeParts.serverOtherInfo", values: {} },
+    },
+  ])
+  const rows = donut.groups?.other ?? []
+  assert.equal(
+    rows.reduce((sum, row) => sum + row.count, 0),
+    donut.parts.find((part) => part.key === "other")?.count,
+  )
+  for (const key of ["more_one", "more", "serverOther", "serverOtherInfo"]) {
+    assert.equal(typeof english(`overview.typeParts.${key}`), "string", key)
+  }
+  assert.equal(typesDonut([hour(0, { queries: 10, qtypes: { A: 10 } })]).groups, undefined)
+})
+
+// A type that a later server names, or a number with no name, still gets a plain line.
+test("typeInfo gives the description of a type, or a plain line for a type that it does not know", () => {
+  assert.deepEqual(typeInfo("MX"), { key: "queries.path.typeInfo.MX", values: {} })
+  assert.deepEqual(typeInfo("TYPE65280"), { key: "overview.typeParts.numbered", values: {} })
+  assert.deepEqual(typeInfo("NEWTYPE"), { key: "overview.typeParts.unknown", values: {} })
+  assert.equal(english("overview.typeParts.numbered"), "A type with no name, by its number")
+  assert.equal(english("overview.typeParts.unknown"), "A type that this console does not describe")
+})
+
 test("the meaning of each record type is its description in the query log", () => {
   for (const key of ["A", "AAAA", "HTTPS", "PTR", "TXT"] as const) {
     assert.equal(TYPE_LOOKS[key].meaning.key, recordTypeInfoKey(key))
@@ -399,6 +451,7 @@ test("each transport has its words, its meaning and a neutral shade in the order
       ["tls", "DoT", "var(--category-3)"],
       ["https", "DoH", "var(--category-4)"],
       ["quic", "DoQ", "var(--category-5)"],
+      ["other", "Other", "var(--category-other)"],
     ],
   )
   for (const look of Object.values(TRANSPORT_LOOKS)) {
@@ -417,6 +470,54 @@ test("each transport has its words, its meaning and a neutral shade in the order
     english("overview.transportParts.missing"),
     "{{count, number}} queries have no transport. An older Tadoru release or the privacy settings left it out.",
   )
+})
+
+// Decision 216: the popover of a transport names the settings of the node where the server
+// answers it, with the port that an address there takes where it names none. The server answers
+// plain DNS on 5300 by default, not 53. Each port is held to the description of its setting in the
+// OpenAPI document, and each setting is named by its label on the page of the node.
+test("each transport names its settings and their ports, as the OpenAPI document gives them", () => {
+  const document = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", import.meta.url), "utf8")) as {
+    components: { schemas: { Node: { properties: Record<string, { description: string }> } } }
+  }
+  const node = document.components.schemas.Node.properties
+  assert.deepEqual(TRANSPORT_LISTENERS.udp, [{ setting: "listen", port: 5300 }])
+  for (const [key, listeners] of Object.entries(TRANSPORT_LISTENERS)) {
+    const facts = TRANSPORT_LOOKS[key as keyof typeof TRANSPORT_LISTENERS].facts ?? []
+    assert.ok(facts.length > 0, key)
+    const texts = facts.map((fact) => english(fact.key) as string)
+    for (const text of texts) assert.equal(typeof text, "string", key)
+    for (const { setting, port } of listeners) {
+      const description = node[setting]?.description.replaceAll("\n", " ") ?? ""
+      assert.match(description, new RegExp(`default to ${port}\\b`), setting)
+      const text = texts.find((each) => each.includes(`{{${setting}}}`)) ?? ""
+      assert.ok(text.includes(`"${english(`settingsFields.node.${setting}.label`) as string}"`), setting)
+      for (const fact of facts) assert.equal(fact.values[setting], String(port), setting)
+    }
+  }
+  assert.equal(TRANSPORT_LOOKS.other.facts, undefined)
+})
+
+// A transport that a later server adds goes to Other, with its name in the popover, so the page
+// never hides what it cannot name. Its queries are not missing.
+test("transportsDonut puts a transport that it does not know in Other, with its name", () => {
+  const later = { udp: 5, tcp: 0, tls: 0, https: 0, quic: 0, doh3: 3, oblivious: 1 }
+  const donut = transportsDonut([hour(0, { queries: 10, transports: later })])
+  assert.deepEqual(
+    donut.parts.map(({ key, count }) => [key, count]),
+    [
+      ["udp", 5],
+      ["other", 4],
+    ],
+  )
+  assert.equal(donut.missing, 1)
+  assert.deepEqual(donut.groups?.other, [
+    { label: "doh3", count: 3 },
+    { label: "oblivious", count: 1 },
+  ])
+  assert.equal(english("overview.transportParts.other.meaning"), "A transport that this console does not know yet")
+  const quiet = { ...later, doh3: 0, oblivious: 0 }
+  assert.equal(transportsDonut([hour(0, { queries: 5, transports: quiet })]).groups, undefined)
 })
 
 // Each donut of categories keeps its looks and the key of its line of missing queries together, so
