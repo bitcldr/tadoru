@@ -3288,7 +3288,7 @@ pub struct Identity {
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Not the setup token, or it is spent"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name this server will not carry, or a password too short to be one"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed, or hashing the password. The answer names no cause, and the log of the server says why"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "An account with that name already exists"),
@@ -3335,12 +3335,13 @@ async fn setup(
     // and have the name they chose become an administrator: the request answered
     // 401 and the role was already in `users.toml`. Found by review, and it was the
     // worst defect in this file.
+    // Through the places of the reads, before the permit of the hash: the route is open, so a
+    // stranger chooses how many of these arrive at once (ADR-336).
     let checked = {
-        let auth = std::sync::Arc::clone(&state.auth);
         let id = token.id.clone();
         let secret = token.secret.clone();
-        tokio::task::spawn_blocking(move || {
-            Ok::<bool, state::StoreError>(auth.token(&id)?.is_some_and(|row| {
+        auth::read(&state, move |store| {
+            Ok(store.token(&id)?.is_some_and(|row| {
                 row.kind == state::TokenKind::Setup
                     && row.usable_at(now)
                     && tadoru_core::token_matches(&secret, &row.verifier)
@@ -3359,8 +3360,11 @@ async fn setup(
             tracing::error!(%error, "the setup token could not be read");
             return failed_setup("The setup token could not be read").into_response();
         }
-        Err(error) => {
-            tracing::error!(%error, "the setup token could not be read");
+        Err(problem) if problem.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
+            return problem.into_response();
+        }
+        Err(problem) => {
+            tracing::error!(detail = %problem.detail, "the setup token could not be read");
             return failed_setup("The setup token could not be read").into_response();
         }
     }
@@ -3506,21 +3510,25 @@ fn failed_setup(title: &str) -> Problem {
             ("set_up" = (summary = "An administrator can log in", value = json!({"needed": false}))),
         )),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed. The answer names no cause, and the log of the server says why"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 async fn setup_state(State(state): State<ApiState>) -> axum::response::Response {
     let root = state.config.roots().state.path.clone();
-    let auth = std::sync::Arc::clone(&state.auth);
     let now = now_seconds();
-    match tokio::task::spawn_blocking(move || setup_token::status(&root, &auth, now)).await {
+    match auth::read(&state, move |store| setup_token::status(&root, store, now)).await {
         Ok(Ok(answer)) => Json(answer).into_response(),
         // A stranger reads this answer, so the cause goes to the log and not to the detail.
         Ok(Err(error)) => {
             tracing::error!(%error, "the state of setup could not be read");
             unreadable_setup().into_response()
         }
-        Err(error) => {
-            tracing::error!(%error, "the state of setup could not be read");
+        // The budget of the read ran out, which names no cause either.
+        Err(problem) if problem.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
+            problem.into_response()
+        }
+        Err(problem) => {
+            tracing::error!(detail = %problem.detail, "the state of setup could not be read");
             unreadable_setup().into_response()
         }
     }
@@ -3548,14 +3556,12 @@ pub const LABEL_LENGTH: usize = 200;
 /// hard to guess, and a rule about punctuation mostly makes people write it down.
 pub const PASSWORD_LENGTH: usize = 12;
 
-/// Why a login could not be decided.
+/// Why a login could not be decided, once its account was read.
 ///
-/// A store that cannot be read is a 500 with the cause in the log. A verifier this build
-/// cannot read is a damaged row: it is logged, and answered as a wrong password, so the
-/// answer does not tell a stranger which names have an account.
+/// A verifier this build cannot read is a damaged row: it is logged, and answered as a wrong
+/// password, so the answer does not tell a stranger which names have an account.
 #[derive(Debug)]
 enum Checked {
-    Store(state::StoreError),
     Damaged { account: String, problem: String },
 }
 
@@ -3615,7 +3621,7 @@ pub struct Login {
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed. The answer names no cause, and the log of the server says why"),
     ),
 )]
@@ -3653,10 +3659,26 @@ async fn log_in(
     }
 
     // One read, of one row. The role and the verifier are the same object now
-    // (ADR-021), so a login cannot see one of them and miss the other.
-    let auth = std::sync::Arc::clone(&state.auth);
-    let password = tadoru_core::Secret::new(asked.password);
+    // (ADR-021), so a login cannot see one of them and miss the other. It goes through the
+    // places of the reads before the permit of the hash, so a stalled store answers 503 and
+    // holds no permit of the hash (ADR-336). Every name is read, so the time tells nothing.
     let user = name.clone();
+    let account = match auth::read(&state, move |store| store.account_named(&user)).await {
+        Ok(Ok(account)) => account,
+        // A stranger reads these answers, so the cause goes to the log.
+        Ok(Err(error)) => {
+            tracing::error!(%error, "the account of a login could not be read");
+            return failed_login("The account could not be read").into_response();
+        }
+        Err(problem) if problem.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
+            return problem.into_response();
+        }
+        Err(problem) => {
+            tracing::error!(detail = %problem.detail, "the account of a login could not be read");
+            return failed_login("The account could not be read").into_response();
+        }
+    };
+    let password = tadoru_core::Secret::new(asked.password);
     // A permit before the hash, because argon2id asks for 19 MiB each time and a
     // caller can start as many logins as they like. Found by review.
     let Some(permit) = waiting_to_hash(&state).await else {
@@ -3668,7 +3690,6 @@ async fn log_in(
     };
     let checked = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let account = auth.account_named(&user).map_err(Checked::Store)?;
         // A name with no account, or an account with no password, is hashed against a
         // verifier of our own, so the answer takes as long as a real one. Without
         // this, a name that does not exist answers at once and a probe learns which
@@ -3698,12 +3719,6 @@ async fn log_in(
 
     let account = match checked {
         Ok(Ok(account)) => account,
-        // A stranger reads these answers, so the cause goes to the log. The store reads and
-        // writes here never refuse on the caller's account, so none of them keeps a 409.
-        Ok(Err(Checked::Store(error))) => {
-            tracing::error!(%error, "the account of a login could not be read");
-            return failed_login("The account could not be read").into_response();
-        }
         // Logged here, answered below as a wrong password. The name is the stored row's. The
         // typed name is left out of this line, and the line of the failed login holds it
         // escaped and cut.

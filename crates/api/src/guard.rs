@@ -649,7 +649,7 @@ const BUDGET_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long a body has to arrive, from the head, the waits for the budget included, before it
 /// answers 408.
-const BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long a large body waits for the one before it, before it answers 503. A large body is one
 /// that its row lets take more than half of its budget, so two of them never fit at once.

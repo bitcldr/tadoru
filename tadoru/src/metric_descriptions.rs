@@ -155,6 +155,7 @@ pub(crate) fn register() {
         api::TLS_HANDSHAKE_FAILURES => "Management TLS handshakes that fail, by door (api or console) and reason.",
         api::ATTEMPTS_REFUSED => "HTTP 429 responses after failed authentication attempts, by door (api or console) and class: login or credential.",
         api::BODIES_WAITING => "HTTP 503 busy responses because request bodies in flight fill their budget, by door: api or console.",
+        api::AUTH_READS_LATE => "HTTP 503 accounts-busy responses because a read of auth.sqlite outlasted the budget of its request, by stage: place, thread, or read.",
         api::FORGED_PEERS => "Management connections dropped for an IPv4-mapped IPv6 peer address, by door: api or console.",
     );
     descriptions!(describe_gauge,

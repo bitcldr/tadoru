@@ -1839,6 +1839,16 @@ pub mod testing {
             .map(|_| ())
             .map_err(|error| StoreError::failed("breaking a table", &error))
     }
+
+    /// The lock of a store, held by a test as a long write or a cut of the log holds it.
+    #[derive(Debug)]
+    pub struct Held<'a>(#[allow(dead_code)] std::sync::MutexGuard<'a, super::Connection>);
+
+    /// Take the lock of `store` and hold it until the answer is dropped, so every call of the store
+    /// waits, as it does behind a write that waits for the disk.
+    pub fn hold(store: &super::AuthStore) -> Held<'_> {
+        Held(store.locked())
+    }
 }
 
 /// A build without debug assertions holds no module above. A twin of its name makes such a build fail to
