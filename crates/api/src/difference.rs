@@ -196,8 +196,9 @@ pub(crate) async fn difference(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<DifferencePage>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    let now = crate::routes::now_seconds();
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now) {
+    if let Err(problem) =
+        auth::reader_or_socket(&state, &headers, local, client, crate::routes::now_seconds).await
+    {
         return problem.into_response();
     }
     let Ok(target) = revision.parse::<u64>() else {

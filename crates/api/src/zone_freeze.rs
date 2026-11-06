@@ -98,7 +98,7 @@ pub async fn freeze(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    let (caller, id) = match entered(&state, &headers, local, client, path) {
+    let (caller, id) = match entered(&state, &headers, local, client, path).await {
         Ok(entered) => entered,
         Err(problem) => return problem.into_response(),
     };
@@ -194,7 +194,7 @@ pub async fn thaw(
     path: Result<Path<String>, PathRejection>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let (caller, id) = match entered(&state, &headers, local, client, path) {
+    let (caller, id) = match entered(&state, &headers, local, client, path).await {
         Ok(entered) => entered,
         Err(problem) => return problem.into_response(),
     };
@@ -332,14 +332,14 @@ impl Verb {
 
 /// The caller and the zone of a freeze or a thaw, or the refusal that records nothing: no
 /// credential, an id that does not read, and `If-Match`, which the routes do not take.
-fn entered(
+async fn entered(
     state: &ApiState,
     headers: &HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> Result<(auth::Caller, zone::ZoneId), Problem> {
-    let caller = auth::writer_or_socket(state, headers, local, client, now_seconds())?;
+    let caller = auth::writer_or_socket(state, headers, local, client, now_seconds).await?;
     let id = crate::zones::zone_id(path)?;
     if headers.contains_key(axum::http::header::IF_MATCH) {
         return Err(Problem::bad_request(

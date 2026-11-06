@@ -22,6 +22,7 @@ use crate::problem::Problem;
 #[derive(Debug)]
 pub struct Reads {
     places: Arc<Semaphore>,
+    at_once: usize,
     budget: Duration,
     /// The reads that started on their blocking thread, for a test.
     #[cfg(test)]
@@ -58,6 +59,7 @@ impl Reads {
     pub fn new(at_once: usize, budget: Duration) -> Self {
         Self {
             places: Arc::new(Semaphore::new(at_once)),
+            at_once,
             budget,
             #[cfg(test)]
             started: std::sync::atomic::AtomicUsize::new(0),
@@ -124,6 +126,11 @@ impl Reads {
     #[cfg(test)]
     pub(crate) fn free(&self) -> usize {
         self.places.available_permits()
+    }
+
+    /// How many reads hold a place now: those that wait for a thread or run on one.
+    pub fn in_flight(&self) -> usize {
+        self.at_once.saturating_sub(self.places.available_permits())
     }
 }
 

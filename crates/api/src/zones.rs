@@ -313,7 +313,8 @@ pub async fn list(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
     match rows(&state, None) {
@@ -355,7 +356,8 @@ pub async fn one(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
     let id = match zone_id(path) {
@@ -789,7 +791,8 @@ pub async fn records(
     path: Result<Path<String>, PathRejection>,
     asked: Result<axum::extract::Query<RecordsAt>, QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
     let id = match zone_id(path) {
@@ -892,7 +895,8 @@ pub async fn export(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
     let id = match zone_id(path) {

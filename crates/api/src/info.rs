@@ -121,7 +121,7 @@ pub(crate) async fn read(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds).await {
         return problem.into_response();
     }
     let Some(process) = state.info.as_deref() else {

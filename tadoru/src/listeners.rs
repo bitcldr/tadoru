@@ -4337,6 +4337,140 @@ pub(crate) mod tests {
         Some((answer, leaf))
     }
 
+    /// Whether the DNS listener at `address` answers a query for `example.test` within a second,
+    /// asked from this thread, so the runtime under test does no part of the asking.
+    fn answers_from_here(address: SocketAddr) -> bool {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+            .unwrap();
+        let mut query = vec![0x55, 0x66, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(b"\x07example\x04test\x00\x00\x01\x00\x01");
+        socket.send_to(&query, address).unwrap();
+        let mut answer = [0u8; 512];
+        socket
+            .recv_from(&mut answer)
+            .is_ok_and(|(length, _)| length >= 2 && answer[..2] == [0x55, 0x66])
+    }
+
+    /// A held store of the accounts leaves DNS answering (ADR-336). One runtime of 2 workers
+    /// serves DNS and a door of the API. With the lock of the store held, eight requests with a
+    /// token wait in the reads of their proofs, and a DNS query still gets its answer within a
+    /// second. Break: the read of `api::auth::Reads` runs as a task on a worker, so the eight
+    /// requests hold both workers.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_held_accounts_store_leaves_dns_answering() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (listeners, _stopping) =
+            Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let door = free_address();
+        let serving = serving_doors(1, plain, &[door], &[], (&chain, &key));
+        listeners.bind_for(&serving, loaded(&serving)).unwrap();
+        listeners.commit(&serving, &service);
+        let (_state_dir, state) = api_state();
+        let store = Arc::clone(&state.auth);
+        let reads = Arc::clone(&state.auth_reads);
+        listeners.serve_doors(state);
+        assert!(answers_from_here(plain), "DNS does not answer at all");
+
+        let held = state::auth::testing::hold(&store);
+        let waiting: Vec<_> = (0..8).map(|_| runtime.spawn(read_server(door))).collect();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while reads.in_flight() < 8 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let answered = answers_from_here(plain);
+        let in_flight = reads.in_flight();
+        drop(held);
+        assert!(answered, "DNS gave no answer while the accounts were held");
+        assert_eq!(in_flight, 8);
+        for request in waiting {
+            assert!(runtime.block_on(request).unwrap().is_some());
+        }
+    }
+
+    /// The stop of the runtime does not wait for a read of the accounts that a held store keeps on
+    /// its thread (ADR-336). A child process serves a door, holds the store, sends a request with a
+    /// token whose proof waits in its read, and stops with `stop_runtime`. It ends before the
+    /// watchdog of 30 seconds. Break: `drop(runtime)` in `stop_runtime`, which waits for the
+    /// blocking thread, and the thread waits for the store that the stopping thread holds.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_held_read_of_the_accounts_does_not_hold_the_stop() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "listeners::tests::a_child_that_stops_with_a_held_read",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let began = std::time::Instant::now();
+        let ended = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if began.elapsed() > std::time::Duration::from_secs(30) {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let status = ended.expect("the stop waited for the held read");
+        assert!(status.success(), "{status}");
+    }
+
+    /// The child of `a_held_read_of_the_accounts_does_not_hold_the_stop`.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[ignore = "a_held_read_of_the_accounts_does_not_hold_the_stop runs it in a child process"]
+    fn a_child_that_stops_with_a_held_read() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let entered = runtime.enter();
+        let (listeners, _stopping) =
+            Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let door = free_address();
+        let serving = serving_doors(1, free_address(), &[door], &[], (&chain, &key));
+        listeners.bind_for(&serving, loaded(&serving)).unwrap();
+        listeners.commit(&serving, &service);
+        let (_state_dir, state) = api_state();
+        let store = Arc::clone(&state.auth);
+        let reads = Arc::clone(&state.auth_reads);
+        listeners.serve_doors(state);
+
+        let held = state::auth::testing::hold(&store);
+        let _request = runtime.spawn(read_server(door));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while reads.in_flight() == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(reads.in_flight(), 1, "the read never waited for the store");
+        drop(entered);
+        crate::stop_runtime(runtime);
+        drop(held);
+    }
+
     /// A door of `api_listen` that a commit bound before the API existed serves once it does: a
     /// client on loopback that connected while the door waited reads `/api/server` with a token.
     /// A door that a revision drops while it waits ends without a word on the channel of stopped

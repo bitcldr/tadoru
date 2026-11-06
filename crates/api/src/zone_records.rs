@@ -353,7 +353,7 @@ pub async fn change(
     path: Result<Path<String>, PathRejection>,
     body: axum::body::Bytes,
 ) -> Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

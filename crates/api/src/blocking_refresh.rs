@@ -81,7 +81,7 @@ pub(crate) async fn refresh_all(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, client, now_seconds()) {
+    let caller = match auth::writer(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
