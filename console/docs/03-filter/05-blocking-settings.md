@@ -94,7 +94,10 @@ The page is `SettingsForm` with the file `blocking`, scoped to the single settin
 | `settings.list.setting`                | Setting                                                                                                                                                         |
 
 The label and the help of each setting are keys of `settingsFields.blocking.<key>.label` and
-`.help`, written from the descriptions of the server.
+`.help`, written from the descriptions of the server. Each help defines each term at its first
+use, such as the canary name and Private Relay, and ends with an example that starts with "For
+example" where that helps (decision 241). An example names a feature of a browser or a phone,
+and never another DNS server (decision 242).
 
 ## Tasks
 
@@ -112,6 +115,10 @@ The label and the help of each setting are keys of `settingsFields.blocking.<key
       `pnpm serve:csp`, and take the screenshots before and after. In the release that uses the
       routes, change the row of C1 and C11 in `server-requests.md` to `clients.toml` alone. Remove
       the row of the dry run of `blocking.toml`. Tick the exit criterion. About 150 lines.
+- [x] Give the help of "Answer to a blocked name", "Tell Firefox that this network filters",
+      "Apple Private Relay" and "Say why a name is blocked" more context: why `zero` is the
+      default, what the canary name and Private Relay are, and the command that asks for the
+      report (the maintainer, 2026-11-06, decisions 241 and 242).
 
 ## Testing
 
