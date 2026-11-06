@@ -110,6 +110,8 @@ mod redact_exact_tests;
 mod redact_figure_tests;
 #[cfg(test)]
 mod redact_room_tests;
+#[cfg(test)]
+mod redact_walk_tests;
 mod room;
 mod scrub;
 #[cfg(test)]
@@ -6777,6 +6779,19 @@ pub const AGGREGATE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// One hour, in milliseconds.
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
+/// The hour of a row at `at`, as [`pending`] groups the rows: `at / HOUR_MS * HOUR_MS` in SQLite,
+/// whose division of integers truncates toward zero, as Rust's does. So a row at -1 is in hour 0.
+pub(in crate::telemetry) const fn hour_of(at: i64) -> i64 {
+    at / HOUR_MS * HOUR_MS
+}
+
+/// The end of the rows that the fold of `hour` reads, which the room of a redaction reads too. It
+/// saturates, so the last hour of `i64` ends at `i64::MAX` rather than past it: a row at that time,
+/// which only a clock past the range of `i64` writes, is in no bucket (review RG-P-008).
+pub(in crate::telemetry) const fn hour_end(hour: i64) -> i64 {
+    hour.saturating_add(HOUR_MS)
+}
+
 /// How many hours one folding pass rebuilds.
 ///
 /// A day at a time. The writer takes nothing off its queue while it folds, so a
@@ -7693,7 +7708,7 @@ pub(crate) fn bucket_of(
     hour: i64,
     reading: Reading,
 ) -> Result<Bucket, StoreError> {
-    let ends = hour + HOUR_MS;
+    let ends = hour_end(hour);
     // The parts of "How answered" are disjoint by source: `authoritative` is `local` with the AA
     // bit, so an alias of a zone that an upstream finished counts in `forwarded` or `recursed`
     // alone. `failures` is the predicate of `failure=true` in the filters of a page.
@@ -7914,7 +7929,7 @@ fn in_band(
         .and_then(|mut statement| {
             statement
                 .query_row(
-                    params![hour, hour + HOUR_MS, lowest, highest, offset],
+                    params![hour, hour_end(hour), lowest, highest, offset],
                     |row| row.get(0),
                 )
                 .optional()
@@ -7973,7 +7988,7 @@ fn bands_of(
         )
         .map_err(|error| StoreError::failed(FAILED, &error))?;
     let mut rows = statement
-        .query(params![hour, hour + HOUR_MS])
+        .query(params![hour, hour_end(hour)])
         .map_err(|error| StoreError::failed(FAILED, &error))?;
     let mut counts = [0u64; bands::BANDS];
     while let Some(row) = rows
@@ -8016,7 +8031,7 @@ pub(crate) fn top_of(
     if !allowed {
         return Ok(Vec::new());
     }
-    let ends = hour + HOUR_MS;
+    let ends = hour_end(hour);
 
     let mut statement = connection
         .prepare(&format!(
@@ -8154,7 +8169,7 @@ pub(crate) fn tally_of(
         Tally::Types => ("qtype", LARGEST_TYPE, TOP_TYPES_PER_HOUR),
         Tally::Codes => ("rcode", LARGEST_CODE, TOP_CODES_PER_HOUR),
     };
-    let ends = hour + HOUR_MS;
+    let ends = hour_end(hour);
     let mut statement = connection
         .prepare(&format!(
             "SELECT {column}, COUNT(*) FROM queries
@@ -8219,7 +8234,7 @@ pub(crate) fn blocked_of(
     if !reading.names {
         return Ok(Vec::new());
     }
-    let ends = hour + HOUR_MS;
+    let ends = hour_end(hour);
     // A name that reads `other` is the key of the remainder, so it stays out of the list and
     // joins the remainder. Left out here and not after the `LIMIT`, so the list still holds as
     // many names as it may.

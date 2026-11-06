@@ -21,7 +21,7 @@ use rusqlite::{Connection, params};
 use super::{FRAME_HEADER, ROOM_MARGIN, free_bytes};
 use crate::error::StoreError;
 use crate::telemetry::{
-    Column, HOUR_MS, MAX_NAME_TEXT, Privacy, Reading, TOP_PER_HOUR, pages, scrub,
+    Column, HOUR_MS, MAX_NAME_TEXT, Privacy, Reading, TOP_PER_HOUR, hour_end, hour_of, pages, scrub,
 };
 
 /// How long the exact measure may hold the writer (decision 186).
@@ -299,7 +299,8 @@ pub(in crate::telemetry) fn hour_rows(
     };
     let first = (from.div_euclid(HOUR_MS) - 1).saturating_mul(HOUR_MS);
     let last = last.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
-    if (last - first) / HOUR_MS + 1 > PROBE_HOURS as i64 {
+    // In `i128`, so the span of times at the two ends of `i64` does not overflow (RG-P-008).
+    if (i128::from(last) - i128::from(first)) / i128::from(HOUR_MS) + 1 > i128::from(PROBE_HOURS) {
         return Ok(shape.rows);
     }
     let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
@@ -308,7 +309,7 @@ pub(in crate::telemetry) fn hour_rows(
     let mut hour = first;
     while hour <= last {
         let rows: i64 = statement
-            .query_row(params![hour, hour + HOUR_MS, PROBE_ROWS as i64], |row| {
+            .query_row(params![hour, hour_end(hour), PROBE_ROWS as i64], |row| {
                 row.get(0)
             })
             .map_err(failed)?;
@@ -317,7 +318,11 @@ pub(in crate::telemetry) fn hour_rows(
             return Ok(shape.rows);
         }
         most = most.max(rows);
-        hour += HOUR_MS;
+        // The last hour of `i64` has no next one.
+        hour = match hour.checked_add(HOUR_MS) {
+            Some(next) => next,
+            None => break,
+        };
     }
     Ok(most)
 }
@@ -657,7 +662,7 @@ fn waiting_fold(
                 break;
             };
             let at: i64 = row.get(0).map_err(failed)?;
-            hours.insert(at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS));
+            hours.insert(hour_of(at));
             waiting += 1;
         }
     }
@@ -668,7 +673,7 @@ fn waiting_fold(
     let mut keys = connection.prepare(HOUR_KEYS).map_err(failed)?;
     for hour in hours {
         let (rows, name_key, client_key) = keys
-            .query_row(params![hour, hour + HOUR_MS], |row| {
+            .query_row(params![hour, hour_end(hour)], |row| {
                 Ok((
                     row.get::<_, i64>(0)?.unsigned_abs(),
                     row.get::<_, i64>(1)?.unsigned_abs(),
