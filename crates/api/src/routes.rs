@@ -4985,9 +4985,18 @@ pub struct Hour {
     /// Whether the hour is still being counted. It is `true` for the hour that holds now, and for
     /// the hour before it where rows of it wait for a fold. Such an hour comes from the query log,
     /// up to 10 seconds behind it, or from what was folded of it where the hour holds more than
-    /// 30 000 rows or the read waited a second for another count. An hour that reads `false` can
-    /// still change: a later fold, or a row written late into it, can move its counts.
+    /// 30 000 rows or the read waited a second for another count. `behind` tells the two apart.
+    /// An hour that reads `false` can still change: a later fold, or a row written late into it,
+    /// can move its counts.
     pub counting: bool,
+    /// Whether the hour answers what was folded of it, though rows of it wait that the answer did
+    /// not count: the hour holds more than 30 000 rows, or the read waited a second for another
+    /// count. Such an hour can be minutes behind the query log, and `counting` is true too. It is
+    /// `false` for an hour counted from the query log, which is 10 seconds behind it at most, and
+    /// for every hour that the folding has reached. One exception: after a restart, until the
+    /// first fold reaches the rows that the server wrote since, the read cannot tell which rows of
+    /// an hour of more than 30 000 rows wait, so such an hour can read `true` though it is folded.
+    pub behind: bool,
 }
 
 /// The key of the counts of `qtypes` and `rcodes` that the hour leaves out.
@@ -5067,6 +5076,7 @@ impl From<state::telemetry::Hourly> for Hour {
             qtypes: hour.qtypes.as_deref().map(|list| named(list, type_name)),
             rcodes: hour.rcodes.as_deref().map(|list| named(list, code_name)),
             counting: hour.counting,
+            behind: hour.behind,
         }
     }
 }
@@ -5175,7 +5185,8 @@ pub const MAX_RANKED: usize = 1000;
 /// outlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
 /// the minutes after it ended, are counted from the query log where the buckets do not hold all of
 /// it yet, and `counting` marks them. One count of them answers every read of the statistics for
-/// 10 seconds, so they can be that far behind the log. An older hour answers what was folded of
+/// 10 seconds, so they can be that far behind the log. Such an hour that the read did not count
+/// answers what was folded of it, and `behind` marks it. An older hour answers what was folded of
 /// it, or is absent, until the folding reaches it.
 ///
 /// One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
@@ -5189,7 +5200,7 @@ pub const MAX_RANKED: usize = 1000;
     tag = "statistics",
     params(Hours),
     responses(
-        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 60, "quic": 0}, "qtypes": {"A": 1020, "AAAA": 690, "HTTPS": 110, "PTR": 21, "other": 1}, "rcodes": {"NOERROR": 1700, "NXDOMAIN": 136, "SERVFAIL": 3, "REFUSED": 3}, "counting": false}])),
+        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 60, "quic": 0}, "qtypes": {"A": 1020, "AAAA": 690, "HTTPS": 110, "PTR": 21, "other": 1}, "rcodes": {"NOERROR": 1700, "NXDOMAIN": 136, "SERVFAIL": 3, "REFUSED": 3}, "counting": false, "behind": false}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read, or one that holds more than 744 hours (`range-too-long`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -5521,8 +5532,13 @@ pub struct Latency {
     /// has not reached all of its rows. Such an hour is counted from the query log, up to 10
     /// seconds behind it. Where the hour has more than 30,000 rows, or another read counts it for
     /// longer than 1 second, it answers what was folded of it, which can be minutes behind, and
-    /// none of its questions before its first fold. It is true then too.
+    /// none of its questions before its first fold. It is true then too, and `behind` says so.
     pub counting: bool,
+    /// Whether an hour of the range answers what was folded of it, though rows of it wait that the
+    /// figures do not count: the hour holds more than 30,000 rows, or another read counted it for
+    /// longer than 1 second. The figures can then be minutes behind the query log, and they hold
+    /// none of the questions of such an hour before its first fold. `counting` is true too.
+    pub behind: bool,
     /// The band of time that holds the median: at least half of the answers took less than its
     /// `to_us`, and fewer than half took less than its `from_us`. Absent where `answers` is 0.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -5542,6 +5558,7 @@ impl From<state::telemetry::Latency> for Latency {
             queries: read.queries,
             since: read.since,
             counting: read.counting,
+            behind: read.behind,
             p50: read.p50.map(LatencyBand::from),
             p95: read.p95.map(LatencyBand::from),
             p99: read.p99.map(LatencyBand::from),
@@ -5568,7 +5585,7 @@ impl From<state::telemetry::Latency> for Latency {
     tag = "statistics",
     params(LatencyOf),
     responses(
-        (status = 200, body = Latency, description = "The band of each percentile, and the answers that they count", example = json!({"answers": 51234, "queries": 51300, "since": 1789134000000_i64, "counting": true, "p50": {"from_us": 0, "to_us": 100}, "p95": {"from_us": 31600, "to_us": 42200}, "p99": {"from_us": 10000000}})),
+        (status = 200, body = Latency, description = "The band of each percentile, and the answers that they count", example = json!({"answers": 51234, "queries": 51300, "since": 1789134000000_i64, "counting": true, "behind": false, "p50": {"from_us": 0, "to_us": 100}, "p95": {"from_us": 31600, "to_us": 42200}, "p99": {"from_us": 10000000}})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -14930,6 +14947,7 @@ mod tests {
                 "queries": 2,
                 "since": 0,
                 "counting": false,
+                "behind": false,
                 "p50": band,
                 "p95": band,
                 "p99": band,
@@ -14942,7 +14960,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&body).unwrap(),
-            serde_json::json!({"answers": 0, "queries": 0, "counting": false}),
+            serde_json::json!({"answers": 0, "queries": 0, "counting": false, "behind": false}),
             "{body}"
         );
 
@@ -15094,6 +15112,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no hour {hour}: {body}"));
         assert_eq!(held["queries"], 3, "{body}");
         assert_eq!(held["counting"], true, "{body}");
+        assert_eq!(held["behind"], false, "{body}");
 
         // The figures of the hour come from the same rows, and say that it is counting.
         let (status, body) = call(
@@ -15107,6 +15126,7 @@ mod tests {
         assert_eq!(figures["queries"], 3, "{body}");
         assert_eq!(figures["since"], hour, "{body}");
         assert_eq!(figures["counting"], true, "{body}");
+        assert_eq!(figures["behind"], false, "{body}");
         assert_eq!(figures["p99"]["to_us"], 100, "{body}");
         drop(writer);
     }
@@ -15447,6 +15467,7 @@ mod tests {
             qtypes: None,
             rcodes: None,
             counting: false,
+            behind: false,
         };
         let answered = serde_json::to_value(Hour::from(old.clone())).unwrap();
         let mut fields: Vec<&str> = answered
@@ -15459,8 +15480,8 @@ mod tests {
         assert_eq!(
             fields,
             [
-                "blocked", "cached", "counting", "failed", "hour", "p50_us", "p95_us", "p99_us",
-                "queries"
+                "behind", "blocked", "cached", "counting", "failed", "hour", "p50_us", "p95_us",
+                "p99_us", "queries"
             ],
             "{answered}"
         );
@@ -15476,6 +15497,63 @@ mod tests {
         assert_eq!(answered["devices"], 0, "{answered}");
         assert_eq!(answered["forwarded"], 0, "{answered}");
         assert_eq!(answered["transports"]["quic"], 0, "{answered}");
+    }
+
+    /// `counting` and `behind` of an hour and of the figures of a range come from the read as they
+    /// are, and both are always in the answer, booleans. Break: answer `behind` from `counting`,
+    /// and the counted hour reads `true`. A second: make `behind` optional in either schema.
+    #[test]
+    fn behind_tells_an_hour_that_answers_its_bucket() {
+        use utoipa::PartialSchema as _;
+        let hour = |counting: bool, behind: bool| state::telemetry::Hourly {
+            hour: 3_600_000,
+            queries: 1,
+            blocked: 0,
+            cached: 0,
+            failed: 0,
+            p50_us: 0,
+            p95_us: 0,
+            p99_us: 0,
+            devices: None,
+            breakdown: None,
+            qtypes: None,
+            rcodes: None,
+            counting,
+            behind,
+        };
+        let latency = |counting: bool, behind: bool| state::telemetry::Latency {
+            answers: 0,
+            queries: 0,
+            since: None,
+            counting,
+            behind,
+            p50: None,
+            p95: None,
+            p99: None,
+        };
+        for (counting, behind) in [(true, false), (true, true), (false, false)] {
+            let answered = serde_json::to_value(Hour::from(hour(counting, behind))).unwrap();
+            assert_eq!(
+                (&answered["counting"], &answered["behind"]),
+                (&serde_json::json!(counting), &serde_json::json!(behind)),
+                "{answered}"
+            );
+            let answered = serde_json::to_value(Latency::from(latency(counting, behind))).unwrap();
+            assert_eq!(
+                (&answered["counting"], &answered["behind"]),
+                (&serde_json::json!(counting), &serde_json::json!(behind)),
+                "{answered}"
+            );
+        }
+        for schema in [Hour::schema(), Latency::schema()] {
+            let schema = serde_json::to_value(schema).unwrap();
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.contains(&serde_json::json!("behind")), "{schema}");
+            assert_eq!(
+                schema["properties"]["behind"]["type"], "boolean",
+                "{schema}"
+            );
+        }
     }
 
     /// The types and the codes of an hour are keyed by the names that `dns-proto` writes. The

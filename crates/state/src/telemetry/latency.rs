@@ -26,6 +26,11 @@ pub struct Latency {
     /// fold. `hourly` marks only the hours that it answers, so this is true also where the hour is
     /// absent there.
     pub counting: bool,
+    /// Whether an hour of the range answers what was folded of it, though rows of it wait that
+    /// the read did not count: past [`super::LIVE_ROWS`], or after a wait of [`super::LIVE_WAIT`].
+    /// The figures can then be minutes behind the rows, and they hold none of the questions of
+    /// such an hour before its first fold. `counting` is true then too.
+    pub behind: bool,
     /// The band of each share, or `None` where no answer is counted.
     pub p50: Option<Band>,
     pub p95: Option<Band>,
@@ -58,6 +63,7 @@ impl Reader {
         self.with_live(from, to, now, |seen| {
             let mut hours = self.banded(from, to)?;
             let mut counting = false;
+            let mut behind = false;
             // Each clock hour as the next fold leaves it, as `hourly` merges it.
             for live in seen
                 .hours
@@ -70,9 +76,10 @@ impl Reader {
                     live::HourState::Folded => continue,
                     // Rows of the hour wait, and the read did not count them: the hour answers what
                     // was folded of it, or nothing where no fold reached it yet. Either way it is
-                    // still being counted, with or without a bucket (RP-002).
+                    // still being counted, and behind its rows, with or without a bucket (RP-002).
                     live::HourState::Uncounted => {
                         counting = true;
+                        behind = true;
                         continue;
                     }
                     live::HourState::Counted(count) => count,
@@ -99,7 +106,7 @@ impl Reader {
             }
             let current = now.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
             counting |= hours.iter().any(|hour| hour.hour == current);
-            Ok(of_hours(&hours, counting))
+            Ok(of_hours(&hours, counting, behind))
         })
     }
 
@@ -134,7 +141,7 @@ impl Reader {
 }
 
 /// The figures of the hours of a range, oldest first.
-fn of_hours(hours: &[Hour], counting: bool) -> Latency {
+fn of_hours(hours: &[Hour], counting: bool, behind: bool) -> Latency {
     let mut sums = Sums::default();
     let mut answers: u64 = 0;
     let mut queries: u64 = 0;
@@ -152,6 +159,7 @@ fn of_hours(hours: &[Hour], counting: bool) -> Latency {
         queries,
         since,
         counting,
+        behind,
         p50: sums.percentile(50),
         p95: sums.percentile(95),
         p99: sums.percentile(99),

@@ -586,3 +586,162 @@ fn a_live_read_writes_nothing() {
     }
     assert_eq!((files(), log.watermark(), log.buckets()), before);
 }
+
+/// What `second` answers on another reader while `first`, on the reader of `log`, counts the clock
+/// hours and holds that count until `second` answered past the deadline of its wait. The count
+/// that runs wakes the waiter again and again, so one deadline must hold across the wakeups. The
+/// log waits a short time, from [`Live::waiting`]. Answers the first read, then the second.
+pub(super) fn past_the_wait<T: Send + 'static>(
+    log: &Log,
+    first: impl FnOnce(&Reader) -> T,
+    second: impl FnOnce(&Reader) -> T + Send + 'static,
+) -> (T, T) {
+    let shared = Arc::clone(&log.live);
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (answer_tx, answer_rx) = std::sync::mpsc::channel();
+    let thread = std::sync::Mutex::new(Some((
+        log.second_reader(),
+        second,
+        answer_tx,
+        Arc::clone(&answered),
+    )));
+    super::live::while_counting::set(move || {
+        let Some((reader, second, answer_tx, answered)) = thread.lock().unwrap().take() else {
+            return;
+        };
+        let done = Arc::clone(&answered);
+        std::thread::spawn(move || {
+            answer_tx.send(second(&reader)).unwrap();
+            done.store(true, Ordering::SeqCst);
+        });
+        let began = Instant::now();
+        while shared.waiters() != 1 {
+            assert!(began.elapsed() < Duration::from_secs(5), "no read waited");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        while !answered.load(Ordering::SeqCst) {
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "the wait never ended"
+            );
+            shared.wake();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let first = first(&log.reader);
+    super::live::while_counting::clear();
+    let second = answer_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    (first, second)
+}
+
+/// The hour, the questions, `counting` and `behind` of each hour of a read.
+fn flags(reader: &Reader, from: i64, to: i64, now: i64) -> Vec<(i64, u64, bool, bool)> {
+    reader
+        .hourly_at(from, to, now)
+        .unwrap()
+        .iter()
+        .map(|hour| (hour.hour, hour.queries, hour.counting, hour.behind))
+        .collect()
+}
+
+/// `behind` tells a clock hour that answers its bucket, though rows of it wait, from one counted
+/// from its rows. Both are `counting`. An hour counted from its rows is not behind, nor is the
+/// hour that holds now once the folding reached all of it, nor a closed hour. Break: mark the
+/// counted hours `behind` too, and the first answer reads `true`. A second: leave `behind` out of
+/// the hours that the read did not count, and the hour past the bound reads `false`.
+#[test]
+fn behind_marks_a_clock_hour_that_answers_its_bucket() {
+    let older = HOUR - 3 * HOUR_MS;
+    let before = HOUR - HOUR_MS;
+    let log = log_with(Live::bounded(2));
+    log.write(&[
+        asked(older + 1, 1, 1, 0, Source::Forwarded),
+        asked(before + 1, 1, 1, 0, Source::Forwarded),
+    ]);
+    log.fold();
+    // Three more rows of the hour before, past the bound of two, and one of the hour of now.
+    log.write(&[
+        asked(before + 2, 1, 1, 0, Source::Forwarded),
+        asked(before + 3, 1, 1, 0, Source::Forwarded),
+        asked(before + 4, 1, 1, 0, Source::Forwarded),
+        asked(HOUR + 1, 1, 1, 0, Source::Forwarded),
+    ]);
+    assert_eq!(
+        flags(&log.reader, older, HOUR, NOW),
+        [
+            (older, 1, false, false),
+            (before, 1, true, true),
+            (HOUR, 1, true, false),
+        ]
+    );
+
+    // After a fold every row is in the buckets: the hour of now is still counting, and no hour is
+    // behind. The hour before, read two hours on, is closed.
+    log.fold();
+    assert_eq!(
+        flags(&log.reader, older, HOUR, NOW + EVERY),
+        [
+            (older, 1, false, false),
+            (before, 4, false, false),
+            (HOUR, 1, true, false),
+        ]
+    );
+    assert_eq!(
+        flags(&log.reader, before, before, HOUR + 2 * HOUR_MS),
+        [(before, 4, false, false)]
+    );
+}
+
+/// A read that waits past `LIVE_WAIT` answers the bucket of the hour, `behind`, where the read
+/// that counts answers the hour from its rows, not `behind`. Break: give the hours of a read that
+/// answers the buckets `behind: false`, and the second answer reads `false`.
+#[test]
+fn a_read_past_the_wait_is_behind() {
+    let log = log_with(Live::default().waiting(Duration::from_millis(100)));
+    questions(&log, 1, 1);
+    log.fold();
+    questions(&log, 2, 1);
+    let (first, second) = past_the_wait(
+        &log,
+        |reader| flags(reader, HOUR, HOUR, NOW),
+        |reader| flags(reader, HOUR, HOUR, NOW + 1),
+    );
+    assert_eq!(first, [(HOUR, 2, true, false)]);
+    assert_eq!(second, [(HOUR, 1, true, true)]);
+}
+
+/// After a restart, `Live` knows no row of the log until the fold passes the first row of the new
+/// process. A folded clock hour past the bound then reads `counting` and `behind`, where more rows
+/// wait past the watermark than one walk of the key reads: the read cannot tell that the folding
+/// reached all of the hour. The rows go in through another `Live`, as before a restart. After a
+/// fold of every row the hour reads folded. Break: answer `Known::Nothing` for a process that
+/// wrote no row, and the first read is neither `counting` nor `behind`.
+#[test]
+fn a_folded_hour_past_the_bound_can_read_behind_after_a_restart() {
+    let before = HOUR - HOUR_MS;
+    let older = HOUR - 3 * HOUR_MS;
+    let log = log_with(Live::bounded(2));
+    let earlier = Live::default();
+    let write = |rows: &[QueryRow]| write_batch(&log.writer, rows, &log.privacy, &earlier).unwrap();
+    write(&[
+        asked(before + 1, 1, 1, 0, Source::Forwarded),
+        asked(before + 2, 1, 1, 0, Source::Forwarded),
+        asked(before + 3, 1, 1, 0, Source::Forwarded),
+    ]);
+    log.fold();
+    // Three rows of an older hour past the watermark: more than the walk of two reads.
+    write(&[
+        asked(older + 1, 1, 1, 0, Source::Forwarded),
+        asked(older + 2, 1, 1, 0, Source::Forwarded),
+        asked(older + 3, 1, 1, 0, Source::Forwarded),
+    ]);
+    assert_eq!(
+        flags(&log.reader, before, before, NOW),
+        [(before, 3, true, true)]
+    );
+    log.fold();
+    assert_eq!(
+        flags(&log.reader, before, before, NOW + EVERY),
+        [(before, 3, false, false)]
+    );
+}
