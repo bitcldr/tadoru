@@ -410,6 +410,32 @@ limit, so a caller who starts any number of logins waits rather than taking the
 machine's memory. Found by review: the slow hash that protects a password is also a
 way to spend the server's memory, and the second is worse than the first.
 
+### The reads of the store wait on a thread of their own
+
+The store has one connection under one lock, and a write, the cut of its log (ADR-328), a slow
+disk or a `tadoru accounts` command beside the server can hold it for seconds. So the reads of the
+API go through `auth::read` (ADR-336): the proof of each request, in the guard and in the handler,
+the lists, the history, the state of setup, a setup token and the account of a login. The reads
+inside the step of a write stay in that step, such as the re-check of a setup token in the step
+that spends it.
+
+- A read runs on a blocking thread. It takes one of 16 places before it waits for a thread, and
+  keeps it from its start to its end. A request that stops waiting gives back the place of a read
+  that has not started, and that read never runs.
+- The reads of one request wait 3 seconds in all. The guard of the role scopes the budget around
+  the request, so the reads of the handler use what the guard left, and the body does not count.
+  3 seconds, 10 for the body and 20 for a change leave 2 seconds in `REQUEST_TIMEOUT`, and a `const`
+  assertion holds that.
+- Past the budget, the request answers 503 `accounts-busy`, with the stage it waited at, and
+  `dns_auth_reads_late_total` counts it.
+- A try of a credential books the keys of its address before the read, so a flood from a few
+  addresses is cut before it reads. It checks the key of its identifier before the read and books
+  it after the read, with the verdict, so many requests of one credential at once are not refused
+  as tries in flight. A try whose read did not answer counts nothing.
+- The proof keeps its order: the credential and its verdict, the forgery token, then the account.
+  The verdict reads the clock after the read, so a session that ends while its read waits is
+  refused.
+
 ### Reads and writes authenticate differently
 
 One function for a request that reads and one for a request that changes
@@ -521,13 +547,14 @@ browser automatically, and a bearer token is not.
       socket keeps the cookie without it for a bridge of plain HTTP
       (`10-web-console/01-console-listener.md`, "The session cookie on a TCP door").
 - [x] Cross-site request forgery protection for cookie-authenticated requests.
-- [x] Every account write goes to `spawn_blocking`, and every read stays on the request
-      thread. Reading is one indexed row with no lock to wait for. Writing takes the
-      database's write lock and waits for another writer up to
-      `state::open::BUSY_TIMEOUT`, which is a wait a worker thread must not hold, and the
-      command line is a second writer now (ADR-026). Making an account, changing one,
-      removing one, a password, a token written or revoked, a session started or ended,
-      and the pruning of expired sessions: all of them. Found by review.
+- [x] Every account write goes to `spawn_blocking`. Writing takes the database's write lock and
+      waits for another writer up to `state::open::BUSY_TIMEOUT`, which is a wait a worker
+      thread must not hold, and the command line is a second writer now (ADR-026). Making an
+      account, changing one, removing one, a password, a token written or revoked, a session
+      started or ended, and the pruning of expired sessions: all of them. Found by review.
+      The reads went to a blocking thread too, later: a read waits for the one lock of the
+      store, which a write or a cut of the log holds (ADR-336, "The reads of the store wait on a
+      thread of their own" above).
 - [x] Rate limit failed attempts per address. Phase 10 counts them per prefix and per
       IPv6 `/48`, with a budget for logins and one for credentials
       (`10-web-console/01-console-listener.md`, "Failed attempts"). A TCP door feeds the

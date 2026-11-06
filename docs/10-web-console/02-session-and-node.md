@@ -176,7 +176,8 @@ The test is one function, `setup::usable(state_root, auth, now) -> Result<bool, 
 `setup::ensure` keeps its writes, and makes its choice from `usable`. `setup::status(state_root,
 auth, now) -> Result<SetupState, StoreError>` calls `administrator_can_log_in` and `usable`, and
 writes nothing: no file, no row and no change of mode. An open route that a stranger calls must
-not write a secret. The handler runs it on a blocking thread, as the other reads of the store do.
+not write a secret. The handler runs it on a blocking thread, through the places and the budget
+of the reads of the store (ADR-336).
 A store that cannot be read answers 500 `storage`. The cause goes to the log and not to the
 detail of the answer, because a stranger reads the answer, and the text of a store error can
 name a path. `POST /api/setup` follows the same rule: a stranger reads its 500 too, so the answer

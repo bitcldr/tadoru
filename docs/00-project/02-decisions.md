@@ -9971,3 +9971,77 @@ RG-P-001 to RG-P-009, decisions 217, 226, 228 and 229). The number is to confirm
     measure that does not end in time refuses more often. Past the bound of the walk, the first
     figure can be far larger than the log, and the refusal names it.
   - `manual/query-log.md` and `manual/troubleshooting.md` say so.
+
+## ADR-336: The API reads `auth.sqlite` off the workers of the runtime, 16 reads at a time, in a budget of 3 seconds a request (completes a consequence of ADR-328)
+
+Decided 2026-11-05 and 2026-11-06 by the maintainer (decisions 207, 208, 210, 223 and 234), for
+the task of `10-web-console/06-query-log.md`, "Follow-up hardening" (Codex AZ-001, plan pass
+AR-P-001 to AR-P-012).
+
+- **Context:** every request with a credential read the store on a worker of the runtime, twice:
+  once in the guard of the role and once in its handler. The store has one connection under one
+  lock. A cut of its log (ADR-328), a slow fsync, a slow read and a write of `tadoru accounts`
+  beside the server each hold that lock for as long as they last. Each worker that read waited for
+  it, and DNS, which answers on the same workers, waited too. `POST /api/setup`, an open route,
+  read the token on a blocking thread with no bound, so a stranger chose how many reads waited.
+- **Decision:**
+  1. These reads of `AuthStore` by the API run on a blocking thread, through `auth::read`: the
+     proof of a request in the guard, in the handler and in `GET /api/health`; the lists of the
+     accounts and of the tokens, and the history; the account and the token that a change names;
+     the state of setup; the first check of a setup token; and the account of a login.
+  2. Outside it: the start of the server, and the reads inside the step of a write. One of those
+     is the re-check of a setup token in the step that spends it, which holds a permit of the hash,
+     so at most 4 of those run.
+  3. At most 16 reads hold a place at once (`auth::Reads::AT_ONCE`). A read takes its place before
+     it waits for a thread, and keeps it from its start to its end. A request that stops waiting
+     gives back the place of a read that has not started, and that read never runs. A read that
+     runs keeps its place until its call of the store ends, however long that is.
+  4. The reads of one request wait 3 seconds in all (`auth::Reads::BUDGET`), shared through the
+     task of the request, so the body and the change keep their room in `REQUEST_TIMEOUT`: 3, 10
+     and 20 seconds, and 2 more for the answer of a change that did not settle. Past it, the
+     request answers 503 `accounts-busy`, `dns_auth_reads_late_total` counts it by `stage`
+     (`place`, `thread` or `read`), and one `WARN` line a minute at most says so.
+  5. A try of a token or a session books the keys of its address before its read: its `/64` or its
+     IPv4 address at 30 and its `/48` at 120, failures and tries in flight together. So a flood
+     from a few addresses is cut before it reads (decision 234). The key of its identifier is
+     checked before the read, so an identifier past its limit costs no read, and booked after the
+     read, in one step with the verdict. So the requests of one credential at once are not refused
+     as tries in flight (decision 223): a busy client with one token must not get a false 429, and
+     the socket, which has no key of an address, would have given one. The guesses that are judged
+     keep the same limits, because no await comes between the booking of the identifier and the
+     verdict. A try whose read did not answer counts nothing.
+  6. A proof keeps its order: the credential, its verdict and the forgery token, then the account.
+     The verdict reads the clock after the read of the credential, and a session is judged again
+     by the clock after the read of the account, so a session that ends during either read is
+     refused.
+  7. The store, its one connection, its lock and the cut stay as ADR-328 says. A read still waits
+     for a write or a cut, on its own thread.
+  8. `GET /api/health` on a TCP door with no credential answers that the server lives, with no read.
+     With a credential, it answers 503 `accounts-busy` in a stall, and clears no cookie. The socket
+     keeps its whole report (decision 208).
+  9. The settle of the setup token after a change of an account, and the clean-up after a
+     redemption, run in the blocking step of the change that they follow, after its commit.
+- **Consequences:**
+  - A stall of the store holds no worker. DNS answers that need only a worker go on. A full blocking
+    pool still holds work that needs a blocking thread, such as a DNSSEC validation.
+  - In a stall past the budget, every request with a credential answers 503, and so do a login and
+    setup.
+  - A burst at one identifier costs a read for each try that `check` lets through before its
+    failures count, on the socket too. A burst from one address costs at most the limits of its
+    address in reads at once: 30 for a `/64` or an IPv4 address, 120 for a `/48`. The 16 places
+    bound how many of those reads wait for a thread at once, not how many reads a burst costs. The
+    tries that are judged stay bound by the limits of `Attempts`, as before. The plan had kept the
+    whole reservation before the read, and the tests of the dry run showed a client of 16 requests
+    of one token at once refused with 429 as tries in flight with no stall at all.
+  - More than 30 requests at once with credentials from one `/64` or IPv4 address, while the store
+    is slow, answer 429 `too-many-in-flight` for the extra ones.
+  - A read that runs can outlive its request. At most 16 do, and the shutdown of the runtime bounds
+    the wait for them.
+  - The writes have no bound of their own, as before.
+  - A read connection of its own for these reads is a later task, only where
+    `dns_auth_reads_late_total` shows stalls (decision 207).
+  - Rejected: a read connection of its own now (it makes the server a reader of its own cut, and a
+    slow disk still holds its thread); a thread that owns the store (the effect of the bound, with a
+    rewrite of the store); `block_in_place` (no bound, and not on a current-thread runtime); a
+    budget of 5 seconds and a `REQUEST_TIMEOUT` of 40 (it moves a limit that the manual gives,
+    decision 210).

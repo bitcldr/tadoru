@@ -1068,9 +1068,25 @@ what it adds too.
         There is no `VACUUM`: the unused space inside pages in use stays until the rewrite with the
         server stopped (the task above), and the manual says so. The history keeps account names,
         actor names and token identifiers by design.
-- [ ] Move the reads of accounts, sessions and tokens of the API off the workers of the runtime, so
+- [x] Move the reads of accounts, sessions and tokens of the API off the workers of the runtime, so
       that a cut of the log of auth.sqlite (ADR-328) or a slow disk holds no worker (Codex AZ-001,
       decided by Zeus on 2026-11-04).
+      - What it built (ADR-336, decisions 207, 208, 210, 223 and 234, plan pass AR-P-001 to
+        AR-P-012). The reads of `AuthStore` by the API go through `auth::read`: the proof of each
+        request in the guard, in the handler and in `GET /api/health`, the lists and the history,
+        the account and the token that a change names, the state of setup, the first check of a
+        setup token and the account of a login. The reads inside the step of a write stay in that step.
+        A read runs on a blocking thread. It takes one of 16 places before it waits for a thread,
+        and keeps it from its start to its end. The reads of one request share 3 seconds, which the
+        guard scopes around the request, so the body and the change keep their room in the 35
+        seconds of a request. Past it the request answers 503 `accounts-busy`, and
+        `dns_auth_reads_late_total` counts it by stage. The proof keeps its order and reads the
+        clock after each read. A try of a credential books the keys of its address before the
+        read, and the key of its identifier after it, with the verdict: the plan held all of them
+        over the read, and 16 requests of one token at once then answered 429 with no stall. The
+        settle of the setup token runs in the step of the change.
+- [ ] A read connection of its own for the auth reads, only where `dns_auth_reads_late_total`
+      shows stalls (decision 207).
 - [x] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
       moves to a console release that has them (needs the release workflow).
       - Done on 2026-11-04: the pin `0.1.0-alpha.2` has the filters, the pages by `before` and
