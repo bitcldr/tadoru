@@ -27,9 +27,19 @@ function withPercents<Key extends string>(kept: readonly DonutInput<Key>[]): Don
   return kept.map((part, index) => ({ ...part, percent: (tenths[index] ?? 0) / 10 }))
 }
 
+// One row of what a part holds, in the popover of the part: its words or its code, its count, and
+// a line that says what it is, where the row needs one.
+export type GroupRow = { label: Phrase | string; count: number; info?: Phrase }
+
 // A donut: its parts, and the number in its hole.
-// `missing` is the count of queries that no part counts, where the donut knows it.
-export type Donut<Key extends string = string> = { parts: DonutPart<Key>[]; total: number; missing?: number }
+// `missing` is the count of queries that no part counts, where the donut knows it. `groups` gives
+// the rows of a part that holds other parts, such as Cached, which holds the stale answers.
+export type Donut<Key extends string = string> = {
+  parts: DonutPart<Key>[]
+  total: number
+  missing?: number
+  groups?: Partial<Record<Key, readonly GroupRow[]>>
+}
 
 // The "How answered" donut: the parts of the chart, summed over the range.
 // Each part is keyed by its part of the chart, so it takes its words and its
@@ -53,8 +63,15 @@ export function answeredDonut(hours: readonly Hour[]): Donut<SeriesKey> {
 // The look of one part: its words, the line that says what it means, and its color. `color`
 // fills the ring, and `swatch` is the class of the same color, for the legend and the tip.
 // Tailwind finds a class name only when it is written in full. A code, such as the record type
-// `AAAA`, is data and shows as it is.
-export type PartLook = { label: Phrase | string; meaning: Phrase; color: string; swatch: string }
+// `AAAA`, is data and shows as it is. `facts` are the lines of the popover of the part under its
+// meaning, such as what the part says about the server.
+export type PartLook = {
+  label: Phrase | string
+  meaning: Phrase
+  color: string
+  swatch: string
+  facts?: readonly Phrase[]
+}
 
 const phrase = (key: string): Phrase => ({ key, values: {} })
 
@@ -74,17 +91,21 @@ export type SourceKey = "cached" | "authoritative" | "written" | "blocked" | "fo
 // answers past their time to live and those made from proven denials too, so it says so. The other
 // parts take neutral category shades (ADR-060). Each part keeps its shade and place on the ring.
 // The words and counts of the legend name each part even where neighboring shades are close.
+// Each part by source has one fact in its popover, from the words of the server for its count.
+const sourceFacts = (key: string) => [phrase(`overview.parts.${key}.fact`)]
+
 const sourceLook = (key: string, look: { color: string; swatch: string }): PartLook => ({
   label: phrase(`overview.parts.${key}.label`),
   meaning: phrase(`overview.parts.${key}.meaning`),
+  facts: sourceFacts(key),
   ...look,
 })
 
 export const SOURCE_LOOKS: Readonly<Record<SourceKey, PartLook>> = {
-  cached: { ...ANSWER_LOOKS.cached, meaning: phrase("overview.parts.cached.meaning") },
+  cached: { ...ANSWER_LOOKS.cached, meaning: phrase("overview.parts.cached.meaning"), facts: sourceFacts("cached") },
   authoritative: sourceLook("authoritative", { color: "var(--category-1)", swatch: "bg-category-1" }),
   written: sourceLook("written", { color: "var(--category-2)", swatch: "bg-category-2" }),
-  blocked: ANSWER_LOOKS.blocked,
+  blocked: { ...ANSWER_LOOKS.blocked, facts: sourceFacts("blocked") },
   forwarded: sourceLook("forwarded", { color: "var(--category-5)", swatch: "bg-category-5" }),
   resolved: sourceLook("resolved", { color: "var(--category-4)", swatch: "bg-category-4" }),
 }
@@ -94,6 +115,10 @@ const SOURCE_KEYS = Object.keys(SOURCE_LOOKS) as SourceKey[]
 // The donut by source, and `failed`, the SERVFAIL answers of the range. Failed is a response code,
 // not a source, so it is a line under the ring and not a part.
 export type SourcesDonut = CountedDonut<SourceKey> & { failed: number }
+
+// The three kinds of answer that Cached holds, in the order of its popover: in its time to live
+// (`cached`), past it (`stale`), and made from a denial proved before (`synthesized`).
+const CACHED_KINDS = ["fresh", "stale", "synthesized"] as const
 
 // The parts by source of the range. Cached sums `cached`, `stale` and `synthesized`. Written by this
 // server is `local` less `authoritative`: the answers that the server wrote with no zone, such as
@@ -105,8 +130,16 @@ export function sourcesDonut(hours: readonly Hour[]): SourcesDonut {
   const add = (key: SourceKey, count: number) => counts.set(key, (counts.get(key) ?? 0) + count)
   let missing = 0
   let failed = 0
+  // The rows of Cached, where an hour of the range has sources. An older hour has its cached
+  // answers alone, and they are all in their time to live.
+  const cachedKinds = { fresh: 0, stale: 0, synthesized: 0 }
+  let sourced = false
   for (const hour of hours) {
     failed += hour.failed
+    cachedKinds.fresh += hour.cached
+    cachedKinds.stale += hour.stale ?? 0
+    cachedKinds.synthesized += hour.synthesized ?? 0
+    sourced ||= typeof hour.forwarded === "number"
     const parts: Record<SourceKey, number> =
       typeof hour.forwarded === "number"
         ? {
@@ -125,7 +158,13 @@ export function sourcesDonut(hours: readonly Hour[]): SourcesDonut {
     }
     missing += Math.max(0, hour.queries - counted)
   }
-  return { ...countedDonut(counts, missing), failed }
+  const donut = { ...countedDonut(counts, missing), failed }
+  if (!sourced || (counts.get("cached") ?? 0) === 0) return donut
+  const rows = CACHED_KINDS.map((kind) => ({
+    label: phrase(`overview.parts.cachedKinds.${kind}`),
+    count: cachedKinds[kind],
+  }))
+  return { ...donut, groups: { cached: rows } }
 }
 
 // The line of the failed queries under the ring, or null where none failed.
@@ -279,13 +318,39 @@ function countedDonut<Key extends string>(counts: ReadonlyMap<Key, number>, miss
 // What one part shows in its row of the legend and in its tip. `count` and `share` are the
 // number and the percent, in the forms of the language, such as "48,210" and "18.0%". A part too
 // small for one tenth of a percent shows "<0.1%", so a part that is there never reads as "0.0%".
-export type PartDetail = Pick<PartLook, "label" | "meaning" | "swatch"> & { key: string; count: string; share: string }
+// `facts` are the lines of its popover under the meaning, none where the look has none.
+export type PartDetail = Pick<PartLook, "label" | "meaning" | "swatch"> & {
+  key: string
+  count: string
+  share: string
+  facts: readonly Phrase[]
+}
 
 export function partDetail(part: DonutPart, look: PartLook, lang: string): PartDetail {
-  const { label, meaning, swatch } = look
+  const { label, meaning, swatch, facts = [] } = look
   const share =
     part.count > 0 && part.percent === 0 ? `<${formatShare(0.1, 100, lang)}` : formatShare(part.percent, 100, lang)
-  return { key: part.key, label, meaning, swatch, count: formatCount(part.count, lang), share }
+  return { key: part.key, label, meaning, swatch, count: formatCount(part.count, lang), share, facts }
+}
+
+// The part whose popover is open after a row asks to open or to close (decision 216). A row that
+// opens takes the place of another. A row that closes clears only itself, so the close of the old
+// popover, which can come after the open of the new one, keeps the new one.
+export function openedAfter(now: string | null, key: string, open: boolean): string | null {
+  if (open) return key
+  return now === key ? null : now
+}
+
+// The part that the ring and the legend light: the part under the pointer, or else the part of
+// the open popover. A part that left the ring, such as one that fell to 0 at a poll, lights
+// nothing, so the other parts do not fade with no part lit. Its popover closes too, because the
+// page draws it open only where `openPart` gives its key.
+export function openPart(parts: readonly DonutPart[], opened: string | null): string | null {
+  return opened !== null && parts.some((part) => part.key === opened) ? opened : null
+}
+
+export function litPart(parts: readonly DonutPart[], pointed: string | null, opened: string | null): string | null {
+  return pointed ?? openPart(parts, opened)
 }
 
 // Each count as tenths of a percent, so that they add up to exactly 1,000.

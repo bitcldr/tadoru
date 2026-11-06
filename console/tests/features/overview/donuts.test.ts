@@ -11,7 +11,10 @@ import {
   donutSummary,
   failedPhrase,
   howAnswered,
+  litPart,
   missingPhrase,
+  openedAfter,
+  openPart,
   partDetail,
   SOURCE_LOOKS,
   SOURCES_DONUT,
@@ -130,6 +133,7 @@ test("partDetail gives the words, the number and the percent of a part", () => {
     swatch: "bg-series-answered",
     count: "39,532",
     share: "82.0%",
+    facts: [],
   })
   assert.equal(partDetail(cached as DonutPart, ANSWER_LOOKS.cached, "en").share, "18.0%")
   assert.equal(partDetail(cached as DonutPart, ANSWER_LOOKS.cached, "de").count, "8.678")
@@ -514,7 +518,8 @@ test("the parts by source keep the looks of the chart for Cached and Blocked, an
   ])
   assert.equal(SOURCE_LOOKS.cached.color, ANSWER_LOOKS.cached.color)
   assert.deepEqual(SOURCE_LOOKS.cached.label, ANSWER_LOOKS.cached.label)
-  assert.deepEqual(SOURCE_LOOKS.blocked, ANSWER_LOOKS.blocked)
+  // Blocked keeps the look of the chart, and adds the fact of its popover.
+  assert.deepEqual(SOURCE_LOOKS.blocked, { ...ANSWER_LOOKS.blocked, facts: SOURCE_LOOKS.blocked.facts })
   assert.deepEqual(
     [SOURCE_LOOKS.authoritative, SOURCE_LOOKS.written, SOURCE_LOOKS.forwarded, SOURCE_LOOKS.resolved].map(
       (look) => look.color,
@@ -547,6 +552,71 @@ test("the Cached part of the donut by source is more than the cached answers of 
   const chart = answeredDonut(hours).parts.find((part) => part.key === "cached")?.count ?? 0
   assert.equal(chart, 30)
   assert.equal(cached, 35)
+})
+
+// Decision 216: each row of the legend opens a popover with the meaning of its part and more facts.
+// A part by source has one fact, from the words of the server for its count.
+test("each part by source has a fact for its popover, and the four parts of the chart have none", () => {
+  for (const [key, look] of Object.entries(SOURCE_LOOKS)) {
+    assert.equal(look.facts?.length, 1, key)
+    for (const fact of look.facts ?? []) assert.equal(typeof english(fact.key), "string", fact.key)
+  }
+  assert.deepEqual(partDetail({ key: "cached", count: 3, percent: 50 }, SOURCE_LOOKS.cached, "en").facts, [
+    { key: "overview.parts.cached.fact", values: {} },
+  ])
+  for (const look of Object.values(ANSWER_LOOKS)) {
+    assert.deepEqual(partDetail({ key: "answered", count: 3, percent: 50 }, look, "en").facts, [])
+  }
+})
+
+// The popover of Cached says what it holds: the answers in their time to live, the stale ones and
+// the synthesized ones. An hour of an older build has its cached answers alone.
+test("sourcesDonut gives the rows of Cached, which add up to its part", () => {
+  const donut = sourcesDonut([hour(0, { queries: 50, cached: 20, blocked: 5 }), hour(1, BY_SOURCE)])
+  const rows = donut.groups?.cached ?? []
+  assert.deepEqual(
+    rows.map(({ label, count }) => [label, count]),
+    [
+      [{ key: "overview.parts.cachedKinds.fresh", values: {} }, 50],
+      [{ key: "overview.parts.cachedKinds.stale", values: {} }, 2],
+      [{ key: "overview.parts.cachedKinds.synthesized", values: {} }, 3],
+    ],
+  )
+  const cached = donut.parts.find((part) => part.key === "cached")?.count
+  assert.equal(
+    rows.reduce((sum, row) => sum + row.count, 0),
+    cached,
+  )
+  for (const { label } of rows) if (typeof label !== "string") assert.equal(typeof english(label.key), "string")
+})
+
+test("sourcesDonut gives no rows of Cached where no hour has sources, or where nothing is cached", () => {
+  assert.equal(sourcesDonut([hour(0, { queries: 50, cached: 20, blocked: 5 })]).groups, undefined)
+  const none = { ...BY_SOURCE, cached: 0, stale: 0, synthesized: 0, queries: 55 }
+  assert.equal(sourcesDonut([hour(0, none)]).groups, undefined)
+})
+
+// One popover is open at a time. A second row takes the place of the first, whether the close of
+// the first or the open of the second comes first.
+test("openedAfter opens a part, closes it, and gives the place to a second row", () => {
+  assert.equal(openedAfter(null, "cached", true), "cached")
+  assert.equal(openedAfter("cached", "cached", false), null)
+  assert.equal(openedAfter(openedAfter("cached", "cached", false), "blocked", true), "blocked")
+  assert.equal(openedAfter(openedAfter("cached", "blocked", true), "cached", false), "blocked")
+})
+
+// A part that leaves the ring at a poll closes its popover and lights nothing, so the other parts
+// do not fade.
+test("openPart and litPart light the part of the open popover only while it is a part", () => {
+  const parts = sourcesDonut([hour(0, BY_SOURCE)]).parts
+  assert.equal(openPart(parts, "blocked"), "blocked")
+  assert.equal(litPart(parts, null, "blocked"), "blocked")
+  // The part under the pointer wins over the part of the popover.
+  assert.equal(litPart(parts, "cached", "blocked"), "cached")
+  assert.equal(litPart(parts, null, null), null)
+  const gone = sourcesDonut([hour(0, { ...BY_SOURCE, blocked: 0, queries: 85 })]).parts
+  assert.equal(openPart(gone, "blocked"), null)
+  assert.equal(litPart(gone, null, "blocked"), null)
 })
 
 // The page asks howAnswered which donut to show, from the probe of the sources and the hours.

@@ -457,12 +457,41 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 - The legend sits beside the ring when the panel is 21rem wide or more, and under the ring in a
   narrower panel. A container query decides, so the width of the panel counts, not of the
   window. Each row of the
-  legend gives the words, the number and the percent of its part, and under them a line that says
-  what the part means, such as "Answered from a zone of this server". The key of that line is the
-  `meaning` of the look of the part. `partDetail(part, look, lang)` in `features/overview/donuts.ts` gives
-  the words, the number and the percent of a row and of a tip. `look` is the `PartLook` of the
-  part: its words or its code, its meaning and its color. `ANSWER_LOOKS`, `TYPE_LOOKS` and
-  `TRANSPORT_LOOKS` and `SOURCE_LOOKS` give them, and `Donut` takes them as `looks`.
+  legend gives the swatch, the words, the number and the percent of its part. `partDetail(part, look, lang)` in `features/overview/donuts.ts` gives
+  the words, the number, the percent, the meaning and the facts of a row, of its popover and of a
+  tip. `look` is the `PartLook` of the part: its words or its code, its meaning, such as "Answered
+  from a zone of this server", its color, and its `facts`, the lines of its popover. `ANSWER_LOOKS`,
+  `TYPE_LOOKS` and `TRANSPORT_LOOKS` and `SOURCE_LOOKS` give them, and `Donut` takes them as `looks`.
+- Each row of the legend is a button that opens a popover (decision 216). The maintainer asked
+  on 2026-11-06 for the description in a popover, with more information where it helps. Zeus chose
+  the rest: the row keeps its look, and the popover opens on a click, a tap, Enter and Space, not
+  on a resting pointer, which still lights the part. Escape and a press outside close it, and the
+  focus goes back to the row. The popover has the words and the swatch of the part as its title,
+  the meaning as its description, the number as "Queries" and the percent as "Share of the ring",
+  what the part holds under "It holds" where the donut gives it, and the facts of the part. It is
+  at most as wide as the screen, so it fits at 360 px. The meaning left the row and lives only in
+  the popover, so the legend is shorter (decision 221 of the maintainer).
+- Where the popover does not fit under its row, it moves up only as far as it must to fit on the
+  screen, over its row and the rows near it (`collisionAvoidance` with `shift`, and `sticky`). The
+  default flips it to the top of the row, over the rows above and the ring. So the ring stays in
+  view. The positioner of `PopoverContent` takes no such option, so `donut.tsx` draws the popup
+  with its look.
+- `openedAfter(now, key, open)` gives the part whose popover is open after a row opens or closes.
+  A row that opens takes the place of another, and a row that closes clears only itself. The page
+  draws a popover open only where `openPart(parts, opened)` gives its key, so a part that leaves
+  the ring at a poll closes its popover. `litPart(parts, pointed, opened)` gives the part that the
+  ring and the legend light: the part under the pointer, or else the part of the open popover.
+- `groups` of a donut gives the rows of a part that holds other parts, as `GroupRow`: words or a
+  code, a count, and a line of what it is where the row needs one. `sourcesDonut` gives the rows of
+  Cached where an hour of the range has sources: "In its time to live" (`cached`), "Past its time
+  to live" (`stale`) and "Made from a denial proved before" (`synthesized`). They add up to Cached.
+- Each part by source has one fact, from the words of the server for its count in `Hour` and in
+  its manual: what many stale answers can show, that an authoritative answer asked no other server,
+  with the zones of the user and names such as `localhost`, the answers with no zone such as
+  REFUSED, SERVFAIL or FORMERR, that a name blocked on its question reaches no upstream server
+  (the alias test of a blocklist runs after an upstream answered), that a forwarded one went to an
+  upstream server of the settings, and how a resolved one walks down from the closest servers
+  that it knows. The four parts of the chart on an older server have no fact.
 - A part above 0 whose percent rounds to 0.0 shows "<0.1%", so a part that is there never reads
   as 0.
 - The hole of "How answered" gives the queries of the range, the number of the card "Queries", with
@@ -479,11 +508,10 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   the legend.
 - The part of the tip grows outward by 6 px, and the other parts fade to 45%. Its row of the
   legend gets the `muted` background. The pointer on a row of the legend does the same, without a
-  tip, because the row already holds those words.
-- The ring takes no keyboard focus, and a screen reader skips it. The legend holds every word
-  and number of the tip as text, so the keyboard and the screen reader miss nothing. A row of the
-  legend does nothing, so it is not a tab stop either. The maintainer asked for the tip on
-  2026-11-01.
+  tip, because the row and its popover hold those words.
+- The ring takes no keyboard focus, and a screen reader skips it. The rows of the legend and their
+  popovers hold every word and number of the tip, so the keyboard and the screen reader miss
+  nothing. The maintainer asked for the tip on 2026-11-01.
 - The legend has the title of the panel as its name. A line for a screen reader gives the queries
   of the hole and the biggest part with its percent (`donutSummary`).
 - A donut draws only in the browser, after its data arrives, as the chart does.
@@ -785,6 +813,18 @@ lists:
 | `overview.donut.counted_one`                   | The ring counts {{count, number}} query.                                                                                                             |
 | `overview.donut.counted`                       | The ring counts {{count, number}} queries.                                                                                                           |
 | `overview.donut.biggest`                       | The biggest part is {{part}}, with {{share}}.                                                                                                        |
+| `overview.donut.info.queries`                  | Queries                                                                                                                                              |
+| `overview.donut.info.share`                    | Share of the ring                                                                                                                                    |
+| `overview.donut.info.holds`                    | It holds                                                                                                                                             |
+| `overview.parts.cached.fact`                   | A stale answer goes out when no current answer came in time. Many of them can show an outage of the upstream servers.                                |
+| `overview.parts.cachedKinds.fresh`             | In its time to live                                                                                                                                  |
+| `overview.parts.cachedKinds.stale`             | Past its time to live                                                                                                                                |
+| `overview.parts.cachedKinds.synthesized`       | Made from a denial proved before                                                                                                                     |
+| `overview.parts.authoritative.fact`            | This server holds the zone and asked no other server. The Zones page lists your zones. The server also answers some names itself, such as localhost. |
+| `overview.parts.resolved.fact`                 | In the recursive mode, this server walks down from the root to the zone of the name. It starts at the closest servers that it already knows.         |
+| `overview.parts.forwarded.fact`                | The cache had no current answer, so this server asked an upstream server that its settings name.                                                     |
+| `overview.parts.written.fact`                  | It counts the answers that this server wrote with no zone, such as REFUSED, SERVFAIL or FORMERR.                                                     |
+| `overview.parts.blocked.fact`                  | A blocklist matched the name, so the device got the blocked answer. A name blocked on its question reaches no upstream server.                       |
 | `overview.typeParts.other`                     | Other                                                                                                                                                |
 | `overview.typeParts.otherMeaning`              | Every other record type                                                                                                                              |
 | `overview.typeParts.missing_one`               | {{count, number}} query has no record type. An older Tadoru release counted it.                                                                      |
@@ -897,6 +937,10 @@ lists:
       hour of the chart is `true` (decision 212 of the maintainer), also on an empty card and an
       empty chart. The chart takes the note from the times where no hour it draws is behind
       (decision 218). `counting` keeps no note.
+- [x] Make each row of the legend of a donut a button that opens a popover with the words, the
+      number, the percent, the meaning and the facts of its part, and the rows of Cached (decision
+      216: the maintainer asked for the description in a popover with more information, and Zeus
+      chose the defaults). Give the parts of "How answered" their facts.
 
 ## Testing
 
@@ -969,7 +1013,13 @@ lists:
   neutral ramps of ADR-060, the tokens of `app/globals.css`, and `partDetail` with a code and with words.
   `donutSummary` gives the biggest part, the first of a tie, nothing for an empty donut, and "in
   all" only where every query has a part. `missingPhrase` gives no line for 0, and its count
-  otherwise. Each swatch is a whole literal of the source.
+  otherwise. Each swatch is a whole literal of the source. Each part by source has one fact with
+  its text, and the parts of the chart have none. The rows of Cached add up to its part, and a
+  range with no sources or no cached answer gives none.
+  `openedAfter` opens a part, closes it, gives the place to a second row in either order of the
+  two events, and `openPart` and `litPart` light nothing for a part that left the ring.
+- `tests/features/overview/donut.test.ts`, from the source: a row of the legend opens its popover
+  from a button, not on a resting pointer.
 - `tests/features/overview/card-data.test.ts`: the sums of the cards and the rule count. The
   response times are the three bands of the answer, a range with no queries is empty, a range
   whose hours keep no bands has no figures, `since` shows only where hours were left out and it is

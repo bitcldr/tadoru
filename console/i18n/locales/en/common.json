@@ -1178,27 +1178,45 @@
       "total": "{{count, number}} queries in all.",
       "counted_one": "The ring counts {{count, number}} query.",
       "counted": "The ring counts {{count, number}} queries.",
-      "biggest": "The biggest part is {{part}}, with {{share}}."
+      "biggest": "The biggest part is {{part}}, with {{share}}.",
+      "info": {
+        "queries": "Queries",
+        "share": "Share of the ring",
+        "holds": "It holds"
+      }
     },
     "parts": {
       "cached": {
-        "meaning": "Answered from the cache, also past its time to live or from a denial proved before"
+        "meaning": "Answered from the cache, also past its time to live or from a denial proved before",
+        "fact": "A stale answer goes out when no current answer came in time. Many of them can show an outage of the upstream servers."
+      },
+      "cachedKinds": {
+        "fresh": "In its time to live",
+        "stale": "Past its time to live",
+        "synthesized": "Made from a denial proved before"
       },
       "authoritative": {
         "label": "Authoritative",
-        "meaning": "Answered from a zone of this server"
+        "meaning": "Answered from a zone of this server",
+        "fact": "This server holds the zone and asked no other server. The Zones page lists your zones. The server also answers some names itself, such as localhost."
       },
       "resolved": {
         "label": "Resolved",
-        "meaning": "Walked from the root by this server"
+        "meaning": "Walked from the root by this server",
+        "fact": "In the recursive mode, this server walks down from the root to the zone of the name. It starts at the closest servers that it already knows."
       },
       "forwarded": {
         "label": "Forwarded",
-        "meaning": "Asked of an upstream server"
+        "meaning": "Asked of an upstream server",
+        "fact": "The cache had no current answer, so this server asked an upstream server that its settings name."
       },
       "written": {
         "label": "Written by this server",
-        "meaning": "An answer with no zone, such as a refusal of this server"
+        "meaning": "An answer with no zone, such as a refusal of this server",
+        "fact": "It counts the answers that this server wrote with no zone, such as REFUSED, SERVFAIL or FORMERR."
+      },
+      "blocked": {
+        "fact": "A blocklist matched the name, so the device got the blocked answer. A name blocked on its question reaches no upstream server."
       },
       "failed_one": "{{count, number}} query failed with SERVFAIL.",
       "failed": "{{count, number}} queries failed with SERVFAIL.",
