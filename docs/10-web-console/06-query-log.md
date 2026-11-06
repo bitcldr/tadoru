@@ -968,7 +968,14 @@ what it adds too.
               and 64 bytes a row of temporary files for the `UPDATE`. It reads the header, the
               count of the lists and four seeks, each a query of its own, which a test holds to a
               few SQLite steps at any size (RC-001).
-      - [ ] The fold of a redaction of `client` in the quick figure.
+      - [x] The fold of a redaction of `client` in the quick figure.
+            - What it built. The waiting hours run from the hour before the first waiting row to
+              the last, from two more seeks. Each counts with full lists of the longest keys,
+              written and freed, which a test holds to what SQLite takes for 1,001 keys of 1,004
+              bytes at pages of 4, 8 and 16 KiB (RC-002). The sorts: the one over every waiting
+              row, an update too, and those of one hour at a time, whose rows are counted up to
+              200,000 an hour in at most 24 hours (RC-R2-002, RC-R2-005). A log of 1 GiB with a
+              small waiting hour fits a half-full disk of 32 GiB, which a test holds.
       - [ ] The exact figure, where the quick one does not fit the free space.
       - [ ] The refusal: 507 `no-room` where the disk of the log does not hold the redaction.
       - [ ] SQLite's temporary directory checked on its own disk.
