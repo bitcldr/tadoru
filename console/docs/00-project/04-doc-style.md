@@ -84,6 +84,9 @@ The scope `plans` is for a plan in `docs/plans/`. A change that spans the consol
 
 The subject says what changed. The body says why, and what was considered and rejected.
 
+Do not wrap the body. Each paragraph of the body is one line, however long, and so is each item of a
+list. A blank line separates two paragraphs. The maintainer chose this on 2026-11-05.
+
 Nothing goes after the last paragraph: no `Co-Authored-By`, and no generated-by line. A pull request
 body follows the same rule.
 
