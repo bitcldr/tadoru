@@ -1,0 +1,7 @@
+0$TTL 300
+@ IN SOA ns admin 1 3600 600 604800 300 ;;refreshed=2026-10-21T12:00:00Z
+@ IN NS ns
+ns IN A 192.0.2.1 ; see ;refreshed=2020-01-01T00:00:00Z
+www IN A 192.0.2.80 ;refreshed=2026-10-21T12:00:00Z see a;refreshed=b
+;off old IN A 192.0.2.9 ; ;refreshed=junk
+crlf IN A 192.0.2.7 ; a CRLF line

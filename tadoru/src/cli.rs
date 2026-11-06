@@ -1391,8 +1391,9 @@ fn checkpoint_answered(id: &zone::ZoneId, answer: &crate::socket::Answer) -> Res
             );
             if text.as_deref() == Some("export") {
                 println!(
-                    "The new records.zone of zone {id} is the export of the zone, so the comments \
-                     and the layout of the old file are gone. The revisions before {revision} \
+                    "The new records.zone of zone {id} is the export of the zone, so it keeps the \
+                     comment of each record and drops the other comments and the layout of the old \
+                     file. The revisions before {revision} \
                      keep the old text"
                 );
             }
@@ -1458,9 +1459,9 @@ fn checkpoint_said(id: &zone::ZoneId, done: &config::StoppedCheckpoint) -> Vec<S
             }
             if !done.layout_kept {
                 lines.push(format!(
-                    "The new records.zone of zone {id} is the export of the zone, so the comments \
-                     and the layout of the old file are gone. The revisions before {} keep the old \
-                     text",
+                    "The new records.zone of zone {id} is the export of the zone, so it keeps the \
+                     comment of each record and drops the other comments and the layout of the old \
+                     file. The revisions before {} keep the old text",
                     applied.revision
                 ));
             }

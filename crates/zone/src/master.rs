@@ -548,6 +548,14 @@ pub struct File {
     /// `records`, in the order of the text (ADR-156). A `Refreshed`, so a time that no mark holds
     /// never leaves the reader (review B1N-005).
     pub refreshed: Vec<(usize, crate::Refreshed)>,
+    /// The comment of each record of `records` that has one, by its place in `records`, in the
+    /// order of the text: the text after the marks of the comment on the line where the record
+    /// ends (ADR-334 point 1). A comment on a line of its own, inside parentheses, or on the line of
+    /// a directive or an ANAME is no comment of a record.
+    pub comments: Vec<(usize, crate::RecordComment)>,
+    /// The comment of each record of `off`, by its place in `off`: the comment of its `;off` line,
+    /// after the record.
+    pub off_comments: Vec<(usize, crate::RecordComment)>,
     /// The files of the map that no `$INCLUDE` reached, by name.
     pub unread: Vec<String>,
     /// Whether an `$INCLUDE` line read another file, so the records come from more than one file.
@@ -943,8 +951,12 @@ impl<'a> Reader<'_, 'a, '_> {
                 }));
             }
             after_off = entry.off || (after_off && directive);
+            let comment = entry
+                .comment
+                .as_ref()
+                .and_then(|comment| record_comment(text, comment));
             let Some(include) = self
-                .entry(&entry, &mut origin, &mut owner, in_start)
+                .entry(&entry, comment, &mut origin, &mut owner, in_start)
                 .map_err(in_file)?
             else {
                 continue;
@@ -1034,11 +1046,14 @@ impl<'a> Reader<'_, 'a, '_> {
         Ok((file, text))
     }
 
-    /// Read one entry into the file, or say which file it includes. `origin` and `owner` are those
-    /// of the file the entry is in. `in_start` says the entry is one of the document.
+    /// Read one entry into the file, or say which file it includes. `comment` is the comment of
+    /// the line where the entry ends, after its marks, which the record of the entry takes.
+    /// `origin` and `owner` are those of the file the entry is in. `in_start` says the entry is one
+    /// of the document.
     fn entry(
         &mut self,
         entry: &Entry,
+        comment: Option<crate::RecordComment>,
         origin: &mut Name<'static>,
         owner: &mut Option<Name<'static>>,
         in_start: bool,
@@ -1247,6 +1262,9 @@ impl<'a> Reader<'_, 'a, '_> {
         // and whose inherited lifetime and the owner below it `apply` keeps.
         if entry.off {
             self.kept(entry, origin, in_start, words, || Held::Off(record.clone()));
+            if let Some(comment) = comment {
+                self.file.off_comments.push((self.file.off.len(), comment));
+            }
             self.file.off.push(record);
             return Ok(None);
         }
@@ -1270,6 +1288,9 @@ impl<'a> Reader<'_, 'a, '_> {
             self.file
                 .refreshed
                 .push((self.file.records.len(), mark.time));
+        }
+        if let Some(comment) = comment {
+            self.file.comments.push((self.file.records.len(), comment));
         }
         self.file.records.push(record);
         Ok(None)
@@ -1300,6 +1321,19 @@ impl<'a> Reader<'_, 'a, '_> {
             });
         }
     }
+}
+
+/// The comment of a record in the comment `comment` of the file text `text`: the text after its
+/// mark, or after its `;` where it has none, with the blanks at both ends removed (ADR-334 point 1).
+/// `None` where only blanks are left. The cut takes a comment only on the line where an entry ends
+/// and outside parentheses, so a comment on a line of its own or inside parentheses never comes
+/// here.
+fn record_comment(text: &str, comment: &Comment) -> Option<crate::RecordComment> {
+    let after = comment
+        .mark
+        .as_ref()
+        .map_or(comment.span.start + 1, |mark| mark.span.end);
+    crate::RecordComment::read(text.get(after..comment.span.end)?)
 }
 
 /// The start of the `;refreshed=` mark of a time (ADR-156 point 5).

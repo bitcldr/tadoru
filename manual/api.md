@@ -3853,7 +3853,7 @@ What a checkpoint answers.
 | `command` | string | no | The command of the checkpoint, where it made one. |
 | `result` | [`CheckpointResult`](#schema-checkpointresult) | yes | `made`, where the command of this request wrote a revision, or `already`, where the running revision has the zone at its files and nothing was written. |
 | `revision` | integer | yes | The revision that holds the zone at its files: the one the command made, or the one that runs. |
-| `text` | [`CheckpointText`](#schema-checkpointtext) | no | `kept`, where the new `records.zone` kept the comments and the layout of the file, or `export`, where it is the export of the zone, which has no comments. Absent where nothing was made, or where a repeat of a key answers from the ledger, which does not keep it. |
+| `text` | [`CheckpointText`](#schema-checkpointtext) | no | `kept`, where the new `records.zone` kept the comments and the layout of the file, or `export`, where it is the export of the zone, which keeps the comment of each record and drops the other comments and the layout. Absent where nothing was made, or where a repeat of a key answers from the ledger, which does not keep it. |
 | `zone` | string | yes | The id of the zone. |
 
 <a id="schema-clientgroup"></a>

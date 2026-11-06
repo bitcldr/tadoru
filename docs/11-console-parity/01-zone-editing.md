@@ -103,7 +103,14 @@ several lines. A record turned off takes the comment of its `;off` line in the s
   each record that has one.
 - The reader takes a comment of any length in a file. A file that runs today keeps loading, and its
   comments show in the console. Every writer keeps such a comment whole: the journal, the replay,
-  the checkpoint and the export (review ZE-P-004).
+  the checkpoint and the export (review ZE-P-004). One case changes the text (decision 269, which
+  replaces decision 244). On a line with a `;refreshed=` mark, a comment with a word that starts
+  `;refreshed=` would read as a second mark. A file holds such a comment only on a record with no
+  mark, which an update then gives a time. The export, and so a checkpoint that falls back to it,
+  keeps the comment on the line of the record and writes each such word with a space after the
+  `;`, as `; refreshed=`. It reads back as text of the comment, so it stays the note of the record
+  through every export, and the checkpoint that writes it logs one warning that names the record.
+  The bound of ADR-094 counts one more octet for each such word.
 - The API and the import of a zone file set a comment of 1 to 1,024 octets of UTF-8. A control
   character (U+0000 to U+001F, U+007F, and U+0080 to U+009F) is refused. So is a blank at either
   end. So is a word that starts with `;refreshed=` or `;expires=`, which the reader reads as a second
@@ -775,7 +782,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       not serve. A stub has no `ns_ttl` in its read, as it takes none in `zone.toml`.
       `ZoneDefaults::ns_lifetime` holds the four levels, and the record change and the read both
       call it, so the two cannot differ.
-- [ ] 5. `zone`: the comment of a record, read. The reader keeps the comment of the line where each
+- [x] 5. `zone`: the comment of a record, read. The reader keeps the comment of the line where each
       record ends, after its marks, for a served record and for an `;off` line. `Zone` holds `Notes`
       by identity, and the comment of its SOA apart. `Zone::export` writes each comment. The bound
       of ADR-094 counts it. The oracle of `zone_read` reads comments. `manual/zones.md`. Tests:
@@ -783,6 +790,30 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a comment after the `)` of a record of several lines, inside the parentheses, and on a line
         of its own
       - a comment of 70,000 octets in a file that loads, and the comment of the SOA
+
+      What it built: `zone::RecordComment` and `zone::Notes`, with `Zone::notes_of`,
+      `Zone::comment_of`, `Zone::soa_comment` and `Zone::notes`. `master::File` gives the comment of
+      each record by its place, and the comment of an ANAME or a directive is none. The export
+      writes each comment after the marks, as `; <comment>` with none, and after the `)` of the SOA.
+      On a line with a mark, a comment with a word that starts `;refreshed=` keeps its line, and the
+      export writes that word as `; refreshed=` (decision 269, `Zone::comment_as_written`), and the
+      checkpoint that writes it logs a warning that names the record. A zone with no comment exports
+      as before. `Zone::text_bound` counts each comment and 3 more, and one more for each such word.
+      The frame of the journal carries no note yet (task 7). The oracle
+      `tests/support/comment_rules.rs` reads the comment of the last line of each entry, and the
+      text without comments reads as the same zone. The operator texts of the checkpoint and of
+      `zone export` say that the export keeps the comment of each record.
+
+      With it, in the same commit (decision 268): the carry of the notes, taken from task 8 so
+      that no writer drops a comment. Each change of records keeps the notes of the
+      records that stay, served or off, and the comment of the SOA. The fold drops the notes of a
+      record that left mid-run, as the replay one by one does, and tracks only the identities with
+      notes (review CR-003). `Change::text_bound_after` counts the comment of each record that
+      leaves or joins. The checkpoint compares the notes and the comment of the SOA, so a kept text
+      that lost or brought back a comment gives way to the export, and it keeps the bound of the
+      zone that its text reads back as (reviews CR-002, CR-A-001, CR-A-002). It compares each
+      comment as the export writes it. The commit passes about 400 lines by a size exception
+      (decision 268).
 - [ ] 6. `zone`: the mark `;expires=`, read and exported where the reader is told that the zone has
       `record_expiry`, with each refusal of "The expiry time of a record". The bound of ADR-094
       counts it. The oracle of `zone_read` reads it. Tests:
@@ -796,8 +827,9 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a frame with no note equals a frame of today, octet by octet, against a literal
       - a note with a comment of 70,000 octets
       - damage: a section with a count of 0, and a second note of one identity
-- [ ] 8. `zone`: the replay and the fold of notes, and the rule of the serial of "The notes in the
-      journal". The fuzz target `replay_fold` holds the notes to a model of its own. Tests:
+- [ ] 8. `zone`: the replay and the fold of notes, and the rule of the serial of "The notes
+      in the journal". The carry of the notes through a change and the fold landed with task 5. The
+      fuzz target `replay_fold` holds the notes to a model of its own. Tests:
       - a note applies after the removals and the adds
       - a record removed and added again keeps its notes, and a record that leaves loses them
       - a frame of times alone, of notes alone and of both keeps its serial

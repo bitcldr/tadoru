@@ -45,7 +45,8 @@ pub struct Checkpointed {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// `kept`, where the new `records.zone` kept the comments and the layout of the file, or
-    /// `export`, where it is the export of the zone, which has no comments. Absent where nothing
+    /// `export`, where it is the export of the zone, which keeps the comment of each record and
+    /// drops the other comments and the layout. Absent where nothing
     /// was made, or where a repeat of a key answers from the ledger, which does not keep it.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]

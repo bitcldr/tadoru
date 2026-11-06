@@ -602,8 +602,9 @@ command takes no lock and reads no root, so it works with or without a server.
 
 `zone export` prints a zone as one master file. BIND reads the text, and so does `zone import`. A
 record with a refresh time ends its line with its `;refreshed=` mark, which another server reads as
-a comment. A zone with ANAME records prints them too, and the command names them on standard error,
-because this server alone reads those lines.
+a comment. Each record keeps its comment at the end of its line ([The comment of a
+record](zones.md#the-comment-of-a-record)). A zone with ANAME records prints them too, and the
+command names them on standard error, because this server alone reads those lines.
 
 Run `zone export` as the user of the server or as root. It asks the server over its socket, or it
 takes the lock of the state root and reads `control.sqlite`, and each of them is the server's
@@ -710,11 +711,13 @@ ns.lab.test. 300 IN A 192.0.2.53 ; changed 2026-11-01T10:00:00Z
 ;off www.lab.test. 300 IN A 192.0.2.9 ; changed 2026-11-01T10:01:01Z
 ```
 
-A record whose last change this server saw ends its line with a comment, `; changed <time>`, in
-UTC. A master file ignores the comment, so the output still reads as a master file. A record with
-no known time has no comment: a record from before the server kept times, every record after a
-restore of a backup, every record of a zone changed while the server was stopped, and a zone where
-the server could not keep a time exact ([Change times of records that are not
+A record whose last change this server saw ends its line with a comment, `; changed <time>`, in UTC.
+A master file reads it as a comment, so the output still reads as a master file. If you import the
+output into a zone, each such text becomes the comment of its record, as `changed <time>`. Delete
+the comments first where you do not want them. A record with no known time has no comment: a record
+from before the server kept times, every record after a restore of a backup, every record of a zone
+changed while the server was stopped, and a zone where the server could not keep a time exact
+([Change times of records that are not
 known](troubleshooting.md#change-times-of-records-that-are-not-known)). Each machine keeps its own
 times. `--json` gives the time of each record as `modified_at`, in seconds since 1970, and leaves
 the field out where there is no time.
@@ -820,12 +823,12 @@ the command says so.
 
 The new `records.zone` keeps the comments and the layout of the old one where that text fits. It
 must fit what the other zones leave of the room of the set. Otherwise the command writes the export
-of the zone, as `zone export` prints it, and says that the comments are gone. The revisions before
-it keep the old text. To count that room, the command first reads the running revision with the
-journal of each zone. It reads them as the next start does, and writes nothing while it reads. The
-start repairs some journals first, such as a torn append that it cuts. Such a zone counts one whole
-master file.
-Where that read fails, the command says why, and a checkpoint that it makes writes the export.
+of the zone, as `zone export` prints it, and says so. The export keeps the comment of each record
+and drops the other comments and the layout. The revisions before it keep the old text. To count
+that room, the command first reads the running revision with the journal of each zone. It reads them
+as the next start does, and writes nothing while it reads. The start repairs some journals first,
+such as a torn append that it cuts. Such a zone counts one whole master file. Where that read fails,
+the command says why, and a checkpoint that it makes writes the export.
 
 The audit records the checkpoint with the origin `api` and the name of the user who ran it. While
 the server runs, the command goes to it over the socket as `POST /api/zones/{id}/checkpoint`. The

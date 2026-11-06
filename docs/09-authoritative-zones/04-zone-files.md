@@ -178,6 +178,25 @@ follows it. Any other comment is a comment, such as `; refreshed=` and `;REFRESH
     `;off ;refreshed=` line gives the refusal of a mark on an `;off` line.
 - A zone that is not a primary refuses a mark in the check of the configuration.
 
+### The comment of a record
+
+The comment on the line where a record ends, after its mark, is the comment of the record (ADR-334
+point 1). The reader keeps it for a served record and for the record of an `;off` line, with the
+blanks at both ends removed, and of any length. A comment on a line of its own, inside the
+parentheses of a record of several lines, on a directive or on an ANAME line belongs to no record.
+`Zone` holds the comments as `Notes` by the identity of each record, and the comment of the SOA
+apart, because each move of the serial gives the SOA another identity. A note is no data of a
+record: no answer, transfer, serial or digest reads it. Each change of records keeps the notes of
+the records that stay, served or off, and carries the comment of the SOA to the new SOA. A record
+that leaves the zone loses its notes. A fold of the journal drops the notes of a record that leaves
+in one transaction and comes back in a later one, as the replay one by one does, and it looks only
+at the identities that hold notes. A checkpoint takes its kept text only where it reads back with
+the notes of the zone at the head and the comment of its SOA. A text that lost a comment, such as
+the `;off` line of a record of several lines that `Document::apply` writes anew, or that brings back
+a comment that the head dropped, gives way to the export. The checkpoint keeps the bound of the zone
+that its text reads back as. The journal carries no note yet
+(`11-console-parity/01-zone-editing.md`, tasks 7 and 8).
+
 ### `$INCLUDE`
 
 - The file named by `$INCLUDE` is a file of the same zone directory, with a name that ends in
@@ -420,6 +439,12 @@ BIND covers zones without ANAME. The rest of the export:
   form that the reader refuses, so the export writes the bytes instead, and the zone reads back.
 - The disabled records of `07-zone-types.md` as `;off` lines, and the refresh times of
   `05-dynamic-updates.md` as comments (ADR-069).
+- The comment of each record at the end of the line where it ends: after its mark, as `; <comment>`
+  on a line with no mark, on an `;off` line too, and after the `)` of the SOA (ADR-334 point 1).
+  After a mark, a comment with a word that starts `;refreshed=` would read as a second mark, so the
+  export writes each such word as `; refreshed=` and keeps the comment on the line of the record
+  (decision 269, `Zone::comment_as_written`). It reads back as text of the same comment, and a
+  checkpoint compares each comment in that form. A zone with no comment exports as before.
 
 The writer is `crates/zone/src/export.rs`. It writes every record that `Zone::holds` gives and every
 ANAME set, sorted by owner in the canonical order and, within an owner, SOA, then NS, then the other
