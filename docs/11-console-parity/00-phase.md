@@ -10,8 +10,10 @@ engine of a later phase stays with that phase, and the list at the end of this f
 
 ## Exit criteria
 
-- [ ] A record carries a comment and an expiry time through the API. At the expiry time, the
-      record leaves the zone, and the journal of the zone holds the change.
+- [ ] A record carries a comment and an expiry time through the API, in a zone that turns the
+      expiry times on. At the expiry time, the record leaves the zone, and the journal of the zone
+      holds the change. After a jump of the clock or a restart, no record leaves before its time
+      until the clock ends a quiet hour with a time client or the operator resumes it.
 - [ ] A zone file imports through the API, as a new zone and into a zone that exists.
 - [ ] A list file uploads through the API and blocks its names in the next revision. A source of
       plain names allows those names.
@@ -37,12 +39,17 @@ engine of a later phase stays with that phase, and the list at the end of this f
 
 1. `01-zone-editing.md` - the fields of a record that the reference server has and Tadoru lacks: a
    comment, an expiry time for one record, and a flag that replaces the records of the same name
-   and type. The serial scheme and a zone file in `POST /api/zones`. An import into a zone that
-   exists. A default TTL for NS records. The record
-   routes are tasks of `09-authoritative-zones/07-zone-types.md`, and this feature extends them.
-   The expiry time of one record is a design of its own beside the aging of ADR-069. A comment
-   that the API reads back and a mark of an expiry time extend the master file. ADR-069 says
-   that its marks are the only extension, so this feature needs an ADR that supersedes that rule.
+   and type. The serial scheme of a new zone, in `POST /api/zones` and in the import of a new
+   zone from a zone file. The zone file of a new zone stays on `PUT /api/zones/{id}/import`
+   (ADR-150). An import into a zone that exists, through the journal, so a zone that takes
+   updates takes it too. A default TTL for NS records. The record routes are tasks of
+   `09-authoritative-zones/07-zone-types.md`, and this feature extends them.
+   The expiry time of one record is a design of its own beside the aging of ADR-156. A zone turns
+   the expiry times on with a key of its `zone.toml`, so the text of a file of today deletes no
+   record. The expiry sweep reads the durable clock of ADR-156, and this feature builds that
+   clock before the graces of aging. A comment that the API reads back and a mark of an expiry
+   time extend the master file. ADR-069 says that its marks are the only extension, so this
+   feature needs an ADR that supersedes that rule.
 2. `02-allow-and-block-lists.md` - an upload of a list file through the API, which is gap C10 of
    `99-reference/admin-portal-gaps.md`. A source of plain names that allows them. A catalog of
    known lists that the console offers. The time of the next refresh of each source. One switch
