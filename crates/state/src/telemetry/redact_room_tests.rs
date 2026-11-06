@@ -16,12 +16,12 @@ use super::room::redaction::{Figure, Found, TempDisk, disk_of, needed};
 use super::*;
 
 /// The state root of `log`.
-fn root(log: &Log) -> std::path::PathBuf {
+pub(super) fn root(log: &Log) -> std::path::PathBuf {
     log.path.parent().unwrap().to_path_buf()
 }
 
 /// A redaction of `column` on the writer connection of `log`, as the writer runs it.
-fn redact(log: &Log, column: Column, purge: bool) -> Result<usize, StoreError> {
+pub(super) fn redact(log: &Log, column: Column, purge: bool) -> Result<usize, StoreError> {
     redact_column(
         &log.writer,
         &log.path,
