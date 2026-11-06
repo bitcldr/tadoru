@@ -48,8 +48,9 @@ Click "Zones" to go back to the list of zones. Until the zone loads, and when it
 the top bar shows "Serve > Zones" alone. A long name ends in "...". The title of the page
 shows the whole name.
 
-At the right end, before the blocking switch, the top bar shows the name of the node, such as
-"Node dns1". After you save a new name on the This node page, the new name shows at once. A node
+At the right end, the top bar shows the name of the node, then the button "Search" (see
+[Search the console](#search-the-console)), then the blocking switch. The name of the node reads
+such as "Node dns1". After you save a new name on the This node page, the new name shows at once. A node
 with no name shows no name there. A long name ends in "...". To see the whole name, put the
 pointer on it, tap it, or move to it with the Tab key.
 
@@ -95,6 +96,40 @@ On a narrow screen, such as a phone, the words "Blocking on" and "Blocking off" 
 shield shows the state: a plain shield when blocking is on, and a shield with a cross when it is
 off. The countdown and "Turn on" stay. To see the time at which blocking turns
 on, put the pointer on the countdown, or move to it with the Tab key.
+
+## Search the console
+
+The search box finds a page, a tab of a page or a setting, and opens it. To open the box, do one of
+these:
+
+- Press Cmd+K on a Mac, or Ctrl+K on another computer. This works on each page, also while you type
+  in a field. While a panel or a question is open, such as "Leave this page?", the keys do
+  nothing.
+- Click "Search" in the top bar. On a narrow screen, the button shows only a magnifying glass.
+
+Then type a part of what you look for. The box finds a setting by the words of its label, by the
+words of its help text, and by its name in the file, such as `zones.ns_ttl`. The words can come in
+any order. Case and accents do not count. A word of one or two letters does not search the help
+text.
+
+The results are in two groups, "Pages" and "Settings". "Pages" holds the pages and their tabs. The
+best match of each group comes first. Under each result, a gray line names the places above it,
+such as "Settings > DNS" for the tab Zones of the DNS page. So you can tell it from the page Zones,
+whose line says "Serve". A setting also shows its name in the file at the right end. On a narrow
+screen, that name is hidden. With no text, the box lists the pages of the sidebar and Your
+account.
+
+- To open a result, click it, or move to it with Arrow Down and Arrow Up and press Enter.
+- To close the box with no choice, press Escape, click "Close the search", or click outside the
+  box. The focus goes back to where it was.
+
+The box lists only the pages that your role can open. If you are not an administrator, Accounts is
+not in it.
+
+If no page and no setting matches, the box says "No page or setting matches", with your text.
+
+When you open a page with changes that you did not save, the console asks "Leave this page?"
+first, as the sidebar does.
 
 ## Help
 

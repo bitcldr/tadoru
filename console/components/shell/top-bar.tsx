@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next"
 import { NavLink } from "@/components/nav/link"
 import { BlockingSwitch } from "@/components/shell/blocking-switch"
 import { NodeName } from "@/components/shell/node-name"
+import { SearchBox } from "@/components/shell/search-box"
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -22,7 +23,7 @@ import { type TopCrumb, topCrumbs } from "@/lib/navigation"
 
 // The bar at the top of the rounded panel of each page. It holds the button that shows or hides
 // the sidebar, the group and name of the current page, and at the right end
-// the name of the node and the blocking switch. On the page of one object,
+// the name of the node, the button "Search" and the blocking switch. On the page of one object,
 // such as a zone, the name of the page is a link back to its list, and the
 // name of the object follows it. The node selector arrives in
 // phase 05, in the place of the name.
@@ -55,10 +56,13 @@ export function TopBar() {
           ))}
         </BreadcrumbList>
       </Breadcrumb>
-      {/* The name takes the free space, so the switch stays at the right
-          end. Without a name, the ml-auto of the switch does it. */}
+      {/* The name takes the free space, so the search and the switch stay at
+          the right end. Without a name, the ml-auto of their box does it. */}
       <NodeName />
-      <BlockingSwitch />
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        <SearchBox />
+        <BlockingSwitch />
+      </div>
     </header>
   )
 }

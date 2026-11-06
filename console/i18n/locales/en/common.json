@@ -2675,6 +2675,16 @@
     "noClient": "clients.toml has no device {{client}} now. Pick another device."
   },
   "searchBox": {
+    "button": "Search",
+    "title": "Search the console",
+    "placeholder": "Search pages and settings",
+    "pages": "Pages",
+    "settings": "Settings",
+    "none": "No page or setting matches \"{{query}}\".",
+    "close": "Close the search",
+    "keys": "Ctrl K",
+    "keysMac": "⌘K",
+    "trailSeparator": ", ",
     "userMenu": "User menu"
   }
 }
