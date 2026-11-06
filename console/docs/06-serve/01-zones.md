@@ -671,207 +671,213 @@ The labels of a record line, such as a line of "New records", are `recordLine.*`
 in `01-foundation/01-shell.md`. `zones.owner`, `zones.type`, `zones.ttl` and `zones.data` below are
 the header of the records table and the fields of the record dialog.
 
-| Key                            | Text                                                                                                                                                  |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `nav.serve`                    | Serve                                                                                                                                                 |
-| `nav.zones`                    | Zones                                                                                                                                                 |
-| `zones.title`                  | Zones                                                                                                                                                 |
-| `zones.intro`                  | The names this server answers for itself.                                                                                                             |
-| `zones.readAgain`              | Read again                                                                                                                                            |
-| `zones.add`                    | Add zone                                                                                                                                              |
-| `zones.empty`                  | No zones yet. A zone holds the names of your network, such as home.arpa.                                                                              |
-| `zones.name`                   | Name                                                                                                                                                  |
-| `zones.id`                     | Id                                                                                                                                                    |
-| `zones.kind`                   | Kind                                                                                                                                                  |
-| `zones.state`                  | State                                                                                                                                                 |
-| `zones.records`                | Records                                                                                                                                               |
-| `zones.serial`                 | Serial                                                                                                                                                |
-| `zones.kindWord.primary`       | Primary                                                                                                                                               |
-| `zones.kindWord.stub`          | Stub                                                                                                                                                  |
-| `zones.kindWord.other`         | {{kind}}                                                                                                                                              |
-| `zones.stateWord.stub`         | Stub                                                                                                                                                  |
-| `zones.stateWord.dynamic`      | Takes updates                                                                                                                                         |
-| `zones.stateWord.static`       | Serves its files                                                                                                                                      |
-| `zones.stateWord.frozen`       | Frozen for {{time}}                                                                                                                                   |
-| `zones.alsoFrozen.off`         | Off, frozen for {{time}}                                                                                                                              |
-| `zones.alsoFrozen.stopped`     | Stopped, frozen for {{time}}                                                                                                                          |
-| `zones.alsoFrozen.atFiles`     | Journal failed, frozen for {{time}}                                                                                                                   |
-| `zones.alsoFrozen.unsettled`   | Unsettled, frozen for {{time}}                                                                                                                        |
-| `zones.stateWord.off`          | Off                                                                                                                                                   |
-| `zones.stateWord.stopped`      | Stopped                                                                                                                                               |
-| `zones.stateWord.atFiles`      | Journal failed                                                                                                                                        |
-| `zones.stateWord.unsettled`    | Unsettled                                                                                                                                             |
-| `zones.stateWord.other`        | {{state}}                                                                                                                                             |
-| `zones.forgottenFreeze`        | A forgotten freeze refuses every update of the zone.                                                                                                  |
-| `zones.recordsOff`             | {{records}}, {{off}} off                                                                                                                              |
-| `zones.header`                 | {{kind}}. {{state}}. Serial {{serial}}.                                                                                                               |
-| `zones.headerStub`             | Stub.                                                                                                                                                 |
-| `zones.headerLearned`          | Stub, learned from its primaries.                                                                                                                     |
-| `zones.headerStatic`           | Stub, from its files.                                                                                                                                 |
-| `zones.headerRecords_one`      | {{count}} record.                                                                                                                                     |
-| `zones.headerRecords`          | {{count}} records.                                                                                                                                    |
-| `zones.headerRecordsOff`       | {{records}}, {{off}} off.                                                                                                                             |
-| `zones.addTitle`               | Add a zone                                                                                                                                            |
-| `zones.idHelp`                 | The name of its folder on the server. If the name changes, the id stays the same.                                                                     |
-| `zones.nameServer`             | Name server                                                                                                                                           |
-| `zones.nameServerHelp`         | Leave it empty to use the name server of the DNS settings.                                                                                            |
-| `zones.addresses`              | Addresses of the name server                                                                                                                          |
-| `zones.addressesHelp`          | If the name server is inside the zone, the server needs its addresses. When the name server is outside the zone, leave it empty.                      |
-| `zones.serialScheme`           | Serial number scheme                                                                                                                                  |
-| `zones.serialSchemeHelp`       | How the server changes the serial number of the zone at each change. A zone from a file keeps the number of its SOA record until the first change.    |
-| `zones.schemeWord.default`     | The scheme of the DNS settings                                                                                                                        |
-| `zones.schemeWord.increment`   | increment                                                                                                                                             |
-| `zones.schemeWord.unixtime`    | unixtime                                                                                                                                              |
-| `zones.schemeWord.date`        | date                                                                                                                                                  |
-| `zones.schemeInfo.default`     | The zone uses the scheme of the DNS settings, also after a change of those settings.                                                                  |
-| `zones.schemeInfo.increment`   | Adds one at each change.                                                                                                                              |
-| `zones.schemeInfo.unixtime`    | The time of the change, in seconds since 1 January 1970. If that number is not higher than the old one, the server adds one to the old one.           |
-| `zones.schemeInfo.date`        | The date of the change in UTC, then two digits, such as 2026110600. A second change on the same day adds one.                                         |
-| `zones.added`                  | Zone {{name}} added                                                                                                                                   |
-| `zones.addUnknown`             | The server did not say whether it added the zone. Click "Add zone" to ask again. The same request cannot apply twice.                                 |
-| `zones.rowActions`             | More actions for {{name}}                                                                                                                             |
-| `zones.actions`                | Actions                                                                                                                                               |
-| `zones.remove`                 | Remove zone                                                                                                                                           |
-| `zones.removeTitle`            | Remove the zone {{name}}?                                                                                                                             |
-| `zones.removeDescription`      | The server stops answering for {{name}}. The server deletes the files of the zone and keeps its journal.                                              |
-| `zones.removed`                | Zone {{name}} removed                                                                                                                                 |
-| `zones.thawFirst`              | Thaw the zone first.                                                                                                                                  |
-| `zones.gone`                   | {{name}} is gone. Another change removed it.                                                                                                          |
-| `zones.download`               | Download zone file                                                                                                                                    |
-| `zones.loadMore_one`           | Load the next {{count}} record                                                                                                                        |
-| `zones.loadMore`               | Load the next {{count}} records                                                                                                                       |
-| `zones.recordsMoved`           | The records changed while they loaded. They are read again from the start.                                                                            |
-| `zones.pages.label`            | Pages of records                                                                                                                                      |
-| `zones.pages.place`            | {{first}}–{{last}} of {{total}}                                                                                                                       |
-| `zones.pages.placeMore`        | {{first}}–{{last}} of {{total}} loaded                                                                                                                |
-| `zones.pages.previous`         | Previous                                                                                                                                              |
-| `zones.pages.next`             | Next                                                                                                                                                  |
-| `zones.pages.changed_one`      | Changes on page                                                                                                                                       |
-| `zones.pages.changed`          | Changes on pages                                                                                                                                      |
-| `zones.pages.goTo`             | Go to page {{page}}                                                                                                                                   |
-| `zones.pages.size`             | Rows per page                                                                                                                                         |
-| `zones.soa.primary`            | Primary name server                                                                                                                                   |
-| `zones.soa.responsible`        | Responsible person                                                                                                                                    |
-| `zones.soa.refresh`            | Refresh                                                                                                                                               |
-| `zones.soa.retry`              | Retry                                                                                                                                                 |
-| `zones.soa.expire`             | Expire                                                                                                                                                |
-| `zones.soa.minimum`            | Minimum                                                                                                                                               |
-| `zones.off`                    | Off                                                                                                                                                   |
-| `zones.owner`                  | Name                                                                                                                                                  |
-| `zones.type`                   | Type                                                                                                                                                  |
-| `zones.ttl`                    | TTL                                                                                                                                                   |
-| `zones.ttlInfo`                | Time to live: how long other servers can keep the record in their cache                                                                               |
-| `zones.data`                   | Data                                                                                                                                                  |
-| `zones.turnOff`                | Turn off                                                                                                                                              |
-| `zones.turnOn`                 | Turn on                                                                                                                                               |
-| `zones.turnOffTitle`           | Turn off {{name}}?                                                                                                                                    |
-| `zones.turnOffDescription`     | The server stops answering for {{name}}, and keeps its records. The names go to the next zone or to the upstream.                                     |
-| `zones.turnedOff`              | Zone {{name}} turned off                                                                                                                              |
-| `zones.turnedOn`               | Zone {{name}} turned on                                                                                                                               |
-| `zones.freeze`                 | Freeze                                                                                                                                                |
-| `zones.freezeTitle`            | Freeze {{name}}?                                                                                                                                      |
-| `zones.freezeDescription`      | The server writes the updates of the zone into its files and takes no update until you thaw it. Use this to edit the files of the zone on the server. |
-| `zones.frozen`                 | Zone {{name}} frozen at serial {{serial}}                                                                                                             |
-| `zones.frozenFirst`            | Another change froze {{name}} first                                                                                                                   |
-| `zones.thaw`                   | Thaw                                                                                                                                                  |
-| `zones.thawTitle`              | Thaw {{name}}?                                                                                                                                        |
-| `zones.thawDescription`        | The server reads the files of the zone again and serves them.                                                                                         |
-| `zones.serialBump`             | Move the serial forward                                                                                                                               |
-| `zones.serialBumpHelp`         | When you changed the records and not the serial, turn this on.                                                                                        |
-| `zones.thawUnknown`            | The server did not say whether it thawed the zone. Click "Thaw" to ask again. The same request cannot apply twice.                                    |
-| `zones.thawed`                 | Zone {{name}} thawed as revision {{revision}}                                                                                                         |
-| `zones.thawedFirst`            | Another change thawed {{name}} first                                                                                                                  |
-| `zones.notFound`               | No zone has the id {{id}}.                                                                                                                            |
-| `zones.backToZones`            | Back to zones                                                                                                                                         |
-| `zones.stub.source`            | Source                                                                                                                                                |
-| `zones.stub.learned`           | Learned from its primaries                                                                                                                            |
-| `zones.stub.static`            | From its files                                                                                                                                        |
-| `zones.stub.primaries`         | Primaries                                                                                                                                             |
-| `zones.stub.servers`           | Servers                                                                                                                                               |
-| `zones.stub.addresses`         | Addresses                                                                                                                                             |
-| `zones.stub.noServers`         | No servers yet.                                                                                                                                       |
-| `zones.stub.refreshed`         | Last refresh                                                                                                                                          |
-| `zones.stub.notYet`            | Not yet                                                                                                                                               |
-| `zones.stub.state`             | State                                                                                                                                                 |
-| `zones.stub.timers`            | Timers                                                                                                                                                |
-| `zones.stub.refresh`           | Refresh                                                                                                                                               |
-| `zones.stub.retry`             | Retry                                                                                                                                                 |
-| `zones.stub.expire`            | Expire                                                                                                                                                |
-| `zones.stub.stateOf.fresh`     | Fresh                                                                                                                                                 |
-| `zones.stub.stateOf.due`       | Due for refresh                                                                                                                                       |
-| `zones.stub.stateOf.expired`   | Expired                                                                                                                                               |
-| `zones.stub.stateOf.unlearned` | Not learned yet                                                                                                                                       |
-| `zones.stub.stateOf.pending`   | Pending                                                                                                                                               |
-| `zones.stub.stateOf.other`     | {{state}}                                                                                                                                             |
-| `zones.aname.title`            | ANAME records                                                                                                                                         |
-| `zones.aname.owner`            | Name                                                                                                                                                  |
-| `zones.aname.state`            | State                                                                                                                                                 |
-| `zones.aname.checked`          | Last looked at                                                                                                                                        |
-| `zones.aname.succeeded`        | Last found                                                                                                                                            |
-| `zones.aname.stateOf.fresh`    | Fresh                                                                                                                                                 |
-| `zones.aname.stateOf.stale`    | Stale                                                                                                                                                 |
-| `zones.aname.stateOf.missing`  | Missing                                                                                                                                               |
-| `zones.aname.stateOf.pending`  | Pending                                                                                                                                               |
-| `zones.aname.stateOf.other`    | {{state}}                                                                                                                                             |
-| `zones.edit.add`               | Add record                                                                                                                                            |
-| `zones.edit.actions`           | More actions for {{record}}                                                                                                                           |
-| `zones.edit.edit`              | Edit                                                                                                                                                  |
-| `zones.edit.remove`            | Remove                                                                                                                                                |
-| `zones.edit.removed`           | Removed                                                                                                                                               |
-| `zones.edit.changed`           | Changed                                                                                                                                               |
-| `zones.edit.turningOff`        | Turning off                                                                                                                                           |
-| `zones.edit.turningOn`         | Turning on                                                                                                                                            |
-| `zones.edit.undo`              | Undo                                                                                                                                                  |
-| `zones.edit.undoLabel`         | Undo the change of {{record}}                                                                                                                         |
-| `zones.edit.newTitle`          | New records                                                                                                                                           |
-| `zones.edit.turnOnFirst`       | Turn the zone on to change its records.                                                                                                               |
-| `zones.edit.saved`             | Changes saved to {{name}}, serial {{serial}}                                                                                                          |
-| `zones.edit.inEffect_one`      | {{count}} change was in effect already.                                                                                                               |
-| `zones.edit.inEffect`          | {{count}} changes were in effect already.                                                                                                             |
-| `zones.edit.unchanged`         | {{name}} already had these records. Nothing changed.                                                                                                  |
-| `zones.edit.reviewTitle`       | Review the changes to {{name}}                                                                                                                        |
-| `zones.edit.reviewHelp`        | Save changes sends them as one change of the zone, and its serial moves forward once.                                                                 |
-| `zones.edit.reviewAdd`         | Add                                                                                                                                                   |
-| `zones.edit.reviewRemove`      | Remove                                                                                                                                                |
-| `zones.edit.reviewTurnOff`     | Turn off                                                                                                                                              |
-| `zones.edit.reviewTurnOn`      | Turn on                                                                                                                                               |
-| `zones.edit.reviewChange`      | Change                                                                                                                                                |
-| `zones.edit.newData`           | New data:                                                                                                                                             |
-| `zones.edit.newTtl`            | New TTL of every record of this name and type:                                                                                                        |
-| `zones.edit.unknown`           | The server did not say whether it saved the changes. Click "Save changes" to ask again. The same request cannot apply twice.                          |
-| `zones.edit.noTag`             | The records are still loading. Save when they have loaded.                                                                                            |
-| `zones.edit.tooMany`           | One save sends at most 1000 lines, and an edit of a record takes two. Undo some changes, then save.                                                   |
-| `zones.edit.moved`             | The records changed since you read them. They are read again. Check your changes, then save again.                                                    |
-| `zones.edit.unknownShort`      | The server did not say whether it saved these changes.                                                                                                |
-| `zones.edit.waitsFrozen`       | These changes wait. Thaw the zone to save them.                                                                                                       |
-| `zones.edit.waitsOff`          | These changes wait. Turn the zone on to save them.                                                                                                    |
-| `zones.edit.waitsRole`         | Your role can no longer change records. Ask an operator.                                                                                              |
-| `zones.edit.droppedOff`        | Another change turned this record off, so its edit is dropped:                                                                                        |
-| `zones.edit.newTtlsTitle`      | New TTLs                                                                                                                                              |
-| `zones.edit.undoTtlLabel`      | Undo the TTL of {{set}}                                                                                                                               |
-| `zones.edit.reviewSetTtl`      | Set the TTL of                                                                                                                                        |
-| `zones.edit.droppedTtl`        | No record of this name and type is served now, so its new TTL is dropped:                                                                             |
-| `zones.edit.emptySet`          | No record of this name and type stays, so its new TTL cannot apply. Undo the TTL or a removal.                                                        |
-| `zones.edit.emptySetLead`      | No record of this name and type stays, so its new TTL cannot apply:                                                                                   |
-| `zones.edit.emptySetUndo`      | Undo the TTL or a removal.                                                                                                                            |
-| `zones.edit.waitsKind`         | These changes wait. This kind of zone takes no change of records.                                                                                     |
-| `zones.form.addTitle`          | Add a record                                                                                                                                          |
-| `zones.form.editTitle`         | Edit a record                                                                                                                                         |
-| `zones.form.fixed`             | To change the name or the type, remove the record and add a new one.                                                                                  |
-| `zones.form.nameHelp`          | Write @ for the zone itself, a name in the zone such as www, or a whole name with a final dot.                                                        |
-| `zones.form.ttlHelp`           | In seconds. Leave it empty to use the TTL of the other records of this name and type. A new name and type gets the default of the zone.               |
-| `zones.form.ttlSetHelp`        | In seconds. Every record of this name and type takes this TTL.                                                                                        |
-| `zones.form.dataHelp`          | Write the data as in a zone file.                                                                                                                     |
-| `zones.form.example`           | For example:                                                                                                                                          |
-| `zones.form.dataNameHelp`      | Write each name with a final dot.                                                                                                                     |
-| `zones.form.addToChanges`      | Add to changes                                                                                                                                        |
-| `zones.form.nameEmpty`         | Enter a name.                                                                                                                                         |
-| `zones.form.nameSpace`         | A name has no spaces.                                                                                                                                 |
-| `zones.form.ttlNumber`         | Enter a whole number of seconds, from 0 to 2147483647.                                                                                                |
-| `zones.form.dataEmpty`         | Enter the data of the record.                                                                                                                         |
-| `zones.form.dataName`          | Write the name in the data with a final dot.                                                                                                          |
-| `zones.form.nameDoubled`       | This name becomes {{name}}. End it with a dot to keep it as it is.                                                                                    |
-| `zones.form.ttlSet`            | Your changes give this name and type the TTL {{ttl}}. Leave TTL empty, or write {{ttl}}.                                                              |
+| Key                            | Text                                                                                                                                               |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nav.serve`                    | Serve                                                                                                                                              |
+| `nav.zones`                    | Zones                                                                                                                                              |
+| `zones.title`                  | Zones                                                                                                                                              |
+| `zones.intro`                  | The names this server answers for itself.                                                                                                          |
+| `zones.readAgain`              | Read again                                                                                                                                         |
+| `zones.add`                    | Add zone                                                                                                                                           |
+| `zones.empty`                  | No zones yet. A zone holds the names of your network, such as home.arpa.                                                                           |
+| `zones.name`                   | Name                                                                                                                                               |
+| `zones.id`                     | Id                                                                                                                                                 |
+| `zones.kind`                   | Kind                                                                                                                                               |
+| `zones.state`                  | State                                                                                                                                              |
+| `zones.records`                | Records                                                                                                                                            |
+| `zones.serial`                 | Serial                                                                                                                                             |
+| `zones.kindWord.primary`       | Primary                                                                                                                                            |
+| `zones.kindWord.stub`          | Stub                                                                                                                                               |
+| `zones.kindWord.other`         | {{kind}}                                                                                                                                           |
+| `zones.stateWord.stub`         | Stub                                                                                                                                               |
+| `zones.stateWord.dynamic`      | Takes updates                                                                                                                                      |
+| `zones.stateWord.static`       | Serves its files                                                                                                                                   |
+| `zones.stateWord.frozen`       | Frozen for {{time}}                                                                                                                                |
+| `zones.alsoFrozen.off`         | Off, frozen for {{time}}                                                                                                                           |
+| `zones.alsoFrozen.stopped`     | Stopped, frozen for {{time}}                                                                                                                       |
+| `zones.alsoFrozen.atFiles`     | Journal failed, frozen for {{time}}                                                                                                                |
+| `zones.alsoFrozen.unsettled`   | Unsettled, frozen for {{time}}                                                                                                                     |
+| `zones.stateWord.off`          | Off                                                                                                                                                |
+| `zones.stateWord.stopped`      | Stopped                                                                                                                                            |
+| `zones.stateWord.atFiles`      | Journal failed                                                                                                                                     |
+| `zones.stateWord.unsettled`    | Unsettled                                                                                                                                          |
+| `zones.stateWord.other`        | {{state}}                                                                                                                                          |
+| `zones.forgottenFreeze`        | A forgotten freeze refuses every update of the zone.                                                                                               |
+| `zones.recordsOff`             | {{records}}, {{off}} off                                                                                                                           |
+| `zones.header`                 | {{kind}}. {{state}}. Serial {{serial}}.                                                                                                            |
+| `zones.headerStub`             | Stub.                                                                                                                                              |
+| `zones.headerLearned`          | Stub, learned from its primaries.                                                                                                                  |
+| `zones.headerStatic`           | Stub, from its files.                                                                                                                              |
+| `zones.headerRecords_one`      | {{count}} record.                                                                                                                                  |
+| `zones.headerRecords`          | {{count}} records.                                                                                                                                 |
+| `zones.headerRecordsOff`       | {{records}}, {{off}} off.                                                                                                                          |
+| `zones.addTitle`               | Add a zone                                                                                                                                         |
+| `zones.idHelp`                 | The name of its folder on the server. If the name changes, the id stays the same.                                                                  |
+| `zones.nameServer`             | Name server                                                                                                                                        |
+| `zones.addresses`              | Addresses of the name server                                                                                                                       |
+| `zones.serialScheme`           | Serial number scheme                                                                                                                               |
+| `zones.serialSchemeHelp`       | How the server changes the serial number of the zone at each change. A zone from a file keeps the number of its SOA record until the first change. |
+| `zones.schemeWord.default`     | The scheme of the DNS settings                                                                                                                     |
+| `zones.schemeWord.increment`   | increment                                                                                                                                          |
+| `zones.schemeWord.unixtime`    | unixtime                                                                                                                                           |
+| `zones.schemeWord.date`        | date                                                                                                                                               |
+| `zones.schemeInfo.default`     | The zone uses the scheme of the DNS settings, also after a change of those settings.                                                               |
+| `zones.schemeInfo.increment`   | Adds one at each change.                                                                                                                           |
+| `zones.schemeInfo.unixtime`    | The time of the change, in seconds since 1 January 1970. If that number is not higher than the old one, the server adds one to the old one.        |
+| `zones.schemeInfo.date`        | The date of the change in UTC, then two digits, such as 2026110600. A second change on the same day adds one.                                      |
+| `zones.added`                  | Zone {{name}} added                                                                                                                                |
+| `zones.addUnknown`             | The server did not say whether it added the zone. Click "Add zone" to ask again. The same request cannot apply twice.                              |
+| `zones.rowActions`             | More actions for {{name}}                                                                                                                          |
+| `zones.actions`                | Actions                                                                                                                                            |
+| `zones.remove`                 | Remove zone                                                                                                                                        |
+| `zones.removeTitle`            | Remove the zone {{name}}?                                                                                                                          |
+| `zones.removed`                | Zone {{name}} removed                                                                                                                              |
+| `zones.thawFirst`              | Thaw the zone first.                                                                                                                               |
+| `zones.gone`                   | {{name}} is gone. Another change removed it.                                                                                                       |
+| `zones.download`               | Download zone file                                                                                                                                 |
+| `zones.loadMore_one`           | Load the next {{count}} record                                                                                                                     |
+| `zones.loadMore`               | Load the next {{count}} records                                                                                                                    |
+| `zones.recordsMoved`           | The records changed while they loaded. They are read again from the start.                                                                         |
+| `zones.pages.label`            | Pages of records                                                                                                                                   |
+| `zones.pages.place`            | {{first}}–{{last}} of {{total}}                                                                                                                    |
+| `zones.pages.placeMore`        | {{first}}–{{last}} of {{total}} loaded                                                                                                             |
+| `zones.pages.previous`         | Previous                                                                                                                                           |
+| `zones.pages.next`             | Next                                                                                                                                               |
+| `zones.pages.changed_one`      | Changes on page                                                                                                                                    |
+| `zones.pages.changed`          | Changes on pages                                                                                                                                   |
+| `zones.pages.goTo`             | Go to page {{page}}                                                                                                                                |
+| `zones.pages.size`             | Rows per page                                                                                                                                      |
+| `zones.soa.primary`            | Primary name server                                                                                                                                |
+| `zones.soa.responsible`        | Responsible person                                                                                                                                 |
+| `zones.soa.refresh`            | Refresh                                                                                                                                            |
+| `zones.soa.retry`              | Retry                                                                                                                                              |
+| `zones.soa.expire`             | Expire                                                                                                                                             |
+| `zones.soa.minimum`            | Minimum                                                                                                                                            |
+| `zones.off`                    | Off                                                                                                                                                |
+| `zones.owner`                  | Name                                                                                                                                               |
+| `zones.type`                   | Type                                                                                                                                               |
+| `zones.ttl`                    | TTL                                                                                                                                                |
+| `zones.ttlInfo`                | Time to live: how long other servers can keep the record in their cache                                                                            |
+| `zones.data`                   | Data                                                                                                                                               |
+| `zones.turnOff`                | Turn off                                                                                                                                           |
+| `zones.turnOn`                 | Turn on                                                                                                                                            |
+| `zones.turnOffTitle`           | Turn off {{name}}?                                                                                                                                 |
+| `zones.turnOffDescription`     | The server stops answering for {{name}}, and keeps its records. The names go to the next zone or to the upstream.                                  |
+| `zones.turnedOff`              | Zone {{name}} turned off                                                                                                                           |
+| `zones.turnedOn`               | Zone {{name}} turned on                                                                                                                            |
+| `zones.freeze`                 | Freeze                                                                                                                                             |
+| `zones.freezeTitle`            | Freeze {{name}}?                                                                                                                                   |
+| `zones.frozen`                 | Zone {{name}} frozen at serial {{serial}}                                                                                                          |
+| `zones.frozenFirst`            | Another change froze {{name}} first                                                                                                                |
+| `zones.thaw`                   | Thaw                                                                                                                                               |
+| `zones.thawTitle`              | Thaw {{name}}?                                                                                                                                     |
+| `zones.thawDescription`        | The server reads the files of the zone again and serves them.                                                                                      |
+| `zones.serialBump`             | Move the serial forward                                                                                                                            |
+| `zones.thawUnknown`            | The server did not say whether it thawed the zone. Click "Thaw" to ask again. The same request cannot apply twice.                                 |
+| `zones.thawed`                 | Zone {{name}} thawed as revision {{revision}}                                                                                                      |
+| `zones.thawedFirst`            | Another change thawed {{name}} first                                                                                                               |
+| `zones.notFound`               | No zone has the id {{id}}.                                                                                                                         |
+| `zones.backToZones`            | Back to zones                                                                                                                                      |
+| `zones.stub.source`            | Source                                                                                                                                             |
+| `zones.stub.learned`           | Learned from its primaries                                                                                                                         |
+| `zones.stub.static`            | From its files                                                                                                                                     |
+| `zones.stub.primaries`         | Primaries                                                                                                                                          |
+| `zones.stub.servers`           | Servers                                                                                                                                            |
+| `zones.stub.addresses`         | Addresses                                                                                                                                          |
+| `zones.stub.noServers`         | No servers yet.                                                                                                                                    |
+| `zones.stub.refreshed`         | Last refresh                                                                                                                                       |
+| `zones.stub.notYet`            | Not yet                                                                                                                                            |
+| `zones.stub.state`             | State                                                                                                                                              |
+| `zones.stub.timers`            | Timers                                                                                                                                             |
+| `zones.stub.refresh`           | Refresh                                                                                                                                            |
+| `zones.stub.retry`             | Retry                                                                                                                                              |
+| `zones.stub.expire`            | Expire                                                                                                                                             |
+| `zones.stub.stateOf.fresh`     | Fresh                                                                                                                                              |
+| `zones.stub.stateOf.due`       | Due for refresh                                                                                                                                    |
+| `zones.stub.stateOf.expired`   | Expired                                                                                                                                            |
+| `zones.stub.stateOf.unlearned` | Not learned yet                                                                                                                                    |
+| `zones.stub.stateOf.pending`   | Pending                                                                                                                                            |
+| `zones.stub.stateOf.other`     | {{state}}                                                                                                                                          |
+| `zones.aname.title`            | ANAME records                                                                                                                                      |
+| `zones.aname.owner`            | Name                                                                                                                                               |
+| `zones.aname.state`            | State                                                                                                                                              |
+| `zones.aname.checked`          | Last looked at                                                                                                                                     |
+| `zones.aname.succeeded`        | Last found                                                                                                                                         |
+| `zones.aname.stateOf.fresh`    | Fresh                                                                                                                                              |
+| `zones.aname.stateOf.stale`    | Stale                                                                                                                                              |
+| `zones.aname.stateOf.missing`  | Missing                                                                                                                                            |
+| `zones.aname.stateOf.pending`  | Pending                                                                                                                                            |
+| `zones.aname.stateOf.other`    | {{state}}                                                                                                                                          |
+| `zones.edit.add`               | Add record                                                                                                                                         |
+| `zones.edit.actions`           | More actions for {{record}}                                                                                                                        |
+| `zones.edit.edit`              | Edit                                                                                                                                               |
+| `zones.edit.remove`            | Remove                                                                                                                                             |
+| `zones.edit.removed`           | Removed                                                                                                                                            |
+| `zones.edit.changed`           | Changed                                                                                                                                            |
+| `zones.edit.turningOff`        | Turning off                                                                                                                                        |
+| `zones.edit.turningOn`         | Turning on                                                                                                                                         |
+| `zones.edit.undo`              | Undo                                                                                                                                               |
+| `zones.edit.undoLabel`         | Undo the change of {{record}}                                                                                                                      |
+| `zones.edit.newTitle`          | New records                                                                                                                                        |
+| `zones.edit.turnOnFirst`       | Turn the zone on to change its records.                                                                                                            |
+| `zones.edit.saved`             | Changes saved to {{name}}, serial {{serial}}                                                                                                       |
+| `zones.edit.inEffect_one`      | {{count}} change was in effect already.                                                                                                            |
+| `zones.edit.inEffect`          | {{count}} changes were in effect already.                                                                                                          |
+| `zones.edit.unchanged`         | {{name}} already had these records. Nothing changed.                                                                                               |
+| `zones.edit.reviewTitle`       | Review the changes to {{name}}                                                                                                                     |
+| `zones.edit.reviewHelp`        | Save changes sends them as one change of the zone, and its serial moves forward once.                                                              |
+| `zones.edit.reviewAdd`         | Add                                                                                                                                                |
+| `zones.edit.reviewRemove`      | Remove                                                                                                                                             |
+| `zones.edit.reviewTurnOff`     | Turn off                                                                                                                                           |
+| `zones.edit.reviewTurnOn`      | Turn on                                                                                                                                            |
+| `zones.edit.reviewChange`      | Change                                                                                                                                             |
+| `zones.edit.newData`           | New data:                                                                                                                                          |
+| `zones.edit.newTtl`            | New TTL of every record of this name and type:                                                                                                     |
+| `zones.edit.unknown`           | The server did not say whether it saved the changes. Click "Save changes" to ask again. The same request cannot apply twice.                       |
+| `zones.edit.noTag`             | The records are still loading. Save when they have loaded.                                                                                         |
+| `zones.edit.tooMany`           | One save sends at most 1000 lines, and an edit of a record takes two. Undo some changes, then save.                                                |
+| `zones.edit.moved`             | The records changed since you read them. They are read again. Check your changes, then save again.                                                 |
+| `zones.edit.unknownShort`      | The server did not say whether it saved these changes.                                                                                             |
+| `zones.edit.waitsFrozen`       | These changes wait. Thaw the zone to save them.                                                                                                    |
+| `zones.edit.waitsOff`          | These changes wait. Turn the zone on to save them.                                                                                                 |
+| `zones.edit.waitsRole`         | Your role can no longer change records. Ask an operator.                                                                                           |
+| `zones.edit.droppedOff`        | Another change turned this record off, so its edit is dropped:                                                                                     |
+| `zones.edit.newTtlsTitle`      | New TTLs                                                                                                                                           |
+| `zones.edit.undoTtlLabel`      | Undo the TTL of {{set}}                                                                                                                            |
+| `zones.edit.reviewSetTtl`      | Set the TTL of                                                                                                                                     |
+| `zones.edit.droppedTtl`        | No record of this name and type is served now, so its new TTL is dropped:                                                                          |
+| `zones.edit.emptySet`          | No record of this name and type stays, so its new TTL cannot apply. Undo the TTL or a removal.                                                     |
+| `zones.edit.emptySetLead`      | No record of this name and type stays, so its new TTL cannot apply:                                                                                |
+| `zones.edit.emptySetUndo`      | Undo the TTL or a removal.                                                                                                                         |
+| `zones.edit.waitsKind`         | These changes wait. This kind of zone takes no change of records.                                                                                  |
+| `zones.form.addTitle`          | Add a record                                                                                                                                       |
+| `zones.form.editTitle`         | Edit a record                                                                                                                                      |
+| `zones.form.fixed`             | To change the name or the type, remove the record and add a new one.                                                                               |
+| `zones.form.nameHelp`          | Write @ for the zone itself, a name in the zone such as www, or a whole name with a final dot.                                                     |
+| `zones.form.ttlHelp`           | In seconds. Leave it empty to use the TTL of the other records of this name and type. A new name and type gets the default of the zone.            |
+| `zones.form.ttlSetHelp`        | In seconds. Every record of this name and type takes this TTL.                                                                                     |
+| `zones.form.dataHelp`          | Write the data as in a zone file.                                                                                                                  |
+| `zones.form.example`           | For example:                                                                                                                                       |
+| `zones.form.dataNameHelp`      | Write each name with a final dot.                                                                                                                  |
+| `zones.form.addToChanges`      | Add to changes                                                                                                                                     |
+| `zones.form.nameEmpty`         | Enter a name.                                                                                                                                      |
+| `zones.form.nameSpace`         | A name has no spaces.                                                                                                                              |
+| `zones.form.ttlNumber`         | Enter a whole number of seconds, from 0 to 2147483647.                                                                                             |
+| `zones.form.dataEmpty`         | Enter the data of the record.                                                                                                                      |
+| `zones.form.dataName`          | Write the name in the data with a final dot.                                                                                                       |
+| `zones.form.nameDoubled`       | This name becomes {{name}}. End it with a dot to keep it as it is.                                                                                 |
+| `zones.form.ttlSet`            | Your changes give this name and type the TTL {{ttl}}. Leave TTL empty, or write {{ttl}}.                                                           |
+
+Each help and each question of the table below says what its field or its action means for a user
+who does not know DNS well, with an example where that helps (decision 241).
+
+| Key                       | Text                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zones.nameServerHelp`    | The name of the server that answers for the zone, such as ns1.home.arpa, for the NS record of the new zone. A name, not an address. Leave it empty to use "Primary name server" of the DNS settings.                                                                                                                                                                   |
+| `zones.addressesHelp`     | The addresses of the name server, one on each line. A name server inside the zone needs them, because a resolver must reach the server before it can ask it anything. For example, ns1.home.arpa in the zone home.arpa needs its address here, such as 192.168.1.2. A name server outside the zone takes none, so leave the field empty.                               |
+| `zones.removeDescription` | The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone.                                                                                                                                                                                                            |
+| `zones.freezeDescription` | The server writes the updates of the zone into its files, and refuses updates and changes from this console until you thaw it. An update is a change that a program sends over DNS, such as a DHCP server that adds the name of a new laptop. The zone still answers questions. Use this to edit the files of the zone on the server.                                  |
+| `zones.serialBumpHelp`    | Turn this on when you changed the records in the files and not the serial of the SOA record. A secondary server, a server that keeps a copy of the zone, copies the zone again only when the serial is higher. With this on, the server moves the serial by the scheme of the zone, such as from 7 to 8 with increment. It keeps the rest of the file as you wrote it. |
 
 The panel "NS records" and its drawer use these words, and also `settings.notSet`,
 `settings.wholeNumber`, `settings.wholeTooLarge`, `settings.limits.rangeUnit`,
@@ -961,6 +967,10 @@ The panel "NS records" and its drawer use these words, and also `settings.notSet
 - [x] Add "Edit" to the panel "NS records": the form drawer, "Use the inherited value", the
       review and the save. Update `manual/zones.md`. Route: `PATCH /api/zones/{id}` with
       `ns_ttl`, on `main`.
+- [x] Give the helps of a new zone and the questions of "Remove", "Freeze" and "Thaw" more
+      context: an example of a name server and of its address, what the journal and an update
+      are, and why a secondary server needs a higher serial (the maintainer, 2026-11-06, decision
+      241).
 
 ## Testing
 

@@ -432,7 +432,6 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 | `zones.fromDefaults`         | Start with an SOA and an NS record                                                                                                                                                                               |
 | `zones.fromFile`             | From a zone file                                                                                                                                                                                                 |
 | `zones.stub.listed`          | Servers that you list                                                                                                                                                                                            |
-| `zones.stub.learnedHelp`     | This server asks the primaries for the servers of the zone, and asks again at each refresh.                                                                                                                      |
 | `zones.stub.listedHelp`      | This server keeps the servers in the files of the zone. The page of the zone then says "{{word}}".                                                                                                               |
 | `zones.stub.defaults`        | A new stub tests its answers with DNSSEC, and refuses answers with private addresses, such as 10.0.0.53. The console cannot change that yet. Change rebind_protection and dnssec in its zone.toml on the server. |
 | `zones.stub.primariesHelp`   | One address on each line, such as 192.168.1.2 or 192.168.1.2:5353. One to eight.                                                                                                                                 |
@@ -447,7 +446,6 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 | `zones.file.label`           | Zone file                                                                                                                                                                                                        |
 | `zones.file.choose`          | Choose a file                                                                                                                                                                                                    |
 | `zones.file.chosen`          | {{file}}, {{size}}                                                                                                                                                                                               |
-| `zones.file.help`            | A master file with every record of the zone, the SOA and NS records too. 16 MiB at most.                                                                                                                         |
 | `zones.file.needed`          | Choose a zone file.                                                                                                                                                                                              |
 | `zones.file.tooLarge`        | {{file}} is {{size}}. The server takes a zone file of 16 MiB at most.                                                                                                                                            |
 | `zones.file.notText`         | {{file}} is not UTF-8 text. Save it as UTF-8, then choose it again.                                                                                                                                              |
@@ -461,6 +459,14 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 | `zones.replaced`             | Records of {{name}} replaced                                                                                                                                                                                     |
 | `zones.replaceStale`         | {{name}} changed after the page read it. Look at its records, then click "Replace records" again.                                                                                                                |
 | `zones.replaceUnknown`       | The server did not say whether it replaced the records. Click "Replace records" to ask again. The same request cannot apply twice.                                                                               |
+
+Each help of the table below says what its field means for a user who does not know DNS well, and
+ends with an example where that helps (decision 241).
+
+| Key                      | Text                                                                                                                                                                                                                                                                         |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zones.stub.learnedHelp` | The primaries are the servers that hold the zone, such as the DNS servers of an office domain. This server asks them for the servers of the zone, and asks again at each refresh. For example, when the office adds a DNS server, this server learns it at the next refresh. |
+| `zones.file.help`        | A zone file: a text file with every record of the zone, the SOA and NS records too, such as the line nas 300 IN A 192.168.1.10. 16 MiB at most.                                                                                                                              |
 
 ## Tasks
 
@@ -485,6 +491,8 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
       Update `manual/zones.md`.
 - [x] Check the three forms of an add and the replace in Chrome against a scratch Tadoru. Read
       `manual/zones.md` whole against the screens, and write what the check found under Testing.
+- [x] Say what the primaries of a stub and a zone file are, with an example each (the
+      maintainer, 2026-11-06, decision 241).
 
 ## Testing
 
