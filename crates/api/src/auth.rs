@@ -170,12 +170,12 @@ where
 /// which writes `auth.sqlite` directly. Making this an administrator would hand every
 /// local process in the service uid the accounts as well, for no workflow that needs
 /// it.
-pub fn writer_or_socket(
+pub async fn writer_or_socket(
     state: &ApiState,
     headers: &HeaderMap,
     local: FromSocket,
     client: crate::guard::Client,
-    now: i64,
+    now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
     match local.0 {
         Some(local) if !presented(headers) => Ok(Caller {
@@ -184,17 +184,17 @@ pub fn writer_or_socket(
             role: Role::Operator,
             how: How::Local,
         }),
-        _ => writer(state, headers, client, now),
+        _ => writer(state, headers, client, now).await,
     }
 }
 
 /// Who is calling, for a read that may come from the socket.
-pub fn reader_or_socket(
+pub async fn reader_or_socket(
     state: &ApiState,
     headers: &HeaderMap,
     local: FromSocket,
     client: crate::guard::Client,
-    now: i64,
+    now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
     match local.0 {
         Some(local) if !presented(headers) => Ok(Caller {
@@ -203,7 +203,7 @@ pub fn reader_or_socket(
             role: Role::Operator,
             how: How::Local,
         }),
-        _ => reader(state, headers, client, now),
+        _ => reader(state, headers, client, now).await,
     }
 }
 
@@ -260,18 +260,16 @@ pub fn judged_by_session(headers: &HeaderMap) -> bool {
 /// handler takes from its request even after the guard let it in: the credential can end while
 /// the body arrives. Found by review.
 ///
-/// The store is read on this thread, and that is deliberate. It is one indexed
-/// row from a small database, and moving it to a blocking thread would put a task
-/// handover in front of every request to save nothing. The slow part of
-/// authentication is the password hash, which is only on the login path and does
-/// go to a blocking thread.
-pub fn reader(
+/// The store is read on a blocking thread, within the budget of the request, because a write or
+/// a cut of its log can hold it for seconds, and a worker that waits for it holds DNS too
+/// (ADR-336). `now` is the clock, read after the read of the credential.
+pub async fn reader(
     state: &ApiState,
     headers: &HeaderMap,
     client: crate::guard::Client,
-    now: i64,
+    now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
-    caller(state, headers, client.0, now, Changes::No)
+    caller(state, headers, client.0, now, Changes::No).await
 }
 
 /// Who is calling, for a request that changes something.
@@ -280,13 +278,13 @@ pub fn reader(
 /// token, and the role has to be one that may write. Both are here rather than in
 /// each handler, because a handler that forgets one of them looks exactly like a
 /// handler that does not need it.
-pub fn writer(
+pub async fn writer(
     state: &ApiState,
     headers: &HeaderMap,
     client: crate::guard::Client,
-    now: i64,
+    now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
-    let caller = caller(state, headers, client.0, now, Changes::Yes)?;
+    let caller = caller(state, headers, client.0, now, Changes::Yes).await?;
     caller.may_write()?;
     Ok(caller)
 }
@@ -298,13 +296,13 @@ pub fn writer(
 /// viewer who could not log out would be a viewer who cannot stop being logged in.
 /// A session still has to echo its forgery token, because another site must not be
 /// able to log somebody out. Found by review.
-pub fn self_service(
+pub async fn self_service(
     state: &ApiState,
     headers: &HeaderMap,
     client: crate::guard::Client,
-    now: i64,
+    now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
-    caller(state, headers, client.0, now, Changes::Yes)
+    caller(state, headers, client.0, now, Changes::Yes).await
 }
 
 /// Whether the request being authenticated changes something.
@@ -316,27 +314,29 @@ pub(crate) enum Changes {
 
 /// Who is calling, proved from the headers. A failure counts under the keys of its credential and
 /// of `address`, the client of a TCP door (`guard::Remote`), or of none on the socket.
-pub(crate) fn caller(
+pub(crate) async fn caller(
     state: &ApiState,
     headers: &HeaderMap,
     address: Option<std::net::IpAddr>,
-    now: i64,
+    now: impl Fn() -> i64,
     changes: Changes,
 ) -> Result<Caller, Problem> {
-    proved(state, headers, address, now, changes).map(|(caller, _)| caller)
+    prove(state, headers, address, now, changes)
+        .await
+        .map(|(caller, _)| caller)
 }
 
 /// Who is calling, for `GET /api/session`: the caller of a session cookie and the row of its
 /// session, read once. It proves the caller as [`reader`] does, so a failure counts the same. A
 /// bearer token that proves somebody is 400, as for `DELETE /api/session`: it has no session to
 /// read back. The session is not touched, so the read does not move its end.
-pub fn current_session(
+pub async fn current_session(
     state: &ApiState,
     headers: &HeaderMap,
     client: crate::guard::Client,
-    now: i64,
+    now: impl Fn() -> i64,
 ) -> Result<(Caller, state::Session), Problem> {
-    match proved(state, headers, client.0, now, Changes::No)? {
+    match prove(state, headers, client.0, now, Changes::No).await? {
         (caller, Some(session)) => Ok((caller, session)),
         (_, None) => Err(not_a_session()),
     }
@@ -345,30 +345,6 @@ pub fn current_session(
 /// The 400 of a route for a session cookie that a bearer token called.
 pub(crate) fn not_a_session() -> Problem {
     Problem::bad_request("this is for a session cookie, and you sent a token")
-}
-
-/// Who is calling, and the row of the session where a session cookie proved them.
-fn proved(
-    state: &ApiState,
-    headers: &HeaderMap,
-    address: Option<std::net::IpAddr>,
-    now: i64,
-    changes: Changes,
-) -> Result<(Caller, Option<state::Session>), Problem> {
-    let proof = if let Some(presented) = bearer(headers) {
-        Proof::Token(from_token(state, &presented, address, now)?)
-    } else if let Some(presented) = cookie(headers) {
-        Proof::Session(from_session(
-            state, &presented, headers, address, now, changes,
-        )?)
-    } else {
-        return Err(no_credentials());
-    };
-    let account = state
-        .auth
-        .account(proof.account())
-        .map_err(|error| Problem::storage("The account could not be read", error))?;
-    answered(proof, account)
 }
 
 /// Who is calling, and the row of the session where a session cookie proved them, with each read
@@ -499,28 +475,8 @@ impl Proof {
     }
 }
 
-/// Which account a bearer token acts as.
-fn from_token(
-    state: &ApiState,
-    presented: &Presented,
-    address: Option<std::net::IpAddr>,
-    now: i64,
-) -> Result<String, Problem> {
-    // On the request thread, every key booked before the read, until the handlers prove their
-    // caller off the workers too.
-    let (credential, origin) = keys_of(presented, address);
-    let attempt = Try {
-        origin: state.attempts.allow(&origin)?,
-        credential: state.attempts.allow(&credential)?,
-    };
-    let token = state
-        .auth
-        .token(&presented.id)
-        .map_err(|error| Problem::storage("The token could not be read", error))?;
-    judge_token(token, presented, attempt, now)
-}
-
-/// [`from_token`], with the read on a blocking thread and the clock read after it.
+/// Which account a bearer token acts as, with the read on a blocking thread and the clock read
+/// after it.
 async fn token_of(
     state: &ApiState,
     presented: &Presented,
@@ -580,30 +536,8 @@ fn judge_token(
     Ok(account)
 }
 
-/// The session of a session cookie, with the forgery check.
-fn from_session(
-    state: &ApiState,
-    presented: &Presented,
-    headers: &HeaderMap,
-    address: Option<std::net::IpAddr>,
-    now: i64,
-    changes: Changes,
-) -> Result<state::Session, Problem> {
-    // On the request thread, every key booked before the read, until the handlers prove their
-    // caller off the workers too.
-    let (credential, origin) = keys_of(presented, address);
-    let attempt = Try {
-        origin: state.attempts.allow(&origin)?,
-        credential: state.attempts.allow(&credential)?,
-    };
-    let session = state
-        .auth
-        .session(&presented.id)
-        .map_err(|error| Problem::storage("The session could not be read", error))?;
-    judge_session(session, presented, headers, attempt, now, changes)
-}
-
-/// [`from_session`], with the read on a blocking thread and the clock read after it.
+/// The session of a session cookie, with the forgery check, with the read on a blocking thread
+/// and the clock read after it.
 async fn session_of(
     state: &ApiState,
     presented: &Presented,
@@ -1338,8 +1272,8 @@ mod tests {
 
     /// The read of a session does not move its end. Two reads an hour apart give the end of the
     /// login and leave the row as it was, and a read at that end is refused.
-    #[test]
-    fn reading_the_session_does_not_move_its_end() {
+    #[tokio::test]
+    async fn reading_the_session_does_not_move_its_end() {
         let (_dir, state, _manager, _) = crate::testing::served();
         let tester = state.auth.account_named("tester").unwrap().unwrap();
         let (presented, whole) = Presented::generate();
@@ -1360,9 +1294,10 @@ mod tests {
         );
         let cookie = format!("{COOKIE}={}", whole.expose());
         let headers = headers(&[("cookie", &cookie)]);
-        let read = |now| current_session(&state, &headers, crate::guard::Client(None), now);
+        let read =
+            |now: i64| current_session(&state, &headers, crate::guard::Client(None), move || now);
         for now in [login, login + 3600] {
-            let (caller, session) = read(now).unwrap();
+            let (caller, session) = read(now).await.unwrap();
             assert_eq!(
                 (caller.id.as_str(), caller.how),
                 (tester.id.as_str(), How::Session)
@@ -1375,7 +1310,7 @@ mod tests {
             (stored.created_at, stored.expires_at),
             (row.created_at, row.expires_at)
         );
-        let refused = read(login + SESSION_LIFETIME).unwrap_err();
+        let refused = read(login + SESSION_LIFETIME).await.unwrap_err();
         assert_eq!(refused.status, 401);
     }
 

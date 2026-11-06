@@ -322,7 +322,7 @@ pub(crate) async fn check_server(
     client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -368,7 +368,7 @@ pub(crate) async fn check_node(
     client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -414,7 +414,7 @@ pub(crate) async fn check_blocking(
     client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -460,7 +460,7 @@ pub(crate) async fn check_clients(
     client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

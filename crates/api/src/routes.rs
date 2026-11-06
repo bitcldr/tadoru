@@ -1227,7 +1227,8 @@ async fn blocking_sources(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
     let running = match state.blocking.as_ref() {
@@ -1468,7 +1469,7 @@ async fn pass_over_one(
 ) -> axum::response::Response {
     // A change rather than a read: it fetches, it publishes, and it writes a record. So the role has
     // to be one that may write, and the kernel's word on the socket counts for that here (ADR-031).
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -1700,7 +1701,8 @@ async fn blocking_state(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
     Json(blocking_state_of(
@@ -1763,7 +1765,7 @@ async fn set_blocking_state(
     // rather than about their JSON (the same order `set_password` and `create_account` use).
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2070,7 +2072,8 @@ async fn read_server(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
     // From the snapshot, so this answers what the server is using rather than what
@@ -2120,7 +2123,8 @@ async fn read_node(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
     let snapshot = state.live.snapshot();
@@ -2167,7 +2171,8 @@ async fn read_blocking(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
     // One snapshot, so the JSON, the text and the tag all name its revision. The JSON is the
@@ -2224,7 +2229,7 @@ async fn patch_blocking(
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // The credential first, then the body, as for `/api/node`.
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2284,7 +2289,7 @@ async fn replace_blocking(
 ) -> axum::response::Response {
     // The credential first, then the body, as for `/api/server`. Whether the generation holds the
     // file is the applier's to decide, under its lock.
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2314,7 +2319,7 @@ async fn read_accounts(
 ) -> axum::response::Response {
     // Never a verifier. The rows carry who exists and what they may do, and nothing
     // that proves an identity: no endpoint reads a verifier out (ADR-012, ADR-021).
-    let caller = match auth::reader(&state, &headers, client, now_seconds()) {
+    let caller = match auth::reader(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2365,7 +2370,7 @@ async fn create_account(
     // Changing who exists is more than changing a setting, so it takes the role that
     // says so. An operator can point this server somewhere else; only an
     // administrator can decide who is allowed to.
-    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2459,7 +2464,7 @@ async fn patch_account(
     client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2567,7 +2572,7 @@ async fn delete_account(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2662,7 +2667,7 @@ async fn account_history(
 ) -> axum::response::Response {
     // An account is not configuration, so its history is not in the revisions
     // (ADR-021). It is here instead, beside the object it describes.
-    let caller = match auth::reader(&state, &headers, client, now_seconds()) {
+    let caller = match auth::reader(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2968,7 +2973,7 @@ async fn patch_server(
     client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -3130,7 +3135,7 @@ async fn patch_node(
     client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -3190,7 +3195,7 @@ async fn replace_server(
     client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -3234,7 +3239,7 @@ async fn replace_node(
     client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -3900,7 +3905,8 @@ async fn read_session(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let (caller, session) = match auth::current_session(&state, &headers, client, now_seconds()) {
+    let (caller, session) = match auth::current_session(&state, &headers, client, now_seconds).await
+    {
         Ok(found) => found,
         Err(problem) => return problem.into_response(),
     };
@@ -3961,7 +3967,7 @@ async fn log_out(
     // viewer who could not log out would be a viewer who cannot stop being logged
     // in. It still needs the forgery token, because another site must not be able
     // to log somebody out. Found by review.
-    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -4121,7 +4127,8 @@ async fn clients(
     // The kernel's word on the socket proves a reader here, for `tadoru config show clients.toml`
     // against a running server. ADR-093 admits it for the eight routes of `blocking.toml` and
     // `clients.toml`, and for no other route.
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
 
@@ -4269,7 +4276,7 @@ async fn patch_clients(
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // The credential first, then the body, as for `/api/blocking`.
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -4330,7 +4337,7 @@ async fn replace_clients(
     // The credential first, then the body, as for `/api/blocking`. The applier checks the file
     // whole and with `blocking.toml` under its lock, so a change of that file that races this one
     // sees its result.
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -4660,7 +4667,7 @@ async fn queries(
 ) -> axum::response::Response {
     // Every role reads the log, including `viewer`. That is what `viewer` is for
     // (`10-auth-tokens.md`).
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
         return problem.into_response();
     }
     // A query that does not read at all, such as `before` sent twice or a `limit` that is not a
@@ -4846,7 +4853,7 @@ async fn redact(
     // A change to what is stored, so it needs a role that changes things. Not the
     // administrator role: removing data is what an operator does with the log they
     // are responsible for.
-    let caller = match auth::writer(&state, &headers, client, now_seconds()) {
+    let caller = match auth::writer(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -5265,7 +5272,7 @@ async fn hourly(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<Hours>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
         return problem.into_response();
     }
     // A query that does not read, such as a `from` that is not a number, is a problem document,
@@ -5330,7 +5337,7 @@ async fn top(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<TopOf>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
         return problem.into_response();
     }
     // A query that does not read, such as a `limit` that is not a number, is a problem document,
@@ -5475,7 +5482,7 @@ async fn top_blocked(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<TopBlockedOf>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
         return problem.into_response();
     }
     // A query that does not read, such as a `limit` that is not a number, is a problem document
@@ -5650,7 +5657,7 @@ async fn latency(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<LatencyOf>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
         return problem.into_response();
     }
     // A query that does not read is a problem document, and it comes after the credentials.
@@ -5814,7 +5821,7 @@ async fn set_password(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -5993,7 +6000,7 @@ async fn list_tokens(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::reader(&state, &headers, client, now_seconds()) {
+    let caller = match auth::reader(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -6058,7 +6065,7 @@ async fn create_token(
 ) -> axum::response::Response {
     // A token that acts as you can do no more than you can, so making one is
     // self-service rather than a configuration change. A viewer's token reads.
-    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -6158,7 +6165,7 @@ async fn revoke_token(
     // Self-service, with the ownership check below. Revoking your own token is not
     // a configuration change, and somebody else's is refused whatever the role
     // says, unless it is an administrator.
-    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -6348,7 +6355,8 @@ async fn revisions(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<RevisionPage>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    {
         return problem.into_response();
     }
     // A query that does not read at all, such as `limit` sent twice, is a problem document too,
@@ -6497,7 +6505,7 @@ async fn rollback(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -12622,9 +12630,21 @@ mod tests {
             "Bearer guess.not-a-secret".parse().unwrap(),
         );
         let client = crate::guard::Client(Some("198.51.100.5".parse().unwrap()));
-        for check in [auth::reader, auth::writer, auth::self_service] {
-            assert!(check(&state, &headers, client, now_seconds()).is_err());
-        }
+        assert!(
+            auth::reader(&state, &headers, client, now_seconds)
+                .await
+                .is_err()
+        );
+        assert!(
+            auth::writer(&state, &headers, client, now_seconds)
+                .await
+                .is_err()
+        );
+        assert!(
+            auth::self_service(&state, &headers, client, now_seconds)
+                .await
+                .is_err()
+        );
         assert_eq!(state.attempts.count("cred 198.51.100.5"), (3, 0));
     }
 

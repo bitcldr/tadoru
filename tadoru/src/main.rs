@@ -74,6 +74,13 @@ const ANSWER_ALLOWANCE: Duration = Duration::from_millis(500);
 /// that loses the last answer.
 const STOPPING: Duration = Duration::from_secs(5);
 
+/// Stop the runtime: its tasks, and its blocking threads for `STOPPING` at most. A read of
+/// `auth.sqlite` that a held store keeps on its blocking thread does not hold the stop past that
+/// (ADR-336). Dropping the runtime instead waits for every blocking thread, for ever.
+fn stop_runtime(runtime: tokio::runtime::Runtime) {
+    runtime.shutdown_timeout(STOPPING);
+}
+
 /// How long a stop waits for a writer of the configuration before it says so: the checkpoint
 /// that runs, the pass of the watcher, and the change that holds the lock of the applier. It
 /// waits on after that, because a writer cut off half way is what the stop exists to avoid.
@@ -1517,7 +1524,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // listeners were still answering.
     //
     stop_writers(&runtime, &stop_checkpoints, checkpoints, watcher, &manager);
-    runtime.shutdown_timeout(STOPPING);
+    stop_runtime(runtime);
     // Nothing writes the configuration now: the applier is closed, after the timer, the watcher
     // and the writer that held it. So the revision in force is the last one. A revision that
     // turned the snapshot off after its task ended still deletes the file.
@@ -3287,7 +3294,7 @@ fn stopped_early(
 ) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(%signal, "stopping before the start ends");
     stops.begin_stop();
-    runtime.shutdown_timeout(STOPPING);
+    stop_runtime(runtime);
     held_for_tests("TADORU_TEST_HOLD_AFTER_RUNTIME");
     drop(telemetry);
     Ok(())

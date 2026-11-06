@@ -101,7 +101,7 @@ pub async fn import(
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let charge = charge.map(|axum::Extension(charge)| charge);
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

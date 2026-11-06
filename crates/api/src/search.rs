@@ -378,7 +378,7 @@ pub(crate) async fn search(
     client: crate::guard::Client,
     asked: Result<Query<SearchQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds).await {
         return problem.into_response();
     }
     let Ok(Query(asked)) = asked else {

@@ -380,13 +380,9 @@ pub(crate) async fn browse(
     client: crate::guard::Client,
     axum::extract::Query(asked): axum::extract::Query<Browse>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(
-        &state,
-        &headers,
-        local,
-        client,
-        crate::routes::now_seconds(),
-    ) {
+    if let Err(problem) =
+        auth::reader_or_socket(&state, &headers, local, client, crate::routes::now_seconds).await
+    {
         return problem.into_response();
     }
     let Some(control) = state.cache.clone() else {
@@ -479,16 +475,13 @@ pub(crate) async fn flush(
     // about their JSON.
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(
-        &state,
-        &headers,
-        local,
-        client,
-        crate::routes::now_seconds(),
-    ) {
-        Ok(caller) => caller,
-        Err(problem) => return problem.into_response(),
-    };
+    let caller =
+        match auth::writer_or_socket(&state, &headers, local, client, crate::routes::now_seconds)
+            .await
+        {
+            Ok(caller) => caller,
+            Err(problem) => return problem.into_response(),
+        };
     if body.is_empty() {
         return Problem::bad_request("the body is empty. Send a `name`, or `all: true`")
             .into_response();

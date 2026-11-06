@@ -236,9 +236,9 @@ async fn the_open_routes_answer_accounts_busy_while_the_store_is_held() {
 }
 
 /// Each route of the accounts and of the tokens reads the store through the places: the token and
-/// the account in the guard, then once in the handler. The proof of the handler is not counted yet,
-/// as it still reads on the request thread. An open route reads once. Break: a handler that reads
-/// `state.auth` itself, such as `state.auth.accounts()`. Its count is then one less.
+/// the account in the guard, the same two in the proof of the handler, then once more in the
+/// handler. An open route reads once. Break: a handler that reads `state.auth` itself, such as
+/// `state.auth.accounts()`. Its count is then one less.
 #[tokio::test]
 async fn each_account_route_reads_through_the_bound() {
     let (_dir, state, _manager, _token) = crate::testing::served();
@@ -258,10 +258,10 @@ async fn each_account_route_reads_through_the_bound() {
         .unwrap()
     };
     let cases = [
-        (with("GET", "/api/accounts", None), 200, 3),
-        (with("GET", "/api/accounts/history", None), 200, 3),
-        (with("GET", "/api/tokens", None), 200, 3),
-        (with("DELETE", "/api/tokens/nosuchtoken", None), 404, 3),
+        (with("GET", "/api/accounts", None), 200, 5),
+        (with("GET", "/api/accounts/history", None), 200, 5),
+        (with("GET", "/api/tokens", None), 200, 5),
+        (with("DELETE", "/api/tokens/nosuchtoken", None), 404, 5),
         (
             with(
                 "PATCH",
@@ -269,9 +269,9 @@ async fn each_account_route_reads_through_the_bound() {
                 Some(serde_json::json!({"display": "X"})),
             ),
             404,
-            3,
+            5,
         ),
-        (with("DELETE", "/api/accounts/nosuchaccount", None), 404, 3),
+        (with("DELETE", "/api/accounts/nosuchaccount", None), 404, 5),
         (
             with(
                 "PUT",
@@ -279,7 +279,7 @@ async fn each_account_route_reads_through_the_bound() {
                 Some(serde_json::json!({"password": "a long enough passphrase"})),
             ),
             404,
-            3,
+            5,
         ),
         (with("GET", "/api/setup", None), 200, 1),
         (
@@ -879,4 +879,169 @@ async fn a_burst_from_the_slash_64s_of_one_slash_48_judges_120() {
     assert!(wide.ends_with("/48"), "{wide}");
     assert_eq!(state.attempts.count(wide), (120, 0));
     until("the places came back", || state.auth_reads.free() == 256).await;
+}
+
+/// One route of each file of handlers proves its caller twice through the places: in the guard and
+/// in the handler, two reads each. Break: a handler that proves its caller on the request thread,
+/// such as `GET /api/info` before this change. Its count is then 2.
+#[tokio::test]
+async fn every_handler_proof_reads_through_the_bound() {
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let router = crate::testing::router(state.clone(), crate::Door::Socket);
+    let bearer = format!("Bearer {}", crate::testing::TOKEN);
+    let with = |method: &str, uri: &str, body: &str| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", &bearer)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let cases = [
+        with("GET", "/api/server", ""),
+        with("GET", "/api/zones", ""),
+        with("POST", "/api/server/check", r#"{"max_retries":3}"#),
+        with("POST", "/api/zones", "{}"),
+        with("GET", "/api/cache", ""),
+        with("GET", "/api/blocking/search?name=example.test", ""),
+        with("GET", "/api/info", ""),
+        with("POST", "/api/blocking/refresh", ""),
+        with("POST", "/api/zones/nosuchzone/thaw", ""),
+        with("POST", "/api/zones/nosuchzone/records", "{}"),
+        with("POST", "/api/zones/nosuchzone/checkpoint", ""),
+        with("PUT", "/api/zones/nosuchzone/import", ""),
+        with("GET", "/api/revisions/1/difference", ""),
+    ];
+    for request in cases {
+        let what = format!("{} {}", request.method(), request.uri());
+        let before = started(&state);
+        let (status, _, detail) = sent(&router, request).await;
+        assert!(
+            started(&state) - before >= 4,
+            "{what}: {} reads, answered {status} {detail}",
+            started(&state) - before
+        );
+    }
+}
+
+/// A body that the test hands over in parts, and ends when the sender goes.
+struct Fed(tokio::sync::mpsc::UnboundedReceiver<axum::body::Bytes>);
+
+impl hyper::body::Body for Fed {
+    type Data = axum::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        self.0
+            .poll_recv(cx)
+            .map(|part| part.map(|bytes| Ok(hyper::body::Frame::data(bytes))))
+    }
+}
+
+/// A `PATCH /api/server` of the test's token whose body comes from the sender returned.
+fn fed_patch() -> (
+    Request<Body>,
+    tokio::sync::mpsc::UnboundedSender<axum::body::Bytes>,
+) {
+    let (sender, parts) = tokio::sync::mpsc::unbounded_channel();
+    let request = Request::builder()
+        .method("PATCH")
+        .uri("/api/server")
+        .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+        .header("content-type", "application/json")
+        .body(Body::new(Fed(parts)))
+        .unwrap();
+    (request, sender)
+}
+
+/// The two proofs of one request share its budget, and the body does not count. The read of the
+/// guard waits 1 second for a held store. The body then takes 1 second, and the store is held
+/// again for the proof of the handler, which answers 503 with the 2 seconds left. Break: each
+/// read takes a whole budget, and the answer takes 3 seconds.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_proofs_of_a_request_share_its_budget() {
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let router = crate::testing::router(state.clone(), crate::Door::Socket);
+    let (request, body) = fed_patch();
+    let held = holding(&state.auth);
+    let answer = tokio::spawn(async move {
+        let answer = router.oneshot(request).await.unwrap();
+        let status = answer.status().as_u16();
+        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        (
+            status,
+            body["type"].as_str().unwrap_or_default().to_string(),
+            body["detail"].as_str().unwrap_or_default().to_string(),
+        )
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = started(&state);
+    held.let_go();
+    until("the guard read the token and the account", || {
+        started(&state) > before
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let held = holding(&state.auth);
+    let since = Instant::now();
+    body.send(axum::body::Bytes::from_static(br#"{"max_retries":3}"#))
+        .unwrap();
+    drop(body);
+    let (status, kind, detail) = tokio::time::timeout(Duration::from_secs(5), answer)
+        .await
+        .expect("an answer")
+        .unwrap();
+    let waited = since.elapsed();
+    held.let_go();
+    assert_eq!(
+        (status, kind.as_str()),
+        (503, "/problems/accounts-busy"),
+        "{detail}"
+    );
+    assert!(
+        waited > ms(1400) && waited < ms(2600),
+        "the proof of the handler waited {waited:?}"
+    );
+}
+
+/// A proof that takes most of its budget, a body that takes most of its time, and a change that
+/// never settles still answer with the problem document of the change, before the timeout of
+/// the layer: 3, 10 and 20 seconds, inside 35. It runs for about 32 seconds. Break: a budget of 6
+/// seconds, with the assertion of the sum taken out.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_proof_and_body_leave_room_for_the_change() {
+    let hold = Arc::new(crate::testing::Hold::default());
+    let (_dir, state, _manager, _token, _writer) =
+        crate::testing::served_holding(tadoru_core::Role::Admin, Arc::clone(&hold));
+    hold.held.store(true, Ordering::SeqCst);
+    let router = crate::testing::router(state.clone(), crate::Door::Socket);
+    let (request, body) = fed_patch();
+    let held = holding(&state.auth);
+    let answer = tokio::spawn(async move {
+        let answer = router.oneshot(request).await.unwrap();
+        let status = answer.status().as_u16();
+        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    });
+    tokio::time::sleep(Reads::BUDGET.saturating_sub(ms(500))).await;
+    held.let_go();
+    tokio::time::sleep(crate::guard::BODY_WAIT.saturating_sub(ms(500))).await;
+    body.send(axum::body::Bytes::from_static(br#"{"max_retries":3}"#))
+        .unwrap();
+    drop(body);
+    let (status, text) = answer.await.unwrap();
+    hold.held.store(false, Ordering::SeqCst);
+    assert_eq!(status, 503, "{text}");
+    assert!(text.contains("/problems/still-writing"), "{text}");
 }
