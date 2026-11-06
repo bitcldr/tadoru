@@ -81,7 +81,11 @@ tabs. Task 16 builds the page, and the page only passes its file to the form.
 
 The label and the help of each field are not in this table. Each field has
 `settingsFields.node.<key>.label` and `settingsFields.node.<key>.help`. The words test makes sure
-that each field has both keys, and that neither is empty.
+that each field has both keys, and that neither is empty. Each help says in plain words what the
+setting does, defines each term at its first use, such as DoT, the PROXY protocol, ACME and a time
+client, and ends with an example that starts with "For example" where that helps, such as an
+Android phone with "Private DNS" for "DNS over TLS addresses" (decision 241). An example names a
+feature of a device or an app, and never another DNS server (decision 242).
 
 | Key                                 | Text                   |
 | ----------------------------------- | ---------------------- |
@@ -110,6 +114,11 @@ that each field has both keys, and that neither is empty.
       Testing (task 24).
 - [x] Add the section "Name" with the setting `name`, first on the tab "Listening". The server
       added the setting, and uses the host name of the machine where it is not set.
+- [x] Give the help of the settings more context, with each term defined at its first use and an
+      example of when the setting matters (the maintainer, 2026-11-06, decisions 241 and 242).
+      "How to prove the names" no longer says that this release refuses dns-01, because the
+      server now writes and removes its TXT record. The encrypted listeners say that "Certificate
+      names" can take the place of the two files.
 
 ## Testing
 
