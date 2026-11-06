@@ -6,12 +6,14 @@
 //! crate reads it back into the same zone. ANAME is the exception for other servers: it has no
 //! type number, and only this server reads its lines (ADR-068).
 //!
-//! This writes a whole zone from its records. It keeps no comment and no layout of the file it was
-//! read from. A record turned off goes out as its `;off` line (ADR-069), which another server reads
-//! as a comment. A served record with a time ends its line with its `;refreshed=` mark (ADR-156
-//! point 5), which another server reads as a comment too.
+//! This writes a whole zone from its records. It keeps no layout of the file it was read from, and
+//! no comment but the comment of each record (ADR-334 point 1). A record turned off goes out as its
+//! `;off` line (ADR-069), which another server reads as a comment. A served record with a time ends
+//! its line with its `;refreshed=` mark (ADR-156 point 5), which another server reads as a comment
+//! too. The comment of a record follows its marks.
 
 use core::fmt;
+use std::borrow::Cow;
 
 use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
 
@@ -38,7 +40,14 @@ impl Zone {
     /// `Display` of `RData` writes them, so every reader reads them the same way. A served record
     /// with a time ends its line with ` ;refreshed=<time>`, its own time by its line
     /// ([`Zone::time_of`]), so the text reads back with every time of the zone. An `;off` line, the
-    /// SOA and an ANAME line have no time and no mark. A lifetime is
+    /// SOA and an ANAME line have no time and no mark.
+    ///
+    /// The comment of a record ends the line where the record ends: after its mark, or as
+    /// `; <comment>` where the line has no mark, on an `;off` line too, and after the `)` of the
+    /// SOA ([`Zone::comment_as_written`]). On a line with a mark, a comment with a word that starts
+    /// `;refreshed=` would read as a second mark, so that word goes out as `; refreshed=`, which
+    /// reads back as text of the same comment of the record (decision 269). A zone with no comment
+    /// exports as before, octet for octet. A lifetime is
     /// written only where it differs from `$TTL`. A type outside the text list of the reader is
     /// written in the generic form of RFC 3597 section 5, its bytes in hex: the reader refuses the
     /// text form of such a type, also where `dns-proto` decodes it, as MB or AFSDB.
@@ -56,7 +65,8 @@ impl Zone {
     /// `$ORIGIN` and `$TTL`, and each ANAME target. So the bound of a zone after a change is the
     /// bound before with the records of the change taken away and added
     /// ([`crate::Change::text_bound_after`]), and no update counts the records of its zone one by
-    /// one. A record turned off has no time (ADR-156 point 1), so its line has no mark.
+    /// one. A record turned off has no time (ADR-156 point 1), so its line has no mark. The
+    /// comment of each record counts its octets and 3 more (ADR-334 point 5).
     pub fn text_bound(&self) -> u64 {
         let served = self
             .holds()
@@ -73,7 +83,9 @@ impl Zone {
                 .iter()
                 .map(move |target| name + text_length(target) + ANAME_SLACK)
         });
-        let head = text_length(&self.apex) + HEAD_SLACK;
+        let head = text_length(&self.apex)
+            .saturating_add(HEAD_SLACK)
+            .saturating_add(self.notes_text_bound());
         records
             .chain(anames)
             .fold(head, |total, line| total.saturating_add(line))
@@ -81,7 +93,9 @@ impl Zone {
 
     /// The most octets that `record` takes in [`Zone::export`], served or turned off: its master
     /// line and [`LINE_SLACK`], a SOA with [`SOA_SLACK`] more for the lines of its numbers, and a
-    /// record with the time `time` with [`TIME_SLACK`] more for its mark (ADR-156 point 5).
+    /// record with the time `time` with [`TIME_SLACK`] more for its mark (ADR-156 point 5). The
+    /// comment of the record counts apart, in [`Zone::text_bound`] and
+    /// [`crate::Change::text_bound_after`] (ADR-334 point 5).
     pub fn record_text_bound(record: &Record<'_>, time: Option<Refreshed>) -> u64 {
         let line = u64::try_from(Self::master_line(record).len()).unwrap_or(u64::MAX);
         let soa = match record.record_type() {
@@ -173,6 +187,9 @@ struct Line<'z> {
     data: Data<'z>,
     /// The time of the record of the line, which its mark writes (ADR-156 point 5).
     time: Option<Refreshed>,
+    /// The comment of the record of the line as it is written, which ends the line (ADR-334
+    /// point 1, decision 269).
+    comment: Option<Cow<'z, str>>,
 }
 
 /// What a line holds after its type.
@@ -215,6 +232,7 @@ impl<'z> Export<'z> {
                 rtype: record.record_type().to_string(),
                 data: Data::Record(record),
                 time: zone.time_of(record),
+                comment: zone.comment_as_written(record),
             })
             .collect();
         for owner in zone.anames.values() {
@@ -225,6 +243,7 @@ impl<'z> Export<'z> {
                 rtype: String::from("ANAME"),
                 data: Data::Aname(target),
                 time: None,
+                comment: None,
             }));
         }
         // `$TTL` before the records turned off join, so turning one off leaves it as it was.
@@ -236,6 +255,7 @@ impl<'z> Export<'z> {
             rtype: record.record_type().to_string(),
             data: Data::Record(record),
             time: None,
+            comment: zone.comment_as_written(record),
         }));
         // Stable, so the records of one owner and one type keep the order the zone holds them in.
         // The apex sorts first, because every other name of the zone is below it. A record turned
@@ -324,7 +344,7 @@ impl fmt::Display for Export<'_> {
                 if let Data::Record(record) = &line.data {
                     write_data(out, record)?;
                 }
-                writeln!(out)?;
+                write_end(out, None, line.comment.as_deref())?;
                 continue;
             }
             write!(out, "{owner:<owner_width$} ")?;
@@ -336,14 +356,17 @@ impl fmt::Display for Export<'_> {
             let column = owner_width + 1 + ttl_width + usize::from(ttl_width > 0) + 4 + type_width;
             match &line.data {
                 Data::Record(record) => match &record.rdata {
-                    RData::Soa(soa) => write_soa(out, soa, column)?,
+                    RData::Soa(soa) => {
+                        write_soa(out, soa, column)?;
+                        write_end(out, None, line.comment.as_deref())?;
+                    }
                     rdata if crate::master::HELD.contains(&record.record_type()) => {
                         write!(out, "{rdata}")?;
-                        write_mark(out, line.time)?;
+                        write_end(out, line.time, line.comment.as_deref())?;
                     }
                     rdata => {
                         write_generic(out, rdata)?;
-                        write_mark(out, line.time)?;
+                        write_end(out, line.time, line.comment.as_deref())?;
                     }
                 },
                 Data::Aname(target) => writeln!(out, "{target}")?,
@@ -353,10 +376,17 @@ impl fmt::Display for Export<'_> {
     }
 }
 
-/// The end of the line of a served record: its `;refreshed=` mark where it has a time, after one
-/// blank, then the line end. The data ends in a word, a quoted string or the hex of the generic
-/// form, so the mark starts a comment of its own (ADR-156 point 5).
-fn write_mark(out: &mut fmt::Formatter<'_>, time: Option<Refreshed>) -> fmt::Result {
+/// The end of the line where a record ends: its `;refreshed=` mark where it has a time, after one
+/// blank, then its comment, then the line end. The data ends in a word, a quoted string, the hex of
+/// the generic form or the `)` of a SOA, so the mark starts a comment of its own (ADR-156 point 5).
+/// The comment follows the mark after one blank, or opens a comment of its own as `; <comment>`.
+/// After a mark, the comment is the one of [`Zone::comment_as_written`], whose words read as no
+/// second mark.
+fn write_end(
+    out: &mut fmt::Formatter<'_>,
+    time: Option<Refreshed>,
+    comment: Option<&str>,
+) -> fmt::Result {
     if let Some(time) = time {
         write!(
             out,
@@ -365,11 +395,17 @@ fn write_mark(out: &mut fmt::Formatter<'_>, time: Option<Refreshed>) -> fmt::Res
             crate::civil::moment_text(time.get())
         )?;
     }
+    match (time, comment) {
+        (Some(_), Some(comment)) => write!(out, " {comment}")?,
+        (None, Some(comment)) => write!(out, " ; {comment}")?,
+        (_, None) => {}
+    }
     writeln!(out)
 }
 
 /// The SOA after its type: the two names, then each number on a line of its own with its name in
-/// a comment, inside parentheses. `indent` is the column the data starts in.
+/// a comment, inside parentheses, up to the `)` that ends the SOA, where the caller ends the line.
+/// `indent` is the column the data starts in.
 fn write_soa(out: &mut fmt::Formatter<'_>, soa: &Soa<'_>, indent: usize) -> fmt::Result {
     writeln!(out, "{} {} (", soa.mname, soa.rname)?;
     let fields = [
@@ -382,7 +418,7 @@ fn write_soa(out: &mut fmt::Formatter<'_>, soa: &Soa<'_>, indent: usize) -> fmt:
     for (value, name) in fields {
         writeln!(out, "{:indent$}{value:<10} ; {name}", "")?;
     }
-    writeln!(out, "{:indent$})", "")
+    write!(out, "{:indent$})", "")
 }
 
 /// The data of `record` as the export writes it on one line: the text form of a type in the text

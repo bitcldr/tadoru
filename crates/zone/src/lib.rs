@@ -48,6 +48,7 @@ mod footprint;
 pub mod journal;
 mod learned_stub;
 mod master;
+mod notes;
 mod notify;
 mod policy;
 mod publish;
@@ -70,7 +71,7 @@ pub use differences::{DIFFERENCES_BUDGET, Differences, MAX_DIFFERENCES};
 pub use digest::ContentDigest;
 pub use document::{Document, Rewrite};
 #[cfg(fuzzing)]
-pub use document::{MarksSeen, marks_for_fuzzing};
+pub use document::{MarksSeen, entries_for_fuzzing, marks_for_fuzzing};
 pub use edit::{
     Add, AddLifetimes, Edit, EditError, EditLine, EditList, EditRefusal, Edited, Item, Lists,
     MAX_CHANGE_OCTETS, MAX_CHANGE_RECORDS, NotEditable, Outcome, Outcomes, RequestError, Sent,
@@ -84,6 +85,7 @@ pub use learned_stub::{
 #[cfg(fuzzing)]
 pub use master::crlf_escapes_for_fuzzing;
 pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, read_owner};
+pub use notes::{Notes, RecordComment};
 pub use notify::NotifyTargets;
 pub use policy::{Aging, AgingNow, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
@@ -1480,6 +1482,13 @@ pub struct Zone {
     /// that [`Zone::holds`] gives: never a record turned off, an ANAME or the SOA. A map for lookup
     /// alone: [`Zone::times`] gives them in canonical DNS order.
     times: HashMap<RecordKey, Refreshed>,
+    /// The notes of each record that has one, served or turned off, by its [`RecordKey`] (ADR-334
+    /// point 1). Never the SOA, and never a record that the zone does not hold
+    /// ([`Zone::keep_notes`]). No lookup, answer, serial or digest reads them.
+    notes: HashMap<RecordKey, Notes>,
+    /// The comment of the SOA, apart from `notes`, because each move of the serial gives the SOA
+    /// another identity. Each change of records carries it to the new SOA.
+    soa_comment: Option<RecordComment>,
 }
 
 /// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`
@@ -1627,8 +1636,29 @@ impl Zone {
                 ))
             })
             .collect();
+        // The comments name places too. The comment of the SOA goes apart from the notes, and the
+        // reader gives each record one comment at most, of the line where it ends (ADR-334).
+        let mut soa = None;
+        let mut notes = HashMap::with_capacity(file.comments.len() + file.off_comments.len());
+        for (at, comment) in file.comments {
+            let Some(record) = file.records.get(at) else {
+                continue;
+            };
+            match record.record_type() == RecordType::SOA {
+                true => soa = Some(comment),
+                false => {
+                    notes.insert(record_key(record), Notes::of_comment(comment));
+                }
+            }
+        }
+        for (at, comment) in file.off_comments {
+            if let Some(record) = file.off.get(at) {
+                notes.insert(record_key(record), Notes::of_comment(comment));
+            }
+        }
         let mut zone = Self::compile(id, apex, file.records, file.anames)?.with_off(file.off)?;
         zone.keep_times(times);
+        zone.keep_notes(notes, soa);
         zone.split = file.split;
         let unread = file.unread.into_iter().map(|file| ZoneWarning::Unread {
             id: zone.id.clone(),
@@ -2003,6 +2033,8 @@ impl Zone {
             overrides: Overrides::default(),
             split: false,
             times: HashMap::new(),
+            notes: HashMap::new(),
+            soa_comment: None,
         };
         // `cuts` took names out of `names`, which leaves room and tombstones that the capacity of a
         // map does not report. The charge of the memory of a version reads the capacity, so each
@@ -2721,8 +2753,10 @@ impl Zone {
             off: Vec::new(),
             overrides: self.overrides.clone(),
             split: self.split,
-            // A stopped zone holds no record, so it holds no time.
+            // A stopped zone holds no record, so it holds no time and no note.
             times: HashMap::new(),
+            notes: HashMap::new(),
+            soa_comment: None,
         }
     }
 

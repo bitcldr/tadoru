@@ -231,6 +231,29 @@ pub fn marks_for_fuzzing(files: &crate::Files<'_>, apex: &Name<'_>) -> Option<Ma
     })
 }
 
+/// Each entry of `records.zone` that holds a record, served or turned off, with the bytes of the
+/// entry, for the oracle of the comment of a record (ADR-334 point 1). `None` where the files do
+/// not read, or where an `$INCLUDE` reads another file, as for [`marks_for_fuzzing`].
+#[cfg(fuzzing)]
+pub fn entries_for_fuzzing(
+    files: &crate::Files<'_>,
+    apex: &Name<'_>,
+) -> Option<Vec<(Record<'static>, Range<usize>)>> {
+    let (file, document) = crate::master::read_document(files, apex).ok()?;
+    if file.split {
+        return None;
+    }
+    let entries = document
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.held {
+            Held::Record(record) | Held::Off(record) => Some((record.clone(), entry.span.clone())),
+            Held::Aname(_) => None,
+        })
+        .collect();
+    Some(entries)
+}
+
 /// An owner as a set compares it, in any case.
 fn owner_key(name: &Name<'_>) -> Vec<u8> {
     name.wire().to_ascii_lowercase()

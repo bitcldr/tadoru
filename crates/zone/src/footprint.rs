@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use dns_proto::{Name, Record, heap_block};
 
-use crate::{AnameOwner, Cut, Held, Overrides, RecordKey, Refreshed, Zone, ZoneWarning};
+use crate::{AnameOwner, Cut, Held, Notes, Overrides, RecordKey, Refreshed, Zone, ZoneWarning};
 
 #[cfg(test)]
 mod tests;
@@ -30,7 +30,7 @@ const SLACK: usize = 32;
 impl Zone {
     /// The octets that this version of the zone holds, as a charge that does not undercount: its
     /// records, its names and their maps, its cuts and its glue, its DNAME copies, its ANAMEs, the
-    /// records turned off, the times, the warnings, the policy, the values of its `zone.toml`, the
+    /// records turned off, the times, the notes, the warnings, the policy, the values of its `zone.toml`, the
     /// reason of a stop, and the block of the `Arc` that holds it, and one 32nd more for the room
     /// that the allocator keeps between the blocks.
     ///
@@ -76,6 +76,17 @@ impl Zone {
             sum(self.times.keys().map(|(name, _, data)| {
                 sum([heap_block(name.capacity()), heap_block(data.capacity())])
             })),
+            table::<(RecordKey, Notes)>(self.notes.capacity()),
+            sum(self.notes.iter().map(|((name, _, data), notes)| {
+                sum([
+                    heap_block(name.capacity()),
+                    heap_block(data.capacity()),
+                    notes.heap_bound(),
+                ])
+            })),
+            self.soa_comment
+                .as_ref()
+                .map_or(0, |comment| heap_block(comment.len())),
         ];
         let held = sum(parts);
         held.saturating_add(held / SLACK)
@@ -95,6 +106,7 @@ impl Zone {
         self.glue.shrink_to_fit();
         self.anames.shrink_to_fit();
         self.times.shrink_to_fit();
+        self.notes.shrink_to_fit();
     }
 }
 

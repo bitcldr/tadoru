@@ -115,9 +115,10 @@ name relative to the new origin after it. `$TTL`, `$ORIGIN` and `$INCLUDE` are t
 this build reads. `$TTL` and `$ORIGIN` take one value each, and
 [A zone of several files](#a-zone-of-several-files) has `$INCLUDE`.
 
-A `;` starts a comment, to the end of the line. Inside a quoted string a `;` is part of the
-string. Parentheses join a record across lines, which is what the SOA above uses. The class is
-`IN`, or `CLASS1` which means the same, or nothing at all.
+A `;` starts a comment, to the end of the line. Inside a quoted string a `;` is part of the string.
+The comment on the line where a record ends is the comment of that record, as [The comment of a
+record](#the-comment-of-a-record) says. Parentheses join a record across lines, which is what the
+SOA above uses. The class is `IN`, or `CLASS1` which means the same, or nothing at all.
 
 ## A zone of several files
 
@@ -1082,12 +1083,55 @@ and none of its records ages: delete the mark. [When something is refused](troub
 the messages.
 
 The server writes the mark too. A checkpoint, which writes the changes of the journal into
-`records.zone`, puts the time of each record on its own line. Where the checkpoint keeps the
-layout, it sets the mark, changes its time in place, or takes it away, and keeps the rest of the
-line and of the file as it was. Where it cannot keep the layout, it writes the whole zone as an
-export, which holds every mark but no comment. A record that is turned off loses its mark, because
+`records.zone`, puts the time of each record on its own line. Where the checkpoint keeps the layout,
+it sets the mark, changes its time in place, or takes it away, and keeps the rest of the line and of
+the file as it was. Where it cannot keep the layout, it writes the whole zone as an export, which
+holds every mark and the comment of each record. A record that is turned off loses its mark, because
 a record turned off has no time. `tadoru zone export` writes the mark of each record that has a
 time.
+
+## The comment of a record
+
+The comment on the line where a record ends is the comment of that record. Where the line has a
+mark, the comment is the text after the mark:
+
+```
+nas  IN A  192.168.1.10 ; the NAS in the hall
+www  IN A  192.168.1.80 ;refreshed=2026-10-21T12:00:00Z test page
+;off old IN A 192.168.1.11 ; before the move
+```
+
+The comments are `the NAS in the hall`, `test page` and `before the move`. The server removes the
+blanks at both ends, and a comment of blanks alone is no comment. A record turned off takes the
+comment of its `;off` line in the same way. A comment of any length loads.
+
+Only that one comment belongs to a record. A comment on a line of its own belongs to no record, and
+neither does a comment inside the parentheses of a record that runs over several lines. For such a
+record, write the comment after the `)`:
+
+```
+@  IN SOA ns admin (
+          2026110601 ; serial, which is no comment of the SOA
+          3600 600 604800 300
+          ) ; the start of authority
+```
+
+The comment of a directive, such as `$TTL`, and of an ANAME line belongs to no record either.
+
+A comment is no data of the record. It goes into no answer and no zone transfer, and it moves no
+serial. The record keeps its comment when a change gives it a new lifetime, turns it off or turns it
+on. A record that leaves the zone loses its comment, and a record added again later has none. The
+SOA keeps its comment when the serial moves. A checkpoint that cannot keep each comment where it
+is, or that would bring back the comment of a record that left, writes the whole zone as its
+export.
+
+`tadoru zone export` writes the comment of each record at the end of its line: after the mark, or
+after `; ` where the line has no mark. After a `;refreshed=` mark, a comment with a word that
+starts with `;refreshed=` would read as a second mark. That can happen where you wrote such a
+comment on a record with no mark and an update then gave the record a time. The export then keeps
+the comment on the line of the record, and writes each such word with a space after the `;`, as
+`; refreshed=`. The comment stays the comment of the record. A checkpoint that writes it so logs a
+warning that names the record.
 
 ## The time a record last changed
 

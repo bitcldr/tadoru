@@ -37,8 +37,8 @@ fn key_of(record: &Record<'_>) -> (String, u16, Vec<u8>) {
 /// A frame can delete a line while off and add its record again as new with a time. The replay
 /// serves that record with its time (ADR-156 point 2). A change reads that line and that add as a
 /// turn on, which has no time, so no change writes that add. It stays out of the change, and its
-/// line with its mark is in the octets. Without a time the turn on gives the same zone and the
-/// same bound, so that add stays in the change.
+/// line with its mark and its comment is in the octets. Without a time the turn on gives the same
+/// zone and the same bound, so that add stays in the change.
 ///
 /// `None` where the frame names a line that the zone does not hold off, or gives one record two
 /// times.
@@ -76,9 +76,18 @@ fn change_of(zone: &Zone, transaction: &Transaction) -> Option<(Change, u64)> {
         match added.how {
             // An add of a record that is off changes nothing, and the replay goes on.
             Addition::New if off.contains_key(&key) => {}
-            // A timed new add of a line that the frame deleted while off: its line and its mark.
+            // A timed new add of a line that the frame deleted while off: its line, its mark and
+            // the comment of the line, which the record keeps because it stays in the zone
+            // (ADR-334 point 1). The comment is its octets and 3 more (point 5).
             Addition::New if time.is_some() && deleted_off.contains(&key) => {
-                outside = outside.saturating_add(Zone::record_text_bound(&added.record, time));
+                let comment = zone.comment_of(&added.record).map_or(0, |comment| {
+                    u64::try_from(comment.len())
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(3)
+                });
+                outside = outside
+                    .saturating_add(Zone::record_text_bound(&added.record, time))
+                    .saturating_add(comment);
             }
             Addition::New => {
                 change.added.push(added.record.clone());

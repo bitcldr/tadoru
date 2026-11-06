@@ -302,11 +302,18 @@ impl Change {
     /// - each other record that joins adds its line, with its mark where `times` gives it a time.
     ///   A record turned on has none.
     ///
+    /// Each line that leaves or joins carries the comment of its record in the zone before, which
+    /// the zone after keeps where it holds the record (ADR-334 point 5). The comment of the SOA
+    /// stays with the SOA.
+    ///
     /// `None` where `before` is less than what leaves, which no bound of the zone before is: the
     /// bound given drifted from the zone. The change carries records alone, so a writer that
     /// changes the ANAME sets of a zone carries their lines too.
     pub fn text_bound_after(&self, zone: &Zone, before: u64) -> Option<u64> {
-        let line = Zone::record_text_bound;
+        let line = |record: &Record<'static>, time: Option<Refreshed>| {
+            Zone::record_text_bound(record, time)
+                .saturating_add(zone.notes_of(record).map_or(0, crate::Notes::text_bound))
+        };
         let mark = |time: Option<Refreshed>| match time {
             Some(_) => TIME_SLACK,
             None => 0,
@@ -1040,6 +1047,11 @@ impl Zone {
         // that left the zone would otherwise come back with a record of its identity. Review found
         // no such guard (A1C-001).
         zone.keep_times(times);
+        // The notes follow the identity of their record: a new lifetime, a turn off, a turn on,
+        // and a removal and an add of one record in one change keep them, and a record that
+        // leaves the zone loses them. The comment of the SOA follows the SOA to its new serial
+        // (ADR-334 point 1).
+        zone.keep_notes(self.notes.clone(), self.soa_comment.clone());
         zone.policy = self.policy.clone();
         zone.stopped = self.stopped.clone();
         zone.frozen = self.frozen;
@@ -1676,6 +1688,17 @@ impl Replaying {
         // A record that leaves its set loses its time (ADR-156 point 1).
         self.times.remove(&record_key(record));
         true
+    }
+
+    /// Whether the sets hold a record of the identity `key`, whatever its lifetime and the case of
+    /// its owner.
+    pub(crate) fn holds_key(&self, key: &RecordKey) -> bool {
+        let (owner, rtype, data) = key;
+        self.owners
+            .get(owner)
+            .and_then(|sets| sets.get(&rtype.value()))
+            .and_then(|set| set.index.get(data).map(|at| &set.records[*at]))
+            .is_some_and(Option::is_some)
     }
 
     /// Whether the sets hold `record` as written: its owner in its case, its type, its data and its

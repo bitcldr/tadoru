@@ -1,0 +1,18 @@
+0$TTL 300
+@ IN SOA ns admin (
+	1 ; serial, which is no comment of the SOA
+	3600 600 604800 300 ) ; the start of authority
+@ IN NS ns ; the name server
+ns IN A 192.0.2.1
+nas  IN A  192.168.1.10 ; the NAS in the hall
+www  IN A  192.168.1.80 ;refreshed=2026-10-21T12:00:00Z  test page
+;off old IN A 192.168.1.11 ; before the move
+; a line of its own
+txt IN TXT ( "one" ; inside
+	"two;three" ) ;	the whole set	
+bare IN A 192.0.2.9 ;   
+lb IN ANAME lb.provider.net. ; an alias
+$TTL 600 ; a directive
+tight IN A 192.0.2.10 ;no blank;after\;x
+inside IN TXT ( "one" ; only inside
+	"two" )

@@ -37,8 +37,12 @@
 //!   one at least reachable: outside the zone, or with an address. A refusal of a line names a
 //!   line (`09-authoritative-zones/07-zone-types.md`).
 //! - The export of the zone reads back into the same records, each name in its case, the same
-//!   ANAME sets and the same records turned off, where it fits the text one zone reads
-//!   (`09-authoritative-zones/04-zone-files.md`).
+//!   ANAME sets, the same records turned off and the same comments, where it fits the text one
+//!   zone reads (`09-authoritative-zones/04-zone-files.md`).
+//! - The comment of a record (ADR-334 point 1). In a zone of one file, each record, served or
+//!   turned off, has the comment that the oracle of `tests/support/comment_rules.rs` reads from the
+//!   last line of its entry, the SOA as the comment of the SOA, and no record has another. The
+//!   text with every comment taken out reads as the same zone, with no comment.
 //! - No record is served and turned off at once, by its owner without case, its type and its data
 //!   (ADR-069).
 //! - A `;refreshed=` mark changes no record (ADR-156). In a zone of one file, an entry has a mark
@@ -83,7 +87,7 @@ use dns_proto::{Name, RData, Record, RecordType, Rewrite};
 use libfuzzer_sys::fuzz_target;
 use zone::{
     Files, Found, MAX_RECORDS, MAX_TEXT_BYTES, Problem, Served, Zone, ZoneError, ZoneId,
-    ZoneWarning, Zones, crlf_escapes_for_fuzzing, marks_for_fuzzing,
+    ZoneWarning, Zones, crlf_escapes_for_fuzzing, entries_for_fuzzing, marks_for_fuzzing,
 };
 
 /// The oracle of a backslash right before a CRLF line end, shared with `zone_rewrite`.
@@ -97,6 +101,10 @@ mod stub_rules;
 /// The rule of a second mark, shared with the replay of the regressions.
 #[path = "../../tests/support/mark_rules.rs"]
 mod mark_rules;
+
+/// The oracle of the comment of a record.
+#[path = "../../tests/support/comment_rules.rs"]
+mod comment_rules;
 
 /// The rules of the records of a transfer, shared with the replay of the regressions.
 #[path = "../../tests/support/transfer_rules.rs"]
@@ -335,6 +343,69 @@ fn marks_hold(text: &str, apex: &Name<'static>, zone: &Zone) {
     assert_eq!(content(&again), content(zone), "a mark changed the zone");
     let none = marks_for_fuzzing(&files, apex).expect("the same files read");
     assert!(none.refreshed.is_empty(), "a plain comment gave a time");
+}
+
+/// The comment of each record of `zone`, and of its SOA, as text that keeps the case of every
+/// name, so two zones compare by their comments.
+fn comments(zone: &Zone) -> (Option<String>, Vec<String>) {
+    let soa = zone
+        .soa_comment()
+        .map(|comment| comment.as_str().to_owned());
+    let mut notes: Vec<String> = zone
+        .notes()
+        .into_iter()
+        .map(|(record, notes)| {
+            let comment = notes.comment().map(|comment| comment.as_str());
+            format!("{} {comment:?}", Zone::master_line(record))
+        })
+        .collect();
+    notes.sort();
+    (soa, notes)
+}
+
+/// The rules of the comment of a record in `text`, which reads as `zone` (ADR-334 point 1).
+fn comments_hold(text: &str, apex: &Name<'static>, zone: &Zone) {
+    let Some(entries) = entries_for_fuzzing(&files_of(text).0, apex) else {
+        return;
+    };
+    let start = part_of(text, Files::START).unwrap_or_default();
+    let mut noted = 0;
+    for (record, span) in &entries {
+        let expected = comment_rules::comment_of(start, span.clone());
+        let soa = record.record_type() == RecordType::SOA;
+        noted += usize::from(expected.is_some() && !soa);
+        let found = match soa {
+            true => zone.soa_comment(),
+            false => zone.comment_of(record),
+        };
+        assert_eq!(
+            found.map(|comment| comment.as_str()),
+            expected.as_deref(),
+            "the comment of {record:?}"
+        );
+        if let Some(comment) = found {
+            let text = comment.as_str();
+            assert!(!text.is_empty() && text.trim_matches([' ', '\t', '\r']) == text);
+        }
+    }
+    assert_eq!(zone.notes().len(), noted, "a note of no line");
+    if noted == 0 && zone.soa_comment().is_none() {
+        return;
+    }
+    // The comments change no record: the text without them reads as the same zone.
+    let bare = comment_rules::without_comments(start);
+    let again = Zone::read(
+        ZoneId::new("fuzzed").expect("an id this target writes"),
+        apex.clone(),
+        &bare,
+    )
+    .unwrap_or_else(|error| panic!("the text without its comments is refused: {error}\n{bare:?}"));
+    assert_eq!(content(&again), content(zone), "a comment changed the zone");
+    assert_eq!(
+        comments(&again),
+        (None, Vec::new()),
+        "a comment with no text"
+    );
 }
 
 /// The input `text` with the file `name` replaced by `part`, the files joined by NUL bytes as
@@ -686,6 +757,7 @@ fuzz_target!(|data: &[u8]| {
     };
 
     marks_hold(&text, &apex, &zone);
+    comments_hold(&text, &apex, &zone);
     dangling_holds(&text, &apex, &names, &zone);
     crlf_holds(&text, &apex, &names, &zone);
 
@@ -755,6 +827,13 @@ fuzz_target!(|data: &[u8]| {
             content(&again),
             content(&zone),
             "the export changed the zone:\n{exported}"
+        );
+        // A comment of a file never holds a word that starts a second mark after a time, which
+        // the reader refuses, so the export keeps every comment (ADR-334 point 1).
+        assert_eq!(
+            comments(&again),
+            comments(&zone),
+            "the export changed the comments:\n{exported}"
         );
         // The export never ends in a backslash that escapes nothing (ADR-173), and never holds
         // one right before a CRLF line end (ADR-174).

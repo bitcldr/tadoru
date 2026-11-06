@@ -296,6 +296,12 @@ impl Zone {
         self.takes_transactions().ok()?;
         let mut serial = self.soa().serial;
         let mut sets: Option<(Replaying, Off)> = None;
+        // The identities with notes that a transaction of the run deleted and that the zone after
+        // it holds neither served nor off. Each loses its notes there, in the replay one by one,
+        // though a later transaction adds it again (ADR-334 point 1). Only the identities of the
+        // notes of this zone count, so the set never holds more than its notes, however long the
+        // run (review CR-003).
+        let mut left: HashSet<RecordKey> = HashSet::new();
         for transaction in transactions {
             if !Self::alone(transaction, serial).ok()? {
                 continue;
@@ -306,6 +312,9 @@ impl Zone {
             serial = replaying
                 .serial_at(&self.apex)
                 .filter(|after| *after == transaction.serial_after)?;
+            if !self.notes.is_empty() {
+                left.extend(self.left_by(transaction, replaying, off));
+            }
         }
         let Some((replaying, off)) = sets else {
             return Some(self.clone());
@@ -314,6 +323,25 @@ impl Zone {
         self.with_records_and_off(records, off.into_records(), times)
             .ok()
             .filter(|zone| zone.soa().serial == serial)
+            .map(|zone| zone.forget_notes(&left))
+    }
+
+    /// The identities with notes in this zone that `transaction` deleted, served or off, and that
+    /// `replaying` and `off`, the sets after it, hold neither served nor off.
+    pub(crate) fn left_by(
+        &self,
+        transaction: &Transaction,
+        replaying: &Replaying,
+        off: &mut Off,
+    ) -> Vec<RecordKey> {
+        transaction
+            .removed
+            .iter()
+            .filter(|removed| removed.how != Removal::TurnedOff)
+            .map(|removed| record_key(&removed.record))
+            .filter(|key| self.notes.contains_key(key))
+            .filter(|key| !replaying.holds_key(key) && !off.holds(key))
+            .collect()
     }
 
     /// Refuse a zone that takes no transaction: one this build serves itself, and a stopped zone.

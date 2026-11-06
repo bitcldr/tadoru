@@ -49,7 +49,8 @@ pub struct StoppedCheckpoint {
     /// The checkpoint, or that the zone was at its files already.
     pub checkpointed: Checkpointed,
     /// Whether the text of `records.zone` kept the layout of the file, where a checkpoint was
-    /// made. `false` is the export of the zone, which drops its comments.
+    /// made. `false` is the export of the zone, which keeps the comment of each record and drops
+    /// the other comments and the layout.
     pub layout_kept: bool,
     /// Why the running revision did not serve before the checkpoint, where it did not. The room
     /// of the other zones was then unknown, and a checkpoint that was made wrote the export.
@@ -827,10 +828,10 @@ impl ConfigManager {
             }
             _ => 0,
         };
-        let (text, layout_kept) =
+        let (text, layout_kept, read_bound) =
             match crate::zones::checkpoint_text(root, zone, &parts, at_head, room)? {
-                Some(crate::zones::Rewritten::Kept(text)) => (text, true),
-                Some(crate::zones::Rewritten::Whole(text)) => (text, false),
+                Some((crate::zones::Rewritten::Kept(text), bound)) => (text, true, bound),
+                Some((crate::zones::Rewritten::Whole(text), bound)) => (text, false, bound),
                 None => {
                     return Err(refused(
                         self,
@@ -840,7 +841,9 @@ impl ConfigManager {
                 }
             };
         // The bound of the zone at the head, kept under the files that this checkpoint writes, so
-        // the next revision does not count it again.
+        // the next revision does not count it again. The text reads back as the zone at the head,
+        // notes included, and the larger of the two bounds holds the zone that the next start
+        // reads (review CR-A-001).
         let meta = std::path::Path::new(crate::zones::DIR)
             .join(zone.as_str())
             .join(crate::zones::META);
@@ -853,7 +856,7 @@ impl ConfigManager {
                 zone,
                 (place, history),
                 (text.as_bytes(), meta),
-                at_head.text_bound(),
+                at_head.text_bound().max(read_bound),
             );
         }
         let scope = super::scope_of(&path);
