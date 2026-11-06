@@ -2023,6 +2023,10 @@ Decided 2026-10-05, with the design of `09-authoritative-zones/05-dynamic-update
   - A tool that knows nothing about the marks reads a disabled record as a comment, so the record
     stays off. A tool that drops the time leaves a record that never ages. Both failures are safe.
   - The marks are the only extension of the file format, and `manual/zones.md` names them.
+- **Superseded in part by ADR-334:** the decision bullet "Both marks are exact text at the start of
+  a comment. Any other comment is a comment", and the last consequence. A comment on the line of a
+  record is the comment of the record, and `;expires=` is a third mark in a zone with
+  `record_expiry`.
 
 ## ADR-070: The journal of a zone is the store of its dynamic changes, and a change makes no generation (supersedes part of `03-config-store-and-api/03-generations.md` and `04-command-write-path.md`)
 
@@ -4732,6 +4736,11 @@ so. The tasks are in `07-zone-types.md`.
   - `manual/api.md`, `manual/cli.md`, `manual/troubleshooting.md` and `manual/backup.md` gain the
     route, the command, the refusals, the window, the quotas, the bound of the audit and the
     restore.
+- **Superseded in part by ADR-334:** Decisions 1 to 4 for the lists of the payload, the fingerprint
+  and the lifetime of a replaced set. Decision 1 point 4 for the serial: a change of notes alone
+  moves the head of the journal and keeps the serial. Decision 6 for the row of a key and its
+  outcomes, and for the list of writers that try an owed result first. Decision 11 for the options
+  of `tadoru zone change`.
 
 ## ADR-151: The prune of a journal raises its header base in place, behind the floors of the kept revisions (adds to ADR-079, and supersedes part of it)
 
@@ -5336,6 +5345,14 @@ Safety comes first.
     under refreshes meets more `409` answers.
   - The resume route and its socket rule are a change of authorization, which the review of its
     task reads as one.
+- **Superseded in part by ADR-334:** point 2, where the journal format does not change: a frame
+  gains a section of notes. Point 3, where a frame of notes alone also keeps the serial. Point 4,
+  where no downgrade crosses a build that writes notes, and its consequence "A downgrade takes the
+  path of point 4". Point 5, for the order of the marks. Points 9 and 10: the clock half is built
+  first, as the zone clock, and a zone with `record_expiry` also fails closed. Point 13: the expiry
+  sweep is a second writer, of the origin `expiry`. Point 15, for the name of the resume. Point 17:
+  a frame of notes alone is no reason for NOTIFY or a delta of IXFR either. Point 18, for the name
+  of the gauge. The refresh encoding rules of point 2 stand.
 
 ## ADR-157: The ledger forgets a finished update, ACME or aging command at least 7 days after it finishes, and the id of each holds 128 fresh random bits (adds to ADR-079, ADR-082 and ADR-095 Decision 10, supersedes part of ADR-075)
 
@@ -9782,3 +9799,131 @@ number is to confirm at landing.
     build of SQLite with another order is outside the check.
   - Where the route gives up after 20 seconds, it answers `still-clearing`, and the log holds the
     refusal.
+
+## ADR-334: A record carries a comment and an expiry time, and a zone clock that a restart cannot fool drives the expiry sweep (supersedes part of ADR-069, ADR-095 and ADR-156, and adds to ADR-070, ADR-082, ADR-087, ADR-094, ADR-150, ADR-157, ADR-194 and ADR-195)
+
+Decided 2026-11-05 by the maintainer, with `11-console-parity/01-zone-editing.md` (the seven
+decisions of its "Decisions" section, the Codex plan pass r0 and the review r1 of Athena on the
+draft). Zeus decisions 202 and 203 give the names of the zone clock.
+
+- **Context:**
+  - The console of the reference server has six zone functions that Tadoru lacks:
+    - a comment on each record
+    - the removal of a record at a time that the operator sets
+    - the replacement of a set in one step
+    - the addition of a zone file to a zone that exists
+    - the serial scheme of a new zone
+    - the lifetime of an NS set
+
+    Phase 06 and phase 07 of the console wait for them.
+  - ADR-069 says that its two marks are the only extension of the file format. A comment and a mark
+    of an expiry time break that rule.
+  - An expiry sweep that reads the wall clock deletes records early after a forward jump or a
+    restart. ADR-156 refused a hold kept in memory for aging, for the same reason. Its clock, in
+    points 9 and 10, is parked in task A6a of `09-authoritative-zones/10-dynamic-updates-later.md`.
+  - A zone that takes dynamic updates refuses every revision of its files, so a merge of a zone file
+    cannot be a revision (ADR-150).
+- **Decision:**
+  1. **The comment and the marks.** The comment on the line where a record ends, after its marks,
+     is the comment of the record. This holds for a served record and for an `;off` line. The zone
+     carries the comment of its SOA across each move of the serial. `;expires=<time>` is a third
+     mark, after `;off` and `;refreshed=`, read only in a zone with `record_expiry`. It follows the
+     form of `;refreshed=`, and the order on a line is fixed: `;refreshed=`, then `;expires=`, then
+     the comment. So the text after the marks is data of the record. This supersedes the decision
+     bullet of ADR-069 "Both marks are exact text at the start of a comment. Any other comment is a
+     comment", and its last consequence. The marks `;off`, `;refreshed=` and `;expires=` and the
+     comment of a record are the extensions of the file format, and `manual/zones.md` names them.
+     It amends ADR-156 point 5 for the order of the marks. A mark of its own for the comment was
+     refused, because it hides the notes that operators wrote by hand. A file beside `records.zone` was refused, as ADR-069 and ADR-022 refuse it.
+  2. **`record_expiry`.** The key of `zone.toml` turns the expiry times of a zone on. Only a zone
+     with `record_expiry = true` reads the mark `;expires=`. In any other zone the text is a comment.
+     A revision that turns it on, a rollback included, is refused over an expiry time at or before
+     now. A revision that turns it off is refused while the zone at its head holds an expiry time. A
+     rollback to a revision without it clears the expiry times in its transaction. So no file of
+     today deletes a record by itself. A migration at the upgrade was refused for its states. A mark
+     tied to the form of aging was refused, because it is easy to confuse.
+  3. **An off record.** A record turned off keeps its expiry time and its comment, and the sweep
+     removes it at its time.
+  4. **The notes in the journal.** A frame of the journal gains an optional section of notes. This
+     adds to the frame of ADR-070 and supersedes the promise of ADR-156 point 2 that the format
+     does not change. A frame with no note is byte for byte the frame of today. A section with a
+     count of 0 is damage, so each frame has one form, and ADR-171 point 2 holds: each field
+     writes again to its own octets. A frame that changes no record keeps its serial, whatever its
+     times and its notes. So a change of notes alone through the API moves the head of the journal
+     and keeps the serial, which supersedes ADR-095 Decision 1 point 4 and extends ADR-156 point
+     3. Such a frame is no reason for NOTIFY and no difference of IXFR, which extends ADR-156 point
+     17 and adds to ADR-195. The digest of the witness leaves the notes out, as it leaves out the
+     times of aging, which adds to ADR-194.
+  5. **The bound.** The bound of ADR-094 counts the octets of each comment and 3 more, and 32
+     octets for each expiry time.
+  6. **The apex.** The apex keeps one NS record with no expiry time, as a rule of the zone for every
+     writer.
+  7. **The zone clock.** The clock half of ADR-156 points 9 and 10 lands before the graces of aging,
+     under the name of the zone clock. The expiry sweep reads it. A hold kept in memory was
+     refused, because a forward jump and a restart then delete records early. The state is
+     `STATE_ROOT/aging.clock`. It fails closed for a zone with `record_expiry`, which widens the
+     condition of ADR-156 point 10, and the condition for a kept generation that records
+     `aging_since` stays with A6a. A record whose time falls after the last time of the file and at
+     or before now waits for the outage rule of expiry: one quiet hour with the clock gate
+     `Synchronized`, or the resume. Expiry has no grace after that. The graces and the per-zone fields of aging stay parked in A6a. The resume is
+     `POST /api/zone-clock/resume` and `tadoru zone clock resume`, and the gauge is
+     `dns_zone_clock_held`. These replace the names `POST /api/aging/resume`,
+     `tadoru zone aging resume` and `dns_aging_clock_held` of ADR-156 points 9, 10, 15 and 18, none
+     of which is built. The resume sits outside `/api/zones/{id}`, because `clock` is a valid zone
+     id. The kernel's word on the socket proves an operator for it, as ADR-156 point 15 decided,
+     so the list of ADR-087 point 1 gains `POST /api/zone-clock/resume`.
+  8. **The sweep as a writer.** The expiry sweep is a writer of its own, of the origin `expiry`, on
+     the zone clock, as ACME and aging are writers of their own origins (ADR-082, ADR-156 point
+     13). It is a third writer beside ACME and aging. It joins the writers that try an owed result
+     first, which extends the closed list of ADR-095 Decision 6. The ledger forgets its commands 7
+     days after they finish, as it does for the origins of ADR-157.
+  9. **The record change.** `POST /api/zones/{id}/records` gains `replace` and `notes`, with the
+     lifetime of a replaced set and the fingerprint `v4`. Rule 4 of the lifetime of an add to a new
+     set takes `ns_ttl` first for the type NS. A request with no `replace` and no `notes` keeps the
+     fingerprint `v3` and the octets of its answer, so a keyed repeat across the upgrade still
+     matches. `tadoru zone change` gains `--replace`, `--comment`, `--no-comment`, `--expires` and
+     `--no-expires`. This supersedes ADR-095 Decision 1, for the lists of the payload, Decisions 2,
+     3 and 4, Decision 6, for the row of a key and its outcomes, and Decision 11, for the options
+     of the command.
+  10. **The import into a zone that exists.** `POST /api/zones/{id}/records/import` merges a zone
+      file through the journal path, with its own admission, a `kind` and the counts in the row of
+      its key, and with the notes resolved against the zone. A merge as a revision was refused.
+      A restore closes its keys as it closes those of a record change, which extends ADR-095
+      Decision 10. Its `If-Match` takes the records version. The kernel's word on the socket proves
+      an operator for it, so the list of ADR-087 point 1 gains
+      `POST /api/zones/{id}/records/import`, beside the import `PUT /api/zones/{id}/import` of
+      ADR-150. The command `tadoru zone import` gains `--merge` and `--merge --replace-sets`.
+      A replace through it still sends the entity tag of the zone as `If-Match` (ADR-150
+      Decision 9), and a merge goes to the new route.
+  11. **The zone file of a new zone.** It stays on `PUT /api/zones/{id}/import?name=`, which gains
+      `serial`. `POST /api/zones` gains `serial` alone, because ADR-150 keeps a master file out of
+      its JSON ("Why not a field of `POST /api/zones`"). The serial scheme of a new zone needs no
+      ADR of its own, and this point only records the decision.
+  12. **`ns_ttl`.** It is a key of `[zones]` and of `zone.toml`. It sets the NS set of a new zone
+      and an NS record that the API adds to a new set without a lifetime. `GET /api/zones/{id}`
+      reads it.
+  13. **No downgrade.** No downgrade crosses this build, as for each migration of `control.sqlite`.
+      This supersedes the supported downgrade of ADR-156 point 4, and its consequence "A downgrade
+      takes the path of point 4", for a build that writes notes. The way back is the older binary
+      on a fresh state root.
+- **Why not:**
+  - A hold of the clock in memory: a forward jump and a restart then delete records early.
+  - A migration of the files at the upgrade: its states are many, and a file of today never deletes
+    a record by itself under point 2.
+  - The mark of expiry tied to the form of aging: the two are easy to confuse.
+  - A merge of a zone file as a revision: a zone that takes updates refuses every revision of its
+    files.
+- **Consequences:**
+  - The file format has the marks `;off`, `;refreshed=` and `;expires=`, and the comment of a
+    record, which is text that the reader keeps. `manual/zones.md` names them.
+  - A frame with a section of notes is damage to a build before this one. The way back takes the
+    older binary and a fresh state root.
+  - The clock half of A6a moves to tasks 16 to 18 of `11-console-parity/01-zone-editing.md`. A6a
+    keeps the graces of aging, and A6c names the gauge `dns_zone_clock_held`.
+  - A restore onto another state root has no `aging.clock`. A zone with `record_expiry` then holds
+    the clock until the resume.
+  - The resume route and its socket rule are a change of authorization, and the import route adds
+    another. The review of each task reads them as such.
+  - `manual/zones.md`, `manual/api.md`, `manual/cli.md`, `manual/configuration.md`,
+    `manual/observability.md`, `manual/backup.md` and `manual/troubleshooting.md` change with the
+    tasks of the feature file.

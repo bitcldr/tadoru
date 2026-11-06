@@ -364,12 +364,11 @@ alone. Aging keeps its own graces of
 ADR-156 point 11.
 
 The names. ADR-156 point 15 names the resume `POST /api/aging/resume` and `tadoru zone aging resume`,
-and point 18 names the gauge `dns_aging_clock_held`. None of them is built. Task 1 gives them new
-names with the ADR, because the clock now serves both sweeps: `POST /api/zone-clock/resume`,
+and point 18 names the gauge `dns_aging_clock_held`. None of them is built. ADR-334 gives them new
+names, because the clock now serves both sweeps: `POST /api/zone-clock/resume`,
 `tadoru zone clock resume` and `dns_zone_clock_held` (Zeus decisions 202 and 203). The route sits
 outside `/api/zones/{id}`, because `clock` is a valid zone id (review ZE-A-017). The socket rule of
-ADR-156 point 15 holds for the new name. Until task 1 lands, the new names are the names that task 1
-gives, and ADR-156 holds the old ones.
+ADR-156 point 15 holds for the new name.
 
 ### The expiry sweep
 
@@ -560,7 +559,7 @@ records that a replace took away.
 | `POST /api/zones`                          | `operator` or `admin` | `serial`                                         | Zones, "Add zone" (phase 06)                                       |
 | `PUT /api/zones/{id}/import`               | `operator` or `admin` | The query `serial`, with `name`                  | Zones, "Add zone" from a zone file (phase 06)                      |
 | `POST /api/zones/{id}/records/import`      | `operator` or `admin` | New: the records of a zone file into a zone      | The page of one zone, "Import records from a file" (phase 06)      |
-| `POST /api/zone-clock/resume`              | `operator` or `admin` | New, the name that task 1 gives: the resume of the zone clock (ADR-156) | The page of one zone, where `blocked` is `clock` or `outage` |
+| `POST /api/zone-clock/resume`              | `operator` or `admin` | New: the resume of the zone clock (ADR-334) | The page of one zone, where `blocked` is `clock` or `outage` |
 | `GET`, `PATCH /api/server` and the schema  | As today              | `zones.ns_ttl`                                   | DNS, Zones tab (phase 07, feature 01)                              |
 
 Each write route also takes the server's own uid or root on the socket, as its neighbors do. For
@@ -575,7 +574,7 @@ every write route does.
 - `GET /api/zones/{id}` names the next expiry time, and why a record past its time is still there.
 - The metrics: `dns_records_expired_total{zone}`, a counter.
   `dns_record_expiry_blocked{zone,reason}`, a gauge with the reasons of "What blocks a sweep".
-  `dns_zone_clock_held`, 1 while the zone clock is held. Task 1 gives the gauge of ADR-156 point
+  `dns_zone_clock_held`, 1 while the zone clock is held. ADR-334 gives the gauge of ADR-156 point
   18 that name, because one clock serves both sweeps. `manual/observability.md` names each.
 - A warning per zone and reason at most once a day, and one warning at each step of the clock.
   `tadoru health` names a held clock, a gate that blocks, and a zone whose sweep a rule refused.
@@ -629,8 +628,10 @@ The archive carries the generations and no journal (`manual/backup.md`). So:
 ### The ADR this feature needs
 
 ADR-069 says that its marks are the only extension of the file format. Phase 11 says that the
-comment and the mark of an expiry time need an ADR that supersedes that rule. Task 1 writes the ADR
-into the log, with these points.
+comment and the mark of an expiry time need an ADR that supersedes that rule. Task 1 wrote it into
+the log as ADR-334, with these points. ADR-334 also holds the decisions below and the names of the
+zone clock. The ADRs that it supersedes in part carry a line that names it, and its header names
+the ADRs that it adds to.
 
 1. The comment on the line where a record ends, after its marks, is the comment of the record. The
    zone carries the comment of its SOA across each move of the serial. `;expires=` is a second
@@ -708,7 +709,7 @@ reference`. Each task that changes a format refreshes its fuzz seeds in the same
 `manual/observability.md`, which `tadoru/tests/manual.rs` holds to the metrics. Each task is one
 commit of about 400 changed lines of code and docs, with its tests on top.
 
-- [ ] 1. Docs: the ADR of "The ADR this feature needs", with the seven decisions, in
+- [x] 1. Docs: the ADR of "The ADR this feature needs", with the seven decisions, in
       `docs/00-project/02-decisions.md`. In the same commit, the renames that the ADR makes and
       the split of A6a (Zeus decision 202):
       - `10-dynamic-updates-later.md`: A6a keeps the graces of aging alone, needs tasks 16 to 18
@@ -718,8 +719,10 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - `00-project/05-storage-layout.md`: the row of `aging.clock` names the zone clock, its
         resume, and the zones with `record_expiry`.
       - this file, as built from the decisions.
-      Until this task lands, the names of the resume and of the gauge in this file are the names
-      that the task gives.
+
+      What it built: ADR-334, with a line that names it on each ADR that it supersedes in part
+      (ADR-069, ADR-095, ADR-156). Its header names the ADRs that it adds to. It also built the
+      three renames, the split of A6a and the glossary term "Zone clock".
 - [ ] 2. `api` and `config`: `serial` of a new zone, in `POST /api/zones` and in the query of
       `PUT /api/zones/{id}/import` with `name`. The key goes into `zone.toml`, and the first serial
       of `POST /api/zones` follows the scheme. `serial` is part of the identity of a keyed request:

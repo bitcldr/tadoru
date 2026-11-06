@@ -553,8 +553,19 @@ the design of each stays in `05-dynamic-updates.md`.
       from 1 hour to 365 days, the typed `Aging` of the policy, the refusal of any mark in a stub,
       and `manual/configuration.md` with the way back to an older build. `aging_since` moved to
       A6a, because no clock of aging exists before it, and a stamp from the wall clock is unsafe.
-- [ ] Aging, A6a: the clock of aging on the boot-time clock. A step of 5 minutes holds it, and one
-      quiet hour with the gate `Synchronized` or `tadoru zone aging resume` moves its anchor.
+- [ ] Aging, A6a: the graces of aging, on the zone clock. Tasks 16 to 18 of
+      [Zone Editing](../11-console-parity/01-zone-editing.md) build the clock half of this task
+      first, under the name of the zone clock, and A6a needs them. They build the clock on the
+      boot-time clock, the step of 5 minutes that holds it, the quiet hour with the gate
+      `Synchronized`, `STATE_ROOT/aging.clock` at its first version with its writes, the running
+      mark and its failing closed, and the resume `POST /api/zone-clock/resume` and
+      `tadoru zone clock resume`. The name `aging resume` of ADR-156 point 15 is not built, and
+      ADR-334 replaces it. The clock fails closed there only for a zone with `record_expiry`, so
+      A6a adds the other branch of ADR-156 point 10: where a kept generation records `aging_since`
+      for any zone, a missing, unreadable or other-version file holds the clock until the resume.
+      A6a also names the start rule of ADR-156 point 10: where the wall clock is more than the
+      shortest refresh interval past the last time of the file, the clock is held until the
+      resume. A smaller gap is an outage of the stopped server.
       `aging_since` in the record of each generation, stamped from the clock of aging at the
       activation, never from the time of the command. A generation staged and not activated gets
       its stamp again at the recovery, or a full grace. A time that is negative or that the record
@@ -562,25 +573,31 @@ the design of each stays in `05-dynamic-updates.md`.
       the bytes of `zone.toml`. A read or a reopen of a record holds aging unless it has one entry
       for each primary zone with `[update.aging]`, none for any other zone, each id once, and the
       intervals of the checked configuration. The recovery carries the entries of the record.
-      Tests: a backward step of the wall clock, an activation during a hold, a late lock of the
-      applier, a change of `no_refresh_interval` alone, and a damaged record with a duplicate, a
-      missing entry, a wrong interval and an unsafe time.
-      `STATE_ROOT/aging.clock` holds a version and every piece of the state of aging, and fails
-      closed. That is the hold, its start and the sum of its steps, for each zone an open outage,
-      the end of its grace and a mark of a full grace, and the running mark of a start that a clean
-      stop clears. The graces come from durable starts.
+      Tests: an activation during a hold, a late lock of the applier, a change of
+      `no_refresh_interval` alone, and a damaged record with a duplicate, a missing entry, a wrong
+      interval and an unsafe time.
+      `STATE_ROOT/aging.clock` gains a new version for the per-zone fields: for each zone an open
+      outage, the end of its grace and a mark of a full grace. The hold, its start and the sum of
+      its steps, and the running mark, are in the first version of tasks 16 to 18. The new version
+      reads the first one, keeps its hold state, and gives each aging zone a full grace. So the
+      version of the file alone holds no node: a hold that the first version carries stays, and the
+      checks of a start still apply. The graces come from durable starts.
       An outage gives up to one refresh interval. A rollback, a restore, a remake or a cut gives a
       full one. An activation during a hold gets a local grace at the end of the hold.
-      `POST /api/aging/resume` with the socket rule. `manual/cli.md`, `manual/api.md`,
-      `manual/troubleshooting.md` and `manual/backup.md`. Tests: a crash during a hold, with a step
-      over 5 minutes and under the shortest refresh interval, stays held. A hold start can crash
-      after its write, its sync, its rename or the sync of the directory. Each crash holds the
-      clock with a full grace at the next start. Each exit of each grace holds over a
-      restart inside it. A tick that waits on the lock between the mark of a full grace and its
-      commit takes the mark only after the commit, and a crash right after the commit keeps the
-      mark. Also a crash between the mark and its operation, a restore with no readable file, an
-      activation during a hold, a lost or damaged file with the full grace of its resume, a write
-      that fails, and a suspend.
+      The resume is the one of task 18, and it gives every aging zone a full grace over a lost
+      file. `manual/troubleshooting.md` and `manual/backup.md`. The tests of the clock itself moved
+      to tasks 16 to 18: a backward step of the wall clock, a crash during a hold, a crash after
+      each step of a write, a write that fails, and a suspend. Tests of A6a: a crash during a hold,
+      with a step over 5 minutes and under the shortest refresh interval, stays held. A start with
+      a gap over the shortest refresh interval holds until the resume, and a smaller gap is an
+      outage. Each crash of a hold start holds the clock with a full grace at the next start. Each
+      exit of each grace holds over a restart inside it. A tick that waits on the lock between the
+      mark of a full grace and its commit takes the mark only after the commit, and a crash right
+      after the commit keeps the mark. Also a crash between the mark and its operation, a restore
+      with no readable file, a lost or damaged file with the full grace of its resume, and a lost
+      file on a node with aging and no zone of `record_expiry`, held until the resume. Also a
+      failed write of the per-zone fields and a suspend during a grace, and the upgrade from the
+      first version of the file.
       The reading of A3, `AgingNow`, comes from `AgingClock::now(&self)`, a concrete type. The
       applier reads it once, under its lock, for a client update of a zone with `[update.aging]`,
       before `Zone::update_aged`. It is `Running` only where the clock is not held. It is `Held`,
@@ -625,7 +642,9 @@ the design of each stays in `05-dynamic-updates.md`.
 - [ ] Aging, A6c: the scheduler of the sweeps: the sweep, then the checkpoint, then the prune, one
       sweep a tick in fair order, each zone hourly and an hour after a pass or a failure, staggered
       at a start, and giving way to updates. `dns_aging_removed_total`, `dns_aging_kept`,
-      `dns_aging_clock_held` and `manual/zones.md`.
+      `dns_zone_clock_held`, which task 18 of
+      [Zone Editing](../11-console-parity/01-zone-editing.md) builds in place of
+      `dns_aging_clock_held`, and `manual/zones.md`.
       (Parked with A6a.)
 - [x] The prune of the ledger, L1a1 of ADR-157: `ControlStore::prune_journal_commands` deletes
       the rows of origin `dynamic-update`, `acme` and `aging` with no revision, `activated` or

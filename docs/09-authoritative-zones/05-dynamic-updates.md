@@ -2353,7 +2353,9 @@ As built so far (A1a2 to A4c2, and A3a1 to A3a4):
 - A clock of aging, anchored at a trusted wall reading and moved by the boot-time clock of the host,
   gives every time. A step of the wall clock by more than 5 minutes between two ticks holds it: no
   sweep, and no time moves. One quiet hour while the clock gate says `Synchronized`, or
-  `tadoru zone aging resume`, moves the anchor.
+  `tadoru zone clock resume`, moves the anchor. This clock is planned, not built. It is the zone
+  clock of ADR-334, which the expiry sweep of a record shares. Tasks 16 to 18 of
+  [Zone Editing](../11-console-parity/01-zone-editing.md) build it, and A6a adds the graces.
 - `STATE_ROOT/aging.clock` keeps every piece of the state of aging, with a version. It holds the
   last aging time and the hold, with its start and the sum of its steps. For each zone it holds the
   start of an open outage, the end of its grace and a mark of a full grace. A change that lets a
