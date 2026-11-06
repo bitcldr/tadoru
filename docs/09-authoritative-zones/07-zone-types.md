@@ -2884,10 +2884,15 @@ jumps gives the times of that clock.
         the same records, so the manual and the route text say that a client never keeps a time
         by the version or the entity tag (review RT6-001). A test of ANAME lines from a hand edit
         was added.
-- [ ] The time a record last changed, task 7 (needs 6): `tadoru`: `tadoru zone records` ends the
+- [x] The time a record last changed, task 7 (needs 6): `tadoru`: `tadoru zone records` ends the
       line of each record with a time with the comment `; changed <time>` in UTC, and `--json`
       gives the field, with `manual/cli.md`. Tests: a line with a time, one without, and output that
       reads back as a master file.
+      - What it built, beyond the line. `record_lines` (`tadoru/src/cli.rs`) appends
+        ` ; changed <time>` from `modified_at`, written by `config::moment::to_datetime`. `--json`
+        already passed each line of the route on whole, so the field comes with no new code, and a
+        test holds it. The test of the text reads it back with `zone::Zone::read`, with a TXT
+        value that holds a `;`, and finds the same records and the record turned off.
 - [ ] The time of aging in the API (needs 6): `api`: `refreshed_at` on each `RecordLine`, the time
       of the `;refreshed=` mark of a record that ages (ADR-156), absent on a record that does not
       age, with `manual/api.md` regenerated and `manual/zones.md`. Tests: a record that ages, one
