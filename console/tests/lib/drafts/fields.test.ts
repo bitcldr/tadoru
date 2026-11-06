@@ -108,6 +108,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "zones.expire",
       "zones.minimum",
       "zones.name_server",
+      "zones.ns_ttl",
       "zones.query_from",
       "zones.refresh",
       "zones.responsible",
@@ -331,6 +332,12 @@ test("limitsPhrase gives a default alone", () => {
 test("limitsPhrase gives nothing for a field with no limit and no default", () => {
   assert.deepEqual(limitsPhrase(fieldOf("zones.name_server")), [])
   assert.deepEqual(limitsPhrase(fieldOf("acme_contact")), [])
+})
+
+test("limitsPhrase gives ns_ttl of [zones] its range in seconds and no default, because default_ttl stands in", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("zones.ns_ttl")), [
+    { key: "settings.limits.rangeUnit", values: { least: 0, most: 2147483647, unit: "seconds" } },
+  ])
 })
 
 test("limitsPhrase gives nothing for a field before its rules", () => {

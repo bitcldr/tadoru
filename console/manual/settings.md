@@ -100,7 +100,8 @@ there. A newer server can add a setting before the console knows it.
 If a setting holds another value than its default, "Use the default" shows under its field.
 
 1. Click "Use the default". The field then shows the default, and a line says "The save puts this
-   setting back to its default.".
+   setting back to its default.". A setting with no default says "Not set", and the line says "The
+   save takes this setting out, so it is not set.".
 2. Save the changes as usual. The review list shows "The default" as the new value. The server
    takes the setting out of the file, so a later release can bring a new default. A setting with
    no default, such as "Node name", goes back to no value.
@@ -314,9 +315,34 @@ The sections hold these settings:
   of your network.
 - "Rate limits": how many queries and connections one client address can use.
 - "Query log and privacy": what the query log stores, and how long it keeps each row.
-- "Zone defaults": the values of a zone that nobody wrote a value for.
+- "Zone defaults": the values of a zone that nobody wrote a value for, such as the lifetime of its
+  NS records.
 - "Transfers and NOTIFY": the secondary servers of the zones. A secondary server keeps a copy of a
   zone and answers for it too.
+
+### The lifetime of the NS records
+
+An NS record names a name server of a zone. "Lifetime of the NS records" in "Zone defaults" sets
+how long other servers keep a copy of these records before they ask again. For example, 86400
+keeps them for one day. Name servers seldom change, so a long lifetime is usual. A change of a
+name server then takes up to that long to reach the other servers.
+
+The setting acts on these NS records:
+
+- The NS records of a zone that "Add zone" makes from its fields. A zone from a zone file keeps
+  the lifetimes of its file.
+- The NS records that you add without a lifetime at a name that has no NS records yet, such as a
+  delegation to a child zone.
+
+A new NS record beside the NS records that its name already has takes their lifetime. The NS
+records that a zone already has keep their lifetime. A zone that sets its own lifetime of the NS
+records uses that. A change acts from the next zone or record that the server makes, with no
+restart. A stub zone serves no lifetime of its own, so for a stub the setting changes only the
+lifetime in its zone file.
+
+The field says "Not set" while `server.toml` does not hold the setting. NS records then take the
+default time to live of the zone, or else "Default time to live". To go back to that, click "Use
+the default" under the field, and save.
 
 ### Transfers and NOTIFY
 

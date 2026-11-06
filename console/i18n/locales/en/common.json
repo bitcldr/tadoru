@@ -146,6 +146,7 @@
     "useDefault": "Use the default",
     "keepValue": "Keep the value",
     "goesToDefault": "The save puts this setting back to its default.",
+    "goesToNotSet": "The save takes this setting out, so it is not set.",
     "defaultValue": "The default",
     "noRules": "The console cannot read the rules of the server. Limits, defaults and restart marks are missing.",
     "changed": "Changed",
@@ -553,7 +554,7 @@
       "zones": {
         "default_ttl": {
           "label": "Default time to live",
-          "help": "The time to live of a record that the API adds without one."
+          "help": "The time to live of a record that the API adds without one. When \"Lifetime of the NS records\" is set, a new set of NS records takes that lifetime instead."
         },
         "expire": {
           "label": "Expire",
@@ -566,6 +567,10 @@
         "name_server": {
           "label": "Primary name server",
           "help": "The name of the main name server of a zone that the API makes, such as ns1.example.com. An address is not allowed. There is no default."
+        },
+        "ns_ttl": {
+          "label": "Lifetime of the NS records",
+          "help": "An NS record names a name server of a zone: a server that answers for the names of the zone. The lifetime, or time to live, is how long other servers keep a copy of a record before they ask again. This setting gives the lifetime of the NS records of a zone that the console makes from its fields. It also gives the lifetime of NS records that you add without a lifetime at a name that has none yet, such as a delegation to a child zone. A new NS record beside the NS records of its name takes their lifetime, and the NS records that a zone already has keep their lifetime. A zone that sets its own lifetime of the NS records uses that. Name servers seldom change, so a long lifetime is usual, such as 86400 seconds (one day). Other servers then ask less often, but a change of a name server takes up to that long to reach them. If this setting is not set, NS records take the default time to live: the one of the zone, or else \"Default time to live\"."
         },
         "notify": {
           "label": "Servers to notify",

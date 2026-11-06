@@ -216,7 +216,7 @@ time, and `withRules` puts them on the field (ADR-031):
 
 `lib/drafts/values.ts` holds the rules of one value:
 
-- `flatten(answer)` turns the `zones` object of the answer into the ten `zones.*` keys. It keeps
+- `flatten(answer)` turns the `zones` object of the answer into the `zones.*` keys. It keeps
   the other keys as they are.
 - `inputOf(field, value)` gives the text of the input, or a boolean for a `switch`. A list joins
   its entries with a line break. A `null` gives an empty input, and the field says "Not set".
@@ -490,6 +490,9 @@ default, and the server writes its documented line back into the file (C6, ADR-0
   draft. The input then shows the default (`shownInput`), and a line says "The save puts this
   setting back to its default." "Keep the value" puts the value of the server back, which is no
   change. A new input of the user replaces the `null`.
+- A setting with no default, such as `name` or `zones.ns_ttl`, goes back to no value. Its input
+  is then empty with the placeholder "Not set" (`showsNotSet`), and the line says "The save takes
+  this setting out, so it is not set." (`resetLine`).
 - The review list and a field in conflict show the `null` as "The default".
 
 ### When the server refuses
@@ -606,6 +609,7 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.useDefault`             | Use the default                                                                                                    |
 | `settings.keepValue`              | Keep the value                                                                                                     |
 | `settings.goesToDefault`          | The save puts this setting back to its default.                                                                    |
+| `settings.goesToNotSet`           | The save takes this setting out, so it is not set.                                                                 |
 | `settings.defaultValue`           | The default                                                                                                        |
 | `settings.noRules`                | The console cannot read the rules of the server. Limits, defaults and restart marks are missing.                   |
 | `settings.changed`                | Changed                                                                                                            |

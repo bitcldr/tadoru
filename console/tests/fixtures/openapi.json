@@ -98,6 +98,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       },
@@ -243,7 +253,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -364,6 +374,16 @@
           },
           "500": {
             "description": "Reading or writing the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -497,7 +517,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -669,7 +689,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -826,7 +846,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -950,6 +970,16 @@
           },
           "500": {
             "description": "Asked for the text, and reading the generation failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1112,7 +1142,7 @@
             }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1293,7 +1323,7 @@
             }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1482,7 +1512,7 @@
             }
           },
           "503": {
-            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1645,7 +1675,7 @@
             }
           },
           "503": {
-            "description": "Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1756,7 +1786,7 @@
             }
           },
           "503": {
-            "description": "Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`)",
+            "description": "Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1846,9 +1876,9 @@
             }
           },
           "503": {
-            "description": "Nothing keeps the lists current, so there is nothing to report",
+            "description": "Nothing keeps the lists current, so there is nothing to report. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1998,7 +2028,7 @@
             }
           },
           "503": {
-            "description": "Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2139,7 +2169,7 @@
             }
           },
           "503": {
-            "description": "Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2194,6 +2224,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2320,7 +2360,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2414,7 +2454,7 @@
             }
           },
           "503": {
-            "description": "Nothing answers cache requests, or the browse outlasted the wait",
+            "description": "Nothing answers cache requests, or the browse outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2558,7 +2598,7 @@
             }
           },
           "503": {
-            "description": "Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2701,6 +2741,16 @@
           },
           "500": {
             "description": "Reading `clients.toml` of the running revision failed, for either answer",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2863,7 +2913,7 @@
             }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3051,7 +3101,7 @@
             }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3242,7 +3292,7 @@
             }
           },
           "503": {
-            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3365,6 +3415,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "security": []
@@ -3437,7 +3497,7 @@
             }
           },
           "503": {
-            "description": "Nothing handed the API what runs, as in an API mounted without the server behind it",
+            "description": "Nothing handed the API what runs, as in an API mounted without the server behind it. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3543,6 +3603,16 @@
           },
           "500": {
             "description": "Asked for the text, and reading the generation failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3705,7 +3775,7 @@
             }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3880,7 +3950,7 @@
             }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4065,7 +4135,7 @@
             }
           },
           "503": {
-            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4372,7 +4442,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)",
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4502,7 +4572,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4625,6 +4695,16 @@
           },
           "500": {
             "description": "Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4786,7 +4866,7 @@
             }
           },
           "503": {
-            "description": "Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again",
+            "description": "Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4959,7 +5039,7 @@
             }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5069,6 +5149,16 @@
           },
           "500": {
             "description": "Asked for the text, and reading the generation failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5231,7 +5321,7 @@
             }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5407,7 +5497,7 @@
             }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5592,7 +5682,7 @@
             }
           },
           "503": {
-            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5671,6 +5761,16 @@
           },
           "500": {
             "description": "Reading the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5794,7 +5894,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5906,7 +6006,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5967,6 +6067,16 @@
           },
           "500": {
             "description": "Reading the store failed. The answer names no cause, and the log of the server says why",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6105,7 +6215,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6245,7 +6355,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)",
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6357,7 +6467,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)",
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6488,7 +6598,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)",
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6608,7 +6718,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)",
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6680,6 +6790,16 @@
           },
           "500": {
             "description": "Reading or writing the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6822,7 +6942,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6946,7 +7066,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7032,7 +7152,7 @@
             }
           },
           "503": {
-            "description": "The read of the zones did not finish",
+            "description": "The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7211,7 +7331,7 @@
             }
           },
           "503": {
-            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7330,7 +7450,7 @@
             }
           },
           "503": {
-            "description": "The read of the zones did not finish",
+            "description": "The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7500,7 +7620,7 @@
             }
           },
           "503": {
-            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7695,7 +7815,7 @@
             }
           },
           "503": {
-            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7861,7 +7981,7 @@
             }
           },
           "503": {
-            "description": "The zones are not published yet, too many changes wait, the server is stopping, or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Or the checkpoint did not settle inside the write timeout (`still-writing`): the answer names its command, and a repeat with the same key answers what it did. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The zones are not published yet, too many changes wait, the server is stopping, or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Or the checkpoint did not settle inside the write timeout (`still-writing`): the answer names its command, and a repeat with the same key answers what it did. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7950,7 +8070,7 @@
             }
           },
           "503": {
-            "description": "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone",
+            "description": "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8114,7 +8234,7 @@
             }
           },
           "503": {
-            "description": "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8318,7 +8438,7 @@
             }
           },
           "503": {
-            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`).",
+            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8471,7 +8591,7 @@
             }
           },
           "503": {
-            "description": "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone",
+            "description": "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8693,7 +8813,7 @@
             }
           },
           "503": {
-            "description": "The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "headers": {
               "retry-after": {
                 "schema": {
@@ -8897,7 +9017,7 @@
             }
           },
           "503": {
-            "description": "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13532,7 +13652,7 @@
               },
               {
                 "$ref": "#/components/schemas/ZoneDefaults",
-                "description": "The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,\nthe SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.\nA `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted\nname, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each\ndynamic update, `query_from` on each query, `transfer` on each zone transfer and `notify`\non each change of a serial, and a later release acts on the rest."
+                "description": "The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,\nthe SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.\nA `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted\nname, such as `zones.default_ttl`. Every key acts with no restart. `serial` acts on each\nchange that the server makes to a zone, `query_from` on each query, `transfer` on each zone\ntransfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each\nrecord change and on `POST /api/zones`, and the rest on `POST /api/zones`."
               }
             ]
           }
@@ -13867,6 +13987,13 @@
             },
             "description": "The secondaries that a zone notifies when its serial changes, for every zone that names no\nlist of its own. Up to 16 entries, each an address with a port after it or left out for\n53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. A NOTIFY goes to\neach entry at a change of the serial and at each start, over UDP.",
             "maxItems": 16
+          },
+          "zones.ns_ttl": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The lifetime of the NS set of a primary or a stub that the API creates, and of an NS set\nthat the API adds without a lifetime, in seconds. 0 to 2147483647. Without it, an NS set takes\n`default_ttl`, so the value of `default_ttl` is its default. A stub serves no lifetime of\nits own, so for a stub `ns_ttl` sets only the text of its `records.zone`.",
+            "maximum": 2147483647,
+            "minimum": 0
           },
           "zones.query_from": {
             "type": ["array", "null"],
@@ -14634,6 +14761,13 @@
             "description": "The secondaries that a zone notifies when its serial changes, for every zone that names no\nlist of its own. Up to 16 entries, each an address with a port after it or left out for\n53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. A NOTIFY goes to\neach entry at a change of the serial and at each start, over UDP.",
             "default": [],
             "maxItems": 16
+          },
+          "ns_ttl": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The lifetime of the NS set of a primary or a stub that the API creates, and of an NS set\nthat the API adds without a lifetime, in seconds. 0 to 2147483647. Without it, an NS set takes\n`default_ttl`, so the value of `default_ttl` is its default. A stub serves no lifetime of\nits own, so for a stub `ns_ttl` sets only the text of its `records.zone`.",
+            "maximum": 2147483647,
+            "minimum": 0
           },
           "query_from": {
             "type": ["array", "null"],

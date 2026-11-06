@@ -13,7 +13,7 @@ import type { Translate } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"
 import { type Field as SettingField, limitsPhrase } from "@/lib/drafts/fields"
-import { canReset, type Input, inputOf, shownInput } from "@/lib/drafts/values"
+import { canReset, type Input, inputOf, resetLine, shownInput, showsNotSet } from "@/lib/drafts/values"
 import { cn } from "@/lib/utils"
 
 type SettingProps = {
@@ -88,7 +88,7 @@ export function Setting(props: SettingProps) {
               id={id}
               field={field}
               value={value}
-              input={shownInput(field, input)}
+              input={input}
               invalid={error !== undefined || refusal !== undefined}
               describedBy={describedBy}
               onInput={onInput}
@@ -119,14 +119,15 @@ export function Setting(props: SettingProps) {
 
 // "Use the default" under the input, when the value differs from the
 // default of the server (C6). After a click, the input shows the default, and
-// a line says that the save puts the setting back. "Keep the value" undoes
-// the click. A new input of the user replaces it.
+// a line says that the save puts the setting back, or that a field with no
+// default goes back to not set. "Keep the value" undoes the click. A new
+// input of the user replaces it.
 function UseDefault({ field, value, input, onInput }: Pick<SettingProps, "field" | "value" | "input" | "onInput">) {
   const { t } = useTranslation()
   if (input === null) {
     return (
       <p className="text-muted-foreground flex flex-wrap items-center gap-x-2 text-sm">
-        {t("settings.goesToDefault")}
+        {t(resetLine(field))}
         <Button
           variant="link"
           size="sm"
@@ -168,7 +169,8 @@ type SettingInputProps = {
   id: string
   field: SettingField
   value: unknown
-  input: string | boolean
+  // The input of the form. A null shows the default (shownInput).
+  input: Input
   invalid: boolean
   describedBy: string
   onInput: (key: string, input: Input) => void
@@ -179,12 +181,14 @@ type SettingInputProps = {
 function SettingInput({ id, field, value, input, invalid, describedBy, onInput }: SettingInputProps) {
   const { t } = useTranslation()
   const common = { id, "aria-invalid": invalid || undefined, "aria-describedby": describedBy }
-  // A field whose value the file leaves out says "Not set".
-  const placeholder = value === null || value === undefined ? t("settings.notSet") : undefined
-  const text = String(input)
+  // A field whose value the file leaves out says "Not set", and so does a
+  // field with no default after "Use the default".
+  const placeholder = showsNotSet(field, value, input) ? t("settings.notSet") : undefined
+  const shown = shownInput(field, input)
+  const text = String(shown)
   switch (field.kind) {
     case "switch":
-      return <Switch {...common} checked={input === true} onCheckedChange={(checked) => onInput(field.key, checked)} />
+      return <Switch {...common} checked={shown === true} onCheckedChange={(checked) => onInput(field.key, checked)} />
     case "choice": {
       // A word that a newer server added stays as one more choice. A field
       // with no value starts on "Not set", so the first word is a real pick
@@ -231,7 +235,7 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
             value={text}
             onChange={(event) => onInput(field.key, event.target.value)}
           />
-          <Unit field={field} input={input} />
+          <Unit field={field} input={shown} />
         </div>
       )
     default:

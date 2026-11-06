@@ -82,7 +82,8 @@ test("each choice field of the table has closed words in the schema", () => {
 })
 
 // The six gates of blocking.toml have no default in the schema, and their
-// help gives it.
+// help gives it. zones.ns_ttl has no default either: without it, a new NS
+// set takes zones.default_ttl.
 test("each default of a whole field is a whole number within its limits", () => {
   for (const entry of FIELDS.filter((item) => item.kind === "whole")) {
     const rules = BOOKS[entry.file].get(entry.key)
@@ -90,6 +91,10 @@ test("each default of a whole field is a whole number within its limits", () => 
     const { least, most, fallback } = rules
     if (entry.file === "blocking" && (GATES as readonly string[]).includes(entry.key)) {
       assert.equal(fallback, undefined, entry.key)
+      continue
+    }
+    if (entry.key === "zones.ns_ttl") {
+      assert.deepEqual(rules, { restart: false, least: 0, most: 2147483647 })
       continue
     }
     assert.ok(Number.isInteger(fallback), entry.key)

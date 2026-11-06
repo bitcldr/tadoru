@@ -22,8 +22,8 @@ size or of a forwarder needs a shell on the server. The user then edits the TOML
 
 - `readServerSettings`, `changeServerSettings` and `checkServerSettings` in `lib/api/settings.ts`
   call them.
-- `server.toml` is a list of plain settings, one `[zones]` table of ten settings, and two arrays
-  of tables: `[[forward]]` and `[[negative_trust_anchor]]`.
+- `server.toml` is a list of plain settings, one `[zones]` table, and two arrays of tables:
+  `[[forward]]` and `[[negative_trust_anchor]]`.
 - The answer holds `zones` as an object. A `PATCH` sends a setting of `[zones]` by its dotted
   name, such as `zones.retry` (the schema `ServerPatch`).
 
@@ -65,6 +65,16 @@ section of its own.
 | Transfers and NOTIFY      | `zones.transfer.allow` and `zones.notify` (`06-serve/04-zone-replication.md`)                                                                                                                               |
 
 - `root_hints` is `null` while the file leaves it out. The field then says "Not set".
+- `zones.ns_ttl` is the lifetime of a new NS set: the NS records of a zone that `POST /api/zones`
+  makes from its fields, and NS records that come without a lifetime at a name that has none
+  yet, such as a delegation. A new NS record beside an NS set takes the lifetime of that set, and
+  a zone from a zone file keeps the lifetimes of its file. A zone with its own `ns_ttl` uses it.
+  The schema gives no default, because without it a new NS set takes the `default_ttl` of the
+  zone, or else `zones.default_ttl`. So the read gives `null` while the file leaves it out, the
+  field says "Not set", and its line of limits gives the range alone. Its help names "Default
+  time to live", and the help of `zones.default_ttl` names this field. "Use the default" sends
+  `null`, which takes the key out. The input then says "Not set" again, and the line under it
+  says that the save takes the setting out (`01-forms.md`, "Use the default").
 - `forward`, `negative_trust_anchor` and `zones.transfer.allow` are lists of tables. Each entry
   is a row, and a form in the form drawer edits it. See "Lists of tables" below.
 - `cache_bytes` and `delegation_bytes` show the size in words, such as "64 MiB".
@@ -195,6 +205,11 @@ field and each member has both keys, and that neither is empty.
       `MiB`, their words and `manual/settings.md`. Rename the tab "Privacy" to "Query log and
       privacy" (the maintainer, 2026-11-03). Route: `PATCH /api/server`, on server main
       4bfd1487.
+- [x] Add `zones.ns_ttl` to "Zone defaults" on the Zones tab, as a whole number in seconds, with
+      its words and `manual/settings.md`. The maintainer asked for it on 2026-11-06 (decision
+      239). Route: `PATCH /api/server`, on server main 3bb16260. A setting with no default says
+      "Not set" after "Use the default", with `showsNotSet` and `resetLine`. The lifetime of the
+      NS records of one zone waits for its read in `GET /api/zones/{id}`.
 
 ## Testing
 
@@ -202,7 +217,14 @@ field and each member has both keys, and that neither is empty.
   entry and of a read one, an entry built back, a member kept or taken out, the required errors,
   the end of an anchor in UTC, and the summary of each kind.
 
-- `tests/lib/drafts/fields.test.ts`: each section of the table above holds its keys.
+- `tests/lib/drafts/fields.test.ts`: each section of the table above holds its keys. The line of
+  limits of `zones.ns_ttl` gives its range in seconds and no default.
+- `tests/lib/drafts/values.test.ts` and `tests/lib/drafts/draft.test.ts`: `zones.ns_ttl` offers
+  "Use the default" only while it holds a value, an empty input on its `null` is no change, and a
+  reset sends `"zones.ns_ttl": null`. `showsNotSet` and `resetLine` say "Not set" and that the
+  save takes the setting out, for a field with no default.
+- `tests/features/settings/field.test.ts`: the input of a setting takes its placeholder and the
+  line after "Use the default" from `showsNotSet` and `resetLine`.
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
   that each `server.toml` field has a label and a help that are not empty.
 - By hand: a save with its review list and its link to History, a 422 under its field, a turned
