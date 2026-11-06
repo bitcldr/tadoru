@@ -88,10 +88,13 @@ no bar of changes. The menu of a device holds only "Search lists for this device
     hold shows with "(not in this file)". The server then refuses the save.
   - "Addresses" and "Subnets": one value on each line, such as `192.168.1.20` or
     `192.168.20.0/24`. The panel takes out the spaces at the ends and the empty lines. The server
-    checks each value when you save.
+    checks each value when you save. For a device that gets its address from the router, reserve
+    that address on the router first, so that it does not change.
   - "Listening addresses of this server", under its own heading: a query that arrives on one of
     these addresses of this server is from this device. Use it to name a network rather than a
-    machine. The heading opens by itself when the device has such an address.
+    machine. For example, give the guest network a DNS address of its own under "Listeners" on This
+    node, such as `10.0.5.53`, and write that address here. An address or a subnet of another device
+    still wins for its machine. The heading opens by itself when the device has such an address.
   - A device needs at least one address, subnet or listening address, and 64 at most in the three
     fields together. If a field is wrong, "Done" shows the error under it.
 - The menu of a row, the button with three dots, holds "Edit", "Search lists for this device" and
@@ -133,7 +136,9 @@ and the devices in one save, or save the group first.
   load.", with the words of the server.
 - "Blocked names" and "Allowed names": the names that this group blocks or allows, one name on
   each line, 1000 at most in each field. A name covers the names under it, so `example.com` also
-  covers `www.example.com`.
+  covers `www.example.com`. An allowed name wins over every block of a list, of the Rules page and
+  of this group. For example, write `example.com` under "Allowed names", and the devices of the
+  group reach it also when a list blocks it.
 - "Answer to a blocked name": "The answer of blocking.toml", or one answer of the group, such as
   "NXDOMAIN, the name does not exist". "Address, the addresses below" shows the fields "IPv4
   address" and "IPv6 address". Give one of them or both. The panel keeps the addresses when you

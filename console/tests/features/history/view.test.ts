@@ -14,6 +14,7 @@ import {
   rollBackTag,
   runningRevision,
   stalePhrase,
+  stateInfoKey,
 } from "../../../features/history/view.ts"
 import { laterWord, serverTag, withZone } from "../../helpers.ts"
 
@@ -130,6 +131,21 @@ test("revisionRows gives the word and the color of each state", () => {
       { key: "revisions.stateWord.applied", values: {}, color: "pine" },
       { key: "revisions.stateWord.other", values: { state: "settling" }, color: "ochre" },
     ],
+  )
+})
+
+// "Refused" does not say what the server refused, so it alone has a tip.
+test("stateInfoKey gives a tip to Refused alone", () => {
+  const rows = revisionRows([
+    revision({ revision: 45, state: "staged" }),
+    revision({ revision: 44, state: "failed", problem: "The configuration would not be valid" }),
+    revision({ revision: 43, state: "activated", running: true }),
+    revision({ revision: 42, state: "activated" }),
+    revision({ revision: 41, state: laterWord("settling") }),
+  ])
+  assert.deepEqual(
+    rows.map((row) => stateInfoKey(row.state)),
+    [null, "revisions.stateInfo.refused", null, null, null],
   )
 })
 

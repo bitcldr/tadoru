@@ -43,7 +43,8 @@ The table has one row for each revision:
     An older server does not say it. Then the running revision is the newest applied revision.
   - "Applied" in green: the server applied this revision, and a newer one came after it.
   - "Refused" in red: the server refused this revision. Under the row, the words of the server
-    say why. The settings did not change.
+    say why. The settings did not change. The word opens a short description: tap it, click it, or
+    press Enter on it.
   - "Interrupted" in yellow-brown: the change stopped before the server applied it. For example,
     the server stopped during the change.
   - Another word in yellow-brown: a newer server sent a state that this console does not know.

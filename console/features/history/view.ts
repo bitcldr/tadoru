@@ -47,6 +47,17 @@ const STATES: Readonly<Record<string, StateWord>> = {
 
 const RUNNING: StateWord = { key: "revisions.stateWord.running", values: {}, color: "pine" }
 
+// The tip of a state word, as a key of common.json, or null for a word that
+// needs none. "Refused" alone has a tip, because it does not say what the
+// server refused, or what that means for the settings.
+const STATE_INFO: Readonly<Record<string, string>> = {
+  "revisions.stateWord.refused": "revisions.stateInfo.refused",
+}
+
+export function stateInfoKey(word: Phrase): string | null {
+  return STATE_INFO[word.key] ?? null
+}
+
 // The rows in the order of the server. The running revision says "Running".
 // A state that a newer server sends shows as it comes, in `ochre`.
 export function revisionRows(revisions: readonly Revision[]): RevisionRow[] {
