@@ -38,14 +38,20 @@ pub struct ImportQuery {
     /// its records are replaced.
     #[param(example = "home.arpa")]
     pub name: Option<String>,
+    /// How the server moves the serial of the new zone, as `serial` of its `zone.toml`. Only with
+    /// `name`: a replace keeps the `zone.toml` of the zone. The SOA of the text keeps its serial,
+    /// and the scheme moves it at the next change. Left out, `zones.serial` of `server.toml`.
+    #[param(example = "date")]
+    pub serial: Option<crate::zone_changes::SerialScheme>,
 }
 
 /// Make a primary zone from the text of a master file, or replace the records of a zone that
 /// exists, in one revision.
 ///
-/// With `name`, it makes zone `id` at that apex: its `zone.toml`, of the kind `primary`, and its
-/// `records.zone` with the text. With no `name`, `records.zone` takes the text, and every other
-/// master file of the zone goes, because the file holds every record. Without an
+/// With `name`, it makes zone `id` at that apex: its `zone.toml`, of the kind `primary` and with
+/// `serial` where the query names one, and its `records.zone` with the text. With no `name`,
+/// `records.zone` takes the text, and every other master file of the zone goes, because the file
+/// holds every record. Without an
 /// `Idempotency-Key`, the same text again is no change. With a key, every request is recorded, so
 /// the same text again is a revision of its own, with the same files. The text must hold all the
 /// records of the zone: an `$INCLUDE` line is refused, because the file it names is on the machine
@@ -71,7 +77,7 @@ pub struct ImportQuery {
     ),
     responses(
         (status = 200, body = crate::routes::Applied, description = "Imported, with the revision it became. Without a key, the same text again changes nothing, and answers with the revision that runs. With a key, every request is recorded, so the same text again is a revision of its own, with the same files. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a query this route does not take, a body that is not UTF-8, or a header this cannot read"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a query this route does not take, a `serial` that is no scheme or that comes without `name`, a body that is not UTF-8, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change"),
@@ -104,9 +110,19 @@ pub async fn import(
         Err(problem) => return problem.into_response(),
     };
     let Ok(Query(asked)) = query else {
-        return Problem::bad_request("the query takes `name` alone, the apex of a new zone")
-            .into_response();
+        return Problem::bad_request(
+            "the query takes `name`, the apex of a new zone, and with it `serial`: increment, \
+             unixtime or date",
+        )
+        .into_response();
     };
+    if asked.serial.is_some() && asked.name.is_none() {
+        return Problem::bad_request(
+            "`serial` goes with `name`: a replace keeps the zone.toml of the zone, and PATCH \
+             /api/zones/{id} changes its serial scheme",
+        )
+        .into_response();
+    }
     // The cheap checks, before the body is decoded or parsed: the headers and the name.
     let against = match crate::entity_tag::against(&headers) {
         Ok(against) => against,
@@ -118,7 +134,13 @@ pub async fn import(
     }
     let (import, named) = match asked.name {
         Some(name) => match apex_of(&name) {
-            Ok(apex) => (Import::Make { name }, Some(apex)),
+            Ok(apex) => (
+                Import::Make {
+                    name,
+                    serial: asked.serial.map(Into::into),
+                },
+                Some(apex),
+            ),
             Err(problem) => return problem.into_response(),
         },
         None => (Import::Replace, None),
@@ -272,8 +294,9 @@ async fn read_text(
 
 /// What names the command of an import of the text with `digest` as zone `id`: the files that it
 /// makes, with the digest of the text in place of the text, whatever files the zone holds when it
-/// lands. The identifier of a key is a hash of this, so one key with another text is another
-/// command, and the route holds the text once rather than twice.
+/// lands. The identifier of a key is a hash of this, so one key with another text, or with another
+/// `serial`, is another command, and the route holds the text once rather than twice. A make with
+/// no `serial` names the `zone.toml` of the build before `serial`, so its key keeps its command.
 fn identity_of(id: &zone::ZoneId, import: &Import, digest: &[u8; 32]) -> config::Payload {
     let directory = FilePath::new(config::zones::DIR).join(id.as_str());
     let records = config::Payload::ReplaceFile {
@@ -281,10 +304,10 @@ fn identity_of(id: &zone::ZoneId, import: &Import, digest: &[u8; 32]) -> config:
         content: format!("sha256:{}", hex(digest)),
     };
     match import {
-        Import::Make { name } => config::Payload::Batch(vec![
+        Import::Make { name, serial } => config::Payload::Batch(vec![
             config::Payload::CreateFile {
                 path: directory.join(config::zones::META),
-                content: config::zone_import::meta_text(name),
+                content: config::zone_import::meta_text(name, *serial),
             },
             records,
         ]),
@@ -586,6 +609,181 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+
+    /// `[zones]` of `server.toml` with the scheme `scheme`, as a person who writes the file.
+    fn with_scheme(manager: &config::ConfigManager, scheme: &str) {
+        let path = manager.roots().config.path.join("server.toml");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let command = config::Command {
+            id: config::CommandId::new("zone-scheme").unwrap(),
+            origin: tadoru_core::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: config::Payload::ReplaceFile {
+                path: std::path::PathBuf::from("server.toml"),
+                content: format!("{text}\n[zones]\nserial = \"{scheme}\"\n"),
+            },
+        };
+        manager.submit(command, 250).unwrap();
+    }
+
+    /// The seconds since 1970 now.
+    fn seconds() -> u32 {
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        u32::try_from(since.as_secs()).unwrap()
+    }
+
+    /// What the change after an import gives as its serial.
+    #[derive(Debug, Clone, Copy)]
+    enum Next {
+        /// This serial.
+        Exact(u32),
+        /// The time of the change, in seconds since 1970.
+        Clock,
+        /// `YYYYMMDD00` of the day of the change in UTC, at either end of the request.
+        Day,
+    }
+
+    /// With `name` and `serial`, the import writes the scheme into `zone.toml`, and the SOA of
+    /// the text keeps its serial. The scheme moves it at the next change, and the table of
+    /// `server.toml` names another scheme each time, so the table alone gives another serial:
+    /// `increment` gives 2 where `unixtime` gives the time, `unixtime` and `date` give the clock
+    /// where `increment` gives 2. A serial ahead of the clock moves by 1 under `date`, and the
+    /// last serial wraps to 0 under `increment`. The control: with no `serial`, `zone.toml` names
+    /// none, and the change takes the time of the table.
+    #[tokio::test]
+    async fn an_import_with_a_serial_writes_its_key() {
+        for (scheme, table, soa, next) in [
+            (Some("increment"), "unixtime", 1, Next::Exact(2)),
+            (Some("unixtime"), "increment", 1, Next::Clock),
+            (Some("date"), "increment", 1, Next::Day),
+            (
+                Some("date"),
+                "unixtime",
+                2_100_010_100,
+                Next::Exact(2_100_010_101),
+            ),
+            (Some("increment"), "unixtime", u32::MAX, Next::Exact(0)),
+            (None, "unixtime", 1, Next::Clock),
+        ] {
+            let (_dir, router, manager) = four_zones_as(Role::Operator);
+            with_scheme(&manager, table);
+            let query = match scheme {
+                Some(scheme) => format!("?name=new.test&serial={scheme}"),
+                None => String::from("?name=new.test"),
+            };
+            let records = text("new.test", soa, "");
+            let (status, _, body) =
+                call(&router, put("new-zone", &query, &[], records.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{scheme:?}: {body}");
+            let key = scheme.map_or(String::new(), |scheme| format!("serial = \"{scheme}\"\n"));
+            assert_eq!(
+                file_of(&manager, "new-zone", "zone.toml"),
+                Some(format!("name = \"new.test\"\nkind = \"primary\"\n{key}")),
+                "{scheme:?}"
+            );
+            assert_eq!(file_of(&manager, "new-zone", "records.zone"), Some(records));
+            let change = Request::builder()
+                .method("POST")
+                .uri("/api/zones/new-zone/records")
+                .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+                .header("content-type", "application/json")
+                .header("idempotency-key", "add-www")
+                .body(Body::from(
+                    r#"{"add": ["www.new.test. 300 IN A 192.0.2.80"]}"#,
+                ))
+                .unwrap();
+            let (before, at) = (seconds(), std::time::SystemTime::now());
+            let (status, _, body) = call(&router, change).await;
+            let (after, until) = (seconds(), std::time::SystemTime::now());
+            assert_eq!(status, StatusCode::OK, "{scheme:?}: {body}");
+            let changed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let moved = u32::try_from(changed["serial"].as_u64().unwrap()).unwrap();
+            // The scheme of `zone` gives the day, and the route tests of `zone_changes` hold it
+            // to literal days.
+            let day = |when| zone::SerialScheme::Date.next(0, when);
+            let expected = match next {
+                Next::Exact(serial) => moved == serial,
+                Next::Clock => (before..=after).contains(&moved),
+                Next::Day => moved == day(at) || moved == day(until),
+            };
+            assert!(
+                expected,
+                "{scheme:?} over {table} from {soa}: {next:?}, {body}"
+            );
+        }
+    }
+
+    /// `serial` without `name` is a `400`, because a replace keeps the `zone.toml` of the zone,
+    /// and so is a `serial` that is no scheme. Nothing changes. The control: the same replace with
+    /// no `serial` lands.
+    #[tokio::test]
+    async fn a_serial_without_a_name_is_a_bad_request() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.generations().current().unwrap();
+        let records = text("static.test", 9, "");
+        for (id, query) in [
+            ("static-zone", "?serial=date"),
+            ("new-zone", "?name=new.test&serial=weekly"),
+        ] {
+            let (status, _, body) = call(&router, put(id, query, &[], records.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+            assert_eq!(manager.generations().current().unwrap(), before, "{query}");
+        }
+        assert_eq!(file_of(&manager, "new-zone", "zone.toml"), None);
+        let (status, _, body) = call(&router, put("static-zone", "", &[], records.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            file_of(&manager, "static-zone", "records.zone"),
+            Some(records)
+        );
+    }
+
+    /// One key with another `serial` is another command, so it is no repeat: the zone that the
+    /// first made is there, and each other `serial`, or none, is a `409`. The control: the same
+    /// query under the key gets the answer of its first try.
+    #[tokio::test]
+    async fn one_key_with_another_serial_is_no_repeat() {
+        let (_dir, router, _manager) = four_zones_as(Role::Operator);
+        let key = [("idempotency-key", "run-1")];
+        let made = text("new.test", 1, "");
+        let dated = "?name=new.test&serial=date";
+        let (status, _, first) = call(&router, put("new-zone", dated, &key, made.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        for other in [
+            "?name=new.test&serial=unixtime",
+            "?name=new.test&serial=increment",
+            "?name=new.test",
+        ] {
+            let (status, _, body) = call(&router, put("new-zone", other, &key, made.clone())).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{other}: {body}");
+            assert_eq!(problem_type(&body), "/problems/zone-exists");
+        }
+        let (status, _, again) = call(&router, put("new-zone", dated, &key, made)).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(applied(&again), applied(&first));
+    }
+
+    /// A make with no `serial` keeps the identity of the build before `serial`: its command is
+    /// the literal that the build before gave under the same key and caller. A make with
+    /// `serial` names the key in its `zone.toml`, and is another command.
+    #[test]
+    fn a_make_with_no_serial_keeps_the_identity_of_today() {
+        let id = zone::ZoneId::new("new-zone").unwrap();
+        let command = |serial| {
+            let import = config::zone_import::Import::Make {
+                name: String::from("new.test"),
+                serial,
+            };
+            let identity = super::identity_of(&id, &import, &[7; 32]);
+            config::command_id_for_key("api", "1:run-1", &identity).to_string()
+        };
+        assert_eq!(command(None), "api:85d8b6eaf9e668669e271c59");
+        let dated = command(Some(zone::SerialScheme::Date));
+        assert_ne!(dated, command(None));
+        assert_ne!(dated, command(Some(zone::SerialScheme::UnixTime)));
     }
 
     /// With no `name`, the import replaces the records of the zone and deletes its other master

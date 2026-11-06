@@ -795,6 +795,24 @@ the serial cannot move, and the next start moves it past the witness. A hand edi
 the serial, or writes one behind, gets the moved serial back in its own `records.zone`, so you need
 not change the serial again. A hand edit that writes a serial ahead serves as written.
 
+`serial` of `zone.toml` names the scheme of a zone: `increment`, `unixtime` or `date`. A zone
+whose file names none takes `zones.serial` of `server.toml`, which
+[Defaults of a zone](configuration.md#defaults-of-a-zone) describes. A new zone can name its
+scheme when you make it:
+
+- `POST /api/zones` takes `"serial": "date"` in its body. The new primary writes the key into its
+  `zone.toml`, and its first serial is the first step of that scheme from 0: 1 under `increment`,
+  today's `YYYYMMDD00` under `date`, and the time under `unixtime`. The date or the time is the
+  first serial only where it is ahead of 0 by the arithmetic of RFC 1982, and the first serial is
+  1 where it is not, such as at the Unix time 2^31 under `unixtime`. A stub moves no serial, so a stub
+  with `serial` is refused as `invalid-zone`.
+- `PUT /api/zones/{id}/import?name=home.arpa&serial=date` writes the key into the `zone.toml` of the
+  zone that it makes. The SOA of the file keeps its serial, and the scheme moves it at the next
+  change. `serial` without `name` is a `400`, because a replace keeps the `zone.toml` of the zone.
+
+Without `serial`, each route writes no key, as before. `PATCH /api/zones/{id}` with
+`{"serial": "date"}` changes the scheme of a zone that exists.
+
 The serials of one history stay inside 2^31 of its first serial, the reach of RFC 1982. A zone
 whose serial cannot move inside that bound stops: it answers SERVFAIL until `tadoru zone witness
 reset <apex>`, with the server stopped, starts its history again on purpose. A secondary then needs

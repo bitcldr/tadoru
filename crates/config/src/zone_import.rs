@@ -64,22 +64,34 @@ pub fn checked(
     }
 }
 
-/// What an import does: make a zone that answers for `name`, or replace the records of a zone
-/// that exists.
+/// What an import does: make a zone that answers for `name`, with the scheme `serial` where the
+/// import names one, or replace the records of a zone that exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Import {
-    Make { name: String },
+    Make {
+        name: String,
+        serial: Option<zone::SerialScheme>,
+    },
     Replace,
 }
 
 /// The `zone.toml` of a zone that an import makes at `name`: the name as one TOML string, so no
-/// text of the request becomes a key, and the kind `primary`.
-pub fn meta_text(name: &str) -> String {
-    format!(
+/// text of the request becomes a key, the kind `primary`, and `serial` where the import names a
+/// scheme. With no scheme, the text is the one of the build before `serial`, so the identity of
+/// a keyed import of today stays the same.
+pub fn meta_text(name: &str, serial: Option<zone::SerialScheme>) -> String {
+    let mut text = format!(
         "name = {}\nkind = \"{}\"\n",
         toml::Value::String(name.to_owned()),
         crate::zones::KIND
-    )
+    );
+    if let Some(scheme) = serial {
+        text.push_str(&format!(
+            "serial = \"{}\"\n",
+            crate::zone_defaults::serial_word(scheme)
+        ));
+    }
+    text
 }
 
 /// The digest of the text of an import, as the record of a revision names the digest of each
@@ -106,10 +118,10 @@ pub fn payload(
     let directory = Path::new(crate::zones::DIR).join(id.as_str());
     let records_path = directory.join(crate::zones::RECORDS);
     match import {
-        Import::Make { name } => Some(Payload::Batch(vec![
+        Import::Make { name, serial } => Some(Payload::Batch(vec![
             Payload::CreateFile {
                 path: directory.join(crate::zones::META),
-                content: meta_text(name),
+                content: meta_text(name, *serial),
             },
             Payload::CreateFile {
                 path: records_path,
@@ -210,12 +222,37 @@ mod tests {
         );
     }
 
+    /// A make that names a scheme writes it as `serial` of `zone.toml`, after the kind, and the
+    /// file checks as a `zone.toml`. The control: a make that names none writes the text of the
+    /// build before `serial`.
+    #[test]
+    fn a_make_writes_the_serial_it_names() {
+        let meta = Path::new("zones/home-arpa/zone.toml");
+        for (scheme, line) in [
+            (zone::SerialScheme::Increment, "serial = \"increment\"\n"),
+            (zone::SerialScheme::UnixTime, "serial = \"unixtime\"\n"),
+            (zone::SerialScheme::Date, "serial = \"date\"\n"),
+        ] {
+            let text = meta_text("home.arpa", Some(scheme));
+            assert_eq!(
+                text,
+                format!("name = \"home.arpa\"\nkind = \"primary\"\n{line}")
+            );
+            crate::check_file(meta, &text).unwrap();
+        }
+        assert_eq!(
+            meta_text("home.arpa", None),
+            "name = \"home.arpa\"\nkind = \"primary\"\n"
+        );
+    }
+
     /// A make creates both files. A replace replaces `records.zone` and deletes the other master
     /// files of the zone alone, and the same text with no other file changes nothing.
     #[test]
     fn an_import_makes_or_replaces_the_files_of_its_zone() {
         let make = Import::Make {
             name: String::from("home.arpa"),
+            serial: None,
         };
         let digest = super::digest(TEXT.as_bytes());
         let made = payload(&id(), &make, TEXT.into(), &digest, &Digests::new()).unwrap();

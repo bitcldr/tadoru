@@ -1411,6 +1411,14 @@ tadoru zone import: home.zone, line 7: an $INCLUDE names a file on the machine t
 Write the records of that file in place of the line. For a zone from BIND,
 `named-compilezone -o - <zone> <file>` writes the zone as one file.
 
+`PUT /api/zones/{id}/import` answers `400` for a query that it does not take, before it parses the
+text. The `detail` starts with these words:
+
+| `detail` starts with                               | Means                                                                | Do                                                                                     |
+| -------------------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| ``the query takes `name`, the apex of a new zone`` | A key other than `name` and `serial`, or a `serial` that is no scheme | Send `name`, and `serial` as `increment`, `unixtime` or `date`                         |
+| `` `serial` goes with `name` ``                    | `serial` on a replace, which keeps the `zone.toml` of the zone       | Leave `serial` out, and change the scheme with `PATCH /api/zones/{id}` and `{"serial": "date"}` |
+
 ## A backslash at the end of a zone file
 
 A backslash escapes the character after it. At the very end of a `.zone` file, with no line end
@@ -2847,6 +2855,7 @@ these words:
 | ------------------------------------------------------------------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------ |
 | `it names primaries or servers, the keys of a stub`                            | A primary with `primaries` or `servers`, an empty list too  | Set `"kind": "stub"`, or leave both keys out                       |
 | `it names name_server or addresses, the keys of a primary`                     | A stub with `name_server` or `addresses`, an empty list too | Leave them out, and name the servers in `servers`                  |
+| `it names serial, a key of a primary`                                          | A stub with `serial`, which a stub does not move            | Leave `serial` out                                                 |
 | `it names both primaries and servers`                                          | A stub with both lists                                      | Send `primaries` for a learned stub, or `servers` for a static one |
 | `it names no primaries and no servers`                                         | A stub with neither list                                    | Send one of them                                                   |
 | `its primaries hold no address`, `its servers hold no server`                  | An empty list of a stub                                     | Send one entry at least                                            |

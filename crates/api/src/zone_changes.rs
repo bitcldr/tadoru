@@ -69,6 +69,33 @@ pub struct NewZone {
     /// the addresses of each server inside the zone. One to eight.
     #[serde(default)]
     pub servers: Option<Vec<NewStubServer>>,
+    /// How the server moves the serial of a primary, as `serial` of its `zone.toml`. The first
+    /// serial is the step of this scheme from 0. Left out, `zones.serial` of `server.toml`, and
+    /// `zone.toml` names none. A stub moves no serial, so it takes no `serial`.
+    #[serde(default)]
+    pub serial: Option<SerialScheme>,
+}
+
+/// How the server moves the serial of a zone (`09-authoritative-zones/08-zone-defaults.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SerialScheme {
+    /// The old serial plus 1. The first serial is 1.
+    Increment,
+    /// The Unix time in seconds, where it is ahead of the old serial.
+    UnixTime,
+    /// `YYYYMMDD00` for the day in UTC, where it is ahead of the old serial.
+    Date,
+}
+
+impl From<SerialScheme> for zone::SerialScheme {
+    fn from(scheme: SerialScheme) -> Self {
+        match scheme {
+            SerialScheme::Increment => Self::Increment,
+            SerialScheme::UnixTime => Self::UnixTime,
+            SerialScheme::Date => Self::Date,
+        }
+    }
 }
 
 /// What kind of zone `POST /api/zones` makes.
@@ -99,8 +126,10 @@ pub struct NewStubServer {
 
 /// Make a zone in one revision. A primary gets its `zone.toml` and a `records.zone` of the
 /// defaults, with the SOA, the NS set of one name server and the addresses of that server where it
-/// is inside the zone. A stub with `servers` gets its `zone.toml` and a `records.zone` of those
-/// servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers from them.
+/// is inside the zone. With `serial`, its `zone.toml` names that scheme, and its first serial is
+/// the step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`
+/// of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers
+/// from them.
 ///
 /// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -115,7 +144,7 @@ pub struct NewStubServer {
     request_body(
         content = NewZone,
         description = "The zone to make. A key this route does not know is refused",
-        example = json!({"id": "home-arpa", "name": "home.arpa", "name_server": "ns.home.arpa", "addresses": ["192.168.1.2"]}),
+        example = json!({"id": "home-arpa", "name": "home.arpa", "name_server": "ns.home.arpa", "addresses": ["192.168.1.2"], "serial": "date"}),
     ),
     responses(
         (status = 200, body = crate::routes::Applied, description = "Made, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
@@ -124,7 +153,7 @@ pub struct NewStubServer {
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -155,7 +184,7 @@ pub async fn create(
             return unpublished();
         };
         let base = view.snapshot.revision;
-        let step = match new_zone(&asked, &view.snapshot) {
+        let step = match new_zone(&asked, &view.snapshot, std::time::SystemTime::now()) {
             Err(problem) => {
                 crate::routes::refuse_keyed(
                     &state, &headers, &identity, &caller, problem, base, deadline,
@@ -200,8 +229,12 @@ pub(crate) fn unpublished() -> axum::response::Response {
 /// The payload of the zone that `asked` makes, checked against `snapshot`, the revision that it
 /// will be applied on, or the refusal: the bound of the addresses, an id, a name or a name server
 /// that does not read, an id that a zone or a stub holds, and a refusal of the defaults of that
-/// revision.
-fn new_zone(asked: &NewZone, snapshot: &config::Snapshot) -> Result<config::Payload, Problem> {
+/// revision. The first serial of a primary is the step of its scheme from 0 at `now`.
+fn new_zone(
+    asked: &NewZone,
+    snapshot: &config::Snapshot,
+    now: std::time::SystemTime,
+) -> Result<config::Payload, Problem> {
     let unusable = |detail: String| {
         Problem::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -281,11 +314,15 @@ fn new_zone(asked: &NewZone, snapshot: &config::Snapshot) -> Result<config::Payl
                     &apex,
                     name_server.as_ref(),
                     addresses,
-                    std::time::SystemTime::now(),
+                    asked.serial.map(Into::into),
+                    now,
                 )
                 .map_err(|error| new_zone_refused(&error))?;
             vec![
-                file(config::zones::META, meta_text(&asked.name, "primary")),
+                file(
+                    config::zones::META,
+                    meta_text(&asked.name, "primary", asked.serial),
+                ),
                 file(config::zones::RECORDS, records),
             ]
         }
@@ -294,7 +331,7 @@ fn new_zone(asked: &NewZone, snapshot: &config::Snapshot) -> Result<config::Payl
             config::zones::META,
             format!(
                 "{}primaries = {}\n",
-                meta_text(&asked.name, "stub"),
+                meta_text(&asked.name, "stub", None),
                 toml_edit::Value::from(toml_edit::Array::from_iter(primaries.iter()))
             ),
         )],
@@ -310,7 +347,7 @@ fn new_zone(asked: &NewZone, snapshot: &config::Snapshot) -> Result<config::Payl
                 }
             }
             vec![
-                file(config::zones::META, meta_text(&asked.name, "stub")),
+                file(config::zones::META, meta_text(&asked.name, "stub", None)),
                 file(config::zones::RECORDS, records),
             ]
         }
@@ -360,6 +397,9 @@ fn kind_of(asked: &NewZone) -> Result<Made<'_>, String> {
             "it names name_server or addresses, the keys of a primary, and the zone is a stub. \
              Write the servers of the stub in servers, or its primaries in primaries",
         )),
+        NewZoneKind::Stub if asked.serial.is_some() => Err(String::from(
+            "it names serial, a key of a primary, and a stub moves no serial. Leave it out",
+        )),
         NewZoneKind::Stub => match (asked.primaries.as_deref(), asked.servers.as_deref()) {
             (Some([]), None) => Err(String::from(
                 "its primaries hold no address, and a stub that learns its servers needs one",
@@ -382,12 +422,20 @@ fn kind_of(asked: &NewZone) -> Result<Made<'_>, String> {
 }
 
 /// The `zone.toml` of a new zone of kind `kind` at `name`, the text of the request as one TOML
-/// string, so no text of the request becomes a key of the file.
-fn meta_text(name: &str, kind: &str) -> String {
-    format!(
+/// string, so no text of the request becomes a key of the file, and `serial` where the request
+/// names a scheme.
+fn meta_text(name: &str, kind: &str, serial: Option<SerialScheme>) -> String {
+    let mut text = format!(
         "name = {}\nkind = \"{kind}\"\n",
         toml_edit::Value::from(name)
-    )
+    );
+    if let Some(scheme) = serial {
+        text.push_str(&format!(
+            "serial = \"{}\"\n",
+            config::zone_defaults::serial_word(scheme.into())
+        ));
+    }
+    text
 }
 
 /// What names the command of a new zone: the request in a canonical text with a form number,
@@ -397,10 +445,12 @@ fn meta_text(name: &str, kind: &str) -> String {
 /// command too, under which its refusal is recorded. Each address is in its standard form.
 ///
 /// A request of a primary with none of the keys of a stub keeps form 2, the text it had before
-/// stubs, so a key sent before an upgrade names the same command after it. Every other request
-/// takes form 3, which holds every key that is there, an empty list included, whatever the kind.
-/// So a valid and an invalid request under one key are never one command. Review found a primary
-/// with `primaries` named as the primary without them.
+/// stubs, so a key sent before an upgrade names the same command after it. A request with
+/// `serial` takes form 4, which is form 3 with the scheme on a line of its own at the end. Every
+/// other request takes form 3, which holds every key that is there, an empty list included,
+/// whatever the kind. So a valid and an invalid request under one key are never one command, and
+/// a request of the build before `serial` keeps its command. Review found a primary with
+/// `primaries` named as the primary without them.
 fn new_zone_identity(asked: &NewZone) -> config::Payload {
     fn field(text: &mut String, key: &str, value: &str) {
         text.push_str(&format!("{key} {} {value}\n", value.len()));
@@ -411,11 +461,14 @@ fn new_zone_identity(asked: &NewZone) -> config::Payload {
             None => text.push_str(&format!("no {key}\n")),
         }
     }
-    let legacy =
-        asked.kind == NewZoneKind::Primary && asked.primaries.is_none() && asked.servers.is_none();
-    let mut text = String::from(match legacy {
-        true => "tadoru new zone, form 2\n",
-        false => "tadoru new zone, form 3\n",
+    let legacy = asked.kind == NewZoneKind::Primary
+        && asked.primaries.is_none()
+        && asked.servers.is_none()
+        && asked.serial.is_none();
+    let mut text = String::from(match (legacy, asked.serial) {
+        (true, _) => "tadoru new zone, form 2\n",
+        (false, None) => "tadoru new zone, form 3\n",
+        (false, Some(_)) => "tadoru new zone, form 4\n",
     });
     if !legacy {
         text.push_str(match asked.kind {
@@ -456,6 +509,13 @@ fn new_zone_identity(asked: &NewZone) -> config::Payload {
                 field(&mut text, "server_address", &address.to_string());
             }
         }
+    }
+    if let Some(scheme) = asked.serial {
+        field(
+            &mut text,
+            "serial",
+            config::zone_defaults::serial_word(scheme.into()),
+        );
     }
     config::Payload::CreateFile {
         path: PathBuf::from(config::zones::DIR),
@@ -840,6 +900,11 @@ mod stub_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_changes/serial_tests.rs"]
+mod serial_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use axum::Router;
     use axum::body::Body;
@@ -1015,7 +1080,7 @@ mod tests {
     }
 
     /// A manager whose `[zones]` names `ns1.example.net` and moves serials by `scheme`.
-    fn with_defaults(manager: &config::ConfigManager, scheme: &str) {
+    pub(super) fn with_defaults(manager: &config::ConfigManager, scheme: &str) {
         let path = manager.roots().config.path.join("server.toml");
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         manager
@@ -1036,7 +1101,7 @@ mod tests {
             .unwrap();
     }
 
-    fn post(body: &str, headers: &[(&str, &str)]) -> Request<Body> {
+    pub(super) fn post(body: &str, headers: &[(&str, &str)]) -> Request<Body> {
         let mut all = vec![("content-type", "application/json")];
         all.extend_from_slice(headers);
         send("POST", "/api/zones", &all, body)
@@ -2647,6 +2712,7 @@ mod tests {
             kind: super::NewZoneKind::Primary,
             primaries: None,
             servers: None,
+            serial: None,
         });
         let config::Payload::CreateFile { content, .. } = &identity else {
             panic!("{identity:?}");
