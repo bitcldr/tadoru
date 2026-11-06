@@ -75,7 +75,7 @@ fn a_redaction_without_room_refuses_before_its_update() {
     let started = watch_the_update();
     let refused = redact(&log, Column::Name, true);
     redaction_steps::clear();
-    let exact = exact_figure(&log.writer, Column::Name, true, &log.privacy);
+    let exact = exact_figure(&log.writer, Column::Name, true);
     assert_eq!(exact.1, Found::Exact);
     match refused {
         Err(StoreError::NoRoomToRedact {
@@ -100,12 +100,9 @@ fn a_redaction_without_room_refuses_before_its_update() {
 #[test]
 fn the_exact_figure_decides_to_the_byte() {
     let log = filled(300);
-    let (exact, _) = exact_figure(&log.writer, Column::Name, false, &log.privacy);
+    let (exact, _) = exact_figure(&log.writer, Column::Name, false);
     let exact = needed(&exact, true);
-    let quick = needed(
-        &quick_figure(&log.writer, Column::Name, false, &log.privacy),
-        true,
-    );
+    let quick = needed(&quick_figure(&log.writer, Column::Name, false), true);
     assert!(exact < quick, "{exact} {quick}");
     {
         let _room = Room::report(&root(&log), Reported::Free(exact - 1)).unwrap();
@@ -125,8 +122,8 @@ fn the_exact_figure_decides_to_the_byte() {
 #[test]
 fn a_measure_past_its_time_refuses_with_the_quick_figure() {
     let log = filled(300);
-    let (exact, _) = exact_figure(&log.writer, Column::Name, false, &log.privacy);
-    let quick = quick_figure(&log.writer, Column::Name, false, &log.privacy);
+    let (exact, _) = exact_figure(&log.writer, Column::Name, false);
+    let quick = quick_figure(&log.writer, Column::Name, false);
     let _room = Room::report(&root(&log), Reported::Free(needed(&exact, true))).unwrap();
     BUDGET.with(|budget| budget.set(Some(Duration::ZERO)));
     let refused = redact(&log, Column::Name, false);
@@ -174,7 +171,7 @@ fn a_cleared_column_needs_no_room_for_the_table() {
         let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
         redact(&log, Column::Name, false).unwrap();
     }
-    let (figure, found) = exact_figure(&log.writer, Column::Name, false, &log.privacy);
+    let (figure, found) = exact_figure(&log.writer, Column::Name, false);
     assert_eq!(found, Found::NothingToClear);
     assert_eq!(
         (figure.wal, figure.growth, figure.temp),
@@ -201,7 +198,7 @@ fn a_redaction_of_few_rows_beside_large_lists_clears() {
             params![HOUR - 2 * HOUR_MS],
         )
         .unwrap();
-    let (kept, _) = exact_figure(&log.writer, Column::Name, false, &log.privacy);
+    let (kept, _) = exact_figure(&log.writer, Column::Name, false);
     let _room = Room::report(&root(&log), Reported::Free(needed(&kept, true))).unwrap();
     assert_eq!(redact(&log, Column::Name, false).unwrap(), 240);
 }
@@ -305,7 +302,7 @@ fn the_sorts_of_the_fold_count_where_nothing_is_cleared() {
 fn an_unread_temporary_disk_is_not_the_disk_of_the_log() {
     let log = filled(300);
     let state_root = root(&log);
-    let (exact, _) = exact_figure(&log.writer, Column::Client, false, &log.privacy);
+    let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     assert!(exact.temp > 0);
     let elsewhere = tempfile::tempdir().unwrap();
     let _apart = TempApart::report(&state_root, elsewhere.path(), None);
@@ -347,9 +344,7 @@ fn a_short_temporary_disk_alone_skips_the_exact_measure() {
     let elsewhere = tempfile::tempdir().unwrap();
     let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
     log.writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let measured =
-        room::redaction::room_of(&log.writer, &log.path, Column::Name, false, &log.privacy)
-            .unwrap();
+    let measured = room::redaction::room_of(&log.writer, &log.path, Column::Name, false).unwrap();
     log.writer.execute_batch("ROLLBACK").unwrap();
     assert_eq!(measured.measured.found, Found::Quick);
     assert!(matches!(
@@ -425,7 +420,7 @@ fn the_fold_frees_the_lists_that_its_hours_hold() {
         log.write(&rows);
     }
     room::checkpoint_now(&log.writer, &log.path);
-    let (figure, _) = exact_figure(&log.writer, Column::Client, false, &log.privacy);
+    let (figure, _) = exact_figure(&log.writer, Column::Client, false);
     let wal_before = sizes(&log.path).1;
     {
         let _redacting = scrub::Redacting::begin(&log.writer).unwrap();
@@ -679,7 +674,7 @@ fn peak_of(page_size: u64, way: Way) -> (Peak, Figure) {
             .unwrap();
     }
     let (file_before, wal_before) = sizes(&log.path);
-    let (figure, _) = exact_figure(&log.writer, column, purge, &log.privacy);
+    let (figure, _) = exact_figure(&log.writer, column, purge);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let watching = Arc::clone(&stop);
     let sampler = std::thread::spawn(move || {

@@ -26,8 +26,8 @@ fn the_exact_figure_counts_the_trees_of_the_rows() {
             params![HOUR - 2 * HOUR_MS],
         )
         .unwrap();
-    let (kept, found) = exact_figure(&log.writer, Column::Name, false, &log.privacy);
-    let (purged, _) = exact_figure(&log.writer, Column::Name, true, &log.privacy);
+    let (kept, found) = exact_figure(&log.writer, Column::Name, false);
+    let (purged, _) = exact_figure(&log.writer, Column::Name, true);
     assert_eq!(found, Found::Exact);
     assert_eq!(kept.purge, 0);
     let (page_size, count, free) = header(&log);
@@ -39,20 +39,17 @@ fn the_exact_figure_counts_the_trees_of_the_rows() {
 }
 
 /// The figure of a redaction of `client` counts the fold of the waiting rows inside its
-/// transaction and the rows of `stats_kept`. Before the switches are known the redaction folds
-/// nothing, and the figure has no fold. Break: leave the fold out of the figure, and its term reads
-/// 0 with an hour waiting.
+/// transaction and the rows of `stats_kept`. Break: leave the fold out of the figure, and its term
+/// reads 0 with an hour waiting. That the fold counts before the switches are known is held by
+/// `the_switches_not_known_still_count_the_fold` (review RG-P-002).
 #[test]
 fn the_figure_of_clients_counts_the_fold() {
     let log = filled(100);
     log.write(&questions(HOUR, 50));
-    let (figure, found) = exact_figure(&log.writer, Column::Client, false, &log.privacy);
+    let (figure, found) = exact_figure(&log.writer, Column::Client, false);
     assert_eq!(found, Found::Exact);
     assert!(figure.fold > 0, "{figure:?}");
     assert!(figure.kept > 0);
-    let unknown = Privacy::default();
-    let (silent, _) = exact_figure(&log.writer, Column::Client, false, &unknown);
-    assert_eq!(silent.fold, 0);
 }
 
 /// A column that no row carries any more has no table, no index and no temporary files in the
@@ -68,7 +65,7 @@ fn a_cleared_column_has_no_table_in_its_figure() {
             [],
         )
         .unwrap();
-    let (figure, found) = exact_figure(&log.writer, Column::Name, false, &log.privacy);
+    let (figure, found) = exact_figure(&log.writer, Column::Name, false);
     assert_eq!(found, Found::NothingToClear);
     assert_eq!(
         (figure.wal, figure.growth, figure.temp),

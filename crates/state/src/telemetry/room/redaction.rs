@@ -22,15 +22,15 @@ use rusqlite::{Connection, params};
 use super::{FRAME_HEADER, ROOM_MARGIN, free_bytes};
 use crate::error::StoreError;
 use crate::telemetry::{
-    Column, HOUR_MS, HOURS_PER_PASS, MAX_NAME_TEXT, Privacy, Reading, TOP_PER_HOUR, hour_end,
-    hour_of, pages, scrub,
+    Column, HOUR_MS, HOURS_PER_PASS, MAX_NAME_TEXT, TOP_PER_HOUR, hour_end, hour_of, pages, scrub,
 };
 
 /// How long the exact measure may hold the writer (decision 186).
 pub(in crate::telemetry) const BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The bytes of the counts of one hour, its bucket and its types and codes, at most (ADR-320).
-const COUNTS_HOUR_BYTES: u64 = 2560;
+/// The trees of the counts that a rebuild of an hour writes or deletes in: `stats_hourly`,
+/// `stats_kept`, `stats_qtypes` and `stats_rcodes`.
+const COUNT_TREES: u64 = 4;
 
 /// The most bytes of the key of a list of clients: an address, written as text.
 const CLIENT_KEY_BYTES: u64 = 64;
@@ -68,8 +68,8 @@ pub(in crate::telemetry) struct Figure {
     pub(in crate::telemetry) purge: u64,
     /// The frames of the rows of `stats_kept` (`client`).
     pub(in crate::telemetry) kept: u64,
-    /// The frames of the fold of the waiting hours (`client`): the lists that it writes, and the
-    /// pages of the old lists that it frees and zeroes.
+    /// The frames of the fold of the waiting hours (`client`): the lists and the counts that it
+    /// writes, and the pages of the lists that it frees and zeroes.
     pub(in crate::telemetry) fold: u64,
     /// The pointer-map pages and the `-shm` that the frames above take.
     pub(in crate::telemetry) meta: u64,
@@ -131,9 +131,9 @@ pub(in crate::telemetry) struct Shape {
 /// What the fold of the waiting hours of a redaction of `client` can write.
 #[derive(Debug, Clone, Copy, Default)]
 struct Fold {
-    /// The pages of the lists and counts that it writes.
+    /// The pages of the lists that it writes, and the pages of the count trees that it changes.
     new_pages: u64,
-    /// The pages of the old lists that it frees, which `ON` zeroes.
+    /// The pages of the lists that it frees, which `ON` zeroes.
     freed_pages: u64,
     /// The largest temporary file of its sorts.
     temp: u64,
@@ -149,16 +149,19 @@ pub(in crate::telemetry) struct Measured {
 /// Measure what a redaction of `column` can write, inside its transaction and before its first
 /// write. `fits` says whether a figure fits; where it does not, the exact measure runs, and its
 /// figure, or the quick one past its time, is the answer.
+///
+/// A redaction of `client` folds the waiting rows, by the switches that the fold reads at each of
+/// its passes. A reload of the switches does not wait for the writer, so it can land after the
+/// measure, between two passes, or as the first reload before the fold. So the fold is counted
+/// whatever the switches, known or not, with every list that a rebuild can write (RG-P-002).
 pub(in crate::telemetry) fn measure(
     connection: &Connection,
     column: Column,
     purge: bool,
-    privacy: &Privacy,
     fits: &dyn Fn(&Figure) -> Narrow,
 ) -> Result<Measured, StoreError> {
     let shape = shape(connection)?;
-    let reading = privacy.known().then(|| privacy.reading());
-    let folds = column == Column::Client && reading.is_some();
+    let folds = column == Column::Client;
     let waiting = match folds {
         true => Some(quick_walk(connection)?),
         false => None,
@@ -175,13 +178,7 @@ pub(in crate::telemetry) fn measure(
              a rebuild"
         );
     }
-    let quick = quick(
-        &shape,
-        &backlog,
-        column,
-        purge,
-        folds.then_some(reading).flatten(),
-    );
+    let quick = quick(&shape, &backlog, column, purge, folds);
     match fits(&quick) {
         Narrow::No => {
             return Ok(Measured {
@@ -192,14 +189,7 @@ pub(in crate::telemetry) fn measure(
         Narrow::Yes => {}
     }
     Ok(
-        match exact(
-            connection,
-            &shape,
-            column,
-            purge,
-            folds.then_some(reading).flatten(),
-            waiting.as_ref(),
-        )? {
+        match exact(connection, &shape, column, purge, folds, waiting.as_ref())? {
             Some((figure, found)) => Measured { figure, found },
             None => Measured {
                 figure: quick,
@@ -494,28 +484,27 @@ fn list_pages(entries: u64, key: u64, page_size: u64) -> u64 {
         .saturating_add(interior)
 }
 
-/// The pages that the lists and counts of one hour can take, at most `names` names of `name_key`
-/// bytes and `clients` clients of `client_key` bytes, by what `reading` lets the fold write.
-fn hour_pages(
-    reading: Reading,
-    names: u64,
-    name_key: u64,
-    clients: u64,
-    client_key: u64,
-    page_size: u64,
-) -> u64 {
-    let names = match reading.names {
-        // The busiest names and the most blocked names.
-        true => list_pages(names, name_key, page_size).saturating_mul(2),
-        false => 0,
-    };
-    let clients = match reading.clients {
-        true => list_pages(clients, client_key, page_size),
-        false => 0,
-    };
-    names
-        .saturating_add(clients)
-        .saturating_add(pages_of(COUNTS_HOUR_BYTES, page_size))
+/// The pages that the three lists of one rebuild of an hour can take: the busiest names and the
+/// most blocked names, at most `names` names of `name_key` bytes, and the busiest clients, at most
+/// `clients` clients of `client_key` bytes. All three, whatever the switches, since a reload can
+/// turn one on before a pass (RG-P-002).
+fn lists_pages(names: u64, name_key: u64, clients: u64, client_key: u64, page_size: u64) -> u64 {
+    list_pages(names, name_key, page_size)
+        .saturating_mul(2)
+        .saturating_add(list_pages(clients, client_key, page_size))
+}
+
+/// The pages of the count trees that one rebuild of an hour can change: the rows of the hour, at
+/// most about 1 KiB, sit together in each of [`COUNT_TREES`] trees, so a write or a delete of them
+/// changes the leaves that hold them, and a balance of SQLite takes at most three pages of a level
+/// and gives back at most five, new pages among them, then goes up to the parent. So five pages a
+/// level, up to the root. The depth is a bound with much slack: a tree is at most as deep as the
+/// bits of the live pages of the file, since each page above the leaves has two children at least,
+/// and a tree of SQLite has many more. An hour of updates alone deletes in all four trees, so it
+/// counts too (RG-P-001, RG-A-003).
+fn count_pages(shape: &Shape) -> u64 {
+    let depth = u64::from(u64::BITS - shape.live.leading_zeros());
+    COUNT_TREES.saturating_mul(5).saturating_mul(depth + 1)
 }
 
 /// The temporary bytes of the sorts of one list of an hour: a statement groups its `rows` by their
@@ -614,21 +603,20 @@ fn figure(
     }
 }
 
+/// The pages of the three lists in the file: their count where it is known, or every live page.
+fn held(shape: &Shape) -> u64 {
+    shape.lists.unwrap_or(shape.live)
+}
+
 /// The bound from the header and the seeks: the table and the index are at most the live pages
 /// less those of the lists, and the lists are at most the live pages where their count is not
 /// known. The fold rebuilds the hours of the backlog, each rebuild with full lists of the longest
-/// keys, and sorts at most the rows of its largest hour.
-fn quick(
-    shape: &Shape,
-    backlog: &Backlog,
-    column: Column,
-    purge: bool,
-    folds: Option<Reading>,
-) -> Figure {
+/// keys and its count trees, frees at most the lists of the file and what it wrote, and sorts at
+/// most the rows of its largest hour.
+fn quick(shape: &Shape, backlog: &Backlog, column: Column, purge: bool, folds: bool) -> Figure {
     let others = shape.live.saturating_sub(shape.lists.unwrap_or(0));
-    let fold = folds.map(|reading| {
-        let pages = backlog.rebuilds.saturating_mul(hour_pages(
-            reading,
+    let fold = folds.then(|| {
+        let written = backlog.rebuilds.saturating_mul(lists_pages(
             LIST_ENTRIES,
             MAX_NAME_TEXT as u64,
             LIST_ENTRIES,
@@ -636,8 +624,14 @@ fn quick(
             shape.page_size,
         ));
         Fold {
-            new_pages: pages,
-            freed_pages: pages,
+            new_pages: written.saturating_add(backlog.rebuilds.saturating_mul(count_pages(shape))),
+            // The fold frees only lists that the file holds, or lists that it wrote in an earlier
+            // pass: no bound for each hour holds the lists of an older build (RC-R3-002, RG-P-005).
+            // With no rebuild, it frees nothing.
+            freed_pages: match backlog.rebuilds {
+                0 => 0,
+                _ => held(shape).saturating_add(written),
+            },
             temp: match backlog.rebuilds {
                 0 => 0,
                 _ => sort_bytes(backlog.hour_rows, backlog.hour_rows, MAX_NAME_TEXT as u64)
@@ -674,7 +668,7 @@ fn exact(
     shape: &Shape,
     column: Column,
     purge: bool,
-    folds: Option<Reading>,
+    folds: bool,
     waiting: Option<&Waiting>,
 ) -> Result<Option<(Figure, Found)>, StoreError> {
     let deadline = Instant::now() + budget();
@@ -703,7 +697,7 @@ fn measured(
     shape: &Shape,
     column: Column,
     purge: bool,
-    folds: Option<Reading>,
+    folds: bool,
     waiting: Option<&Waiting>,
     stopped: &dyn Fn() -> bool,
 ) -> Result<(Figure, Found), StoreError> {
@@ -719,8 +713,8 @@ fn measured(
         )
         .map_err(failed)?;
     let fold = match folds {
-        Some(reading) => Some(waiting_fold(connection, shape, reading, waiting, stopped)?),
-        None => None,
+        true => Some(waiting_fold(connection, shape, waiting, stopped)?),
+        false => None,
     };
     let lists = match purge {
         true => {
@@ -757,25 +751,21 @@ pub(in crate::telemetry) const HOUR_KEYS: &str =
             COALESCE(MAX(length(CAST(client AS BLOB))), 0)
        FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'";
 
-/// The lists of an hour and the column of their key.
-const LISTS: [(&str, &str, bool); 3] = [
-    ("stats_domains", "name", true),
-    ("stats_blocked", "name", true),
-    ("stats_clients", "client", false),
-];
-
 /// What the fold of the waiting hours writes. It rebuilds an hour from all of its rows: its lists
 /// from the keys of its questions, which bound the new pages, and in place of the lists that the
-/// hour holds now, which it frees, whatever their size (RC-R2-001). An hour that the fold rebuilds
-/// in more than one pass writes its lists again each time, and frees the ones that the pass before
-/// wrote (RG-P-004). The sorts: the one that finds the waiting hours, over every waiting row, an
-/// update too, and those of the lists of one hour at a time (RC-R2-002). No statement here sorts,
-/// so the measure itself writes no temporary file. A walk of the quick figure that read every
-/// waiting row is not read again.
+/// hour holds now, which it frees, whatever their size. All three lists, whatever the switches,
+/// which a reload can change before a pass (RG-P-002). The lists that it frees are every list page
+/// of the file, as in the quick figure: a count and a longest key do not bound the pages of the
+/// rows of an hour, which a file can hold scattered through the tree (RG-001, decision 226). An
+/// hour that the fold rebuilds in more than one pass
+/// writes its lists again each time, and frees the ones that the pass before wrote (RG-P-004); each
+/// rebuild changes its count trees (RG-P-001). The sorts: the one that finds the waiting hours,
+/// over every waiting row, an update too, and those of the lists of one hour at a time (RC-R2-002).
+/// No statement here sorts, so the measure itself writes no temporary file. A walk of the quick
+/// figure that read every waiting row is not read again.
 fn waiting_fold(
     connection: &Connection,
     shape: &Shape,
-    reading: Reading,
     waiting: Option<&Waiting>,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Fold, StoreError> {
@@ -794,6 +784,11 @@ fn waiting_fold(
         temp: rows.saturating_mul(PENDING_ROW_BYTES),
         ..Fold::default()
     };
+    // With no rebuild, the fold frees nothing; with one, every list of the file, and what a later
+    // pass frees of the lists that an earlier one wrote.
+    let any = !rebuilds.is_empty();
+    let mut freed_later = 0u64;
+    let counts = count_pages(shape);
     let mut keys = connection.prepare(HOUR_KEYS).map_err(failed)?;
     for (hour, times) in rebuilds {
         let (rows, name_key, client_key) = keys
@@ -805,52 +800,25 @@ fn waiting_fold(
                 ))
             })
             .map_err(failed)?;
-        // An hour of updates alone loses its lists, and gets none.
-        for (table, column, of_names) in LISTS {
-            let rewritten = rows == 0
-                || match of_names {
-                    true => reading.names,
-                    false => reading.clients,
-                };
-            if !rewritten {
-                continue;
-            }
-            let (held, longest): (i64, i64) = connection
-                .query_row(
-                    &format!(
-                        "SELECT COUNT(*), COALESCE(MAX(length(CAST({column} AS BLOB))), 0)
-                           FROM {table} WHERE hour = ?1"
-                    ),
-                    params![hour],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(failed)?;
-            fold.freed_pages = fold.freed_pages.saturating_add(list_pages(
-                held.unsigned_abs(),
-                longest.unsigned_abs(),
-                shape.page_size,
-            ));
-        }
+        // Each rebuild changes its count trees, an hour of updates alone too.
+        fold.new_pages = fold.new_pages.saturating_add(counts.saturating_mul(times));
+        // An hour of updates alone gets no list.
         if rows == 0 {
             continue;
         }
         let entries = rows.saturating_add(1).min(LIST_ENTRIES);
-        let written = hour_pages(
-            reading,
-            entries,
-            name_key,
-            entries,
-            client_key,
-            shape.page_size,
-        );
+        let written = lists_pages(entries, name_key, entries, client_key, shape.page_size);
         // Each rebuild writes the lists, and each after the first frees what the one before wrote.
         fold.new_pages = fold.new_pages.saturating_add(written.saturating_mul(times));
-        fold.freed_pages = fold
-            .freed_pages
-            .saturating_add(written.saturating_mul(times - 1));
+        freed_later = freed_later.saturating_add(written.saturating_mul(times - 1));
         let key = name_key.max(client_key);
         fold.temp = fold.temp.max(sort_bytes(rows, rows, key));
     }
+    // The count trees are apart from the lists (RG-P-001).
+    fold.freed_pages = match any {
+        true => held(shape).saturating_add(freed_later),
+        false => 0,
+    };
     Ok(fold)
 }
 
@@ -1025,7 +993,6 @@ pub(in crate::telemetry) fn room_of(
     path: &Path,
     column: Column,
     purge: bool,
-    privacy: &Privacy,
 ) -> Result<Room, StoreError> {
     let first = free_space(path, "before the measure");
     let temp = temp_disk(path);
@@ -1039,7 +1006,7 @@ pub(in crate::telemetry) fn room_of(
             false => Narrow::No,
         }
     };
-    let measured = measure(connection, column, purge, privacy, &fits)?;
+    let measured = measure(connection, column, purge, &fits)?;
     #[cfg(test)]
     crate::telemetry::redaction_steps::run(crate::telemetry::redaction_steps::Step::Decision);
     // Read again whatever the first reading gave, and judge each disk on its own (RC-R2-004).
@@ -1127,33 +1094,33 @@ pub(in crate::telemetry) mod tests {
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// The reading of the switches that a redaction of `column` folds with.
-    fn folds(column: Column, privacy: &Privacy) -> Option<Reading> {
-        (column == Column::Client && privacy.known()).then(|| privacy.reading())
+    /// Whether a redaction of `column` folds: one of `client`, whatever the switches.
+    fn folds(column: Column) -> bool {
+        column == Column::Client
     }
 
-    /// The quick figure of a redaction of `column`.
+    /// The quick figure of a redaction of `column`. No switch changes it: the figure counts every
+    /// switch that a reload can turn on.
     pub(in crate::telemetry) fn quick_figure(
         connection: &Connection,
         column: Column,
         purge: bool,
-        privacy: &Privacy,
     ) -> Figure {
         let shape = shape(connection).unwrap_or_else(|error| panic!("{error}"));
-        let folds = folds(column, privacy);
+        let folds = folds(column);
         let backlog = match folds {
-            Some(_) => backlog_of(connection),
-            None => Backlog::default(),
+            true => backlog_of(connection),
+            false => Backlog::default(),
         };
         quick(&shape, &backlog, column, purge, folds)
     }
 
-    /// The exact figure of a redaction of `column`, with no time limit.
+    /// The exact figure of a redaction of `column`, with no time limit. No switch changes it, as
+    /// for [`quick_figure`].
     pub(in crate::telemetry) fn exact_figure(
         connection: &Connection,
         column: Column,
         purge: bool,
-        privacy: &Privacy,
     ) -> (Figure, Found) {
         let shape = shape(connection).unwrap_or_else(|error| panic!("{error}"));
         measured(
@@ -1161,7 +1128,7 @@ pub(in crate::telemetry) mod tests {
             &shape,
             column,
             purge,
-            folds(column, privacy),
+            folds(column),
             None,
             &|| false,
         )
@@ -1184,7 +1151,6 @@ pub(in crate::telemetry) mod tests {
         waiting: u64,
         hour_rows: u64,
         column: Column,
-        reading: Option<Reading>,
     ) -> Figure {
         let shape = Shape {
             page_size,
@@ -1202,6 +1168,6 @@ pub(in crate::telemetry) mod tests {
             hour_rows,
             rows: waiting,
         };
-        quick(&shape, &backlog, column, false, reading)
+        quick(&shape, &backlog, column, false, column == Column::Client)
     }
 }

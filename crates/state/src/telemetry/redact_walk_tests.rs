@@ -41,7 +41,7 @@ fn a_waiting_hour_before_the_first_counts_its_sort() {
     let log = filled(100);
     log.write(&in_hour(HOUR, 1));
     log.write(&in_hour(HOUR - 5 * HOUR_MS, 10_001));
-    let (exact, _) = exact_figure(&log.writer, Column::Client, false, &log.privacy);
+    let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     let state_root = root(&log);
     let _room = Room::report(&state_root, Reported::Free(u64::MAX)).unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -79,7 +79,7 @@ fn the_waiting_hours_follow_the_rows_not_the_clock() {
             (4, 4, 5),
             "{steps:?}"
         );
-        quick_figure(&log.writer, Column::Client, false, &log.privacy).fold
+        quick_figure(&log.writer, Column::Client, false).fold
     };
     let back = fold_of([0, -5, -10, -15, 0]);
     let on = fold_of([0, 1, 2, 3, 0]);
@@ -138,10 +138,12 @@ fn next_time(seeded: &mut Seeded, at: i64, seen: &[i64]) -> i64 {
 }
 
 /// The walk follows the passes of the fold: over 100 seeded cases of waiting rows whose times go
-/// on, step back, come back to an hour, or lie near 0, a question or an update, the walk finds
-/// each hour that the passes of `pending` rebuild, as many times as they rebuild it, and every
-/// waiting row; the backlog of the quick figure has those hours. Breaks: take the hour with
-/// `div_euclid` (the rows before 1970); cut a pass at 25 hours; count each hour once.
+/// on, step back, come back to an hour, or lie near 0, a question or an update, the walk finds each
+/// hour that the passes of `pending` rebuild, as many times as they rebuild it, and every waiting
+/// row; the backlog of the quick figure has those hours. Written under switches at random, the
+/// quick figure is at least the exact one in the fold and its sorts. Breaks: take the hour with
+/// `div_euclid` (the rows before 1970); cut a pass at 25 hours; count each hour once; leave the
+/// sort of one hour out of the temporary files of the quick figure.
 #[test]
 fn the_walk_follows_the_passes_of_the_fold() {
     let mut seeded = Seeded(17);
@@ -152,6 +154,7 @@ fn the_walk_follows_the_passes_of_the_fold() {
             log.write(&in_hour(HOUR - back * HOUR_MS, 5));
         }
         log.fold();
+        log.privacy.set(seeded.below(2) == 0, seeded.below(2) == 0);
         let many = 1 + seeded.below(300);
         let mut at = HOUR;
         let mut seen = vec![HOUR];
@@ -186,6 +189,10 @@ fn the_walk_follows_the_passes_of_the_fold() {
             rebuilt.values().sum::<u64>(),
             "case {case}"
         );
+        let quick = quick_figure(&log.writer, Column::Client, false);
+        let (exact, _) = exact_figure(&log.writer, Column::Client, false);
+        assert!(quick.fold >= exact.fold, "case {case}: {quick:?} {exact:?}");
+        assert!(quick.temp >= exact.temp, "case {case}: {quick:?} {exact:?}");
     }
     assert!(repeated > 0, "no case rebuilt an hour twice");
 }
@@ -242,8 +249,8 @@ fn rows_at_the_ends_of_time_measure_and_fold() {
     };
     let log = log();
     ends(&log);
-    let quick = quick_figure(&log.writer, Column::Client, false, &log.privacy);
-    let (exact, _) = exact_figure(&log.writer, Column::Client, false, &log.privacy);
+    let quick = quick_figure(&log.writer, Column::Client, false);
+    let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     assert!(quick.fold > 0 && exact.fold > 0, "{quick:?} {exact:?}");
     let refused = super::live_tests::log();
     ends(&refused);
@@ -319,7 +326,7 @@ fn a_walk_past_its_bound_counts_from_the_ends_of_the_log() {
     WALK_ROWS.with(|rows| rows.set(Some(4)));
     BUDGET.with(|budget| budget.set(Some(std::time::Duration::ZERO)));
     let backlog = backlog_of(&log.writer);
-    let quick = quick_figure(&log.writer, Column::Client, false, &log.privacy);
+    let quick = quick_figure(&log.writer, Column::Client, false);
     let _room = Room::report(&root(&log), Reported::Free(needed(&quick, true) - 1)).unwrap();
     let refused = redact(&log, Column::Client, false);
     WALK_ROWS.with(|rows| rows.set(None));
@@ -470,8 +477,8 @@ fn a_fold_that_rebuilds_an_hour_twice_stays_under_its_figure() {
     let rebuilt = passes(&log);
     assert_eq!(rebuilt.get(&(HOUR - 40 * HOUR_MS)), Some(&2), "{rebuilt:?}");
     room::checkpoint_now(&log.writer, &log.path);
-    let quick = quick_figure(&log.writer, Column::Client, false, &log.privacy);
-    let (exact, _) = exact_figure(&log.writer, Column::Client, false, &log.privacy);
+    let quick = quick_figure(&log.writer, Column::Client, false);
+    let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     let (frames, growth) = fold_alone(&log);
     assert!(growth > 0, "the fold did not grow the file");
     for figure in [quick, exact] {
@@ -601,7 +608,7 @@ fn measure_the_quick_figure_of_a_redaction() {
             rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).unwrap();
         }
         let began = std::time::Instant::now();
-        let figure = quick_figure(&log.writer, Column::Client, false, &log.privacy);
+        let figure = quick_figure(&log.writer, Column::Client, false);
         println!(
             "{pass}: {:?} for {waiting} waiting rows of {path_bytes}-byte paths beside {folded}, \
              {} bytes, figure {figure:?}",
