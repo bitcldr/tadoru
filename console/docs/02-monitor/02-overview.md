@@ -565,12 +565,29 @@ names of today.
   PTR, TXT and Other. Other holds every other type and the `other` of the server. A type keeps
   its place on the ring and its color at each read, so the parts keep the order and are not
   sorted by size. Each code has its plain description beside it, from `recordTypeInfoKey` of
-  `lib/query-rows.ts`, such as "IPv6 address".
-- `transportsDonut(hours)` sums `transports` into five parts, in this order: UDP, TCP, DoT, DoH and
-  DoQ. Each has a meaning, such as "DNS over TLS, encrypted". `TransportKey` is `keyof
+  `lib/query-rows.ts`, such as "IPv6 address". It shows in the popover of the row, which touch and
+  the keyboard open, and in the tip of the ring. The popover of each of the five types has a fact
+  that says what a record of the type holds. The popover of Other has its rows under "It holds"
+  (`groups`): the five biggest types with their counts and their descriptions, the first by name
+  in a tie, then the rest as one row, such as "3 more types", and the `other` of the server last,
+  as "Rarer types". `typeInfo(name)` gives the description of a type, or a plain line for a number
+  with no name, such as `TYPE65280`, and for a name that the console does not describe.
+- `transportsDonut(hours)` sums `transports` into six parts, in this order: UDP, TCP, DoT, DoH, DoQ
+  and Other. Each has a meaning, such as "DNS over TLS, encrypted". `TransportKey` is `keyof
 HourTransports`, so a transport that a newer server adds fails the type check of
-  `TRANSPORT_LOOKS` until it has its look. `TYPES_DONUT` and `TRANSPORT_DONUT` hold the looks of a
-  donut with the key of its line of the missing queries, and the page spreads them into `Donut`.
+  `TRANSPORT_LOOKS` until it has its look. Until then, and on a console older than its server, such
+  a transport goes to Other, in `category-other` (decision 222 of the maintainer). The popover of
+  Other gives the name and the count of each such transport, so the page never hides what it
+  cannot name.
+- The popover of each of the five transports names the settings of the node where the server
+  answers it, by their labels on the page of the node, and the port that an address there takes
+  where it names none. `TRANSPORT_LISTENERS` holds them: `listen` with 5300 for UDP and TCP, and
+  devices ask on 53, `tls_listen` with 853, `https_listen` with 443, `http3_listen` with UDP 443 and
+  `http_listen` with 8053 for DoH, the local socket of DoH too, and `quic_listen` with 853. The
+  facts take the ports as values, and a test holds each port to the description of its setting in
+  the OpenAPI document.
+- `TYPES_DONUT` and `TRANSPORT_DONUT` hold the looks of a donut with the key of its line of the
+  missing queries, and the page spreads them into `Donut`.
 - The hole gives the sum of the parts, the queries that the donut counts. An hour that an older
   build counted has no `qtypes` and no `transports`, so its queries have no part. A question
   written with `store_clients` off has no transport either, so the transports of an hour can sum
@@ -829,6 +846,17 @@ lists:
 | `overview.typeParts.otherMeaning`              | Every other record type                                                                                                                              |
 | `overview.typeParts.missing_one`               | {{count, number}} query has no record type. An older Tadoru release counted it.                                                                      |
 | `overview.typeParts.missing`                   | {{count, number}} queries have no record type. An older Tadoru release counted them.                                                                 |
+| `overview.typeParts.facts.A`                   | An A record holds an IPv4 address of the name.                                                                                                       |
+| `overview.typeParts.facts.AAAA`                | An AAAA record holds an IPv6 address of the name. A device with IPv6 often asks for A and AAAA together.                                             |
+| `overview.typeParts.facts.HTTPS`               | An HTTPS record tells a browser how to reach the HTTPS service of the name, such as its ports and whether it speaks HTTP/3.                          |
+| `overview.typeParts.facts.PTR`                 | A PTR record holds the name of an address. A device asks for it to show a name in place of an address.                                               |
+| `overview.typeParts.facts.TXT`                 | A TXT record holds free text, such as a proof of who owns a domain or the mail rules of the domain.                                                  |
+| `overview.typeParts.numbered`                  | A type with no name, by its number                                                                                                                   |
+| `overview.typeParts.unknown`                   | A type that this console does not describe                                                                                                           |
+| `overview.typeParts.more_one`                  | {{count, number}} more type                                                                                                                          |
+| `overview.typeParts.more`                      | {{count, number}} more types                                                                                                                         |
+| `overview.typeParts.serverOther`               | Rarer types                                                                                                                                          |
+| `overview.typeParts.serverOtherInfo`           | Past the 32 most frequent types of an hour, which the server does not name                                                                           |
 | `overview.transportParts.udp.label`            | UDP                                                                                                                                                  |
 | `overview.transportParts.udp.meaning`          | Plain DNS over UDP, which anybody on the network can read                                                                                            |
 | `overview.transportParts.tcp.label`            | TCP                                                                                                                                                  |
@@ -839,6 +867,15 @@ lists:
 | `overview.transportParts.https.meaning`        | DNS over HTTPS, encrypted                                                                                                                            |
 | `overview.transportParts.quic.label`           | DoQ                                                                                                                                                  |
 | `overview.transportParts.quic.meaning`         | DNS over QUIC, encrypted                                                                                                                             |
+| `overview.transportParts.udp.fact`             | An address of "DNS addresses" in This node that names no port takes port {{listen}}. Devices ask on port 53.                                         |
+| `overview.transportParts.tcp.fact`             | It comes to the "DNS addresses" too, on port {{listen}} where an address names none. A client uses it for an answer too large for UDP.               |
+| `overview.transportParts.tls.fact`             | An address of "DNS over TLS addresses" in This node that names no port takes port {{tls_listen}}.                                                    |
+| `overview.transportParts.https.fact`           | An address of "DNS over HTTPS addresses" in This node that names no port takes port {{https_listen}}.                                                |
+| `overview.transportParts.https.http3Fact`      | Over HTTP/3, an address of "DNS over HTTP/3 addresses" that names no port takes UDP port {{http3_listen}}.                                           |
+| `overview.transportParts.https.proxyFact`      | A proxy can send it to the "Plain HTTP addresses", on port {{http_listen}} where an address names none, or to the local socket.                      |
+| `overview.transportParts.quic.fact`            | An address of "DNS over QUIC addresses" in This node that names no port takes UDP port {{quic_listen}}.                                              |
+| `overview.transportParts.other.label`          | Other                                                                                                                                                |
+| `overview.transportParts.other.meaning`        | A transport that this console does not know yet                                                                                                      |
 | `overview.transportParts.missing_one`          | {{count, number}} query has no transport. An older Tadoru release or the privacy settings left it out.                                               |
 | `overview.transportParts.missing`              | {{count, number}} queries have no transport. An older Tadoru release or the privacy settings left it out.                                            |
 | `overview.devices`                             | Active devices per hour                                                                                                                              |
@@ -941,6 +978,8 @@ lists:
       number, the percent, the meaning and the facts of its part, and the rows of Cached (decision
       216: the maintainer asked for the description in a popover with more information, and Zeus
       chose the defaults). Give the parts of "How answered" their facts.
+- [x] Give the record types and the transports their facts in the popover, and Other its rows: the
+      types that it holds, or the transports that this console does not know (decision 216).
 
 ## Testing
 
@@ -1015,7 +1054,13 @@ lists:
   all" only where every query has a part. `missingPhrase` gives no line for 0, and its count
   otherwise. Each swatch is a whole literal of the source. Each part by source has one fact with
   its text, and the parts of the chart have none. The rows of Cached add up to its part, and a
-  range with no sources or no cached answer gives none.
+  range with no sources or no cached answer gives none. Each of the five record types has one fact
+  with its text. Each transport names each of its settings by its label, with the port of the
+  description of the setting in the OpenAPI document. The rows of Other give the
+  five biggest types, the rest as one row and the `other` of the server last, and add up to Other.
+  `typeInfo` gives a plain line for a number with no name and for a type that it does not know. A
+  transport that the console does not know goes to Other with its name, and not to the missing
+  queries.
   `openedAfter` opens a part, closes it, gives the place to a second row in either order of the
   two events, and `openPart` and `litPart` light nothing for a part that left the ring.
 - `tests/features/overview/donut.test.ts`, from the source: a row of the legend opens its popover

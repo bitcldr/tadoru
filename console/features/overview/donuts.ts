@@ -3,6 +3,7 @@
 import type { Hour, HourTransports } from "../../lib/api/stats.ts"
 import { formatCount, formatShare } from "../../lib/format.ts"
 import type { Phrase } from "../../lib/phrase.ts"
+import { recordTypeInfoKey } from "../../lib/query-rows.ts"
 import { partsOf, SERIES, type SeriesKey } from "./series.ts"
 
 export type DonutInput<Key extends string = string> = { key: Key; count: number }
@@ -190,11 +191,50 @@ const CATEGORY = {
 } as const
 
 // A record type is a code, shown as it is, with its plain description of the query log beside it.
+// Its popover says what a record of the type holds.
 const typeLook = (code: string, category: { color: string; swatch: string }): PartLook => ({
   label: code,
   meaning: phrase(`queries.path.typeInfo.${code}`),
+  facts: [phrase(`overview.typeParts.facts.${code}`)],
   ...category,
 })
+
+// The plain line of a record type in the rows of Other: its description of the query log, or a
+// line that says it is a number with no name, such as `TYPE65280`, or a type that the console
+// does not describe, such as one that a later server names.
+export function typeInfo(name: string): Phrase {
+  const key = recordTypeInfoKey(name)
+  if (key) return phrase(key)
+  return phrase(/^TYPE\d+$/.test(name) ? "overview.typeParts.numbered" : "overview.typeParts.unknown")
+}
+
+// The rows of Other in its popover: the five biggest types, the first by name in a tie, then the
+// rest as one row, and the `other` of the server last, the types past the 32 most frequent of an
+// hour.
+const SHOWN_TYPES = 5
+
+function otherTypeRows(others: ReadonlyMap<string, number>): GroupRow[] {
+  const named = [...others]
+    .filter(([name, count]) => name !== "other" && count > 0)
+    .toSorted(([a, x], [b, y]) => y - x || a.localeCompare(b))
+  const rows: GroupRow[] = named
+    .slice(0, SHOWN_TYPES)
+    .map(([name, count]) => ({ label: name, count, info: typeInfo(name) }))
+  const rest = named.slice(SHOWN_TYPES)
+  if (rest.length > 0) {
+    const count = rest.reduce((sum, [, n]) => sum + n, 0)
+    rows.push({ label: { key: "overview.typeParts.more", values: { count: rest.length } }, count })
+  }
+  const server = others.get("other") ?? 0
+  if (server > 0) {
+    rows.push({
+      label: phrase("overview.typeParts.serverOther"),
+      count: server,
+      info: phrase("overview.typeParts.serverOtherInfo"),
+    })
+  }
+  return rows
+}
 
 export const TYPE_LOOKS: Readonly<Record<TypeKey, PartLook>> = {
   A: typeLook("A", CATEGORY[1]),
@@ -210,26 +250,62 @@ export const TYPE_LOOKS: Readonly<Record<TypeKey, PartLook>> = {
 }
 
 // The transports of the donut, by their names in `HourTransports`. A transport that a newer server
-// adds fails the type check of TRANSPORT_LOOKS until it has its look.
+// adds fails the type check of TRANSPORT_LOOKS until it has its look. Until then, and on a console
+// older than its server, such a transport goes to `other`, with its name in the popover.
 export type TransportKey = keyof HourTransports
+export type TransportPart = TransportKey | "other"
 
-// A transport has a short name, such as DoT, and a meaning that says what it is.
-const transportLook = (key: TransportKey, category: { color: string; swatch: string }) => ({
-  label: phrase(`overview.transportParts.${key}.label`),
-  meaning: phrase(`overview.transportParts.${key}.meaning`),
-  ...category,
-})
+// The settings of the node where the server answers each transport, and the port that an address
+// there takes where it names none. The server answers plain DNS on port 5300 by default, not 53.
+// DNS over HTTPS also comes over HTTP/3 and over plain HTTP from a proxy. A test holds each port
+// to the description of its setting in the OpenAPI document.
+export const TRANSPORT_LISTENERS: Readonly<Record<TransportKey, readonly { setting: string; port: number }[]>> = {
+  udp: [{ setting: "listen", port: 5300 }],
+  tcp: [{ setting: "listen", port: 5300 }],
+  tls: [{ setting: "tls_listen", port: 853 }],
+  https: [
+    { setting: "https_listen", port: 443 },
+    { setting: "http3_listen", port: 443 },
+    { setting: "http_listen", port: 8053 },
+  ],
+  quic: [{ setting: "quic_listen", port: 853 }],
+}
 
-export const TRANSPORT_LOOKS: Readonly<Record<TransportKey, PartLook & { label: Phrase }>> = {
+// A transport has a short name, such as DoT, a meaning that says what it is, and the facts of its
+// popover, which name its settings and their ports. DNS over HTTPS has one fact for each of its
+// three settings.
+const TRANSPORT_FACTS: Readonly<Partial<Record<TransportKey, readonly string[]>>> = {
+  https: ["fact", "http3Fact", "proxyFact"],
+}
+
+const transportLook = (key: TransportKey, category: { color: string; swatch: string }) => {
+  const values = Object.fromEntries(TRANSPORT_LISTENERS[key].map(({ setting, port }) => [setting, String(port)]))
+  return {
+    label: phrase(`overview.transportParts.${key}.label`),
+    meaning: phrase(`overview.transportParts.${key}.meaning`),
+    facts: (TRANSPORT_FACTS[key] ?? ["fact"]).map((name) => ({
+      key: `overview.transportParts.${key}.${name}`,
+      values,
+    })),
+    ...category,
+  }
+}
+
+export const TRANSPORT_LOOKS: Readonly<Record<TransportPart, PartLook & { label: Phrase }>> = {
   udp: transportLook("udp", CATEGORY[1]),
   tcp: transportLook("tcp", CATEGORY[2]),
   tls: transportLook("tls", CATEGORY[3]),
   https: transportLook("https", CATEGORY[4]),
   quic: transportLook("quic", CATEGORY[5]),
+  other: {
+    label: phrase("overview.transportParts.other.label"),
+    meaning: phrase("overview.transportParts.other.meaning"),
+    ...CATEGORY.other,
+  },
 }
 
-// The transports in their order on the ring, the order of TRANSPORT_LOOKS.
-const TRANSPORT_KEYS = Object.keys(TRANSPORT_LOOKS) as TransportKey[]
+// The transports in their order on the ring, the order of TRANSPORT_LOOKS, Other last.
+const TRANSPORT_PARTS = Object.keys(TRANSPORT_LOOKS) as TransportPart[]
 
 // Each donut of categories with its looks and the key of its line of the queries with no part, so
 // the page gives each donut its own words.
@@ -274,6 +350,8 @@ export type CountedDonut<Key extends string> = Donut<Key> & { missing: number }
 // queries go to `missing`. Within an hour, the types sum to its queries.
 export function typesDonut(hours: readonly Hour[]): CountedDonut<TypeKey> {
   const counts = new Map<TypeKey, number>([...TYPE_KEYS, "other" as const].map((key) => [key, 0]))
+  // The types of Other by name, with the `other` of the server, for the rows of its popover.
+  const others = new Map<string, number>()
   let missing = 0
   for (const hour of hours) {
     if (!hour.qtypes) {
@@ -283,16 +361,20 @@ export function typesDonut(hours: readonly Hour[]): CountedDonut<TypeKey> {
     for (const [name, count] of Object.entries(hour.qtypes)) {
       const key = (TYPE_KEYS as readonly string[]).includes(name) ? (name as TypeKey) : "other"
       counts.set(key, (counts.get(key) ?? 0) + count)
+      if (key === "other") others.set(name, (others.get(name) ?? 0) + count)
     }
   }
-  return countedDonut(counts, missing)
+  return withOthers(countedDonut(counts, missing), otherTypeRows(others))
 }
 
 // The transports of the range. A question of an older build, or one written with
 // `store_clients` off, has no transport, so the queries of an hour that its transports do not
 // cover go to `missing`, and so do all the queries of an hour with no `transports`.
-export function transportsDonut(hours: readonly Hour[]): CountedDonut<TransportKey> {
-  const counts = new Map<TransportKey, number>(TRANSPORT_KEYS.map((key) => [key, 0]))
+// A transport that the console does not know goes to `other`, and its name and count are the rows
+// of the popover of Other.
+export function transportsDonut(hours: readonly Hour[]): CountedDonut<TransportPart> {
+  const counts = new Map<TransportPart, number>(TRANSPORT_PARTS.map((key) => [key, 0]))
+  const others = new Map<string, number>()
   let missing = 0
   for (const hour of hours) {
     const transports = hour.transports
@@ -301,13 +383,26 @@ export function transportsDonut(hours: readonly Hour[]): CountedDonut<TransportK
       continue
     }
     let counted = 0
-    for (const key of TRANSPORT_KEYS) {
-      counts.set(key, (counts.get(key) ?? 0) + transports[key])
-      counted += transports[key]
+    for (const [name, count] of Object.entries(transports)) {
+      if (typeof count !== "number") continue
+      const key =
+        name !== "other" && (TRANSPORT_PARTS as readonly string[]).includes(name) ? (name as TransportKey) : "other"
+      counts.set(key, (counts.get(key) ?? 0) + count)
+      if (key === "other" && count > 0) others.set(name, (others.get(name) ?? 0) + count)
+      counted += count
     }
     missing += Math.max(0, hour.queries - counted)
   }
-  return countedDonut(counts, missing)
+  const rows = [...others]
+    .toSorted(([a, x], [b, y]) => y - x || a.localeCompare(b))
+    .map(([label, count]): GroupRow => ({ label, count }))
+  return withOthers(countedDonut(counts, missing), rows)
+}
+
+// The donut with the rows of its Other, where Other has some.
+function withOthers<Key extends string>(donut: CountedDonut<Key>, rows: readonly GroupRow[]): CountedDonut<Key> {
+  if (rows.length === 0) return donut
+  return { ...donut, groups: { ...donut.groups, other: rows } as Partial<Record<Key, readonly GroupRow[]>> }
 }
 
 function countedDonut<Key extends string>(counts: ReadonlyMap<Key, number>, missing: number): CountedDonut<Key> {

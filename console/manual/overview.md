@@ -343,13 +343,17 @@ Each ring has its own list with names and counts. Use those names to identify pa
 ## Record types
 
 The ring "Record types" works as the ring "How answered" does: the list gives each part with its
-number of queries and its percent, the pointer or a tap on a part shows its box, and a screen
-reader reads the list. The parts keep one order, so a part keeps its place and its color. The
+number of queries and its percent, the pointer or a tap on a part shows its box, and a line of the
+list opens a box with more. The parts keep one order, so a part keeps its place and its color. The
 parts are the types that the questions asked for:
 
 - "A" (IPv4 address), "AAAA" (IPv6 address), "HTTPS" (how to reach an HTTPS service), "PTR" (name
-  of an address) and "TXT" (free text).
-- "Other": every other record type.
+  of an address) and "TXT" (free text). The box of each type says what a record of the type holds.
+- "Other": every other record type. Its box names the five types with the most queries, with the
+  number of queries and a description of each, for example "MX" (mail server). The rest of the
+  types have one line, for example "3 more types". "Rarer types" is last: the server does not name
+  the types past the 32 most frequent of an hour. A type with no name shows as its number, for
+  example "TYPE65280".
 
 The hole gives the number of queries that the ring counts. An older Tadoru release counted no
 record types, so the queries of its hours are in no part. A gray line under the list then gives
@@ -365,6 +369,18 @@ The ring "Transports" works as the ring "Record types" does. Its parts show how 
 
 - "UDP" and "TCP": plain DNS, which anybody on the network can read.
 - "DoT", "DoH" and "DoQ": DNS over TLS, over HTTPS and over QUIC, which are encrypted.
+- "Other": a transport that a later Tadoru release counts and this console does not know yet. Its
+  box gives the name and the number of queries of each such transport.
+
+The box of each transport names the setting of [This node](settings.md) where the server answers
+it, and the port that an address there takes where it names no port:
+
+- "UDP" and "TCP": "DNS addresses", port 5300. Devices ask on port 53, so give the address that
+  they use with port 53.
+- "DoT": "DNS over TLS addresses", port 853.
+- "DoH": "DNS over HTTPS addresses", port 443, and "DNS over HTTP/3 addresses", UDP port 443. A
+  proxy can also send it to the "Plain HTTP addresses", port 8053, or to the local socket.
+- "DoQ": "DNS over QUIC addresses", UDP port 853.
 
 The hole gives the number of queries that the ring counts. An older Tadoru release kept no
 transport. The server also keeps no transport for a query while "Store the clients" is off in the
