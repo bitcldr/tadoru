@@ -34,6 +34,11 @@ maintainer decides where each request goes there. This file only tracks what the
 | An import of records into a zone that exists (11.01)                       | none   | The page of one zone                  |
 | ipv4hint and ipv6hint of SVCB and HTTPS from the A and AAAA of the target  | none   | The record dialog                     |
 | An upload of a list file (11.02)                                           | C10    | The Blocklists page                   |
+| An import of names or patterns into your own entries, from a file (11.02)  | C10    | The Rules page, Import from a file    |
+| An export of your own allow or block entries as a file (11.02)             | C10    | The Rules page, Export                |
+| The read and the delete of an uploaded list, and `uploaded` (11.02)        | none   | The Blocklists page, a list row       |
+| The accept of a smaller list in the same upload, `list-shrinks` (11.02)    | none   | The Blocklists page, Add list         |
+| `enabled` and `in_force` of the blocking state and the health (11.02)      | none   | The blocking switch of the top bar    |
 | An add or a removal of one `[[block]]` or `[[allow]]` name, by its name    | none   | The Rules page and the query log      |
 | The place of an entry, such as `source[2].url`, in each of its refusals    | none   | The three blocking screens            |
 | The place of an entry, such as `client[2].subnets`, in each refusal        | none   | The devices page                      |

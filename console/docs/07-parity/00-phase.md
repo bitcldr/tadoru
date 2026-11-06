@@ -83,6 +83,7 @@ the other page.
 | The state of the expiry sweep of a zone, and the resume of the zone clock                          | Zones, the zone page, its header (phase 06)  | 11.01        |
 | An upload of a list file, and a source that allows its names                                       | Blocklists, "Add list"                       | 11.02, 10.05 |
 | The catalog of known lists                                                                         | Blocklists, "Add a known list"               | 11.02        |
+| The import and the export of your own allow and block entries                                      | Rules, Import from a file and Export         | 11.02        |
 | The time of the next refresh                                                                       | Blocklists, a column                         | 11.02        |
 | One switch that turns blocking on and off                                                          | Blocklists, the field "Blocking"             | 11.02        |
 | The DNS client, and an answer into a zone                                                          | Tools, DNS client                            | 11.03, 09.07 |
