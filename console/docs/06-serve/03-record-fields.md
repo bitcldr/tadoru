@@ -464,13 +464,9 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.ipv6Help`        | An address such as 2001:db8::10.                                                                                     |
 | `zones.fields.ipv6Bad`         | Enter an IPv6 address, such as 2001:db8::10.                                                                         |
 | `zones.fields.target`          | Target                                                                                                               |
-| `zones.fields.cnameHelp`       | The name that this name is an alias for.                                                                             |
-| `zones.fields.dnameHelp`       | Each name below this name maps to the same name below the target.                                                    |
-| `zones.fields.ptrHelp`         | The name of the host at this address.                                                                                |
 | `zones.fields.nameServer`      | Name server                                                                                                          |
 | `zones.fields.nameServerHelp`  | A server that answers for this name. Add its address as an A or AAAA record where it is in the zone.                 |
 | `zones.fields.preference`      | Preference                                                                                                           |
-| `zones.fields.preferenceHelp`  | Lower is tried first.                                                                                                |
 | `zones.fields.mailServer`      | Mail server                                                                                                          |
 | `zones.fields.mailServerHelp`  | The host that takes mail for this name. A preference of 0 with the mail server "." says that the name takes no mail. |
 | `zones.fields.nameEscape`      | A name cannot end with a single backslash. Write `\\` for a backslash.                                               |
@@ -492,18 +488,14 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.textNameHelp`    | A name with TXT records about the person. Leave it empty for none.                                                   |
 | `zones.fields.priority`        | Priority                                                                                                             |
 | `zones.fields.weight`          | Weight                                                                                                               |
-| `zones.fields.weightHelp`      | Among records of the same priority, a higher weight gets more of the clients.                                        |
 | `zones.fields.port`            | Port                                                                                                                 |
 | `zones.fields.srvTargetHelp`   | The host of the service. Write "." to say that this name does not offer the service.                                 |
 | `zones.fields.order`           | Order                                                                                                                |
-| `zones.fields.orderHelp`       | Lower is used first. Preference orders the rules of the same order.                                                  |
 | `zones.fields.flags`           | Flags                                                                                                                |
-| `zones.fields.flagsHelp`       | Letters and digits, such as S, A, U or P. Leave it empty for a rule that leads to more rules.                        |
 | `zones.fields.flagsBad`        | Flags hold letters and digits only.                                                                                  |
 | `zones.fields.service`         | Service                                                                                                              |
 | `zones.fields.regexp`          | Regular expression                                                                                                   |
 | `zones.fields.replacement`     | Replacement                                                                                                          |
-| `zones.fields.replacementHelp` | A name to look up next. With a regular expression, leave it empty.                                                   |
 | `zones.fields.naptrBoth`       | Write a regular expression or a replacement, not both.                                                               |
 | `zones.fields.critical`        | Critical                                                                                                             |
 | `zones.fields.criticalHelp`    | A certificate authority that does not know the tag must not issue.                                                   |
@@ -518,7 +510,6 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.authority`       | Authority                                                                                                            |
 | `zones.fields.authorityHelp`   | The domain name of a certificate authority, such as letsencrypt.org. Write ";" alone to let no authority issue.      |
 | `zones.fields.report`          | Report address                                                                                                       |
-| `zones.fields.reportHelp`      | A mailto:, http:// or https:// URL.                                                                                  |
 | `zones.fields.reportBad`       | Enter a URL that starts with mailto:, http:// or https://.                                                           |
 | `zones.fields.value`           | Value                                                                                                                |
 | `zones.fields.uri`             | URI                                                                                                                  |
@@ -529,7 +520,6 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.algorithm`       | Algorithm                                                                                                            |
 | `zones.fields.digestType`      | Digest type                                                                                                          |
 | `zones.fields.digest`          | Digest                                                                                                               |
-| `zones.fields.digestHelp`      | The hash of the DNSKEY of the delegated zone, in hex.                                                                |
 | `zones.fields.hexBad`          | Enter hex: the digits 0 to 9 and the letters A to F, two for each byte.                                              |
 | `zones.fields.hexLength`       | This needs {{bytes}} bytes, which is {{digits}} hex digits. It has {{entered}}.                                      |
 | `zones.fields.fingerprintType` | Fingerprint type                                                                                                     |
@@ -551,7 +541,6 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.selector`        | Selector                                                                                                             |
 | `zones.fields.matching`        | Matching type                                                                                                        |
 | `zones.fields.association`     | Certificate data                                                                                                     |
-| `zones.fields.associationHelp` | In hex, or as a certificate or a public key in PEM form. SHA2-256 makes 32 bytes, SHA2-512 makes 64.                 |
 | `zones.fields.made`            | The console made these {{bytes}} bytes from the PEM text:                                                            |
 | `zones.fields.pemBad`          | Paste one whole CERTIFICATE or PUBLIC KEY block, from its BEGIN line to its END line. This text is not one.          |
 | `zones.fields.pemPrivate`      | The text holds a private key. The console sends none of it. Paste the certificate or the public key.                 |
@@ -568,11 +557,9 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.portHelp`        | The port of the service, from 0 to 65535, where it is not the default port of the protocol.                          |
 | `zones.fields.ipv4hintHelp`    | IPv4 addresses of the target, with a comma between them, such as 192.0.2.1,192.0.2.2. A client can skip a lookup.    |
 | `zones.fields.ipv6hintHelp`    | IPv6 addresses of the target, with a comma between them, such as 2001:db8::1. A client can skip a lookup.            |
-| `zones.fields.echHelp`         | The configuration of Encrypted Client Hello, in base64, from the TLS server of the service.                          |
 | `zones.fields.dohpathHelp`     | The path of DNS over HTTPS, as a URI template with the variable dns, such as /dns-query{?dns}.                       |
 | `zones.fields.anotherKey`      | Another key                                                                                                          |
 | `zones.fields.keyNumber`       | Key number                                                                                                           |
-| `zones.fields.keyNumberHelp`   | A key with no name, from 8 to 65534.                                                                                 |
 | `zones.fields.anotherHelp`     | Any text, or nothing. The record holds it in quotes.                                                                 |
 | `zones.fields.noValue`         | This key takes no value. A client uses only the protocols of alpn.                                                   |
 | `zones.fields.addParam`        | Add a parameter                                                                                                      |
@@ -591,6 +578,25 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.dohpathDns`      | Put the variable dns in the path, such as {?dns}.                                                                    |
 | `zones.fields.echEmpty`        | An empty ech holds no configuration. The server takes it, but a client cannot use it.                                |
 | `zones.fields.aliasParams`     | A priority of 0 makes an alias, and clients ignore its parameters. The server keeps them, and logs a warning.        |
+
+Each help of the table below says what its field means for a user who does not know DNS well, and
+ends with an example where that helps (decision 241).
+
+| Key                            | Text                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zones.fields.cnameHelp`       | The name that this name is an alias for. A device that asks for this name gets the records of the target too, and this name holds no other record. For example, files with the target nas answers with the address of nas.                                                                                                                                                                                  |
+| `zones.fields.dnameHelp`       | Each name below this name maps to the same name below the target. This name itself keeps its own records. For example, old with the target new maps nas.old.home.arpa to nas.new.home.arpa.                                                                                                                                                                                                                 |
+| `zones.fields.ptrHelp`         | The name of the host at this address, for a reverse lookup: a question that turns an address into a name. For example, 10.1.168.192.in-addr.arpa names the host of the address 192.168.1.10, nas.home.arpa, which you write with a final dot.                                                                                                                                                               |
+| `zones.fields.preferenceHelp`  | Lower is tried first. For example, a record with 10 is tried before a record with 20, which is then a backup.                                                                                                                                                                                                                                                                                               |
+| `zones.fields.weightHelp`      | Among records of the same priority, a higher weight gets more of the clients. For example, weights 60 and 40 split the clients about 60 to 40.                                                                                                                                                                                                                                                              |
+| `zones.fields.orderHelp`       | A NAPTR record is a rule that rewrites a string, such as a phone number, into a name or a URI. A phone that calls over the internet can read it. Lower order is used first, and preference orders the rules of the same order. For example, a rule of order 100 is used before a rule of order 200.                                                                                                         |
+| `zones.fields.flagsHelp`       | What the next step is. S: the next name of the rule has SRV records. A: it has A or AAAA records. U: the regular expression gives a URI. P: the service says what comes next. Leave it empty for a rule that leads to more NAPTR rules.                                                                                                                                                                     |
+| `zones.fields.replacementHelp` | A name to look up next, such as _sip._udp. A rule takes a replacement or a regular expression, a pattern that rewrites the string, not both. With a regular expression, leave this empty.                                                                                                                                                                                                                   |
+| `zones.fields.reportHelp`      | Where a certificate authority can report a request for a certificate that this record refused. A mailto:, http:// or https:// URL, such as mailto:security@example.com.                                                                                                                                                                                                                                     |
+| `zones.fields.digestHelp`      | The hash of the key that signs the delegated zone, the zone at this name that another server answers for. It is in hex. Whoever runs that zone gives you these values as a DS record, such as 12345 13 2 and the digest.                                                                                                                                                                                    |
+| `zones.fields.associationHelp` | The certificate of the server, its public key, or a hash of one. "Selector" picks the certificate or the key, and "Matching type" picks the whole data or its hash. Write it in hex, or paste a certificate or a public key in PEM form, and the console makes the data. SHA2-256 makes 32 bytes, SHA2-512 makes 64. For example, with DANE-EE, SPKI and SHA2-256, paste the certificate of the web server. |
+| `zones.fields.echHelp`         | Encrypted Client Hello hides the name of the site in the first message of a TLS connection, so that the network cannot read it. This is its configuration, in base64, as the TLS server of the service gives it. For example, a browser that reads it in the HTTPS record of www sends the name of the site hidden.                                                                                         |
+| `zones.fields.keyNumberHelp`   | A key with no name of its own, such as a key that a newer standard adds, as a number from 8 to 65534. For example, 65280 to 65534 are for private use, such as a test between your own programs.                                                                                                                                                                                                            |
 
 ### What this feature does not do
 
@@ -648,6 +654,10 @@ fields". Each task adds its words to the table above.
 - [x] Write an AAAA address in the form the server writes, lower case with the longest run of
       zeros as `::`, so a line the dialog builds equals the line the server keeps. The check in
       Chrome found `2001:DB8:0::10` kept as typed. About 60 lines.
+- [x] Give the helps of the record fields an example or a definition each: an alias, a mapped
+      subtree, a reverse lookup, a backup by preference, a split by weight, what a NAPTR rule and
+      its flags are, the report of CAA, where a DS digest comes from, the data of TLSA, Encrypted
+      Client Hello and a key with no name (the maintainer, 2026-11-06, decision 241).
 
 ## Testing
 
