@@ -1,0 +1,149 @@
+// The places that the search box of the shell opens: each page of the
+// sidebar, Your account, the tabs of the pages, and each setting of the
+// settings forms. A label is the key of common.json that the page itself
+// shows, so the box and the page say the same thing. The design is in
+// docs/01-foundation/09-search.md, under "The places" (ADR-064).
+
+import type { Translate } from "../feedback/problem-message.ts"
+import { FIELDS, type SettingsFile, TABS } from "../drafts/fields.ts"
+import { ACCOUNT_PATH, canOpen, findPage, navigation } from "../navigation.ts"
+import { stringifySearch } from "../nav-target.ts"
+import type { Role } from "../session/store.ts"
+
+export type PlaceKind = "page" | "tab" | "setting"
+
+// One place, with keys of common.json for its words. trail holds the labels
+// of the places above it, such as the page and the tab of a setting. help and
+// key are only for a setting: its help and its name in the file, such as
+// zones.ns_ttl. page is the path of the page that the place opens, for its
+// icon and its role. href is the whole address.
+export type PlaceEntry = {
+  id: string
+  kind: PlaceKind
+  label: string
+  trail: readonly string[]
+  help?: string
+  key?: string
+  page: string
+  href: string
+}
+
+// A place with its words, as the box shows and matches it. help and key are
+// "" for a page and a tab.
+export type Place = Omit<PlaceEntry, "label" | "trail" | "help" | "key"> & {
+  label: string
+  trail: readonly string[]
+  help: string
+  key: string
+}
+
+// The page of each settings file.
+const SETTINGS_PAGES: Record<SettingsFile, string> = {
+  server: "/settings/dns/",
+  node: "/settings/node/",
+  blocking: "/settings/blocking/",
+}
+
+// The tabs of Rules and Your account. They are data of their features, which
+// the core cannot import (ADR-048). So this is a copy, and
+// tests/lib/places/table.test.ts holds it to RULE_TABS and ACCOUNT_TABS.
+export const COPIED_TABS: readonly { page: string; tabs: readonly { id: string; label: string }[] }[] = [
+  {
+    page: "/rules/",
+    tabs: [
+      { id: "block", label: "rules.tab.block" },
+      { id: "allow", label: "rules.tab.allow" },
+      { id: "regex", label: "rules.tab.regex" },
+    ],
+  },
+  {
+    page: ACCOUNT_PATH,
+    tabs: [
+      { id: "password", label: "yourAccount.password" },
+      { id: "tokens", label: "yourAccount.tokensTab" },
+    ],
+  },
+]
+
+// Your account is in the user menu, not in the sidebar.
+const ACCOUNT_TRAIL = ["searchBox.userMenu"] as const
+const ACCOUNT_LABEL = "page.account"
+
+// The address of a page with its query string. A key with no value stays out.
+function address(page: string, search: { tab?: string; setting?: string }): string {
+  return `${page}${stringifySearch(search)}`
+}
+
+// The label and the trail of a page: its group of the sidebar, or the user
+// menu for Your account.
+function pageWords(page: string): { label: string; trail: readonly string[] } {
+  const found = findPage(page)
+  if (found === null) return { label: ACCOUNT_LABEL, trail: ACCOUNT_TRAIL }
+  return { label: found.item.label, trail: [found.group.label] }
+}
+
+// The tabs of a page as places. The first tab is the one that the page
+// opens with no ?tab=, so its address leaves the tab out.
+function tabPlaces(page: string, tabs: readonly { id: string; label: string }[]): PlaceEntry[] {
+  const words = pageWords(page)
+  return tabs.map((tab, index): PlaceEntry => ({
+    id: `tab:${page}:${tab.id}`,
+    kind: "tab",
+    label: tab.label,
+    trail: [...words.trail, words.label],
+    page,
+    href: address(page, { tab: index === 0 ? undefined : tab.id }),
+  }))
+}
+
+// Each setting of FIELDS, on the page and the tab that show it.
+function settingPlaces(): PlaceEntry[] {
+  return FIELDS.flatMap((field): PlaceEntry[] => {
+    const page = SETTINGS_PAGES[field.file]
+    const tabs = TABS[field.file]
+    const index = tabs.findIndex((tab) => tab.sections.includes(field.section))
+    const tab = tabs[index]
+    if (tab === undefined) return []
+    const names = `settingsFields.${field.file}.${field.key}`
+    return [
+      {
+        id: `setting:${field.file}:${field.key}`,
+        kind: "setting",
+        label: `${names}.label`,
+        trail: [pageWords(page).label, tab.label],
+        help: `${names}.help`,
+        key: field.key,
+        page,
+        href: address(page, { tab: index === 0 ? undefined : tab.id, setting: field.key }),
+      },
+    ]
+  })
+}
+
+// Every place of the console, in the order of the sidebar and of each page:
+// the pages, then the tabs, then the settings.
+export function placeEntries(): PlaceEntry[] {
+  const pages: PlaceEntry[] = [
+    ...navigation.flatMap((group) => group.items.map((item) => item.path)),
+    ACCOUNT_PATH,
+  ].map((page): PlaceEntry => ({ id: `page:${page}`, kind: "page", ...pageWords(page), page, href: page }))
+  const tabs = [
+    ...(Object.keys(SETTINGS_PAGES) as SettingsFile[]).flatMap((file) => tabPlaces(SETTINGS_PAGES[file], TABS[file])),
+    ...COPIED_TABS.flatMap((copy) => tabPlaces(copy.page, copy.tabs)),
+  ]
+  return [...pages, ...tabs, ...settingPlaces()]
+}
+
+// The places that the role can open, with their words. canOpen applies the
+// roles of the sidebar, so an operator and a viewer get no Accounts.
+export function placesFor(role: Role, t: Translate): Place[] {
+  return placeEntries()
+    .filter((entry) => canOpen(role, entry.page))
+    .map((entry) => ({
+      ...entry,
+      label: t(entry.label),
+      trail: entry.trail.map((key) => t(key)),
+      help: entry.help === undefined ? "" : t(entry.help),
+      key: entry.key ?? "",
+    }))
+}

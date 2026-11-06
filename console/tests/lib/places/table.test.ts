@@ -1,0 +1,123 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { test } from "node:test"
+
+import { ACCOUNT_TABS } from "../../../features/accounts/tabs.ts"
+import { RULE_TABS } from "../../../features/rules/view.ts"
+import { FIELDS, TABS } from "../../../lib/drafts/fields.ts"
+import { tabOf } from "../../../lib/drafts/tabs.ts"
+import { ACCOUNTS_PATH, visibleNavigation } from "../../../lib/navigation.ts"
+import { COPIED_TABS, placeEntries, placesFor } from "../../../lib/places/table.ts"
+import type { Role } from "../../../lib/session/store.ts"
+import { ROOT } from "../../helpers.ts"
+
+// common.json, read once, because text() reads the file at each call.
+const MESSAGES: unknown = JSON.parse(readFileSync(join(ROOT, "i18n/locales/en/common.json"), "utf8"))
+const text = (key: string) =>
+  key.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], MESSAGES)
+
+const ROLES: Role[] = ["admin", "operator", "viewer"]
+const t = (key: string) => {
+  const found = text(key)
+  return typeof found === "string" ? found : key
+}
+
+test("each setting of the table has one place, on the page and the tab that show it", () => {
+  const settings = placeEntries().filter((entry) => entry.kind === "setting")
+  assert.equal(settings.length, FIELDS.length)
+  for (const field of FIELDS) {
+    const found = settings.filter((entry) => entry.key === field.key && entry.id.startsWith(`setting:${field.file}:`))
+    assert.equal(found.length, 1, field.key)
+    const [entry] = found
+    const tab = tabOf(field.file, field.key)
+    assert.ok(tab !== null, field.key)
+    const label = TABS[field.file].find((each) => each.id === tab)?.label
+    assert.equal(entry?.trail[1], label, field.key)
+    assert.equal(entry?.label, `settingsFields.${field.file}.${field.key}.label`)
+    assert.equal(entry?.help, `settingsFields.${field.file}.${field.key}.help`)
+  }
+})
+
+test("each key of a label, a trail and a help has a text", () => {
+  for (const entry of placeEntries()) {
+    for (const key of [entry.label, ...entry.trail, ...(entry.help ? [entry.help] : [])]) {
+      assert.equal(typeof text(key), "string", `${entry.id}: ${key}`)
+    }
+  }
+})
+
+test("each id is unique", () => {
+  const ids = placeEntries().map((entry) => entry.id)
+  assert.equal(new Set(ids).size, ids.length)
+})
+
+test("the pages are the pages of the sidebar of the role, and Your account", () => {
+  for (const role of ROLES) {
+    const pages = placesFor(role, t).filter((place) => place.kind === "page")
+    const sidebar = visibleNavigation(role).flatMap((group) => group.items.map((item) => item.path))
+    assert.deepEqual(
+      pages.map((place) => place.href),
+      [...sidebar, "/account/"],
+      role,
+    )
+  }
+})
+
+test("an operator and a viewer get no place of Accounts, and an admin gets it", () => {
+  assert.ok(placesFor("admin", t).some((place) => place.page === ACCOUNTS_PATH))
+  for (const role of ["operator", "viewer"] as const) {
+    assert.ok(!placesFor(role, t).some((place) => place.page === ACCOUNTS_PATH), role)
+  }
+})
+
+test("a viewer gets each setting, because a viewer reads them on the settings pages", () => {
+  const settings = placesFor("viewer", t).filter((place) => place.kind === "setting")
+  assert.equal(settings.length, FIELDS.length)
+})
+
+test("the copies of the tabs of Rules and Your account are the tabs of those features", () => {
+  const copy = (page: string) => COPIED_TABS.find((entry) => entry.page === page)?.tabs
+  assert.deepEqual(copy("/rules/"), RULE_TABS)
+  assert.deepEqual(copy("/account/"), ACCOUNT_TABS)
+})
+
+test("the address of a setting opens its page and its tab, and names the setting", () => {
+  const href = (id: string) => placeEntries().find((entry) => entry.id === id)?.href
+  assert.equal(href("setting:server:zones.ns_ttl"), "/settings/dns/?tab=zones&setting=zones.ns_ttl")
+  assert.equal(href("setting:node:quic_listen"), "/settings/node/?tab=encryption&setting=quic_listen")
+  assert.equal(href("setting:blocking:min_rules"), "/settings/blocking/?tab=lists&setting=min_rules")
+  // The first tab is the one that the page opens, so the address leaves it out.
+  assert.equal(href("setting:server:resolution"), "/settings/dns/?setting=resolution")
+  assert.equal(href("setting:server:zones.transfer.allow"), "/settings/dns/?tab=zones&setting=zones.transfer.allow")
+})
+
+test("the address of a tab opens its page with ?tab=, and the first tab with none", () => {
+  const href = (id: string) => placeEntries().find((entry) => entry.id === id)?.href
+  assert.equal(href("tab:/settings/dns/:zones"), "/settings/dns/?tab=zones")
+  assert.equal(href("tab:/settings/dns/:resolving"), "/settings/dns/")
+  assert.equal(href("tab:/rules/:regex"), "/rules/?tab=regex")
+  assert.equal(href("tab:/account/:tokens"), "/account/?tab=tokens")
+  assert.equal(href("page:/zones/"), "/zones/")
+})
+
+test("the trail names the places above each place", () => {
+  const trail = (id: string) => placesFor("admin", t).find((place) => place.id === id)?.trail
+  assert.deepEqual(trail("page:/zones/"), ["Serve"])
+  assert.deepEqual(trail("page:/account/"), ["User menu"])
+  assert.deepEqual(trail("tab:/settings/dns/:zones"), ["Settings", "DNS"])
+  assert.deepEqual(trail("tab:/account/:tokens"), ["User menu", "Your account"])
+  assert.deepEqual(trail("setting:server:zones.ns_ttl"), ["DNS", "Zones"])
+  assert.deepEqual(trail("setting:node:listen"), ["This node", "Listening"])
+})
+
+test("a place takes its words from the keys of the page", () => {
+  const place = placesFor("viewer", t).find((each) => each.id === "setting:server:zones.ns_ttl")
+  assert.equal(place?.label, text("settingsFields.server.zones.ns_ttl.label"))
+  assert.equal(place?.help, text("settingsFields.server.zones.ns_ttl.help"))
+  assert.equal(place?.key, "zones.ns_ttl")
+  const page = placesFor("viewer", t).find((each) => each.id === "page:/zones/")
+  assert.equal(page?.label, text("nav.zones"))
+  assert.equal(page?.help, "")
+  assert.equal(page?.key, "")
+})
