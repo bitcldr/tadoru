@@ -17,7 +17,6 @@ import {
   rolledBackPhrase,
   stalePhrase,
 } from "../../../features/history/view.ts"
-import { headerPhrase } from "../../../features/settings/header.ts"
 import { english, laterWord, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/04-server/04-history.md"
@@ -134,25 +133,6 @@ test("each key that the helpers give has a text", () => {
   ]
   assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 17)
   for (const phrase of phrases) {
-    assert.equal(typeof english(phrase.key), "string", phrase.key)
-  }
-})
-
-// The header line of a settings form, in the words of the frame table of
-// docs/04-server/01-forms.md and of the table of zone replication, which
-// tests/features/settings/words.test.ts holds.
-test("each header line of a form has a text", () => {
-  const revisions = [
-    revision({ revision: 47, origin: "witness", actor: "example.com" }),
-    revision({ revision: 46, origin: "acme", actor: "example.com" }),
-    revision({ revision: 45, origin: "dynamic-update", actor: "example.com" }),
-    revision({ revision: 44, origin: laterWord("replica") }),
-    revision({ revision: 43, origin: "cluster" }),
-    revision({ revision: 42, origin: "filesystem" }),
-    revision({ revision: 41 }),
-  ]
-  for (const number of [48, 47, 46, 45, 44, 43, 42, 41]) {
-    const phrase = headerPhrase(number, revisions)
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }
 })

@@ -25,51 +25,32 @@ const restart = (key: readonly unknown[], exact = true): Action => ({ do: "resta
 const TABLE: [Change, Action[]][] = [
   [
     { kind: "settings", file: "server" },
-    [
-      invalidate(["settings", "server"]),
-      restart(["revisions", "list"]),
-      invalidate(["revisions", "newest"]),
-      invalidate(["health"]),
-    ],
+    [invalidate(["settings", "server"]), restart(["revisions", "list"]), invalidate(["health"])],
   ],
   [
     { kind: "settings", file: "node" },
-    [
-      invalidate(["settings", "node"]),
-      restart(["revisions", "list"]),
-      invalidate(["revisions", "newest"]),
-      invalidate(["health"]),
-    ],
+    [invalidate(["settings", "node"]), restart(["revisions", "list"]), invalidate(["health"])],
   ],
   [
     { kind: "settings", file: "blocking" },
     [
       invalidate(["settings", "blocking"]),
       restart(["revisions", "list"]),
-      invalidate(["revisions", "newest"]),
       invalidate(["health"]),
       invalidate(["blocking"], false),
     ],
   ],
   [
     { kind: "settings", file: "clients" },
-    [
-      invalidate(["settings", "clients"]),
-      restart(["revisions", "list"]),
-      invalidate(["revisions", "newest"]),
-      invalidate(["blocking", "search"], false),
-    ],
+    [invalidate(["settings", "clients"]), restart(["revisions", "list"]), invalidate(["blocking", "search"], false)],
   ],
   [
     { kind: "blocking-switch", state: { enabled: false } },
     [{ do: "set", key: ["blocking", "state"], data: { enabled: false } }, invalidate(["blocking", "search"], false)],
   ],
   [{ kind: "blocking-switch-failed" }, [invalidate(["blocking", "state"]), invalidate(["blocking", "search"], false)]],
-  [{ kind: "rollback-failed" }, [restart(["revisions", "list"]), invalidate(["revisions", "newest"])]],
-  [
-    { kind: "settings-conflict", file: "node" },
-    [invalidate(["settings", "node"]), invalidate(["revisions", "newest"])],
-  ],
+  [{ kind: "rollback-failed" }, [restart(["revisions", "list"])]],
+  [{ kind: "settings-conflict", file: "node" }, [invalidate(["settings", "node"])]],
   [
     { kind: "blocklists" },
     [invalidate(["blocking", "sources"]), invalidate(["health"]), invalidate(["blocking", "search"], false)],
@@ -78,18 +59,10 @@ const TABLE: [Change, Action[]][] = [
   [{ kind: "log-clear" }, [reset(["queries"], false), invalidate(["stats"], false)]],
   [{ kind: "account" }, [invalidate(["accounts", "list"]), invalidate(["tokens"]), restart(["accounts", "history"])]],
   [{ kind: "token" }, [invalidate(["accounts", "list"]), invalidate(["tokens"]), restart(["accounts", "history"])]],
-  [
-    { kind: "zone-list" },
-    [invalidate(["zones", "list"]), restart(["revisions", "list"]), invalidate(["revisions", "newest"])],
-  ],
+  [{ kind: "zone-list" }, [invalidate(["zones", "list"]), restart(["revisions", "list"])]],
   [
     { kind: "zone", id: "z1" },
-    [
-      invalidate(["zones", "list"]),
-      invalidate(["zones", "one", "z1"]),
-      restart(["revisions", "list"]),
-      invalidate(["revisions", "newest"]),
-    ],
+    [invalidate(["zones", "list"]), invalidate(["zones", "one", "z1"]), restart(["revisions", "list"])],
   ],
   [
     { kind: "zone-file", id: "z1" },
@@ -97,7 +70,6 @@ const TABLE: [Change, Action[]][] = [
       invalidate(["zones", "list"]),
       invalidate(["zones", "one", "z1"]),
       restart(["revisions", "list"]),
-      invalidate(["revisions", "newest"]),
       reset(["zones", "records", "z1"]),
     ],
   ],
@@ -122,7 +94,6 @@ test("a rollback resets each family of pages and marks every other family but th
     reset(["cache"], false),
     invalidate(["settings"], false),
     restart(["revisions", "list"], false),
-    invalidate(["revisions", "newest"], false),
     reset(["revisions", "difference"], false),
     invalidate(["accounts", "list"], false),
     restart(["accounts", "history"], false),
@@ -163,7 +134,6 @@ test("each key of the table belongs to one family", () => {
     keys.cacheName("example.com."),
     keys.settings("clients"),
     keys.difference("7"),
-    keys.newestRevisions,
     keys.zone("z1"),
     keys.records("z1"),
   ]

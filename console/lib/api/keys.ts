@@ -37,7 +37,6 @@ export const keys = {
   cacheName: (name: string) => ["cache", name],
   settings: (file: SettingsFile) => ["settings", file],
   revisions: ["revisions", "list"],
-  newestRevisions: ["revisions", "newest"],
   difference: (revision: string) => ["revisions", "difference", revision],
   accounts: ["accounts", "list"],
   accountHistory: ["accounts", "history"],
@@ -65,8 +64,6 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: ["settings"], kind: "plain" },
   // The History page and the history of the accounts keep their rows while they read again.
   { key: keys.revisions, kind: "restart" },
-  // The newest revisions of the header of a settings form: one page, read again whole.
-  { key: keys.newestRevisions, kind: "plain" },
   // The preview of a rollback reads its files page by page, with the `next` of the page before.
   { key: ["revisions", "difference"], kind: "pages" },
   { key: keys.accounts, kind: "plain" },
@@ -109,9 +106,8 @@ const invalidate = (key: QueryKey, exact = true): Action => ({ do: "invalidate",
 const reset = (key: QueryKey, exact = true): Action => ({ do: "reset", key, exact })
 const restart = (key: QueryKey, exact = true): Action => ({ do: "restart", key, exact })
 
-// A change that writes a revision: the History page reads its first page again, and the header of
-// a settings form its newest revisions.
-const newRevision = (): Action[] => [restart(keys.revisions), invalidate(keys.newestRevisions)]
+// A change that writes a revision: the History page reads its first page again.
+const newRevision = (): Action[] => [restart(keys.revisions)]
 
 // The actions of each change, as the table of 07-server-state.md, "Changes", gives them.
 export function afterChange(change: Change): Action[] {
@@ -141,10 +137,9 @@ export function afterChange(change: Change): Action[] {
     case "blocking-switch-failed":
       return [invalidate(keys.blockingState), invalidate(keys.blockingSearches, false)]
     // A save of a settings file met a newer revision (409 stale-revision). The read of the file
-    // runs the merge under the draft. The newest revisions of its header are older than the server
-    // too.
+    // runs the merge under the draft.
     case "settings-conflict":
-      return [invalidate(keys.settings(change.file)), invalidate(keys.newestRevisions)]
+      return [invalidate(keys.settings(change.file))]
     case "blocklists":
       // A new read of a list changes what a search answers.
       return [invalidate(keys.blockingSources), invalidate(keys.health), invalidate(keys.blockingSearches, false)]

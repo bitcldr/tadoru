@@ -24,7 +24,7 @@ export type Draft = {
   // read again answers, and for a read with no ETag. The form cannot save
   // without it.
   etag: string | undefined
-  // The revision of base, for the header and the merge: the revision of
+  // The revision of base, for the merge and the toasts: the revision of
   // the tag of the read, or the revision of a save until its read again.
   revision: number | null
   // The input of the user, by setting name. Only a key that changes its
@@ -129,7 +129,7 @@ export function fieldOfProblem(
   return scope === undefined || scope.includes(field.key) ? field : null
 }
 
-// The revision that an ETag names, for the header and the merge alone:
+// The revision that an ETag names, for the merge and the toasts alone:
 // "41.9f86d081884c7d659a2feaa0c55ad015" gives 41. The server writes
 // "<revision>.<record>", with 32 lowercase hexadecimal digits of the record
 // (contract 2, ADR-029). Any other tag gives null, a bare revision such as

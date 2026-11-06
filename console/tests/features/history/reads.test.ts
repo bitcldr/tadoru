@@ -15,7 +15,7 @@ import {
 import { previewOfPages, READING } from "../../../features/history/preview.ts"
 import { keys, restartPages } from "../../../lib/api/keys.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
-import { type Difference, newestRevisionsQuery, type Revision } from "../../../lib/api/revisions.ts"
+import { type Difference, type Revision } from "../../../lib/api/revisions.ts"
 import * as session from "../../../lib/session/store.ts"
 import { headersOf, json, problem, serverTag, stubFetch } from "../../helpers.ts"
 
@@ -349,43 +349,6 @@ test("a next page of another running revision, or a 503 unavailable, starts the 
     assert.equal(urls().at(-1), "/api/revisions/38/difference?limit=200")
     stop()
   }
-})
-
-// A move from a settings form to the History page, or back, drops the observer of one page and
-// adds the one of the other in one commit. The two pages keep two entries, so neither takes the
-// answer of the other.
-test("the History page opened from a settings form shows its own loading state", async () => {
-  const { send } = stubFetch(() => json([row(9, true), row(8)]))
-  const client = makeQueryClient()
-  const stopForm = new QueryObserver(client, newestRevisionsQuery(send)).subscribe(() => undefined)
-  await pause()
-  const list = new InfiniteQueryObserver(client, revisionsQuery(send))
-  stopForm()
-  const stopList = list.subscribe(() => undefined)
-  assert.equal(list.getCurrentResult().status, "pending")
-  assert.equal(list.getCurrentResult().data, undefined)
-  stopList()
-})
-
-test("a settings form opened from the History page reads only the newest page", async () => {
-  const pages = [[row(9, true), row(8)], [row(7)]]
-  const { calls, send } = stubFetch(() => json(pages.shift() ?? [row(9, true)]))
-  const client = makeQueryClient()
-  const list = new InfiniteQueryObserver(client, revisionsQuery(send))
-  const stopList = list.subscribe(() => undefined)
-  await pause()
-  await list.fetchNextPage()
-  assert.equal(list.getCurrentResult().data?.pages.length, 2)
-  const before = calls.length
-  const form = new QueryObserver(client, newestRevisionsQuery(send))
-  stopList()
-  const stopForm = form.subscribe(() => undefined)
-  await pause()
-  assert.deepEqual(
-    calls.slice(before).map((call) => call.url),
-    ["/api/revisions?limit=200"],
-  )
-  stopForm()
 })
 
 // A second question about the same revision starts at the first page, with none of the files of the

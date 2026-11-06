@@ -3,12 +3,9 @@
 // files, show what a rollback to one of them changes, and roll back. A
 // rollback writes a new revision with the content of every settings file of
 // the older one. Tests give their own fetch as the last parameter.
-import type { QueryFunctionContext } from "@tanstack/query-core"
-
-import { call, type Result, unwrap } from "./client.ts"
+import { call, type Result } from "./client.ts"
 import { difference, revisions, rollback } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
-import { keys } from "./keys.ts"
 import type { Applied, Guard } from "./settings.ts"
 
 export type Revision = Gen.Revision
@@ -64,20 +61,7 @@ export function rollBack(revision: number, guard: Guard, send?: typeof fetch): P
 }
 
 // The most rows that a page of the list asks for at a time. It is the default of the server too.
-// The History page and the header of a settings form ask for it.
 export const REVISIONS_PAGE = 200
 
 // The first page asks for the newest rows.
 export const FIRST_PAGE: RevisionsPage = { limit: REVISIONS_PAGE }
-
-// The newest revisions, for the who and the summary of the header of a settings form: one read of
-// the first page, under a key of its own. The History page lists the pages under
-// `["revisions", "list"]`, an infinite query of another shape, so the two never share an entry.
-export function newestRevisionsQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  return {
-    queryKey: keys.newestRevisions,
-    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readRevisions(FIRST_PAGE, signal, send)),
-  }
-}

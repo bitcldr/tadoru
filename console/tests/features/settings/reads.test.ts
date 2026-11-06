@@ -7,7 +7,6 @@ import { MutationObserver, QueryObserver } from "@tanstack/query-core"
 
 import { checkChange, saveChange, takeRead } from "../../../features/settings/reads.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
-import { newestRevisionsQuery } from "../../../lib/api/revisions.ts"
 import { settingsQuery } from "../../../lib/api/settings.ts"
 import { type Conflict, pickValue } from "../../../lib/drafts/conflicts.ts"
 import { type Draft, editDraft, newDraft } from "../../../lib/drafts/draft.ts"
@@ -202,36 +201,4 @@ test("the dry run sends the body with the guard of the save, and marks nothing",
   assert.deepEqual(lines(), ["GET /api/server", "POST /api/server/check"])
   assert.equal(headersOf(calls[1]).get("if-match"), serverTag(41))
   stop()
-})
-
-// The header of the form names the newest revisions. They read with the file on open, and again
-// after a saved save and after a conflict.
-test("a saved save reads the newest revisions of the header again", async () => {
-  session.set(OPERATOR)
-  const answers: Record<string, (() => Response)[]> = {
-    "GET /api/server": [() => json(BASE, 200, { etag: serverTag(41) }), () => json(BASE, 200, { etag: serverTag(42) })],
-    "GET /api/revisions": [
-      () => json([{ revision: 41, running: true }]),
-      () => json([{ revision: 42, running: true }]),
-    ],
-    "PATCH /api/server": [() => json({ revision: 42, command: "c-1" })],
-  }
-  const { calls, send } = stubFetch(() => {
-    const call = calls.at(-1)
-    const line = `${call?.init.method} ${new URL(call?.url ?? "", "http://console").pathname}`
-    return (answers[line]?.shift() ?? (() => problem(500, { type: "about:blank", title: "x" })))()
-  })
-  const client = makeQueryClient()
-  const stopFile = new QueryObserver(client, settingsQuery("server", send)).subscribe(() => undefined)
-  const header = new QueryObserver(client, newestRevisionsQuery(send))
-  const stopHeader = header.subscribe(() => undefined)
-  await pause()
-  const save = new MutationObserver(client, saveChange("server", send))
-  await save.mutate({ sent: { key: "key-1", body: { max_retries: 4 } }, etag: serverTag(41), settle: () => {} })
-  await pause()
-  const reads = calls.filter((call) => call.url.startsWith("/api/revisions")).length
-  assert.equal(reads, 2)
-  assert.deepEqual(header.getCurrentResult().data, [{ revision: 42, running: true }])
-  stopHeader()
-  stopFile()
 })

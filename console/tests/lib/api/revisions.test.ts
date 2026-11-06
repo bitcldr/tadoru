@@ -2,11 +2,9 @@ import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import {
   type Difference,
   FIRST_PAGE,
-  newestRevisionsQuery,
   readDifference,
   readRevisions,
   type Revision,
@@ -205,22 +203,4 @@ for (const [status, body] of DIFFERENCE_PROBLEMS) {
 test("the first page asks for the newest page of 200", () => {
   assert.deepEqual(FIRST_PAGE, { limit: 200 })
   assert.equal(REVISIONS_PAGE, 200)
-})
-
-// The header of a settings form names who made the newest revisions. It reads the first page once,
-// under a key of its own.
-test("the newest revisions read the first page under their own key", async () => {
-  const rows = [{ revision: 9, running: true }]
-  const { calls, send } = stubFetch(() => json(rows))
-  const query = newestRevisionsQuery(send)
-  assert.deepEqual(query.queryKey, ["revisions", "newest"])
-  assert.deepEqual(await makeQueryClient().query(query), rows)
-  assert.deepEqual(
-    calls.map((call) => call.url),
-    ["/api/revisions?limit=200"],
-  )
-  const failing = stubFetch(() => problem(500, { type: "about:blank", title: "Down" }))
-  await assert.rejects(makeQueryClient().query(newestRevisionsQuery(failing.send)), (error: { status: number }) => {
-    return error.status === 500
-  })
 })
