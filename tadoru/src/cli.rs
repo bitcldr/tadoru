@@ -1870,7 +1870,8 @@ fn records_refused(
 }
 
 /// The lines of `zone records`, from the records that [`read_records`] gives: each record as the
-/// server writes it, and a record turned off as its `;off` line.
+/// server writes it, and a record turned off as its `;off` line. A record with a time ends with
+/// `; changed <time>` in UTC.
 fn record_lines(read: &serde_json::Value) -> String {
     let mut lines = String::new();
     for record in read
@@ -1887,6 +1888,15 @@ fn record_lines(read: &serde_json::Value) -> String {
             lines.push_str(";off ");
         }
         lines.push_str(text);
+        // The time of the last change on this server, as a comment that a master file ignores.
+        if let Some(seconds) = record
+            .get("modified_at")
+            .and_then(serde_json::Value::as_u64)
+            && let Some(at) =
+                std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+        {
+            lines.push_str(&format!(" ; changed {}", config::moment::to_datetime(at)));
+        }
         lines.push('\n');
     }
     lines
@@ -8836,6 +8846,83 @@ mod tests {
                 .starts_with("GET http://localhost/api/zones/lab/records?from=2&version=v1 "),
             "{requests:?}"
         );
+    }
+
+    /// A record with a time ends its line with `; changed <time>` in UTC, and a record with none
+    /// has no comment. `--json` keeps the field as the route gives it. The text reads back as a
+    /// master file, with the same records, a record turned off included.
+    #[test]
+    fn a_record_with_a_time_ends_its_line_with_a_comment() {
+        let read = serde_json::json!({"zone": "lab", "version": "v1", "records": [
+            {"record": "lab.test. 300 IN SOA ns.lab.test. admin.lab.test. 1 3600 600 604800 300", "off": false},
+            {"record": "lab.test. 300 IN NS ns.lab.test.", "off": false},
+            {"record": "ns.lab.test. 300 IN A 192.0.2.53", "off": false, "modified_at": 1_793_527_200_u64},
+            {"record": "www.lab.test. 300 IN A 192.0.2.9", "off": true, "modified_at": 1_793_527_261_u64},
+            {"record": "txt.lab.test. 300 IN TXT \"a ; b\"", "off": false, "modified_at": 1_u64},
+        ]});
+        let text = super::record_lines(&read);
+        assert_eq!(
+            text,
+            "lab.test. 300 IN SOA ns.lab.test. admin.lab.test. 1 3600 600 604800 300\n\
+             lab.test. 300 IN NS ns.lab.test.\n\
+             ns.lab.test. 300 IN A 192.0.2.53 ; changed 2026-11-01T10:00:00Z\n\
+             ;off www.lab.test. 300 IN A 192.0.2.9 ; changed 2026-11-01T10:01:01Z\n\
+             txt.lab.test. 300 IN TXT \"a ; b\" ; changed 1970-01-01T00:00:01Z\n"
+        );
+        let apex = dns_proto::Name::from_text("lab.test.").unwrap();
+        let zone = zone::Zone::read(zone::ZoneId::new("lab").unwrap(), apex, &text).unwrap();
+        let lines = |zone: &zone::Zone| {
+            let mut lines: Vec<String> = zone.holds().map(zone::Zone::master_line).collect();
+            lines.extend(zone.turned_off().iter().map(zone::Zone::master_line));
+            lines.sort();
+            lines
+        };
+        assert_eq!(
+            lines(&zone),
+            [
+                "lab.test. 300 IN NS ns.lab.test.",
+                "lab.test. 300 IN SOA ns.lab.test. admin.lab.test. 1 3600 600 604800 300",
+                "ns.lab.test. 300 IN A 192.0.2.53",
+                "txt.lab.test. 300 IN TXT \"a ; b\"",
+                "www.lab.test. 300 IN A 192.0.2.9",
+            ]
+        );
+        assert_eq!(zone.turned_off().len(), 1);
+    }
+
+    /// A time that no clock holds gives no comment, and the line still reads. Break: add the time
+    /// without a check, which panics.
+    #[test]
+    fn a_time_that_overflows_gives_no_comment() {
+        let read = serde_json::json!({"zone": "lab", "version": "v1", "records": [
+            {"record": "ns.lab.test. 300 IN A 192.0.2.53", "off": false, "modified_at": u64::MAX},
+        ]});
+        assert_eq!(
+            super::record_lines(&read),
+            "ns.lab.test. 300 IN A 192.0.2.53\n"
+        );
+    }
+
+    /// `--json` gives the time of a record as the route does, and no field where there is none.
+    #[test]
+    fn the_json_of_records_keeps_the_time_field() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_server_of(dir.path(), |_| {
+            let page = serde_json::json!({"zone": "lab", "version": "v1", "records": [
+                {"record": "a.lab.test. 300 IN A 192.0.2.1", "off": false, "modified_at": 1_793_527_200_u64},
+                {"record": "b.lab.test. 300 IN A 192.0.2.2", "off": false},
+            ]});
+            http(
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                &page.to_string(),
+            )
+        });
+        let server = super::zone_server(&fake_roots(dir.path()), "records").unwrap();
+        let id = zone::ZoneId::new("lab").unwrap();
+        let read = super::read_records(&server, &id).unwrap();
+        assert_eq!(read["records"][0]["modified_at"], 1_793_527_200_u64);
+        assert!(read["records"][1].get("modified_at").is_none());
     }
 
     /// Where the version moves between two pages, the read starts again from the first page, and

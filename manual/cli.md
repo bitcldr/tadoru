@@ -706,9 +706,18 @@ files of its directory under `zones/` in the configuration root.
 $ tadoru zone records lab
 lab.test. 300 IN NS ns.lab.test.
 lab.test. 300 IN SOA ns.lab.test. admin.lab.test. 7 3600 600 604800 300
-ns.lab.test. 300 IN A 192.0.2.53
-;off www.lab.test. 300 IN A 192.0.2.9
+ns.lab.test. 300 IN A 192.0.2.53 ; changed 2026-11-01T10:00:00Z
+;off www.lab.test. 300 IN A 192.0.2.9 ; changed 2026-11-01T10:01:01Z
 ```
+
+A record whose last change this server saw ends its line with a comment, `; changed <time>`, in
+UTC. A master file ignores the comment, so the output still reads as a master file. A record with
+no known time has no comment: a record from before the server kept times, every record after a
+restore of a backup, every record of a zone changed while the server was stopped, and a zone where
+the server could not keep a time exact ([Change times of records that are not
+known](troubleshooting.md#change-times-of-records-that-are-not-known)). Each machine keeps its own
+times. `--json` gives the time of each record as `modified_at`, in seconds since 1970, and leaves
+the field out where there is no time.
 
 `zone change` changes the records of a zone of the running server in one step, and moves its serial
 once. `--add` adds a record, `--remove` removes one, `--off` turns one off and `--on` turns one
