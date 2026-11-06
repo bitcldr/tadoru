@@ -240,8 +240,9 @@ type PartInfoProps = {
 // its part, on a button. A click, a tap, Enter or Space opens its popover. A
 // resting pointer only lights the part, as before. Escape and a press outside
 // close the popover, and the focus goes back to the row. The popover gives the
-// words, the number and the percent with their labels, the meaning, what the
-// part holds, and its facts. It is never wider than the screen, so it fits at
+// words, the number and the percent with their labels, the meaning, its facts,
+// and then what the part holds, so a fact defines a term, such as the time to
+// live, before a row uses it (decision 241). It is never wider than the screen, so it fits at
 // 360 px.
 function PartInfo({ detail, rows, lit, open, onOpenChange }: PartInfoProps) {
   const { t, i18n } = useTranslation()
@@ -278,6 +279,9 @@ function PartInfo({ detail, rows, lit, open, onOpenChange }: PartInfoProps) {
           <dt className="text-muted-foreground">{t("overview.donut.info.share")}</dt>
           <dd className="text-right">{detail.share}</dd>
         </dl>
+        {detail.facts.map((fact) => (
+          <p key={fact.key}>{t(fact.key, fact.values)}</p>
+        ))}
         {rows && rows.length > 0 ? (
           <div className="flex flex-col gap-0.5">
             <p className="text-muted-foreground">{t("overview.donut.info.holds")}</p>
@@ -294,9 +298,6 @@ function PartInfo({ detail, rows, lit, open, onOpenChange }: PartInfoProps) {
             </ul>
           </div>
         ) : null}
-        {detail.facts.map((fact) => (
-          <p key={fact.key}>{t(fact.key, fact.values)}</p>
-        ))}
       </PartPopup>
     </Popover>
   )
@@ -308,7 +309,8 @@ function PartInfo({ detail, rows, lit, open, onOpenChange }: PartInfoProps) {
 // ring. So the ring stays in view. `sticky` lets it move past the top of its
 // row, so it is never cut at the bottom of the screen. The positioner of shadcn
 // takes no such option, so the popup is drawn here, with the look of
-// PopoverContent.
+// PopoverContent. A popover taller than the screen, such as the one of Written
+// by this server on a short phone, scrolls inside, so no line is cut off.
 const SHIFT = { side: "shift", align: "shift", fallbackAxisSide: "none" } as const
 
 function PartPopup({ children }: { children: React.ReactNode }) {
@@ -324,7 +326,7 @@ function PartPopup({ children }: { children: React.ReactNode }) {
       >
         <PopoverPrimitive.Popup
           data-slot="popover-content"
-          className="bg-popover text-popover-foreground ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 z-50 flex w-72 max-w-(--available-width) origin-(--transform-origin) flex-col gap-3 rounded-lg p-3 text-sm shadow-md ring-1 outline-hidden duration-100"
+          className="bg-popover text-popover-foreground ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 z-50 flex max-h-(--available-height) w-72 max-w-(--available-width) origin-(--transform-origin) flex-col gap-3 overflow-y-auto rounded-lg p-3 text-sm shadow-md ring-1 outline-hidden duration-100"
         >
           {children}
         </PopoverPrimitive.Popup>

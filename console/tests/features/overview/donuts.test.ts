@@ -347,14 +347,20 @@ test("each swatch of a donut is written out in full in the source", () => {
   }
 })
 
-// Decision 216: the popover of a record type says what a record of that type holds.
-test("each record type of the ring has a fact for its popover, with its text", () => {
+// Decision 216: the popover of a record type says what a record of that type holds. Decision 241:
+// then an example of when a device asks for it.
+test("each record type of the ring has a fact and an example for its popover, with their text", () => {
   for (const key of ["A", "AAAA", "HTTPS", "PTR", "TXT"] as const) {
-    assert.deepEqual(TYPE_LOOKS[key].facts, [{ key: `overview.typeParts.facts.${key}`, values: {} }])
+    assert.deepEqual(TYPE_LOOKS[key].facts, [
+      { key: `overview.typeParts.facts.${key}`, values: {} },
+      { key: `overview.typeParts.examples.${key}`, values: {} },
+    ])
     assert.equal(typeof english(`overview.typeParts.facts.${key}`), "string", key)
+    assert.match(english(`overview.typeParts.examples.${key}`) as string, /^For example, /, key)
   }
-  // Other says what it holds in its rows, not in a fact.
-  assert.equal(TYPE_LOOKS.other.facts, undefined)
+  // Other says what it holds in its rows, and gives examples of the types that it can hold.
+  assert.deepEqual(TYPE_LOOKS.other.facts, [{ key: "overview.typeParts.otherExample", values: {} }])
+  assert.match(english("overview.typeParts.otherExample") as string, /^For example, /)
 })
 
 // The popover of Other names the types that it holds, biggest first, the first five by name in a
@@ -487,6 +493,12 @@ test("each transport names its settings and their ports, as the OpenAPI document
     assert.ok(facts.length > 0, key)
     const texts = facts.map((fact) => english(fact.key) as string)
     for (const text of texts) assert.equal(typeof text, "string", key)
+    // Decision 241: how the transport works, then an example of a device that uses it.
+    assert.deepEqual(
+      facts.slice(0, 2).map((fact) => fact.key),
+      [`overview.transportParts.${key}.about`, `overview.transportParts.${key}.example`],
+    )
+    assert.match(texts[1] ?? "", /^For example, /, key)
     for (const { setting, port } of listeners) {
       const description = node[setting]?.description.replaceAll("\n", " ") ?? ""
       assert.match(description, new RegExp(`default to ${port}\\b`), setting)
@@ -656,14 +668,32 @@ test("the Cached part of the donut by source is more than the cached answers of 
 })
 
 // Decision 216: each row of the legend opens a popover with the meaning of its part and more facts.
-// A part by source has one fact, from the words of the server for its count.
-test("each part by source has a fact for its popover, and the four parts of the chart have none", () => {
+// Decision 241: a part by source says what it means, then gives an example of when it happens.
+// Written by this server gives each of its three codes with an example.
+test("each part by source has its facts and an example for its popover, and the four parts of the chart have none", () => {
+  const names = (key: string) => (SOURCE_LOOKS[key as keyof typeof SOURCE_LOOKS].facts ?? []).map((fact) => fact.key)
   for (const [key, look] of Object.entries(SOURCE_LOOKS)) {
-    assert.equal(look.facts?.length, 1, key)
     for (const fact of look.facts ?? []) assert.equal(typeof english(fact.key), "string", fact.key)
+    if (key === "written") continue
+    assert.equal(names(key).at(0), `overview.parts.${key}.fact`, key)
+    assert.equal(names(key).at(-1), `overview.parts.${key}.example`, key)
+    assert.match(english(`overview.parts.${key}.example`) as string, /^For example, /, key)
+  }
+  assert.deepEqual(names("written"), [
+    "overview.parts.written.fact",
+    "overview.parts.written.refused",
+    "overview.parts.written.servfail",
+    "overview.parts.written.formerr",
+  ])
+  for (const code of ["REFUSED", "SERVFAIL", "FORMERR"]) {
+    const text = english(`overview.parts.written.${code.toLowerCase()}`) as string
+    assert.ok(text.startsWith(`${code}: `), code)
+    assert.ok(text.includes("For example, "), code)
   }
   assert.deepEqual(partDetail({ key: "cached", count: 3, percent: 50 }, SOURCE_LOOKS.cached, "en").facts, [
     { key: "overview.parts.cached.fact", values: {} },
+    { key: "overview.parts.cached.kinds", values: {} },
+    { key: "overview.parts.cached.example", values: {} },
   ])
   for (const look of Object.values(ANSWER_LOOKS)) {
     assert.deepEqual(partDetail({ key: "answered", count: 3, percent: 50 }, look, "en").facts, [])

@@ -1182,8 +1182,10 @@
     },
     "parts": {
       "cached": {
-        "meaning": "Answered from the cache, also past its time to live or from a denial proved before",
-        "fact": "A stale answer goes out when no current answer came in time. Many of them can show an outage of the upstream servers."
+        "meaning": "Answered from the cache of this server, the answers that it got before",
+        "fact": "Each answer stays in the cache for its time to live (TTL), the seconds that the owner of the name sets. This server counts the TTL as at most a day by default. After that, it keeps the answer for three more days, so it can still answer when your internet link is down.",
+        "kinds": "An answer past its TTL goes out only when no new answer comes in time. A denial proved before is a signed proof that a range of names does not exist.",
+        "example": "For example, a phone opens the same site twice in a minute, and the second answer comes from the cache. Many answers past their TTL can show that your internet link or the upstream servers were down."
       },
       "cachedKinds": {
         "fresh": "In its time to live",
@@ -1193,25 +1195,34 @@
       "authoritative": {
         "label": "Authoritative",
         "meaning": "Answered from a zone of this server",
-        "fact": "This server holds the zone and asked no other server. The Zones page lists your zones. The server also answers some names itself, such as localhost."
+        "fact": "A zone is a set of names and their records that this server holds, such as the names under home.arpa. This server answered from it and asked no other server. The Zones page lists your zones. This server also holds some names of its own, such as localhost, and counts them here.",
+        "example": "For example, a laptop asks for nas.home.arpa, and your zone home.arpa holds its address. The answer comes at once, even when your internet link is down."
       },
       "resolved": {
         "label": "Resolved",
-        "meaning": "Walked from the root by this server",
-        "fact": "In the recursive mode, this server walks down from the root to the zone of the name. It starts at the closest servers that it already knows."
+        "meaning": "Found by this server, from the root servers down",
+        "fact": "In the recurse mode of \"Resolution mode\" in DNS, this server finds each answer itself, with no forwarder. It asks the root servers, the servers at the top of DNS, and then the servers of each level below. It starts at the closest servers that it already knows.",
+        "dnssec": "An answer that fails the DNSSEC check, the check of the signatures that prove that an answer is real, goes out as SERVFAIL and counts here.",
+        "example": "For example, the first time a device asks for www.example.com, the server asks a root server where com is. It then asks a server of com where example.com is, and a server of example.com for the address."
       },
       "forwarded": {
         "label": "Forwarded",
-        "meaning": "Asked of an upstream server",
-        "fact": "The cache had no current answer, so this server asked an upstream server that its settings name."
+        "meaning": "Sent to an upstream server",
+        "fact": "An upstream server is a resolver, a DNS server that finds answers for others, that this server asks, such as one of the \"Forwarders\" in DNS. The cache had no current answer, so this server sent the question there and passed the answer on.",
+        "dnssec": "An answer that fails the DNSSEC check, the check of the signatures that prove that an answer is real, goes out as SERVFAIL and counts here.",
+        "example": "For example, a laptop opens a site whose answer is not in the cache, or whose TTL ended. The server asks a forwarder, and then keeps the answer in the cache for the next device."
       },
       "written": {
         "label": "Written by this server",
-        "meaning": "An answer with no zone, such as a refusal of this server",
-        "fact": "It counts the answers that this server wrote with no zone, such as REFUSED, SERVFAIL or FORMERR."
+        "meaning": "An answer that this server wrote itself, such as a refusal",
+        "fact": "This server wrote this answer itself, with no zone behind it. Most of these answers hold only a response code, the word that says how the question went, such as these three:",
+        "refused": "REFUSED: the server would not answer this question for this device. For example, a device outside \"Who can use the resolver\" in This node asks for a name on the internet. If the device is yours, add its address, or its subnet, a range of addresses, to that list, or to \"Who can use the encrypted resolver\" when it asks over DoT, DoH or DoQ.",
+        "servfail": "SERVFAIL: the server could not get an answer. For example, no server that it asks replied in time.",
+        "formerr": "FORMERR: the question breaks the rules of DNS. For example, a program sent one query with two questions."
       },
       "blocked": {
-        "fact": "A blocklist matched the name, so the device got the blocked answer. A name blocked on its question reaches no upstream server."
+        "fact": "A rule matched the name: a blocklist, a blocked name or a pattern on the Rules page, or a blocked name of the group of the device. The device got the blocked answer, by default the one of \"Answer to a blocked name\" in Blocking, such as 0.0.0.0, so it cannot reach that name. A name that the device asked for, and that is blocked, never goes to an upstream server, the server that this one asks.",
+        "example": "For example, a TV asks for the name of an ad server and gets 0.0.0.0, so it shows no ad. If a site that you need stops working, find its blocked names in the Query log, and add them to \"Allowed names\" on the Rules page."
       },
       "failed_one": "{{count, number}} query failed with SERVFAIL.",
       "failed": "{{count, number}} queries failed with SERVFAIL.",
@@ -1222,21 +1233,29 @@
       "udp": {
         "label": "UDP",
         "meaning": "Plain DNS over UDP, which anybody on the network can read",
-        "fact": "An address of \"DNS addresses\" in This node that names no port takes port {{listen}}. Devices ask on port 53."
+        "about": "UDP sends each question as one short message, with no connection first. It is the fastest way to ask, and the most common.",
+        "example": "For example, most phones, TVs and computers ask over UDP. Some move to encrypted DNS by themselves when this server offers it.",
+        "fact": "An address of \"DNS addresses\" in This node that names no port takes port {{listen}}. Devices ask on port 53, so give the address that they use with port 53."
       },
       "tcp": {
         "label": "TCP",
         "meaning": "Plain DNS over TCP, which anybody on the network can read",
-        "fact": "It comes to the \"DNS addresses\" too, on port {{listen}} where an address names none. A client uses it for an answer too large for UDP."
+        "about": "TCP opens a connection first, and then sends the question. It is slower than UDP, but it carries a large answer.",
+        "example": "For example, a device asks again over TCP when an answer was too large for UDP, such as a long list of TXT records.",
+        "fact": "It comes to the \"DNS addresses\" too, on port {{listen}} where an address names none."
       },
       "tls": {
         "label": "DoT",
         "meaning": "DNS over TLS, encrypted",
+        "about": "DoT sends DNS inside TLS, the encryption of HTTPS sites, on a port of its own. Others on the network cannot read the names that a device asks for.",
+        "example": "For example, an Android phone asks over DoT when its \"Private DNS\" names this server. The server needs a certificate for that name.",
         "fact": "An address of \"DNS over TLS addresses\" in This node that names no port takes port {{tls_listen}}."
       },
       "https": {
         "label": "DoH",
         "meaning": "DNS over HTTPS, encrypted",
+        "about": "DoH sends DNS inside HTTPS, the way a browser loads a web page. Others on the network cannot read it, and it looks like other web traffic.",
+        "example": "For example, a browser whose secure DNS names the DoH address of this server, or an iPhone with an encrypted DNS profile for this server, asks over DoH.",
         "fact": "An address of \"DNS over HTTPS addresses\" in This node that names no port takes port {{https_listen}}.",
         "http3Fact": "Over HTTP/3, an address of \"DNS over HTTP/3 addresses\" that names no port takes UDP port {{http3_listen}}.",
         "proxyFact": "A proxy can send it to the \"Plain HTTP addresses\", on port {{http_listen}} where an address names none, or to the local socket."
@@ -1244,6 +1263,8 @@
       "quic": {
         "label": "DoQ",
         "meaning": "DNS over QUIC, encrypted",
+        "about": "DoQ sends DNS over QUIC, a newer encrypted transport on UDP. It is quick like UDP and encrypted like DoT.",
+        "example": "For example, a device or an app that you set up with the DoQ address of this server asks over DoQ.",
         "fact": "An address of \"DNS over QUIC addresses\" in This node that names no port takes UDP port {{quic_listen}}."
       },
       "other": {
@@ -1256,14 +1277,22 @@
     "typeParts": {
       "other": "Other",
       "otherMeaning": "Every other record type",
+      "otherExample": "For example, MX names the mail servers of a domain, SRV names the host and the port of a service, and SOA gives the facts of a zone.",
       "missing_one": "{{count, number}} query has no record type. An older Tadoru release counted it.",
       "missing": "{{count, number}} queries have no record type. An older Tadoru release counted them.",
       "facts": {
-        "A": "An A record holds an IPv4 address of the name.",
-        "AAAA": "An AAAA record holds an IPv6 address of the name. A device with IPv6 often asks for A and AAAA together.",
+        "A": "An A record holds an IPv4 address of the name, four numbers such as 192.0.2.10.",
+        "AAAA": "An AAAA record holds an IPv6 address of the name, the newer and longer form, such as 2001:db8::10.",
         "HTTPS": "An HTTPS record tells a browser how to reach the HTTPS service of the name, such as its ports and whether it speaks HTTP/3.",
-        "PTR": "A PTR record holds the name of an address. A device asks for it to show a name in place of an address.",
+        "PTR": "A PTR record holds the name of an address, the reverse of an A record. A device asks for it to show a name in place of an address.",
         "TXT": "A TXT record holds free text, such as a proof of who owns a domain or the mail rules of the domain."
+      },
+      "examples": {
+        "A": "For example, a laptop asks for the A record of example.com before it opens the site.",
+        "AAAA": "For example, a phone asks for the A and the AAAA records of a site at the same time, and uses the address that connects first. Without IPv6 on your network, it uses the A record.",
+        "HTTPS": "For example, a recent browser or an Apple device asks for it beside A and AAAA before it opens a site. Many names have no HTTPS record, and the answer is then empty.",
+        "PTR": "For example, a computer asks for the PTR record of 192.168.1.20 to show the name of that device. While \"Answer private reverse names\" in DNS is on, this server answers for private addresses itself, and no question goes to the internet. The answer is empty, unless a zone of yours holds the name.",
+        "TXT": "For example, a mail server on your network asks for the TXT records of a domain to read which servers can send mail for it."
       },
       "numbered": "A type with no name, by its number",
       "unknown": "A type that this console does not describe",
