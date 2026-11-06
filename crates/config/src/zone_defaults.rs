@@ -116,6 +116,18 @@ impl ZoneDefaults {
         self.ns_ttl
     }
 
+    /// The lifetime of a new NS set, one that the zone does not serve, where an add names none,
+    /// in seconds. An add to a served set keeps the lifetime of that set. It is the first of `ns_ttl` of `zone.toml`, `ns_ttl` of `[zones]`, `default_ttl` of `zone.toml` and
+    /// `default_ttl` of `[zones]` (ADR-334 point 9). The record change and the read of a zone
+    /// both ask this, so the answer of the API is the lifetime that an add gets.
+    pub fn ns_lifetime(&self, overrides: &zone::Overrides) -> u32 {
+        overrides
+            .ns_ttl()
+            .or(self.ns_ttl)
+            .or_else(|| overrides.default_ttl())
+            .unwrap_or(self.default_ttl)
+    }
+
     /// How the server moves the serial of a zone.
     pub fn serial(&self) -> zone::SerialScheme {
         self.serial

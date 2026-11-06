@@ -1338,10 +1338,7 @@ fn edit_settings(
     let seconds = overrides
         .default_ttl()
         .unwrap_or_else(|| defaults.default_ttl());
-    let ns = overrides
-        .ns_ttl()
-        .or_else(|| defaults.ns_ttl())
-        .unwrap_or(seconds);
+    let ns = defaults.ns_lifetime(overrides);
     let lifetimes = zone::AddLifetimes::new(default_lifetime(seconds, zone.id())?)
         .with_ns(default_lifetime(ns, zone.id())?);
     Ok((scheme, lifetimes))

@@ -1630,6 +1630,120 @@ mod tests {
         );
     }
 
+    /// `ns_ttl` of the read of one zone: a zone that inherits has `set` null and `in_force` from the
+    /// chain, an override has both at its key, and a `PATCH` with `null` clears the key, so the zone
+    /// reads as inherited again. The chain is read at each level: `[zones].default_ttl`, then
+    /// `[zones].ns_ttl`, then `default_ttl` of the zone, then `ns_ttl` of the zone, and the zone
+    /// that sets `default_ttl` alone leaves `set` null. Breaks: `set` read from `[zones]`, a
+    /// `in_force` that skips `[zones].ns_ttl` or the `default_ttl` of the zone, a `set` that stays
+    /// after the `null`, and the field left out.
+    #[tokio::test]
+    async fn the_read_of_a_zone_gives_its_ns_ttl_set_and_in_force() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let ns = |value: serde_json::Value| {
+            (
+                value["ns_ttl"]["set"].clone(),
+                value["ns_ttl"]["in_force"].clone(),
+            )
+        };
+        // `[zones]` names nothing: the NS set takes the built-in `default_ttl`.
+        let built_in = row(&router, "static-zone").await;
+        assert_eq!(
+            built_in["ns_ttl"]["set"],
+            serde_json::json!(null),
+            "{built_in}"
+        );
+        assert_eq!(
+            built_in["ns_ttl"]["in_force"],
+            serde_json::json!(3600),
+            "{built_in}"
+        );
+        // The list carries none.
+        let (_, _, list) = call(&router, get("/api/zones")).await;
+        assert!(!list.contains("ns_ttl"), "{list}");
+        // `default_ttl` of `[zones]` is the last link.
+        written(
+            &manager,
+            "zones-ttl",
+            "server.toml",
+            "[zones]\ndefault_ttl = 600\n",
+        );
+        assert_eq!(
+            ns(row(&router, "static-zone").await),
+            (serde_json::json!(null), serde_json::json!(600))
+        );
+        // `ns_ttl` of `[zones]` comes before it, and is not `set`.
+        written(
+            &manager,
+            "zones-ns",
+            "server.toml",
+            "[zones]\ndefault_ttl = 600\nns_ttl = 7200\n",
+        );
+        assert_eq!(
+            ns(row(&router, "static-zone").await),
+            (serde_json::json!(null), serde_json::json!(7200))
+        );
+        // `default_ttl` of the zone comes before `ns_ttl` of `[zones]`.
+        let (status, _, answer) = call(
+            &router,
+            patch("static-zone", r#"{"default_ttl": 900}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            ns(row(&router, "static-zone").await),
+            (serde_json::json!(null), serde_json::json!(7200))
+        );
+        // `ns_ttl` of the zone wins and is `set`. Another zone still inherits.
+        let (status, _, answer) =
+            call(&router, patch("static-zone", r#"{"ns_ttl": 86400}"#, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            ns(row(&router, "static-zone").await),
+            (serde_json::json!(86400), serde_json::json!(86400))
+        );
+        assert_eq!(
+            ns(row(&router, "dynamic-zone").await),
+            (serde_json::json!(null), serde_json::json!(7200))
+        );
+        // `null` clears the key, and the zone reads as inherited.
+        let (status, _, answer) =
+            call(&router, patch("static-zone", r#"{"ns_ttl": null}"#, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            ns(row(&router, "static-zone").await),
+            (serde_json::json!(null), serde_json::json!(7200))
+        );
+        // Without `[zones].ns_ttl`, the `default_ttl` of the zone is the lifetime.
+        written(
+            &manager,
+            "zones-plain",
+            "server.toml",
+            "[zones]\ndefault_ttl = 600\n",
+        );
+        assert_eq!(
+            ns(row(&router, "static-zone").await),
+            (serde_json::json!(null), serde_json::json!(900))
+        );
+    }
+
+    /// A stub takes no `ns_ttl` in `zone.toml`, so the read of a stub gives no `ns_ttl` at all, and a
+    /// `PATCH` of it is a 422. Break: give a stub the field with the chain.
+    #[tokio::test]
+    async fn the_read_of_a_stub_has_no_ns_ttl() {
+        let (_dir, router, _manager) = four_zones_as(Role::Operator);
+        let body = r#"{"id": "corp-example", "name": "corp.example", "kind": "stub",
+                       "servers": [{"name": "dc1.corp.example", "addresses": ["10.0.0.53"]}]}"#;
+        let (status, _, answer) = call(&router, post(body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let stub = row(&router, "corp-example").await;
+        assert_eq!(stub["kind"], "stub", "{stub}");
+        assert!(stub.get("ns_ttl").is_none(), "{stub}");
+        let (status, _, answer) =
+            call(&router, patch("corp-example", r#"{"ns_ttl": 60}"#, &[])).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    }
+
     /// A stub with `primaries` gets a `zone.toml` alone, with its primaries, in one revision, and
     /// it is a learned stub. Each primary goes in as one TOML string.
     #[tokio::test]

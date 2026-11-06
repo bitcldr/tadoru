@@ -472,7 +472,8 @@ the zones of today.
   lifetimes of ADR-095 Decision 3, for the type NS.
 - An update of RFC 2136 states its own lifetimes, so `ns_ttl` does not touch it.
 - The read (review ZE-P-014). `GET /api/zones/{id}` gives `ns_ttl`, with `set` (the key of `zone.toml`,
-  absent where the zone inherits) and `in_force` (the value that an NS add takes). So the console
+  null where the zone inherits) and `in_force` (the lifetime of a new NS set, one that the zone
+  does not serve, where an add names none; an add to a served set keeps the lifetime of that set). So the console
   shows the override and tells it from the inherited value. A `PATCH` with `null` clears the
   override, as for the other keys of `zone.toml`.
 
@@ -764,9 +765,16 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       the commented `# [zones]` to life and writes the key under its paragraph (review NT-A-001).
       The property test and the seeds of `zone_edit` draw NS sets and hold each to the lifetime
       that the rules give (review NT-001).
-- [ ] 4. `api`: `ns_ttl` in `GET /api/zones/{id}`, with `set` and `in_force`. `manual/api.md`.
+- [x] 4. `api`: `ns_ttl` in `GET /api/zones/{id}`, with `set` and `in_force`. `manual/api.md`.
       Tests: a zone that inherits, one that overrides, and a `PATCH` with `null` that clears the
       override and reads back as inherited.
+
+      What it built: `ns_ttl` of the read of a primary zone is `{set, in_force}`, as `replication`
+      is: present on `GET /api/zones/{id}` alone, absent from the list. `set` is the key of
+      `zone.toml` or `null`; `in_force` is the lifetime of a new NS set, one that the zone does
+      not serve. A stub has no `ns_ttl` in its read, as it takes none in `zone.toml`.
+      `ZoneDefaults::ns_lifetime` holds the four levels, and the record change and the read both
+      call it, so the two cannot differ.
 - [ ] 5. `zone`: the comment of a record, read. The reader keeps the comment of the line where each
       record ends, after its marks, for a served record and for an `;off` line. `Zone` holds `Notes`
       by identity, and the comment of its SOA apart. `Zone::export` writes each comment. The bound
