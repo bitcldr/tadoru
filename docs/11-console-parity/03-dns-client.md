@@ -1,0 +1,1025 @@
+# DNS Client
+
+## What
+
+This feature adds the DNS client of the console of the reference server, and `tadoru dig`.
+
+- `POST /api/dns-client` asks one server one question, over UDP, TCP, DoT (DNS over TLS), DoH
+  (DNS over HTTPS) or DoQ (DNS over QUIC). It answers with the message, the transport, the server,
+  and the time of each attempt.
+- Each record of the answer that a zone can hold comes with a line in the form that the record
+  change of `POST /api/zones/{id}/records` reads. So the console puts an answer into a zone in one
+  step, through the route of `09-authoritative-zones/07-zone-types.md` that exists.
+- `tadoru dig` asks the same from the command line, in its own process. It needs no running
+  server.
+- The route has limits. Only an operator or an admin calls it. The whole server takes one query at
+  a time, and 60 in any minute. It refuses loopback, link-local, multicast and broadcast
+  addresses, apart from the DNS listeners of this server on loopback. It never shows the body of
+  an HTTP reply, or the octets of a reply that does not read.
+- The limits bound the route. They do not make it harmless. An operator can still scan the DNS
+  ports of the private network slowly, within the rate, and the rule of the target cannot see
+  where the network translates or routes an address. "What the limits do not do" says so.
+
+A query of the DNS client is one question that a person asks of a server that they name. The
+target is that server: an address, a port, and for an encrypted transport the name that its
+certificate must hold. An attempt is one exchange over one transport. A query has one attempt, or
+two where a UDP reply was cut short and the query asks again over TCP.
+
+## Why
+
+The DNS client page of the console waits for this feature. Its exit criterion in
+`tadoru-console/docs/07-parity/00-phase.md` reads "The DNS client page asks a server over UDP,
+TCP, DoT, DoH and DoQ". Its row in "Where each function goes" is "The DNS client, and an answer
+into a zone", on the page Tools, DNS client. The row "A DNS client that asks any server over any
+transport (11.03)" of `tadoru-console/docs/99-reference/server-requests.md` names the need. Gap E12
+of `99-reference/admin-portal-gaps.md` asks for diagnostics, and names this file.
+
+Without it:
+
+- An operator who wants to know what a forwarder answers needs a shell and a tool that speaks the
+  transport. Few machines have a client for DoQ.
+- The console cannot show why a name answers what it answers at its source.
+- A record that an operator wants to copy from another server into a zone is typed by hand.
+
+This was feature 07 of phase 18, `07-dns-client.md`: "built-in DNS client API (resolve + import
+responses to local zones), the `tadoru dig` subcommand". That file was never written. ADR-101
+moved the feature here.
+
+## Spec
+
+The DNS client sends one query and reads one reply. The rules of each transport:
+
+- [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 4: the message. Section 4.1.1:
+  a reply has QR set, the opcode of the query and its ID. Section 4.2.1: a datagram reply with TC
+  (the bit that says the message was truncated) is cut short, and the client can ask again over
+  TCP.
+- [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) section 8: over TCP, each message has
+  a length of two octets in front.
+- [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891): the OPT record, its payload size, the
+  DO bit, and the extended response code.
+- [RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) section 3.1: DoT on port 853.
+  [RFC 8310](https://datatracker.ietf.org/doc/html/rfc8310) section 5: the strict profile, which
+  checks the certificate against the name of the server (review DC-A-020).
+- [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484) sections 4.1 and 6: DoH sends the
+  message with `POST` as `application/dns-message`, and the reply has that type. Section 4.1 asks
+  for an ID of 0.
+- [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250) sections 4.1.1 and 4.2.1: DoQ on port
+  853, with the ALPN (Application-Layer Protocol Negotiation) `doq`. Each query has one stream, a
+  length of two octets in front of the message, and an ID that must be 0.
+- [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914): Extended DNS Errors, which the answer
+  shows with their code and their text.
+- [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) section 5: the generic form of a type
+  that a zone file does not write in its own form, `\# <length> <hex>`.
+- [RFC 6052](https://datatracker.ietf.org/doc/html/rfc6052) section 2: NAT64 (the translation of
+  IPv6 to IPv4). Its well-known prefix `64:ff9b::/96` holds an IPv4 address in its last 32 bits.
+  Section 2.2 places the IPv4 address by the length of the prefix, from 32 to 96 bits, and skips
+  bits 64 to 71 (review DC-A-002).
+- [RFC 8215](https://datatracker.ietf.org/doc/html/rfc8215): the prefix `64:ff9b:1::/48` for
+  local use, inside which a network chooses any length of RFC 6052.
+- [RFC 3056](https://datatracker.ietf.org/doc/html/rfc3056) section 2: 6to4, `2002::/16`, with an
+  IPv4 address in bits 16 to 47. [RFC 4291](https://datatracker.ietf.org/doc/html/rfc4291) section
+  2.5.5: the compatible form `::a.b.c.d` and the mapped form `::ffff:a.b.c.d`.
+  [RFC 7915](https://datatracker.ietf.org/doc/html/rfc7915): the translated form
+  `::ffff:0:a.b.c.d`.
+- [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457): each refusal is a problem with a
+  stable rule token.
+
+No RFC defines a DNS client of a management API.
+
+## Design
+
+Crates: `core` for the form of a target, which `config` and this feature share. `core` also holds
+the rule of the target, which `resolver`, `api` and the binary can all read
+(`tadoru_core::destination`). `resolver` for the query, over each transport. `zone` for the line of
+a record that a zone reads. `api` for the route, its checks, its admission and the shape of its
+answer. `tadoru` for the task that answers
+the route, the resolution of a host name, the log line, the metric and `tadoru dig`.
+
+`api` does not depend on `resolver` or on `pipeline` (`00-project/01-architecture.md`). So the
+route sends its query over a channel to a task of the binary. The cache routes and the search of
+the blocking lists do the same (`06-advanced-cache/04-cache-api.md`).
+
+Names. The route is `/api/dns-client`, the name of the console page. In code,
+`tadoru_core::ClientTarget` is the target as the request writes it, and
+`tadoru_core::destination::client_allowed` is its rule. `resolver::dns_client` holds four types:
+`ClientQuery`, the checked question and target. `Gate`, the rule that `ask` applies. `Attempt`, one
+exchange. `ClientReply`, what the attempts gave. `api` holds `DnsClientControl` for the channel and
+its admission, and the schemas `DnsClientQuery` and `DnsClientReply`. The names stay apart from
+`pipeline::Lookup`, the internal lookup of the server, and from the probe of the DNS-01 wait.
+
+### The request
+
+`POST /api/dns-client` takes a JSON body of 16 KiB at most, the bound of the guard for a small
+body:
+
+```json
+{
+  "server": "https://cloudflare-dns.com/dns-query (1.1.1.1)",
+  "transport": "https",
+  "name": "www.example.com",
+  "type": "AAAA",
+  "class": "IN",
+  "recursion": true,
+  "checking_disabled": false,
+  "dnssec": true,
+  "edns": true,
+  "payload_size": 1232,
+  "tcp_after_truncation": true,
+  "timeout_ms": 3000
+}
+```
+
+| Field                  | Holds                                                                         | Default |
+| ---------------------- | ----------------------------------------------------------------------------- | ------- |
+| `server`               | The target, in the form of an entry of `forwarders`, or a host name (below)    | Required |
+| `transport`            | `udp`, `tcp`, `tls`, `https` or `quic`                                         | `udp`, or the scheme of `server` |
+| `name`                 | The name, in ASCII. An internationalized name is sent as its A-label          | Required |
+| `type`                 | A type by name or number                                                       | `A`     |
+| `class`                | `IN` or `CH`                                                                   | `IN`    |
+| `recursion`            | The RD bit                                                                     | `true`  |
+| `checking_disabled`    | The CD bit                                                                     | `false` |
+| `dnssec`               | The DO bit of the OPT record                                                   | `false` |
+| `edns`                 | Whether the query carries an OPT record                                        | `true`  |
+| `payload_size`         | The payload size of the OPT record, 512 to 4096                                | 1232 where `edns` is true |
+| `tcp_after_truncation` | Whether a UDP reply with TC is asked again over TCP                            | `true`  |
+| `timeout_ms`           | The time of one attempt, 100 to 5000 ms                                        | 3000    |
+
+**The form of a target (reviews DC-P-010 and DC-A-003).** The text of a `forwarders` entry is read
+today by a private function of `config/src/server.rs`. `core` holds its parts:
+`EncryptedForwarder`, `Encryption`, `UrlPath` and the name of a certificate. Task 3 moves the reader
+into `tadoru_core::Forwarder::parse(text) -> Result<Forwarder, ForwarderError>`, with no change of
+behavior, and `config` calls it. That reader refuses an encrypted entry with no addresses, and a
+plain entry is a socket address. So it cannot read a host name, and it does not change for one.
+
+The target of the DNS client is a type of its own, beside it:
+
+```rust
+pub enum ClientTarget {
+    /// An entry that `Forwarder::parse` reads, with its addresses.
+    Entry(Forwarder),
+    /// A host name that waits for its lookup, with the transport, the port and the DoH path.
+    Named { transport: ClientTransport, name: HostName, port: u16, path: Option<UrlPath> },
+}
+```
+
+`ClientTarget::parse(text, transport)` reads `Forwarder::parse` first. Where that fails because the
+text names no address, it reads a host name: `dns.google`, `dns.google:5353`, `tls://dns.google`,
+`https://dns.google/dns-query` or `quic://dns.google:8853`. The route and `tadoru dig` call it, so
+the two read one syntax. The parts keep their rules:
+
+- The default port is 53 for `udp` and `tcp`, 853 for `tls` and `quic`, and 443 for `https`.
+- A TLS or QUIC target on port 53 is refused, as RFC 7858 and RFC 9250 keep that port for plain
+  DNS. A plain target takes a port from 1 to 65535.
+- A host name follows the rule of the name of a certificate, so `resolver.123` is refused.
+- An `https` target needs its path. A `tls` or `quic` target refuses one.
+
+The checks, each a `422` that names its field in `setting`:
+
+- `server` reads through `ClientTarget::parse`. It is an address with a port or without one, or
+  `tls://`, `https://` or `quic://` with the name of the certificate and the addresses in
+  parentheses. It can also be a host name with no addresses, alone or after a scheme (decision 4).
+- `transport` agrees with `server`. An entry with a scheme takes that transport, so `transport` is
+  absent or the same word. A plain address takes `udp` or `tcp`. An `https` entry needs its path.
+- An entry names one to eight addresses. The query goes to the first that the rule of the target
+  takes, and the answer names it.
+- `name` reads as a name (`dns_proto::Name`), 255 octets at most in its wire form.
+- `type` is refused where it is `AXFR`, `IXFR`, `OPT`, `TKEY`, `TSIG`, `MAILA` or `MAILB`. A zone
+  transfer is several messages, and the others are not a question. `ANY` is a question.
+- `class` is `IN` or `CH`. `CH` serves the questions of a server about itself, such as
+  `id.server` TXT.
+- `dnssec` with `edns` false is refused, because the DO bit lives in the OPT record. So is an
+  explicit `payload_size` with `edns` false. An absent `payload_size` with `edns` false is no
+  refusal: the query has no OPT record (review DC-P-015).
+- An unknown field is refused, as on every body of the API (`deny_unknown_fields`).
+
+The body is the question and the target alone. A caller never sends the octets of a message, so
+the route never carries a message that it did not build. The opcode is QUERY. The ID is random
+for UDP, TCP and DoT, and 0 for DoH and DoQ. The name keeps the case that the caller wrote.
+
+### Who can ask
+
+`operator` or `admin`, through `writer` (decision 1, Zeus decision 270). A viewer is refused with
+`403`. A session sends `x-csrf-token`, as on every route that is not a read. The kernel's word on
+the socket does not prove a caller here, because no command uses the route (ADR-093 point 2). So
+the row of the guard needs a credential on the socket too (review DC-P-014). `tadoru dig` asks in
+its own process (decision 2). `manual/accounts.md` adds the DNS client to what an operator can do
+(review DC-A-012).
+
+This is a new power of an operator, and not the same as one that the operator has (review of
+question 1). The checks of `forwarders` refuse three things: the wildcard address, port 0, and a
+listener of this node, by its address and its port (`config/src/check.rs`, `destination`, and
+`config/src/cross_file.rs`). So `forwarders = ["127.0.0.1:22"]` passes them today (review
+DC-A-009). But an entry serves every query of the clients, and the operator reads no reply of it.
+The route lets a person choose the target for each question, and read each reply at once. That is
+the power of a diagnostic tool, bounded below. A viewer does not get it.
+
+### The rule of the target
+
+The rule holds each attempt, not only the request (review DC-P-003). It is pure, and it lives in
+`tadoru_core::destination`, so `resolver`, `api` and the binary read one rule (review DC-A-001).
+`destination::client_allowed(address, port, transport, listeners, nat64) -> Result<(), Refusal>`
+holds it (decision 3, Zeus decision 271). Its five steps:
+
+1. The address is canonical first: an IPv4 address in its mapped IPv6 form is the IPv4 address,
+   as `sendable` reads it.
+2. A form of translation holds an IPv4 address, and the IPv4 address meets the rule (reviews
+   DC-P-001 and DC-A-002). The rule reads the IPv4 address with the logic of RFC 6052 section 2.2
+   that `tadoru_core::Rebinding` uses (`rebinding.rs`, `embedded_ipv4`). Task 4 makes that logic
+   a public helper of `destination`, which `Rebinding` then calls, so the two never differ. The
+   forms:
+   - the well-known prefix `64:ff9b::/96`
+   - each prefix of `rebind_nat64` of the snapshot that runs, at its own length
+   - inside `64:ff9b:1::/48`, a network chooses its length (review DC-C-001, decision 12). The rule
+     reads the four layouts of RFC 6052 whose prefix fits inside the /48: 48, 56, 64 and 96 bits.
+     The layouts of 32 and 40 bits are left out. They put the `1` of the prefix into the IPv4
+     address, so they read `0.1.x.x` for every address. The address is refused where any of the four
+     layouts gives an IPv4 address that the rule refuses. A `rebind_nat64` prefix that covers the
+     address decides its layout instead, so the rule then reads that layout alone.
+   - the translated form `::ffff:0:a.b.c.d`, the compatible form `::a.b.c.d`, and 6to4
+     `2002::/16`. The compatible form leaves out `::` and `::1`, as
+     `dns_proto::ip_net::embeds_ipv4_address` does, so `::1` stays the IPv6 loopback (review
+     DC-A-005).
+   So `64:ff9b::a9fe:a9fe` and `64:ff9b:1:a9fe:a9:fe00:808:808`, which a translator sends to
+   `169.254.169.254`, are refused.
+3. The address passes `dns_proto::ip_net::sendable`. That refuses unspecified and the rest of
+   `0.0.0.0/8`, loopback, link-local (the metadata service of most clouds is at
+   `169.254.169.254`), multicast, and the IPv4 broadcast address. A private address passes.
+4. One exception, for loopback alone. A loopback address passes where a DNS listener of this
+   server is bound there, at that port, for the transport of the attempt. `listeners` is a list of
+   `tadoru_core::destination::DnsListener`, each an address, a port and a transport (review
+   DC-C-002). It is the list of the listeners that the binary holds bound now, not the text of
+   `node.toml`. The binary's own `Listeners` stays private to the binary: its listener reconciler
+   publishes the descriptors on a `tokio::sync::watch` channel after each bind and each close. A
+   listener of the wildcard address `0.0.0.0` counts as `127.0.0.1`, and one of `::` as `::1`. No
+   other address that the rule refuses passes because a listener names it.
+5. Each attempt meets the rule for its own transport. A UDP attempt that passes on a listener of
+   UDP alone does not make the TCP attempt after TC pass. Where the TCP attempt is refused, the
+   reply holds the UDP attempt, and the TCP attempt with the outcome `refused` and the rule.
+
+`sendable` itself does not change. The recursive walk and the configuration keep their rule, and
+the DNS client adds steps 2, 4 and 5 around it.
+
+**Where the rule runs (review DC-A-001, decision 8).** `api` has no set of the bound listeners.
+Only the binary holds them (`tadoru/src/listeners.rs`). So the binary runs the rule:
+
+- The task runs the rule on the addresses that the request names, before any packet and before
+  any lookup. Where no address passes, the task answers `Refused` with each address and its rule.
+  The handler answers `422 target-refused`, and the window is not charged. The task writes the log
+  line of the refusal.
+- `ask` runs the rule again before each socket opens, through its `Gate` (below), so the retry over
+  TCP and a looked-up address meet it too.
+
+The listener of an attempt. The rule reads the set of listeners as the attempt starts. A listener
+that closes between the check and the connect frees its port, and another process of the machine
+can bind it in that moment. The window is the time of one connect on loopback. The doc does not
+claim more.
+
+### Admission, time and size
+
+**The admission (decision 5, Zeus decisions 272 and 278).** `DnsClientControl` sits in `ApiState`.
+So one instance holds every account, every token and every listener of the API. These are the
+socket, the TCP doors of `api_listen` and the console listener. It holds one permit, as
+`SearchControl` does, and a window of 60 queries over the last 60 seconds (review DC-P-004). The
+order (review DC-A-016):
+
+1. The handler checks the body. A refusal of the checks charges nothing.
+2. It takes the permit. A second query while one runs is `429 dns-client-busy` with
+   `Retry-After: 1`, and charges nothing.
+3. It looks at the window. A query past it is `429 dns-client-rate`, with `Retry-After` in seconds
+   until the window has room. The permit goes back at once.
+4. It sends the query, the permit and a handle of the window to the task.
+5. The task runs the rule of the target on the addresses of the request. Where none passes, it
+   answers `Refused`, the handler answers `422 target-refused`, and the window is not charged.
+6. Otherwise the task accepts. It charges the window itself, through the handle, before any lookup
+   and any packet. So a query that the task accepts is charged, whether the handler waits or not.
+   The permit serializes steps 3 to 6, so no other query charges the window between the look and
+   the charge.
+
+The burst is accepted. 60 quick queries in a row are taken, and the 61st is refused.
+
+**The path of the permit (review DC-A-008).** The permit travels inside the query to the task. The
+permit of a search does the same (`api/src/search.rs`). The task holds it until the last socket of
+the query is closed. It hands it back with the octets of the reply. The handler moves it into the
+blocking closure of the conversion, and it drops at the end of the conversion. The handler can be
+gone. Then the permit drops at the end of the task, after its last socket closes. So the permit
+covers the network work and the conversion, and never goes back while a socket of the query is open.
+
+**Each query is a task of its own.** The task of the binary that reads the channel spawns one task
+for each query. `tadoru/src/search_route.rs` does the same for a search. So a panic fails that query
+alone, which answers `503 dns-client-unavailable`, and the next query runs.
+
+What one query costs, in three units:
+
+| Unit          | One query                                                                       |
+| ------------- | ------------------------------------------------------------------------------- |
+| API requests  | One                                                                             |
+| DNS queries   | One or two of the DNS client, and the lookups of a host name where `server` is one |
+| Packets       | One datagram each way over UDP, more over TCP, and a handshake of several over TLS and QUIC |
+
+The lookup of a host name goes through the resolver of this server, for AAAA and for A. A name that
+is not in the cache can take the queries of one resolution for each, within the deadline below.
+That is up to 64 for each type in the recursive mode, so up to 128 in all
+(`05-recursive-resolver/01-iterative-resolution.md`, review DC-A-015).
+
+**The deadline (reviews DC-P-006 and DC-A-016).** One absolute deadline holds every step of a query:
+the lookup of a host name, each connect and handshake, each attempt and the retry over TCP. The
+task accepts the query at step 6, and the deadline is 15 seconds after that moment. So the time of
+the read of the accounts and of the body does not count in it. Each step takes the smaller of its
+own allowance and the time left:
+
+- the lookup of a host name: `timeout_ms` for AAAA and A together, which run at the same time. A
+  timeout of the task wraps them, because `flatten_lookup` holds the deadline of the resolver and
+  not one of the route.
+- each attempt: `timeout_ms`, 5 seconds at most
+- the retry over TCP: only where 100 ms are left at least. Otherwise its outcome is `timeout` with
+  "no time was left"
+- the network part, the lookup and the attempts, ends one second before the deadline. That second
+  is kept for the conversion (review DC-C-003).
+
+So a query does three steps of 5 seconds at most, inside 15 seconds. The task hands the absolute
+deadline back with the octets of the reply, and the handler converts by it. The route's budget has
+four parts, 29 seconds in all, inside the 35 seconds of a request:
+
+- 3 seconds for the read of the accounts (ADR-336)
+- 10 seconds for the body
+- 15 seconds for the query
+- one second of the wait for the task
+
+The handler waits for the task until the deadline and one second more, then answers
+`503 dns-client-unavailable`. The task ends the query at the deadline, whether the handler waits or
+not.
+
+**The size (reviews DC-P-007 and DC-P-008).**
+
+- Over UDP, the task reads into a buffer of 4097 octets. A datagram of 4097 octets is longer than
+  any reply of a payload of 4096. The task does not read its first 4096 octets as a message. It
+  drops the datagram and counts it, as any datagram that does not answer (below).
+- Over TCP and DoT, the length field gives the size, 65535 octets at most.
+- Over DoQ, the length field of two octets comes first on the stream, and the stream holds 65537
+  octets at most (`resolver/src/doq.rs`). A message past 65535 octets, or a length field that does
+  not match the stream, is `malformed` (review DC-A-020).
+- Over DoH, the body is read with a bound of 65535 octets and one more. A body past the bound is
+  `malformed`, and the task never reads its prefix as a message.
+- The conversion to JSON has its own bounds, because a message of 65535 octets with compressed
+  names can write megabytes. The conversion stops past 4,096 records in all, or past 1 MiB of text
+  in the names and the data that it writes. The reply then holds the header and the counts of each
+  section, with the outcome `too-large`, and no record.
+- The conversion runs on a blocking thread, by the deadline, under the permit (review DC-C-003):
+  - Where the deadline is past before the closure starts, the closure does nothing but drop the
+    permit. The handler then sets a flag that the closure reads first, so queued work that nobody
+    waits for never runs.
+  - The running conversion reads the deadline after each 256 records. Where it is past, the
+    conversion stops.
+  - In both cases the answer is `200` with the outcome `timeout` of the query, the attempts with
+    their own outcomes and times, no `message`, and the problem "no time was left to convert the
+    reply".
+
+### The query
+
+`resolver::dns_client::ask(query: &ClientQuery, gate: Gate<'_>, transports: &Transports, deadline)
+-> ClientReply` sends the question and reads the reply (decision 6). It reuses the parts of the
+forwarder code that send and receive, and none of its pools or its retries.
+
+**The gate (review DC-A-004).** `ask` checks `gate` before each socket opens, the retry over TCP
+included:
+
+```rust
+pub enum Gate<'a> {
+    /// The rule of the route: the reader of the bound DNS listeners, and the prefixes of
+    /// `rebind_nat64` of the snapshot that accepted the query.
+    Route { listeners: &'a watch::Receiver<Arc<[DnsListener]>>, nat64: &'a [IpNet] },
+    /// No rule: `tadoru dig`, which speaks for the person who runs it.
+    Local,
+}
+```
+
+The task of the binary passes `Gate::Route`, and `tadoru dig` passes `Gate::Local`. Before each
+socket opens, `Gate::Route` reads the list that the reader holds at that moment. A listener can
+close between the UDP attempt and the retry over TCP. After the reconciler publishes its close, it
+no longer makes the retry pass (review DC-C-002).
+
+**What it does not take from a forwarder.** No case randomisation, so the reply shows the case of
+the caller. `case::read_reply` is not used, because it writes the case of the query over the names
+of the reply (review DC-P-009). No retry without the OPT record after a `FORMERR`. No second
+address. No pool of connections. The person sees what the server answered.
+
+**The retry over TCP.** A UDP reply can have TC set, where `tcp_after_truncation` is true. The query
+then asks again over TCP, to the same address and port, after the rule of the target for TCP. The
+reply holds both attempts. Where the TCP attempt fails, `message` is the UDP reply with TC set, and
+the TCP attempt holds its outcome.
+
+**One connection for each attempt (review DC-P-005).** Each pool of `Dot`, `Doh` and
+`Doq` starts a connect in a task of its own. That task has the five seconds of `CONNECT_LIMIT`
+(`connections.rs`, `Pool::get`). The pools keep the connection. The DNS client cannot use them: an
+attempt of 100 ms ends and leaves the connect running. So each transport gains a function for one
+exchange, with the parts of the pool that make and use a connection:
+
+- The attempt owns its socket, its connection and the task that drives it. At its end, whatever the
+  outcome, it closes the connection and ends the driver task. A QUIC endpoint closes with no wait
+  for the drain past the deadline.
+- Each socket takes its place in the `SocketBudget` of the server, as a forwarder socket does, and
+  keeps it until the socket closes.
+- No connection serves a second attempt or a second query. So the time of an attempt holds its
+  handshake, and the reply says how much of it was the handshake.
+- The task answers the handler after every socket of the query is closed. So the permit never goes
+  back while a socket of the query is open.
+
+**What a reply must be (reviews DC-P-009, DC-A-006 and DC-A-007).** A reply answers the attempt
+where each of these holds:
+
+- QR is set, and the opcode is QUERY.
+- The question count is 1, and the question is the one asked: the same type, the same class, and the
+  same name, compared without case. The reply keeps the case that the server wrote.
+- The ID is the ID of the query over UDP, TCP and DoT, and 0 over DoH and DoQ.
+
+Over UDP, the socket is connected to the target, as the socket of a forwarder is
+(`resolver/src/client.rs`). So the kernel drops a datagram from another address or port before the
+task reads it, and nothing counts it. The connect also lets an ICMP refusal reach the attempt, which
+gives `unreachable`. A datagram from the target that breaks a rule, the ID included, does not end
+the attempt. It is dropped and counted in `dropped_datagrams`, and the attempt waits for its reply
+until its deadline. An off-path sender who guesses the ID then loses the attempt nothing. Where the
+attempt ends at its deadline, its `problem` names the last rule that a dropped datagram broke.
+
+Over TCP, DoT, DoH and DoQ, the reply on the stream is the reply, and a reply that breaks a rule is
+`malformed`.
+
+**The outcomes of an attempt (review DC-P-015).**
+
+| Outcome       | Means                                                                          |
+| ------------- | ------------------------------------------------------------------------------ |
+| `answered`    | A reply that answers the attempt came back, whatever its response code         |
+| `timeout`     | Nothing that answers came back by the end of the attempt, or no time was left  |
+| `unreachable` | The connection was refused, or the network said that there is no route         |
+| `refused`     | The rule of the target refused this attempt, such as the TCP after TC          |
+| `tls`         | The handshake failed, the certificate did not pass, or the machine has no trust store that the server reads |
+| `http`        | A DoH reply that is not `200` with `application/dns-message`                   |
+| `malformed`   | A reply on a stream that is not a reply to the attempt, or that passes a bound |
+| `local`       | The attempt did not start here: no place in the `SocketBudget`, or the bind of a socket failed (review DC-A-010) |
+
+The outcomes of the query, beside those of its attempts:
+
+| Outcome      | Means                                                                            |
+| ------------ | -------------------------------------------------------------------------------- |
+| `unresolved` | The host name of `server` gave no address: a response code other than NOERROR, no A or AAAA, or `Lookup::Skipped`, where the server had no room for the lookup |
+| `refused`    | The host name gave addresses, and the rule refused each of them                  |
+| `too-large`  | The reply passed the bounds of the conversion                                    |
+
+A failure of the target is a result of the query, not a failure of the route. So the route answers
+`200` with the reply for each outcome, and a problem only where the route did not ask.
+
+### TLS and the name of the certificate (decision 7, review DC-P-010)
+
+DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
+forwarders (`resolver::TlsClients`).
+The binary reads them from the trust store of the machine. No field turns the check off. A
+certificate that does not pass is the outcome `tls`, with the reason of rustls. A query never goes
+on in plain DNS after a failure of TLS.
+
+- A target whose name is an IP address, such as `tls://1.1.1.1 (1.1.1.1)`, needs the address in a
+  subject alternative name of the certificate, and the handshake sends no server name.
+- A target with a host name connects to the pinned address, sends the host name as the server
+  name, and checks the certificate against the host name.
+- A machine with no trust store that the server reads gives the outcome `tls` with that reason, and
+  no packet leaves.
+- A test server with a certificate of a private authority passes where the trust store of the
+  machine holds that authority.
+
+### DoH and HTTP (review DC-P-002)
+
+DoH sends `POST` with the message as its body, to the path of the entry, as RFC 8484 allows.
+
+- It connects to the pinned address alone. The host of the request is the name of the target.
+- It follows no redirect. A reply of `3xx` is the outcome `http`, with its status, and the task
+  opens no connection to its `Location`.
+- A reply that is not `200` with `application/dns-message` is `http`, with its status code and its
+  content type. A reply with that type that does not read is `malformed`. In both, the answer holds
+  no octet of the body.
+
+So the most that the route makes a web server receive is a `POST` with a DNS body to a path. The
+route reads nothing of it but its status code and its content type.
+
+### A server named by its host name (decision 4, review DC-P-002)
+
+`server` can be a host name with no addresses, such as `dns.google` with `transport = "tls"`, or
+`https://dns.google/dns-query`. The task resolves the name before the query, inside the deadline:
+
+- It asks this server, as the server itself, through `DnsService::flatten_lookup`, for AAAA and A
+  at the same time. Such a lookup writes no row of the query log and counts as no client's query,
+  as the wait of DNS-01 does (`tadoru/src/dns01_wait.rs`).
+- The lookup meets the rebinding check of this server (review DC-A-015). `lookup_as_server` puts an
+  answer from outside through it, and `rebind_protection` is on by default. So a name that a
+  forwarder answers with a private address comes back as SERVFAIL, and the query is `unresolved`.
+  Its `problem` says that the rebinding check can be the cause. The way through is the address
+  itself in `server`. `manual/dns-client.md` says so.
+- It takes the first address that the rule of the target takes, IPv6 first. The address is pinned:
+  every attempt of the query, the retry over TCP included, connects to that numeric address. Nothing
+  looks the name up again. The host name serves the certificate and the host of DoH alone.
+- Where some addresses pass the rule and others do not, the first that passes is taken. Where none
+  passes, no query leaves. The lookup came after the admission. So this is the outcome `refused` of
+  the query, with each address and its rule, and not a `422`.
+- A name that gives no address is `unresolved`, with the response code, and no query leaves.
+- The reply names the host name, every address that the lookup gave, and the address that the query
+  used.
+
+`forwarders` refuses a name, because the forwarder is the resolver that looks the name up. The DNS
+client is not that resolver. It can ask this server.
+
+### The answer
+
+`200` with `DnsClientReply`. The schema names each field, and no field holds raw octets of a reply
+(review DC-P-008):
+
+- `server`: the address and the port that the query went to, the name of the certificate for an
+  encrypted transport, and the path for DoH. Where the request named a host name, also that name,
+  the addresses that it gave, and the address taken.
+- `outcome`: the outcome of the query, `answered` where an attempt answered.
+- `attempts`: for each attempt, `transport`, `outcome`, `problem` (a text, for an outcome other than
+  `answered`), `handshake_us`, `elapsed_us`, `size` (the octets of the reply), `status` and
+  `content_type` for a DoH reply, and `dropped_datagrams` for UDP. `elapsed_us` of the last
+  attempt is "the time it took".
+- `message`: the message of the last attempt that answered, or absent. It holds:
+  - `id`, `opcode`, and `rcode` as a word with the extended code of the OPT record joined in, such
+    as `NOERROR` or `BADVERS`
+  - `flags`: `qr`, `aa`, `tc`, `rd`, `ra`, `ad`, `cd`
+  - `question`, and `answer`, `authority` and `additional`, each a list of records
+  - `edns`: the version, the payload size, the DO bit, the Extended DNS Errors with their code,
+    their name and their text, and the other options by their code and their length. Absent where
+    the reply has no OPT record.
+  - `counts`: the four counts of the header, which `too-large` keeps
+- Each record holds `owner`, `ttl`, `class`, `type` and `data`, the presentation form of its data.
+- The TTLs are the TTLs that the server sent. A DoH reply can carry an `Age` header, and the
+  forwarder takes it off the TTLs (`resolver/src/doh.rs`). The DNS client does not. The attempt
+  holds `age`, the value of the header, apart (review DC-A-021, decision 10).
+
+**The line for a zone (review DC-P-011).** `Record`'s `Display` writes the presentation form of
+every type it knows. The reader of a zone file reads the presentation form of the types of its list
+`HELD` alone. It reads every other type in the generic form of RFC 3597. MINFO is known to
+`dns-proto` and not in `HELD`, so its presentation form does not read in a zone. So the line comes
+from the writer of the zone export, `zone::export::write_data`, which writes each type in the form
+that the reader reads. Task 11 makes it public in `zone` as `zone::record_line(record) -> String`,
+which writes the owner in full, the TTL, the class, the type and that data.
+
+- A record has `zone_line` where a zone can hold it: class `IN`, and a type that the record change
+  takes. The record change refuses the SOA, an ANAME by this route, and each type that a signer
+  makes (`signer-type`). `zone::addable(record_type)` holds that list, shared with the record
+  change.
+- `zone::addable` also refuses each type that a zone file cannot hold as data: types 0 and 65535,
+  the pseudo types, and 128 to 255 (`not_record_data` in `zone/src/master.rs`, review DC-A-011).
+- Every other record has `zone_line` absent, and `not_addable` gives the reason: `class`, `soa`,
+  `aname`, `signer-type`, `opt` or `not-data`.
+
+**Into a zone.** The console takes the `zone_line` of the records that the person picks. It sends
+them in `add` of `POST /api/zones/{id}/records`, with the `Idempotency-Key` and the `If-Match` that
+the record change needs. That route judges each line as it judges every line. An owner outside the
+zone is `outside-zone`, and a lifetime that differs from the set of the zone is `lifetime-differs`.
+So this feature adds no route for it. The old plan of phase 18 named an "import of responses to
+local zones". The record change is that import, with every rule of the record change.
+
+### The log and the metric (review DC-P-013)
+
+The task of the binary owns the log line and the metric, because it runs the query to its end. The
+handler can go away before that.
+
+- The channel carries the actor with the query: the account name, or `token:<id>`, 64 octets at
+  most.
+- At the end of each query, the task writes one line at `info`: the actor, the address and the
+  port, the transport, the type, the outcome of the query and of each attempt, and the time.
+- A request that the rule of the target refuses at step 5 of the admission writes its line at
+  `warn`, from the task too, with each address and its rule. So every refusal of a target has a
+  line, and the handler writes none (review DC-A-001).
+- The task reads `store_names` from the snapshot that runs at the moment it writes the line. It
+  does not use the value of the start of the query. With it on, the line holds the name of the
+  question, the host name of the target, and the text of each `problem`. With it off, the line holds
+  none of the three, because a host name and a text of rustls can hold a name. It holds the words of
+  the outcomes alone.
+- A query to a listener of this server is a query of a client there, and the query log holds it as
+  any other.
+- A query of the DNS client is no command, so it writes no audit row.
+- `dns_client_attempts_total{transport,outcome}` counts the attempts, with the outcomes above, so a
+  query with a retry counts two (review DC-A-019, decision 11). The task writes it.
+  `manual/observability.md` names it once, in task 14.
+
+### `tadoru dig` (decision 2)
+
+`tadoru dig` asks a server from the command line, in its own process, with the same code:
+
+```bash
+tadoru dig www.example.com AAAA
+tadoru dig --server 'tls://dns.quad9.net (9.9.9.9)' example.com MX --dnssec
+tadoru dig --server 192.168.1.1 --transport tcp router.home.arpa
+tadoru dig --json www.example.com
+```
+
+- The flags follow the fields of the request: `--server`, `--transport`, `--class`,
+  `--no-recursion`, `--checking-disabled`, `--dnssec`, `--no-edns`, `--payload-size`,
+  `--no-tcp-retry` and `--timeout`. The name and the type are the two arguments. `--server` reads
+  through `ClientTarget::parse`, as the route does (review DC-C-005).
+- Without `--server`, it asks this server: the first address of `listen` in `node.toml` of the
+  config root, with a wildcard address read as loopback. Without a config root, it asks
+  `127.0.0.1:53`.
+- It needs no running server, no account and no socket. It speaks for the person who runs it, as
+  any DNS tool on the machine does. So the rule of the target, the admission and the role of the
+  route do not apply to it. A host name of `--server` resolves through the resolver of the
+  machine, and the address is pinned in the same way.
+- It keeps every check of a certificate. It reads the trust store of the machine, as the server
+  does (`tadoru/src/trust_store.rs`).
+- The output is the sections of the message as text, with the times, the transport and the server.
+  The text of a server can hold anything, such as the extra text of an Extended DNS Error. So the
+  output escapes each control character (C0, DEL and C1) in that text and in each `problem`, as
+  `\x1b`. Names and data come in their escaped presentation form (review DC-A-014). `--json`
+  escapes them as JSON does.
+  `--json` prints `DnsClientReply`, the answer of the route.
+- The exit code is 0 for `answered`, whatever the response code, and 1 for every other outcome.
+
+### What the limits do not do
+
+The rules above bound the route. They do not make it harmless, and the manual says so:
+
+- An operator can scan the DNS ports, and any other port over UDP and TCP, of the private network:
+  60 targets a minute, one at a time. A `timeout` and an `unreachable` tell a closed port from a
+  silent one. The limits make a scan slow and logged, not impossible.
+- The rule reads the address that the route sends to. A network can translate or route that
+  address to another one: a NAT64 gateway with a prefix of its own, a port forward of a router, or
+  a host that relays. The rule knows the well-known prefixes and the prefixes of `rebind_nat64`
+  alone. The firewall of the network is what protects a service behind such a path.
+- Some metadata services of clouds sit at addresses that the rule takes (Zeus decision 279). The
+  IPv6 service of one cloud is at `fd00:ec2::254`, a unique local address. Another cloud answers at
+  `100.100.100.200`, in the shared address space. The rule refuses neither, because each range also
+  holds real DNS servers of networks. The harm is small: a metadata service speaks plain HTTP, so
+  DoT, DoH and DoQ fail at the handshake, and the route never shows a body. But the rule does not
+  cover them (review DC-A-017).
+- DoH makes a web server at the target receive a `POST` with a DNS body. A web server whose `POST`
+  to a path does something receives it.
+- A listener of this server on loopback that closes during an attempt frees its port for a moment,
+  until the reconciler publishes the close.
+- Inside `64:ff9b:1::/48`, the rule refuses some addresses that reach a public server (decision 12).
+  The rule cannot know the layout of the network, so it refuses where any of the four layouts gives
+  a refused IPv4 address. A network that uses a /96 prefix often has zeros after the /48. The /48,
+  /56 and /64 layouts then read its addresses as `0.0.x.x` or `0.0.0.x`, which the rule refuses. The
+  way through is to write the prefix of the network in `rebind_nat64`. The rule then reads the
+  layout of that prefix alone.
+
+### The routes of this feature
+
+| Method and path                | Role                  | What changes                                     | Console page                       |
+| ------------------------------ | --------------------- | ------------------------------------------------ | ---------------------------------- |
+| `POST /api/dns-client`         | `operator` or `admin` | New: one question to one server                  | Tools, DNS client                  |
+| `POST /api/zones/{id}/records` | As today              | Nothing: it takes the `zone_line` of the records | Tools, DNS client, "Add to a zone" |
+
+The answers of `POST /api/dns-client`:
+
+| Status | Body              | When                                                                     |
+| ------ | ----------------- | ------------------------------------------------------------------------ |
+| 200    | `DnsClientReply`  | The route asked, whatever the outcome of the target                      |
+| 400    | `Problem`         | A body that does not read as JSON                                        |
+| 408    | `Problem`         | The body did not arrive within 10 seconds of the head (review DC-A-010)  |
+| 401    | `Problem`         | No credential, or none that this server knows, on the socket too        |
+| 403    | `Problem`         | A viewer, or a session with no forgery token                             |
+| 413    | `Problem`         | A body past 16 KiB                                                       |
+| 415    | `Problem`         | A content type other than `application/json`                             |
+| 422    | `Problem`         | A field that the checks refuse, or `target-refused`                      |
+| 429    | `Problem`         | `dns-client-busy`, `dns-client-rate`, or the limit of failed attempts    |
+| 503    | `Problem`         | `dns-client-unavailable`: no task answers, the task of the query panicked, or it did not answer in time. `accounts-busy`: the read of the accounts did not end in 3 seconds (ADR-336). `busy`: the budget of the bodies in flight is full |
+
+The route is in `routes::router`, in `PATHS`, and in the OpenAPI document with a `#[utoipa::path]`
+that names every answer. `info.version` moves once for the phase, at its last task that changes a
+type.
+
+### What an operator sees
+
+- The console asks a server and shows the answer, its response code, its sections and the time it
+  took. "Add to a zone" opens the record dialog with the lines of the records that a zone can hold.
+- `tadoru dig` works on any machine where the binary is, with or without a server.
+- A query to a loopback or link-local address, or to a well-known NAT64 form of one, other than a
+  listener of this server, is refused with the rule.
+- A viewer cannot ask, and the socket needs a token for it.
+- The log holds one line for each query, with no name, host name or problem text where
+  `store_names` is off.
+- `dns_client_attempts_total` counts the attempts by transport and outcome.
+- `manual/accounts.md` says that an operator can ask any DNS server through the DNS client.
+- The new refusals have their rows in `manual/troubleshooting.md`: `target-refused`,
+  `dns-client-busy`, `dns-client-rate` and `dns-client-unavailable`.
+- A new page `manual/dns-client.md` says how to ask, what each outcome means, how the limits work,
+  and "What the limits do not do". It goes in the tables of `manual/README.md` and of `README.md`.
+
+### Failure and crash points
+
+1. A target that does not answer: the outcome `timeout` at the end of the attempt, and the route
+   answers `200`.
+2. A client that goes away: the task ends the query at the deadline, writes its log line, and the
+   permit goes back after the last socket closes.
+3. A connect or a handshake that stalls: the attempt ends it at its deadline, and the driver task
+   ends with it.
+4. The task of one query panics: that query answers `503 dns-client-unavailable`, its sockets close
+   as the task unwinds, and the next query runs. The log names the panic.
+5. A reply that does not read, or that passes a bound: the outcome `malformed` or `too-large`, with
+   no panic.
+6. A spoofed datagram from the target's address, with a guessed ID or not: it does not answer the
+   attempt, so it is dropped and counted, and the attempt goes on. The real reply still answers
+   it. A datagram from another address never reaches the task, because the socket is connected.
+7. A DoH server that answers with a web page or a redirect: the outcome `http`, with the status and
+   the type, and no body.
+8. No state. A crash or a restart loses nothing, because the route keeps no store.
+
+### The ADR this feature needs
+
+No ADR is contradicted. But with this route, for the first time, a caller makes this server send
+packets to an address that the caller chooses. So the decision gets an ADR of its own. Task 2
+writes it with the next free number: ADR-338, after the ADR-337 that feature 02 holds (review
+DC-A-018). Its title: "The DNS client asks one server one question for an operator, within limits,
+and `tadoru dig` asks from its own process". Its points:
+
+1. `POST /api/dns-client` takes `operator` or `admin`. The kernel's word on the socket does not
+   prove a caller for it, by point 2 of ADR-093. It is a new power of a diagnostic tool, not the
+   power of `forwarders`.
+2. The target follows `dns_proto::ip_net::sendable` for each attempt, through a pure rule in
+   `tadoru_core::destination`. The IPv4 address inside a form of translation meets the IPv4 rule:
+   the well-known prefixes, and the prefixes of `rebind_nat64`, read by RFC 6052. Inside
+   `64:ff9b:1::/48`, the four layouts that fit in a /48 must each pass, unless a prefix of
+   `rebind_nat64` names the layout. Private addresses
+   pass. The bound DNS listeners of this server on loopback pass for their own transport. The binary
+   runs the rule before any packet, and `ask` runs it before each socket. `sendable` does not
+   change.
+3. One query at a time and 60 in any minute, for the whole server, across every account, token and
+   listener, with the burst taken. The task charges the window as it accepts a query. A target
+   that the rule refuses charges nothing. Each query has one deadline, 15 seconds after it is
+   accepted.
+4. The request holds the question and the target alone, never the octets of a message. A host name
+   is looked up once, and the address is pinned. DoH sends `POST`, follows no redirect, and shows
+   the status and the type of a reply that is not DNS, never its body. No field turns off the check
+   of a certificate.
+5. The task writes one log line for each query, with no name where `store_names` is off, and no
+   audit row.
+6. `tadoru dig` asks in its own process, with no rule of the route, and with every check of a
+   certificate.
+7. The limits do not protect against a translated or routed destination, or a slow scan within the
+   rate. The manual says so.
+
+### Decisions
+
+The maintainer answered the seven questions of the plan on 2026-11-06, with the picks of the draft
+(Zeus decisions 270 to 273).
+
+1. The role: `operator` or `admin`, and a viewer gets `403` (decision 270). Any role was refused,
+   because a read-only account then makes the server send packets inside the network.
+2. `tadoru dig`: in its own process, with every check of a certificate (decision 273). The way
+   through the socket was refused, because `dig` then fails while the server is broken.
+3. The targets: public and private addresses, and the DNS listeners of this server on loopback.
+   Other loopback, link-local, multicast and broadcast addresses are refused (decision 271).
+4. A host name of the server: looked up through this server, with the address pinned, and one
+   deadline across AAAA, A and the exchange (decision 273).
+5. The rate: one query at a time for the whole server, and 60 in any minute. The burst is taken.
+   One limiter holds every account, token and listener of the API (decision 272).
+6. The repeats: one query for each attempt, and one retry over TCP after TC, which a person can
+   turn off. The reply shows both attempts (decision 273).
+7. TLS: no field turns the check of a certificate off (decision 273).
+
+Zeus decided these after the review r1, while the maintainer was away. They are logged for the
+review of the maintainer:
+
+8. Where the rule of the target runs (Zeus decision 278). The handler takes the permit, and the task
+   of the binary runs the rule on the addresses of the request before any packet. It answers
+   `Refused`, and the handler maps it to `422`. The window is charged only after the task accepts.
+   The task writes the log line of a refused request. The pure rule lives in
+   `tadoru_core::destination`. A copy of the listeners in `ApiState` was refused, because a second
+   copy of a set that the binary owns can lag it.
+9. Metadata services at addresses that the rule takes, such as `fd00:ec2::254` and
+   `100.100.100.200`. The doc names them in "What the limits do not do", and the rule adds no
+   refusal for them (Zeus decision 279).
+10. The TTLs of a DoH reply: as the server sent them, with `Age` shown apart.
+11. The metric is `dns_client_attempts_total`, because it counts attempts.
+12. Inside `64:ff9b:1::/48`, the rule reads only the layouts that fit in a /48: 48, 56, 64 and 96
+    bits. It refuses where any of them gives a refused IPv4 address (Zeus decision 280, review
+    DC-C-001). A `rebind_nat64` prefix that covers the address decides its layout, so an operator
+    whose network uses the /48 can name it there.
+
+## Tasks
+
+Each task that adds a route or a field writes `manual/api.md` again, in the same commit:
+`TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. Each task is one commit of about 400
+changed lines of code and docs, with its tests on top. Every part of the route lands before the
+route, so the route lands with its whole behavior (review DC-P-014).
+
+- [x] 1. Docs: this feature file. It passes the size of one commit, as the files of features 01 and
+      02 did, and Zeus takes the size exception for it. In the same commit (review DC-A-018):
+      - the row of phase 11 in `docs/README.md` says that the doc of feature 03 is written
+      - the row E12 of `99-reference/admin-portal-gaps.md` no longer says that the file does not
+        exist
+- [ ] 2. Docs: the ADR of "The ADR this feature needs", in `docs/00-project/02-decisions.md`. In the
+      same commit:
+      - `00-project/01-architecture.md`: the route asks the binary over a channel, `resolver` holds
+        the DNS client, and `core` holds the form and the rule of a target
+      - the row E12 of `99-reference/admin-portal-gaps.md`, as designed
+      - `00-project/03-rfc-index.md`: rows for RFC 3056, RFC 7915, RFC 8215 and RFC 8310 where they
+        have none, as cited
+      - the term "DNS client" in `99-reference/glossary.md`
+- [ ] 3. `core` and `config`: `tadoru_core::Forwarder::parse`, the reader of an entry of
+      `forwarders`, moved from `config/src/server.rs` with no change of behavior. `config` calls it.
+      Tests: every test of the entries of today passes unchanged, and each refusal keeps its words.
+- [ ] 4. `core`: `ClientTarget` and its reader, beside `Forwarder::parse`, and the rule of the
+      target in `destination`: `client_allowed` with its five steps, and the RFC 6052 helper that
+      `Rebinding` now calls. Tests:
+      - each form of `ClientTarget`, its default port for each transport, and each refusal: port 53
+        for TLS and QUIC, an `https` target with no path, and `resolver.123`
+      - each address that `sendable` refuses, and a private address taken
+      - each form of translation, with an allowed and a refused IPv4 address inside. The forms
+        are the /96 prefix, a `rebind_nat64` /64 prefix, the translated and compatible forms, and
+        6to4.
+      - inside `64:ff9b:1::/48`: an address whose four layouts each give an allowed address,
+        taken. A /48 address that carries `169.254.169.254`, refused. `64:ff9b:1::808:808`,
+        refused, and taken where `rebind_nat64` names `64:ff9b:1::/96` (review DC-C-001)
+      - `::1` with a listener there taken, and `::` and `::1` not read as compatible
+      - a loopback listener for its own transport taken, and refused for another transport, for an
+        address of no listener, and after the listener is gone from the list of `DnsListener`
+      - control: every test of `Rebinding` passes unchanged
+- [ ] 5. `resolver`: the pure parts of `dns_client`. `ClientQuery`, `Gate`, the rules of a reply on
+      its octets, and the outcomes. No socket. Tests: each rule of a reply (QR, the opcode, the
+      count, the question with another case, each ID rule), and the case of the server kept.
+- [ ] 6. `resolver`: the attempt over UDP, on a connected socket. It owns its socket from the
+      `SocketBudget`, follows the outbound rules, reads into 4097 octets, holds the deadline, and
+      checks the gate. Tests against a fake server on loopback:
+      - an answer, and the time of the attempt
+      - a datagram from the target with another ID, and one with the right ID and a wrong question,
+        before the real one: each dropped and counted, and the real one answers (review DC-A-007)
+      - a datagram of 4097 octets: dropped and counted
+      - a server that does not answer: `timeout`, with the last rule broken in `problem`
+      - a full socket budget: `local`
+- [ ] 7. `resolver`: the attempt over TCP, and the retry after TC, each through the gate. Tests:
+      - an answer over TCP
+      - a datagram with TC, with and without the retry, with `Gate::Route` and `Gate::Local`, and a
+        retry that the gate refuses
+      - a UDP listener and a TCP listener on loopback, with the TCP listener removed from the watch
+        between the UDP attempt and the retry: the retry is `refused` (review DC-C-002)
+      - a retry that fails: `message` is the UDP reply with TC
+      - a closed port: `unreachable`, and a retry with less than 100 ms left
+- [ ] 8. `resolver`: the attempt over DoT, with a function for one exchange from the parts of `Dot`:
+      no pool, an owned connection and driver, and the time of the handshake. The name of a
+      certificate for an address and for a host name. Tests with a test certificate:
+      - an answer over DoT, and no reuse of its connection by a second query
+      - a certificate for another name, and an address that the certificate does not list: `tls`
+      - a handshake that stalls past a short deadline: the attempt and its driver end
+- [ ] 9. `resolver`: the attempt over DoQ, from the parts of `Doq`: an owned endpoint, the ALPN
+      `doq`, an ID of 0, the length field, and the close of the endpoint with no wait past the
+      deadline. The socket keeps its place in the budget until it closes. Tests:
+      - an answer over DoQ
+      - a server that sends a nonzero ID, and a length field that does not match the stream:
+        `malformed`
+      - repeated queries leave no endpoint open, and a full socket budget gives `local`
+- [ ] 10. `resolver`: the attempt over DoH, from the parts of `Doh`: `POST`, the pinned address, no
+      redirect, the bound of the body, and `age` apart from the TTLs. Tests:
+      - an answer, with `application/dns-message`, and a reply with an `Age` header whose TTLs stay
+      - a `404`, a `200` with `text/html`, and a `302` to loopback: `http`, with the status and the
+        type, no body, and no connection to the `Location`
+      - a body of a valid message and junk past 65535 octets: `malformed`
+      - a body with the DNS type that does not read: `malformed`, and no octet in the reply
+- [ ] 11. `zone`: `zone::record_line`, the writer of the export made public, and `zone::addable`,
+      shared with the record change, with the types that a zone file cannot hold as data. Tests: a
+      line of each type of `HELD`, of MINFO and of an unknown type, each read by `zone::read_line`
+      to the same record. An escaped name, empty data, and each reason of `addable`, `not-data` with
+      type 200 included.
+- [ ] 12. `api`: `DnsClientReply` and the conversion from the octets of a reply, with its bounds, on
+      a blocking thread. A new fuzz target `dns_client_reply` reads any octets as a reply (review
+      DC-P-012). Its oracle: the conversion never panics. Each record of class `IN` that `addable`
+      takes has a `zone_line`, and `zone::read_line` reads it to the same owner, type, data and TTL.
+      Each other record has no `zone_line`, and its reason. The seeds cover each catalog, compressed
+      names, escapes, unknown types, type 200 and the bounds. A test breaks the writer and sees the
+      oracle fail. Tests:
+      - a reply with each section, an OPT record with two Extended DNS Errors, and an unknown type
+      - the extended response code joined into `rcode`
+      - a reply of 65535 octets of compressed names of 255 octets: `too-large`
+      - a deadline that passes before the closure starts: the closure does nothing, and the permit
+        drops. A deadline that passes during a long conversion: it stops at the next 256 records.
+        Each answers `timeout` with the attempts and no `message` (review DC-C-003)
+- [ ] 13. `api`: the checks of the request through `ClientTarget::parse`, and `DnsClientControl`
+      with its permit, its window and the handle that the task charges. The types of the channel,
+      with the actor and the permit inside. No route and no task yet (review DC-A-013). Tests:
+      - each refusal of each field, and each refused type
+      - a second query while one runs: busy, and charged nothing
+      - 60 quick queries taken and the 61st refused with its wait, and the window at a minute
+        boundary
+      - two callers at once, from two listeners: one runs
+- [ ] 14. `tadoru`: the task of the binary that answers the channel. It spawns a task for each
+      query. That task runs the rule on the addresses of the request, against the listeners that the
+      binary holds bound. It answers `Refused`, or it accepts and charges the window. Then it calls
+      `ask` with `Gate::Route` and one deadline, and hands the deadline back with the reply. The
+      listener reconciler publishes the `DnsListener` list on its watch. It owns the log line and
+      `dns_client_attempts_total`. `manual/observability.md`. Tests:
+      - a refused target: `Refused`, the window not charged, and the `warn` line written
+      - a handler that goes away: the query ends at the deadline, its log line is written, and the
+        permit drops after the last socket closes
+      - the log line with `store_names` on and off, and the switch turned off during a query
+      - a query that panics answers `503`, and the next query runs
+- [ ] 15. `tadoru`: a server named by its host name, looked up through `flatten_lookup` for AAAA and
+      A at the same time, inside the deadline, with the rule of the target on each address and the
+      address pinned. Tests:
+      - a name with an allowed and a refused address: the allowed one, pinned for the retry too
+      - a name whose answer changes between the lookup and the connect: the pinned address stays
+      - a name with refused addresses alone: `refused`, and no query leaves
+      - a name that does not resolve, a name that the rebinding check stops, and `Lookup::Skipped`:
+        `unresolved`
+      - a slow lookup that leaves no time for the attempt: `timeout`
+- [ ] 16. `api`: `POST /api/dns-client`, with the role, the forgery token, the guard row that needs
+      a credential on the socket, and each answer of the table. `manual/api.md`,
+      `manual/dns-client.md` (new, with its rows in `manual/README.md` and `README.md`),
+      `manual/troubleshooting.md` and `manual/accounts.md`. Tests:
+      - an operator asks a fake server through the whole channel, and the answer holds the message
+        and the times
+      - a viewer: `403`. A session with no forgery token: `403`. The socket with no token: `401`
+      - a refused target: `422 target-refused`
+      - a body past 16 KiB, a slow body, an unknown field, and a content type of text
+      - a table test of each outcome and each status of the route, 408 and the 503 `busy` included
+- [ ] 17. `tadoru`: the query of `tadoru dig`, with no public command yet (review DC-C-004). A
+      function of the binary does five things:
+      - it builds a `ClientQuery` from the options
+      - it reads the server through `ClientTarget::parse`
+      - it takes its default server from `node.toml`
+      - it looks a host name up through the resolver of the machine
+      - it calls `ask` with `Gate::Local` and the checks of a certificate
+
+      Tests, through the function:
+      - each option builds its field
+      - a query against a running server, and one with no server and no config root
+      - a certificate for another name: refused
+- [ ] 18. `tadoru`: the command `tadoru dig`, with its flags, the text of the sections with each
+      control character escaped, `--json`, and the exit codes, in one commit. `manual/cli.md`, which
+      `tadoru/tests/manual.rs` holds to the flags. Tests:
+      - each flag reaches its option
+      - an Extended DNS Error whose text holds `ESC` and a line end prints them escaped
+      - `--json` prints what the route answers for the same reply
+      - the exit code of each outcome
+- [ ] 19. Tests and docs: the exit criterion of the phase. It changes no code that runs. Tests:
+      - the route asks a test server over UDP, TCP, DoT, DoH and DoQ, and answers each with the
+        message and the time it took
+      - `tadoru dig` does the same for each transport
+      - the `zone_line` of the records of an answer go into a zone through
+        `POST /api/zones/{id}/records`
+
+Notes for Zeus:
+
+- 19 tasks: 2 of docs, 17 of code and tests. Of high risk: 2 (an ADR) and 3 to 18. Each does one of
+  these:
+  - it reads octets from servers that anybody runs, or prints them
+  - it decides what this server sends where, and who can make it send
+  - it checks a certificate or pins a resolved address
+  - it moves the reader of an entry of `forwarders`
+
+  Tasks 17 and 18 are high risk now (review DC-A-013). Of medium risk: 1 and 19. Task 19 changes no
+  code that runs.
+- The console needs tasks 12 and 16 for its page: the shape of the answer and the route. Its "Add to
+  a zone" needs no task of the server: the record change exists. The console keeps the
+  `Idempotency-Key` and the `If-Match` of that route.
+- One new fuzz target: `dns_client_reply` in `api` (task 12). `AGENTS.md` lists it, and Zeus edits
+  that file.
+- No new row of `server-requests.md` is needed. The row of 11.03 covers the page.
+- Feature 05 adds `tcp://` to `forwarders`, and a DoH forwarder over HTTP/3. Where it lands, the DNS
+  client takes `tcp://` as a server form, and HTTP/3 as a transport, in a task of that feature.
+- Feature 08 decides whether the encrypted transports of the DNS client go through the outbound
+  proxy.
+
+## Testing
+
+- **Each transport answers.** A test server with a UDP, a TCP, a DoT, a DoH and a DoQ listener
+  answers one question over each. The answer holds the message and the time of each attempt.
+- **The rule of the target holds for each attempt.** `127.0.0.1:22`, `169.254.169.254`,
+  `64:ff9b::a9fe:a9fe`, `64:ff9b:1:a9fe:a9:fe00:808:808`, `224.0.0.1` and `0.0.0.0` are refused.
+  A refused target charges no place of the window. `192.168.1.1` is taken. A listener of
+  the test server on `127.0.0.1` is taken for its own transport, and refused for another, the retry
+  over TCP included.
+- **The admission holds across callers.** A second query while one runs is `429`, and the 61st in a
+  minute is `429`, from any account and any listener.
+- **One deadline holds the query.** A lookup, a UDP attempt and a TCP retry end inside 15 seconds,
+  and the request inside 35.
+- **No socket outlives its query.** A stalled handshake ends at the deadline, and no endpoint or
+  connection stays.
+- **A viewer cannot ask**, and the socket gives no operator.
+- **A web server is not read.** A DoH target that answers with a page or a redirect gives `http`,
+  with the status and the type, and no octet of the page.
+- **A cut reply is not an answer.** A valid message with junk past a bound is `malformed`.
+- **A spoofed datagram is dropped.** One with the right ID and a wrong question does not end the
+  attempt, and the real reply answers.
+- **An answer goes into a zone.** The `zone_line` of each record that a zone can hold reads as a
+  line of `add`, and the record change takes it.
+- **`tadoru dig` needs no server**, keeps the checks of a certificate, and escapes the text of a
+  server.
+- **Fuzz.** `dns_client_reply` for the conversion, and `message_parse` of `dns-proto` for the
+  reader under it. Each runs a smoke campaign of 60 seconds in its task.
+
+## References
+
+- `02-forwarder-and-cache/01-upstream-client.md` - the client of a forwarder.
+- `08-encrypted-transports/04-encrypted-forwarders.md` - DoT, DoH and DoQ of a forwarder, and the
+  form of an entry.
+- `05-recursive-resolver/01-iterative-resolution.md` - the rule of the addresses that a query can
+  go to, and the budget of a resolution.
+- `06-advanced-cache/04-cache-api.md` - a route that asks the binary over a channel.
+- `09-authoritative-zones/04-zone-files.md` - the forms of the data of a record in a zone file.
+- `09-authoritative-zones/07-zone-types.md` - the record change.
+- `09-authoritative-zones/09-acme-dns01.md` - the lookup as the server itself.
+- `03-config-store-and-api/12-privacy-levels.md` - `store_names` and the log.
+- ADR-025, ADR-073, ADR-093, ADR-101 and ADR-336 in `00-project/02-decisions.md`.
+- `tadoru-console/docs/07-parity/00-phase.md` and `04-tools.md` - the DNS client page.
+- [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035), [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766),
+  [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891), [RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858),
+  [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484), [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250),
+  [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914), [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597),
+  [RFC 6052](https://datatracker.ietf.org/doc/html/rfc6052) and [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457).

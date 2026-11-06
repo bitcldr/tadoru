@@ -61,7 +61,10 @@ engine of a later phase stays with that phase, and the list at the end of this f
    ADR-025, ADR-093 and ADR-150, and supersedes part of ADR-030.
 3. `03-dns-client.md` - a route that asks any server over any transport that the server speaks,
    and `tadoru dig`. It answers with the message, the transport, the server and the time it took.
-   An answer can go into a zone as records. This was feature 07 of ops polish.
+   An answer can go into a zone as records, through the record change. Only an operator or an
+   admin asks, one query at a time for the whole server and 60 in a minute, and the route refuses
+   loopback, link-local, multicast and broadcast targets but the listeners of this server. Its
+   ADR says what the route can reach. This was feature 07 of ops polish.
 4. `04-logs-and-stats.md` - the server keeps the recent lines of its log, and a route reads them
    by level and by time. A log file with rotation and a number of days to keep it. Settings that
    drop the errors of a resolution and that write local time. The days to keep statistics as a
