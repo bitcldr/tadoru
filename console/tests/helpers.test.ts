@@ -3,11 +3,19 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setTimeout as tick } from "node:timers/promises"
-import { setFlagsFromString } from "node:v8"
-import { runInNewContext } from "node:vm"
 
 import { createClient } from "../lib/api/gen/client/index.ts"
-import { type Call, followsSignal, headersOf, heldFetch, json, stubFetch, wordsTable } from "./helpers.ts"
+import {
+  type Call,
+  collectGarbage,
+  followsSignal,
+  headersOf,
+  heldFetch,
+  json,
+  stalledFetch,
+  stubFetch,
+  wordsTable,
+} from "./helpers.ts"
 
 const ORIGIN = "http://console.invalid"
 
@@ -124,16 +132,34 @@ test("a body that fails rejects its send, and the stub keeps later calls", async
 // Request lives. The stub keeps the Request, so a collection of garbage does
 // not cut the two signals apart.
 test("followsSignal holds after a collection of garbage", async () => {
-  setFlagsFromString("--expose-gc")
-  const collect = runInNewContext("gc") as () => void
   const controller = new AbortController()
   const { calls, send } = stubFetch(() => json({}))
   await send(new Request(`${ORIGIN}/a`, { signal: controller.signal }))
   await tick(0)
-  collect()
+  collectGarbage()
   await tick(0)
-  collect()
+  collectGarbage()
   assert.equal(followsSignal(calls[0], controller), true)
+})
+
+// Nothing but the stub holds the Request while the test waits for the deadline. A collection of
+// garbage in that wait must not stop the abort, or the test waits forever.
+test("stalledFetch rejects with the reason of the signal, also after a collection of garbage", async () => {
+  const { calls, send } = stalledFetch()
+  setTimeout(collectGarbage, 5)
+  await assert.rejects(send(new Request(`${ORIGIN}/a`, { signal: AbortSignal.timeout(20) })), {
+    name: "TimeoutError",
+  })
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    ["/a"],
+  )
+})
+
+test("stalledFetch rejects at once a call whose signal was aborted before", async () => {
+  const controller = new AbortController()
+  controller.abort(new Error("stopped before"))
+  await assert.rejects(stalledFetch().send(new Request(`${ORIGIN}/a`, { signal: controller.signal })), /stopped before/)
 })
 
 test("followsSignal holds for a call of the client and fails for a call with another signal", async () => {

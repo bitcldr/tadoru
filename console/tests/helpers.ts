@@ -2,6 +2,8 @@
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 
 import type { Probe } from "../lib/api/capabilities.ts"
 import type { OpenApiDocument } from "../lib/api/openapi.ts"
@@ -168,6 +170,41 @@ export function heldFetch(): {
     return held
   }
   return { calls, send: send as typeof fetch, nextCall, answer }
+}
+
+// The Requests that stalledFetch holds until their signal aborts, as fetch holds each Request
+// while it runs. The signal of a Request follows the signal of the call only while the Request
+// lives. When a test waits for a deadline, nothing else holds the Request, the stub or the test.
+// So without this set, a collection of garbage in that wait drops the Request, the abort never
+// comes, and the test waits forever with no output.
+const stalled = new Set<Request>()
+
+// A stub of fetch whose server never answers. As fetch does, it rejects with the reason of the
+// signal of the call when that signal aborts, or at once when it was aborted before.
+export function stalledFetch(): { calls: Call[]; send: typeof fetch; nextCall: () => Promise<Call> } {
+  const { calls, record, nextCall } = recorder()
+  const send = async (input: RequestInfo | URL) => {
+    const kept = record(input)
+    const request = input as Request
+    return new Promise<Response>((_resolve, reject) => {
+      const stop = (reason: unknown) => {
+        stalled.delete(request)
+        reject(reason)
+      }
+      kept.catch(stop)
+      if (request.signal.aborted) return stop(request.signal.reason)
+      stalled.add(request)
+      request.signal.addEventListener("abort", () => stop(request.signal.reason), { once: true })
+    })
+  }
+  return { calls, send: send as typeof fetch, nextCall }
+}
+
+// Runs a full collection of garbage. A busy machine can run one in any wait of a test, so a test
+// that waits for a timer runs one on purpose, and so fails the same way each time.
+export function collectGarbage(): void {
+  setFlagsFromString("--expose-gc")
+  ;(runInNewContext("gc") as () => void)()
 }
 
 // Whether the call stops when the controller aborts. The signal of a Request

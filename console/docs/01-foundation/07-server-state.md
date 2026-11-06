@@ -226,6 +226,14 @@ The client of Hey API calls `fetch(request)` with one `Request`. The stubs of `t
   call with no signal, and for a signal that was aborted before. In Node, the signal of a
   `Request` follows the signal of the call only while the `Request` lives. So the stub keeps each
   `Request` as long as its calls, and a collection of garbage does not break `followsSignal`.
+- `stalledFetch` is a stub whose server never answers. When the signal aborts, the stub rejects
+  with the reason of the signal, as `fetch` does. While a test waits for a deadline, nothing else
+  holds the `Request`. So the stub keeps it in a set of the module until the abort. `fetch` also
+  holds a `Request` while it runs. The old stubs of the deadline tests held the `Request` only in
+  their closure. On a busy machine, a collection of garbage in the wait dropped it. Its signal
+  never aborted, and the deadline test of the session or of setup never settled. The run stalls
+  while anything keeps the event loop alive, then node:test cancels the test and the rest of its
+  file.
 - The generated client writes a space in a query as `%20`, where `URLSearchParams` wrote `+`. A
   route test that expects such a query changes its expected `url` when its route moves.
 - `tests/helpers.test.ts` sends requests through the generated client: a read with a query, a

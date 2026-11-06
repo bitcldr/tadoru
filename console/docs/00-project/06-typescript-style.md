@@ -176,6 +176,18 @@ do not.
 - Test behavior, not implementation. Mock the network at the API client. `stubFetch` and
   `heldFetch` of `tests/helpers.ts` take the one `Request` that the client sends, and keep its
   path, headers, body and signal. `followsSignal` says whether the call stops with an abort.
+- A stub of `fetch` that waits for the abort of its call is `stalledFetch` of `tests/helpers.ts`.
+  Do not write one by hand. A test can wait for a deadline. In that wait, a collection of garbage
+  can drop a `Request` that only the stub holds. Its signal then never aborts, and the test never
+  settles. The run stalls while anything keeps the event loop alive, then node:test cancels the
+  test and the rest of its file. `stalledFetch` holds each `Request` until the abort. A test that
+  waits for a timer while `stalledFetch` holds a call runs `collectGarbage` in that wait. Then a
+  wrong stub fails the test each time.
+- The rule does not cover a stub that answers and then breaks the body on an abort, such as
+  `cutBody` of `tests/lib/api/client.test.ts`. Its test aborts in the same turn, with no wait for
+  a timer, so no collection can fall between the call and the abort.
+- `pnpm test:run` stops each test after 60 seconds. The limit is for each test, not for each
+  file. A test that hangs fails with its name, and does not stop the whole run with no output.
 - A test must be able to fail. Run it once against code that is wrong, and see it fail.
 - Every behavior change comes with a test. A fixed bug comes with the test that found it.
 - Put a rule that a test must reach in a pure file (`lib/` or `features/<feature>/`), as data or
