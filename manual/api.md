@@ -1645,7 +1645,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
@@ -4677,6 +4677,17 @@ The body of `PATCH /api/node`: the settings of `node.toml` to change. A key that
 | `tls_server_name` | string | no | The host name that this node names when a client asks for its encrypted endpoints, at `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot. An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by default, which answers that question with no endpoint. A name here needs an address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`. |
 | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. An address that starts serving with this revision gets this count; an address already served keeps its count until a restart. |
 
+<a id="schema-nsttlrow"></a>
+
+### NsTtlRow
+
+The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `in_force` | integer | yes | The lifetime of a new NS set, one that the zone does not serve, where an add names none, in seconds: `set`, else `ns_ttl` of `[zones]`, else the `default_ttl` of the zone, else `default_ttl` of `[zones]`. An add to a served NS set, the apex included, keeps the lifetime of that set. |
+| `set` | integer or `null` | yes | The `ns_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone inherits. Sent back as `ns_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and `null` clears it. |
+
 <a id="schema-pendingkeyhealth"></a>
 
 ### PendingKeyHealth
@@ -5781,6 +5792,7 @@ One zone of an operator, as the server runs it.
 | `id` | string | yes | The id of the zone, the name of its directory under `zones/`. |
 | `kind` | [`ZoneKind`](#schema-zonekind) | yes | What kind of zone it is. |
 | `name` | string | yes | The apex of the zone, with its final dot. |
+| `ns_ttl` | [`NsTtlRow`](#schema-nsttlrow) | no | The lifetime of a new NS set, one that the zone does not serve, where an add names none, with the key of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |
 | `reason` | string | no | Why the zone is not served as usual, in plain words. Present with `serving` alone. |
 | `records` | integer | no | How many records the zone holds: the records that it serves, or for a zone turned off the records that it serves once it is turned on. Absent for a zone stopped for its journal, because the server keeps the name of such a zone alone until a start replays it. |
 | `records_off` | integer | no | How many records `;off` lines turn off, counted as `records` is, and absent where it is. |

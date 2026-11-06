@@ -95,6 +95,28 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub first_serial: Option<u32>,
+    /// The lifetime of a new NS set, one that the zone does not serve, where an add names none,
+    /// with the key of `zone.toml` that sets it. Present for a primary zone on
+    /// `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no
+    /// such key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub ns_ttl: Option<NsTtlRow>,
+}
+
+/// The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct NsTtlRow {
+    /// The `ns_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone
+    /// inherits. Sent back as `ns_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and `null`
+    /// clears it.
+    #[schema(required = true)]
+    pub set: Option<u32>,
+    /// The lifetime of a new NS set, one that the zone does not serve, where an add names none,
+    /// in seconds: `set`, else `ns_ttl` of `[zones]`, else the `default_ttl` of the zone, else
+    /// `default_ttl` of `[zones]`. An add to a served NS set, the apex included, keeps the
+    /// lifetime of that set.
+    pub in_force: u32,
 }
 
 /// What `zone.toml` of a primary zone names for zone transfers and NOTIFY. Each field replaces the
@@ -335,7 +357,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -393,6 +415,14 @@ pub async fn one(
                     .map(|zone| aname_rows(zone, &state.anames.load(), revision))
                     .filter(|rows| !rows.is_empty());
                 row.replication = zone.map(|zone| replication_row(zone.overrides()));
+                row.ns_ttl = zone.map(|zone| NsTtlRow {
+                    set: zone.overrides().ns_ttl(),
+                    in_force: view
+                        .snapshot
+                        .server
+                        .zone_defaults()
+                        .ns_lifetime(zone.overrides()),
+                });
                 // The row of the apex, from the copy that the witness stores at each change of
                 // its rows, so the read takes no lock that a writer holds through its sync.
                 if let Some((first, served)) =
@@ -477,6 +507,7 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         replication: None,
         served_serial: None,
         first_serial: None,
+        ns_ttl: None,
     }
 }
 
@@ -687,6 +718,7 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
         replication: None,
         served_serial: None,
         first_serial: None,
+        ns_ttl: None,
     }
 }
 
@@ -2690,6 +2722,7 @@ pub(crate) mod tests {
             "stub",
             "anames",
             "replication",
+            "ns_ttl",
         ] {
             assert!(!required.contains(&field), "{field} is required");
             let schema = &row["properties"][field];
@@ -2727,5 +2760,24 @@ pub(crate) mod tests {
         assert_eq!(required(table), ["allow"]);
         assert!(!crate::reference::nullable(&table["properties"]["allow"]));
         assert_eq!(required(&schemas["TransferRuleRow"]), ["from"]);
+    }
+
+    /// `set` of `ns_ttl` is required and nullable in the schema, so a client tells an inherited
+    /// zone (`null`) from an override, and `in_force` is a required number. Break:
+    /// `#[schema(nullable = false)]` on `set`, or `in_force` as an `Option`.
+    #[test]
+    fn the_fields_of_ns_ttl_are_required_and_set_is_nullable() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let row = &document["components"]["schemas"]["NsTtlRow"];
+        let required: Vec<&str> = row["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field.as_str().unwrap())
+            .collect();
+        assert_eq!(required, ["set", "in_force"], "{row}");
+        assert!(crate::reference::nullable(&row["properties"]["set"]));
+        assert!(!crate::reference::nullable(&row["properties"]["in_force"]));
     }
 }

@@ -7631,6 +7631,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zones::StubTimersRow,
         crate::zones::StubServerRow,
         crate::zones::ReplicationRow,
+        crate::zones::NsTtlRow,
         crate::zones::TransferRow,
         crate::zones::TransferRuleRow,
         crate::zones::AnameRow,
