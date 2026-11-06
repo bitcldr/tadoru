@@ -202,8 +202,10 @@
 }
 
 /* The backdrop of a form drawer dims the page a little and does not blur it, so the table
-   beside the form stays readable (ADR-049). The rule is outside the layers, so it wins over
-   the blur of the shadcn part, which the console does not edit. */
-[data-slot="drawer-overlay"] {
+   beside the form stays readable (ADR-049). The search box dims the page in the same way
+   (decision 264). The rule is outside the layers, so it wins over the blur of the shadcn
+   parts, which the console does not edit. */
+[data-slot="drawer-overlay"],
+[data-slot="dialog-overlay"] {
   backdrop-filter: none;
 }

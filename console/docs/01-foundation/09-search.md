@@ -229,7 +229,7 @@ screen reader only.
 
 - [x] The places and the match: `lib/places/table.ts` and `lib/places/match.ts`, with their
       tests.
-- [ ] The box, the shortcut and the button of the top bar, with the manual section.
+- [x] The box, the shortcut and the button of the top bar, with the manual section.
 - [ ] The move to a setting: `?setting=` on the settings routes, the view key of the leave guard,
       the step of the form, the focus and the mark.
 - [ ] The zones as places, from the list of zones, once the box can read a list of the server.

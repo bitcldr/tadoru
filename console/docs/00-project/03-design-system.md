@@ -104,7 +104,8 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   under the user menu. It is gray type at weight 400, smaller than the items of the sidebar:
   `text-xs` where the items are `text-sm` (ADR-061).
 - A top bar at the top of the panel, 3rem high, with a line under it: the button of the sidebar,
-  the breadcrumb, the node selector and the blocking switch (ADR-012).
+  the breadcrumb, the node selector, the button "Search" and the blocking switch (ADR-012,
+  ADR-064).
 - Content is left-aligned. Tables are the main surface. A row is 36 to 40 px high.
 - The overview opens with its title and one status icon of the health beside it, then cards of
   numbers (ADR-014, ADR-056). The popup of the icon names each problem. The cards differ by

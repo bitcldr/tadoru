@@ -46,6 +46,8 @@ maintainer decides where privacy belongs.
 - The node selector. It is hidden on a server that reports one node (ADR-005). Until it comes,
   the same place shows the name of this node as text, such as "Node dns1".
 - The name of the current page, and the button that shows or hides the sidebar.
+- The button "Search", before the blocking switch. It opens the search box, which finds a page, a
+  tab or a setting. Cmd+K on a Mac and Ctrl+K elsewhere open it too (ADR-064).
 
 The user menu is at the bottom of the sidebar: Your account (`/account/`, your password and your
 tokens), the theme, and Log out. Above it, the link "Help" opens <https://tadorudns.com/> in a new

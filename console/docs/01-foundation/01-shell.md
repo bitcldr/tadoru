@@ -118,7 +118,8 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   the name of the object with `useCrumb` of `contexts/crumb.tsx`. Then `topCrumbs` makes the
   name of the page a link back to its list, and adds the name of the object as the current page
   (`docs/06-serve/01-zones.md`). The blocking switch is at the right end
-  (`docs/03-filter/01-blocking-switch.md`). Before it, the top bar shows the name of the node as
+  (`docs/03-filter/01-blocking-switch.md`). Just before it is the button "Search" of the search
+  box (`09-search.md`). Before them, the top bar shows the name of the node as
   plain text, such as "Node dns1" (`NodeName` in `components/shell/node-name.tsx`). A node with
   no name shows nothing there. The name takes only the room that the page name and the switch
   leave, at most 16rem, so in a full bar it gives up its width first and ends in an ellipsis. The
