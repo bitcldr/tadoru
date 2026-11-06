@@ -7831,6 +7831,15 @@ pub(crate) fn bucket_of(
         // one means.
         let total = u128::from(queries.unsigned_abs());
         let rank = bands::nearest_rank(total, share.unsigned_abs()).unwrap_or(1);
+        if let Some(found) = bands
+            .as_ref()
+            .and_then(|bands| holding(bands, rank))
+            .map(|held| in_band(connection, hour, held))
+            .transpose()?
+            .flatten()
+        {
+            return Ok(found);
+        }
         let offset = i64::try_from(rank - 1).unwrap_or(i64::MAX);
         connection
             .query_row(
@@ -7854,6 +7863,88 @@ pub(crate) fn bucket_of(
         breakdown,
         bands,
     })
+}
+
+/// Where the question of `rank`, counted from 1 in the order of time, is in `bands`: the band
+/// that holds it, and its place in that band, counted from 1. `None` where `rank` is 0 or past
+/// every question.
+fn holding(bands: &bands::Bands, rank: u128) -> Option<(usize, u128)> {
+    let mut under: u128 = 0;
+    for (band, count) in bands.counts().iter().enumerate() {
+        let count = u128::from(*count);
+        if rank > under && rank <= under + count {
+            return Some((band, rank - under));
+        }
+        under += count;
+    }
+    None
+}
+
+/// The statement of [`in_band`]: the time at an offset among the questions of an hour in a span of
+/// times, both ends inside.
+const IN_BAND: &str = "SELECT elapsed_us FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'
+         AND +elapsed_us >= ?3 AND +elapsed_us <= ?4
+     ORDER BY elapsed_us LIMIT 1 OFFSET ?5";
+
+/// The time of the question at `place` in the order of time, counted from 1, among the questions
+/// of `hour` in one band of time. `None` where the band holds fewer, which a read inside one
+/// snapshot with the bands never gives.
+///
+/// The bands say where the rank is, so only the rows of that band are sorted, where a sort of the
+/// whole hour took most of its fold (`99-reference/benchmarks.md`, "The percentiles of an hour
+/// from one band"). The rows come from the time index, with `+elapsed_us` to keep the index of
+/// the sort by time taken out: that index would walk the band across every hour of the log.
+fn in_band(
+    connection: &Connection,
+    hour: i64,
+    (band, place): (usize, u128),
+) -> Result<Option<i64>, StoreError> {
+    // Band 0 has no lower edge and the last band no upper one, as `bands::band_of` counts them.
+    let lowest = band
+        .checked_sub(1)
+        .and_then(|below| bands::EDGES_US.get(below))
+        .copied()
+        .unwrap_or(i64::MIN);
+    let highest = bands::EDGES_US
+        .get(band)
+        .map_or(i64::MAX, |edge| edge.saturating_sub(1));
+    let offset = i64::try_from(place.saturating_sub(1)).unwrap_or(i64::MAX);
+    let found = connection
+        .prepare_cached(IN_BAND)
+        .and_then(|mut statement| {
+            statement
+                .query_row(
+                    params![hour, hour + HOUR_MS, lowest, highest, offset],
+                    |row| row.get(0),
+                )
+                .optional()
+        })
+        .map_err(|error| StoreError::failed("reading a percentile in its band", &error))?;
+    #[cfg(test)]
+    if found.is_some() {
+        band_reads::add();
+    }
+    Ok(found)
+}
+
+/// How many percentiles [`in_band`] found on this thread, for the tests that show that the band
+/// answered them, and not the sort of the whole hour after it.
+#[cfg(test)]
+pub(crate) mod band_reads {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FOUND: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn add() {
+        FOUND.with(|found| found.set(found.get() + 1));
+    }
+
+    /// The count since the last call, which starts it again.
+    pub(crate) fn take() -> usize {
+        FOUND.with(Cell::take)
+    }
 }
 
 /// The bands of time of the `questions` questions of one hour, from its rows. `None` for an hour

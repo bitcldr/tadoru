@@ -8,7 +8,7 @@ use std::time::Duration;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-use super::bands::{Band, EDGES_US, nearest_rank};
+use super::bands::{Band, Bands, EDGES_US, nearest_rank};
 use super::live_tests::{HOUR, NOW, asked, log, log_with};
 use super::*;
 
@@ -518,4 +518,179 @@ fn the_time_of_a_read_of_years() {
             times[2]
         );
     }
+}
+
+/// The band of a rank, and the place of the rank in it, from counts written by hand: two
+/// questions in band 0, none in band 1, three in band 2. Break: count the place from 0, and rank 1
+/// reads `(0, 0)`. A second: take `>=` for `>` against the questions below, and rank 2 reads
+/// band 2.
+#[test]
+fn the_bands_say_where_a_rank_is() {
+    let mut counts = [0u64; super::bands::BANDS];
+    counts[0] = 2;
+    counts[2] = 3;
+    let bands = Bands::new(counts).unwrap();
+    let places: Vec<Option<(usize, u128)>> = (0..=6).map(|rank| holding(&bands, rank)).collect();
+    assert_eq!(
+        places,
+        [
+            None,
+            Some((0, 1)),
+            Some((0, 2)),
+            Some((2, 1)),
+            Some((2, 2)),
+            Some((2, 3)),
+            None
+        ]
+    );
+    assert_eq!(holding(&Bands::EMPTY, 1), None);
+}
+
+/// The read of one band answers the time at a place among the questions of the band alone, and
+/// nothing past its last question: two questions in band 0, beside one in band 1 and an update.
+/// Break: count the place from 0, and place 2 reads nothing; drop the lower edge of a band, and
+/// band 1 answers 10.
+#[test]
+fn the_read_of_a_band_answers_a_place_in_it() {
+    let log = log();
+    log.write(&[
+        took(HOUR + 1, 40),
+        took(HOUR + 2, 10),
+        took(HOUR + 3, 120),
+        update(HOUR + 4),
+    ]);
+    let connection = &log.reader.connection;
+    let read = |band: usize, place: u128| in_band(connection, HOUR, (band, place)).unwrap();
+    assert_eq!(read(0, 1), Some(10));
+    assert_eq!(read(0, 2), Some(40));
+    assert_eq!(read(0, 3), None);
+    assert_eq!(read(1, 1), Some(120));
+    assert_eq!(read(1, 2), None);
+}
+
+/// A time for the rounds of the percentiles: mostly an edge of a band or one under it, so many
+/// questions tie on an edge, sometimes 0, one of a few values that repeat, or one of
+/// [`random_time`].
+fn edge_time(rng: &mut StdRng) -> u64 {
+    match rng.random_range(0..8) {
+        0 | 1 => EDGES_US[rng.random_range(0..EDGES_US.len())].unsigned_abs(),
+        2 => EDGES_US[rng.random_range(0..EDGES_US.len())].unsigned_abs() - 1,
+        3 => 0,
+        4 => [7, 150, 2_500, 99_999][rng.random_range(0..4)],
+        _ => random_time(rng),
+    }
+}
+
+/// The exact percentiles of an hour, read from one band of time, equal the sort of every question
+/// of the hour, over 300 random hours: ties on the edges of the bands, bands with no question
+/// between, updates mixed in, an hour folded or counted from its rows, a stored blob that does
+/// not read, and an hour with a negative time, which keeps no bands and sorts the whole hour.
+/// The expected figures sort the times here, and a count of the tests says that the bands
+/// answered. Breaks: take the lower edge of a band one under it, and a tie on that edge shifts the
+/// figure; take the offset of the rank in the whole hour inside its band, and no band answers.
+#[test]
+fn the_percentiles_of_an_hour_from_its_band_equal_the_sort_of_the_hour() {
+    let mut rng = StdRng::seed_from_u64(790);
+    let older = HOUR - 3 * HOUR_MS;
+    for round in 0..300 {
+        let log = log();
+        band_reads::take();
+        // A clock hour counted from its rows, or an older hour that the fold reads.
+        let hour = match rng.random_bool(0.5) {
+            true => HOUR,
+            false => older,
+        };
+        let count = rng.random_range(1..120);
+        let mut times: Vec<i64> = Vec::new();
+        let rows: Vec<QueryRow> = (0..count)
+            .map(|at| {
+                let at = hour + i64::from(at);
+                if rng.random_bool(0.1) {
+                    return update(at);
+                }
+                let elapsed = edge_time(&mut rng).min(i64::MAX.unsigned_abs());
+                times.push(i64::try_from(elapsed).unwrap());
+                took(at, elapsed)
+            })
+            .collect();
+        log.write(&rows);
+        let negative = rng.random_bool(0.1);
+        if negative {
+            log.writer
+                .execute(
+                    "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source)
+                     VALUES (?1, 1, 0, 1, -9000, 'forwarded')",
+                    [hour + 500],
+                )
+                .unwrap();
+            times.push(-9000);
+        }
+        if hour == older {
+            log.fold();
+            if rng.random_bool(0.3) {
+                // A blob that does not read, then one more question, and the fold counts again.
+                log.writer
+                    .execute(
+                        "UPDATE stats_hourly SET bands = X'09' WHERE hour = ?1",
+                        [hour],
+                    )
+                    .unwrap();
+                let elapsed = edge_time(&mut rng).min(i64::MAX.unsigned_abs());
+                times.push(i64::try_from(elapsed).unwrap());
+                log.write(&[took(hour + 1_000, elapsed)]);
+                log.fold();
+            }
+        }
+        let read = log.reader.hourly_at(hour, hour, NOW).unwrap();
+        let context = format!("round {round}, {} times, negative {negative}", times.len());
+        if times.is_empty() {
+            assert!(read.is_empty(), "{context}: {read:?}");
+            continue;
+        }
+        let figure = |share: u64| -> u64 {
+            let mut sorted = times.clone();
+            sorted.sort_unstable();
+            let rank = nearest_rank(u128::try_from(sorted.len()).unwrap(), share).unwrap();
+            sorted[usize::try_from(rank).unwrap() - 1].unsigned_abs()
+        };
+        let read = &read[0];
+        assert_eq!(
+            (read.p50_us, read.p95_us, read.p99_us),
+            (figure(50), figure(95), figure(99)),
+            "{context}: {times:?}"
+        );
+        // Each count of the hour read its three figures from their bands, unless a negative time
+        // took the bands away. The fold counts once, or twice after the blob, and the read of a
+        // clock hour once.
+        let found = band_reads::take();
+        match negative {
+            false => assert!(found >= 3 && found.is_multiple_of(3), "{context}: {found}"),
+            true => assert_eq!(found, 0, "{context}"),
+        }
+    }
+}
+
+/// The read of a band comes from the time index of the hour, and not from the index of the sort by
+/// time taken, which holds the band of every hour of the log. Break: drop the `+` before
+/// `elapsed_us`, and the plan searches `queries_by_duration`.
+#[test]
+fn the_read_of_a_band_walks_the_hour() {
+    let log = log();
+    let plan: Vec<String> = log
+        .writer
+        .prepare(&format!("EXPLAIN QUERY PLAN {IN_BAND}"))
+        .unwrap()
+        .query_map(params![0, 1, 2, 3, 4], |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter().any(|step| step.contains("queries_by_time")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter()
+            .all(|step| !step.contains("queries_by_duration")),
+        "{plan:?}"
+    );
 }
