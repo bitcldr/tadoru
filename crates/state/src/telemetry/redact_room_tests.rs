@@ -34,7 +34,7 @@ pub(super) fn redact(log: &Log, column: Column, purge: bool) -> Result<usize, St
 }
 
 /// How many rows carry a value of `column`.
-fn carrying(log: &Log, column: Column) -> i64 {
+pub(super) fn carrying(log: &Log, column: Column) -> i64 {
     log.writer
         .query_row(
             &format!("SELECT COUNT(*) FROM queries WHERE {}", column.carried()),
@@ -45,7 +45,7 @@ fn carrying(log: &Log, column: Column) -> i64 {
 }
 
 /// How many redactions are written down.
-fn redactions(log: &Log) -> i64 {
+pub(super) fn redactions(log: &Log) -> i64 {
     log.writer
         .query_row("SELECT COUNT(*) FROM redactions", [], |row| row.get(0))
         .unwrap()
@@ -564,7 +564,7 @@ fn an_unread_free_space_lets_the_redaction_run() {
 }
 
 /// The sizes of the file and its `-wal`.
-fn sizes(path: &Path) -> (u64, u64) {
+pub(super) fn sizes(path: &Path) -> (u64, u64) {
     let size = |path: &Path| std::fs::metadata(path).map_or(0, |metadata| metadata.len());
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
@@ -613,7 +613,7 @@ enum Way {
 }
 
 /// The names of `many` questions in `hour`, each its own, of `length` bytes.
-fn long_named(hour: i64, many: usize, length: usize) -> Vec<QueryRow> {
+pub(super) fn long_named(hour: i64, many: usize, length: usize) -> Vec<QueryRow> {
     (0..many)
         .map(|row| QueryRow {
             name: Some(format!("{row:06}{}", "n".repeat(length - 6))),

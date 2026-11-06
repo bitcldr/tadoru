@@ -5,7 +5,7 @@
 
 use super::live_tests::{HOUR, Log, asked, log};
 use super::room::redaction::shape;
-use super::room::redaction::tests::{pages_of_a_list, quick_figure};
+use super::room::redaction::tests::{backlog_of, pages_of_a_list, quick_figure};
 use super::*;
 
 /// A long path, so the row of a question takes overflow pages, which the redaction frees.
@@ -90,9 +90,9 @@ fn the_quick_figure_is_of_the_header() {
     assert_eq!(known.purge, (live / 2) * frame);
 }
 
-/// The quick figure folds the hours that the waiting rows can be in, not every hour of the log:
-/// one waiting row is one hour. Break: count every hour of the log as waiting, and a log of 20
-/// hours with one waiting row counts 20 hours of lists.
+/// The quick figure folds the hours that the waiting rows are in, not every hour of the log: one
+/// waiting row is one hour, and a second in the next hour is two. Break: count every hour of the
+/// log as waiting, and a log of 20 hours with one waiting row counts 20 hours.
 #[test]
 fn the_quick_fold_is_of_the_waiting_rows() {
     let log = log();
@@ -100,24 +100,22 @@ fn the_quick_fold_is_of_the_waiting_rows() {
         log.write(&questions(HOUR - hour * HOUR_MS, 3));
     }
     log.fold();
+    let hours = || backlog_of(&log.writer).hours;
+    assert_eq!(hours(), 0);
     let none = quick_figure(&log.writer, Column::Client, false, &log.privacy);
     assert_eq!(none.fold, 0, "{none:?}");
     log.write(&questions(HOUR, 1));
-    let one = quick_figure(&log.writer, Column::Client, false, &log.privacy);
-    log.write(&questions(HOUR + 1, 1));
-    let two = quick_figure(&log.writer, Column::Client, false, &log.privacy);
-    assert!(one.fold > 0);
-    assert_eq!(
-        two.fold,
-        2 * one.fold,
-        "two waiting rows are two hours at most"
-    );
+    assert_eq!(hours(), 1);
+    assert!(quick_figure(&log.writer, Column::Client, false, &log.privacy).fold > 0);
+    log.write(&questions(HOUR + HOUR_MS, 1));
+    assert_eq!(hours(), 2);
 }
 
-/// The rows of the waiting hours are counted from the hour before the first waiting row to the
-/// last, each hour at most up to its bound: two waiting hours give the larger of them, and a log
-/// whose waiting rows span more hours than the probe takes gives every row. Break: give every row
-/// of the log, and the two hours read 3,000 (review RC-R2-005).
+/// The rows of the waiting hours are counted in each hour that a waiting row is in, each at most
+/// up to its bound: two waiting hours give the larger of them, and a row far from them adds its
+/// own hour and no more. Past 24 hours, every row of the log. Break: count the hours between the
+/// waiting rows, and the row 30 hours on gives every row (review RC-R2-005, RC-R3-001). A second:
+/// drop the bound of 24 hours, and 25 waiting hours give their largest.
 #[test]
 fn the_rows_of_the_waiting_hours_are_probed() {
     let log = log();
@@ -137,17 +135,16 @@ fn the_rows_of_the_waiting_hours_are_probed() {
             .map(|row| asked(HOUR + row, 1, 1, 0, Source::Forwarded))
             .collect::<Vec<_>>(),
     );
-    let probed = shape(&log.writer).unwrap();
-    assert_eq!(
-        room::redaction::hour_rows(&log.writer, &probed).unwrap(),
-        600
-    );
+    assert_eq!(backlog_of(&log.writer).hour_rows, 600);
     log.write(&[asked(HOUR + 30 * HOUR_MS, 1, 1, 0, Source::Forwarded)]);
-    let probed = shape(&log.writer).unwrap();
-    assert_eq!(
-        room::redaction::hour_rows(&log.writer, &probed).unwrap(),
-        3001
+    assert_eq!(backlog_of(&log.writer).hour_rows, 600);
+    log.write(
+        &(2..=23)
+            .map(|hour| asked(HOUR + hour * HOUR_MS, 1, 1, 0, Source::Forwarded))
+            .collect::<Vec<_>>(),
     );
+    let probed = backlog_of(&log.writer);
+    assert_eq!((probed.hours, probed.hour_rows), (25, 3023));
 }
 
 /// The shape of the file is a few seeks, whatever the rows: the SQLite steps of its statement do

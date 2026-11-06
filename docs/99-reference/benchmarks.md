@@ -2535,3 +2535,32 @@ grow with `retention_mib` and not with the hour.
 
 An earlier pair of runs at a load average of 4 to 21, beside other lanes, gave 12.0 and 14.5 s for
 the fold of the base with even times, against 6.6 and 6.4 s with one band.
+
+## The first figure of a redaction: the walk of the waiting rows
+
+Measured 2026-11-06 in release mode, on the code of the commit that records it, on top of
+`0d12dec9`, on the machine of the sections above, at a load average of 8 to 15 from other builds.
+The test is `measure_the_quick_figure_of_a_redaction` in
+`crates/state/src/telemetry/redact_walk_tests.rs`, ignored:
+`cargo test --release -p state --lib -- --ignored measure_the_quick_figure_of_a_redaction
+--nocapture`.
+
+It writes 100,000 folded rows and 65,536 waiting rows, the bound of the walk, each with a path of
+`TADORU_PATH_BYTES` bytes, and times the first figure of a redaction of `client`: the header, the
+seeks, the walk of the waiting rows and the probe of their hours. "Cold" runs after a checkpoint
+and `fadvise(DONTNEED)` on the file, which drops its pages from the cache of the system, but not
+from the cache of SQLite's connection. "Warm" runs again at once.
+
+| Path of a row | File    | Cold    | Warm    |
+| ------------- | ------- | ------- | ------- |
+| 3,000 bytes   | 665 MiB | 1.28 s  | 0.17 s  |
+| 100 bytes     | 54 MiB  | 0.16 s  | 0.02 s  |
+
+What the figures say:
+
+- With paths of 3,000 bytes, a row takes about one page of 4 KiB, so the walk reads about 65,536
+  pages, 256 MiB. From the disk, that takes more than a second, and the writer waits for it.
+- These are measures of one machine, not bounds. A slower or busier disk takes longer. The walk has
+  a budget of 2 s, which it checks after each row, and past it counts every hour of the log, as past
+  its bound of rows (decision 228), so the cold case of the long paths is within it. Where that
+  figure does not fit, the exact measure runs too, for up to 5 s more.

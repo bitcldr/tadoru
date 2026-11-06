@@ -975,7 +975,9 @@ what it adds too.
               bytes at pages of 4, 8 and 16 KiB (RC-002). The sorts: the one over every waiting
               row, an update too, and those of one hour at a time, whose rows are counted up to
               200,000 an hour in at most 24 hours (RC-R2-002, RC-R2-005). A log of 1 GiB with a
-              small waiting hour fits a half-full disk of 32 GiB, which a test holds.
+              small waiting hour fits a half-full disk of 32 GiB, which a test holds. The hours
+              of this bullet are replaced: the task of the waiting hours below takes them from a
+              walk of the waiting rows (RC-R3-001, RG-004).
       - [x] The exact figure, where the quick one does not fit the free space.
             - What it built. A measure of the trees, page by page, and of each waiting hour: the
               keys of its questions, which bound the new lists, and the lists that it holds now,
@@ -1000,10 +1002,30 @@ what it adds too.
               disk than the log, its files are checked against that disk, on its own even where
               the log's disk cannot be read, and a refusal names it. Where its disk cannot be read,
               its files go unchecked with a warning and do not count against the log (RC-004).
-- [ ] The waiting hours of the quick figure from the rows that wait, not from a range of hours.
+- [x] The waiting hours of the quick figure from the rows that wait, not from a range of hours.
       After the clock of the machine steps back, a waiting row can belong to an hour before the
       range, which the fold rebuilds and the figure leaves out. Find the hours with bounded work,
       and charge the whole log where the bound is reached (RC-R3-001, the maintainer, 2026-11-05).
+- What it built (plan pass RG-P-001 to RG-P-009, reviews RG-001 to RG-005 and RG-A-001 to
+        RG-A-009, decisions 217, 219, 228 and 229). `room::redaction::walk` reads the times of the
+        waiting rows in the order of their identifiers, with no sort, and follows the passes of
+        `pending` over them: 24 hours a pass, and the row of one more hour starts the next. Each
+        hour of each pass is a rebuild, so an hour that comes back in a later pass counts twice
+        (RG-P-004). The quick figure walks at most 65,536 rows, with a budget of 2 s that it checks
+        after each read and before it answers, so a read that blocks can pass it (RG-C-001), charges
+        each rebuild, and probes the rows of each hour that it walked (RG-A-008). Past its bound or
+        its time, it counts every hour of the log, each waiting row as a rebuild and every row of
+        the log in one hour, and the log says so. Where that figure does not fit, the exact measure
+        runs, and where the exact measure does not end in time, the refusal names that figure
+        (`manual/troubleshooting.md`). The exact measure takes the same walk, or walks again with no
+        bound. `hour_of` takes the hour as `pending` does, truncated toward zero, and the hours of
+        the shape too (RG-P-003). `hour_end` saturates, and the measure and the six reads of an hour
+        in the fold use it, so no row panics a build, and a row at `i64::MAX` is in no bucket
+        (RG-P-008, RG-003). `docs/99-reference/benchmarks.md` has the measures of the walk, cold and
+        warm (RG-P-009). A test holds the frames and the growth of a fold that rebuilds an hour
+        twice to their terms of both figures. It shows no extra page for the second rebuild, since
+        SQLite rebuilds it in the pages that the first freed, so "count each hour once" is caught by
+        the property test of the walk alone (RG-002, RG-A-001).
 - [ ] The lists that a fold frees in the quick figure, apart from the privacy switches. With both
       switches off, a fold of `client` clears the old lists of hours whose rows are gone, and the
       quick figure counts none of them. Charge the lists that the file holds, and let the exact

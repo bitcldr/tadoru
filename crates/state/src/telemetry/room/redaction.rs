@@ -13,6 +13,7 @@
 //! of the trees and of the waiting hours runs, for [`BUDGET`] at most; past it the quick figure
 //! decides. The free space is read again just before the decision.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -21,7 +22,8 @@ use rusqlite::{Connection, params};
 use super::{FRAME_HEADER, ROOM_MARGIN, free_bytes};
 use crate::error::StoreError;
 use crate::telemetry::{
-    Column, HOUR_MS, MAX_NAME_TEXT, Privacy, Reading, TOP_PER_HOUR, hour_end, hour_of, pages, scrub,
+    Column, HOUR_MS, HOURS_PER_PASS, MAX_NAME_TEXT, Privacy, Reading, TOP_PER_HOUR, hour_end,
+    hour_of, pages, scrub,
 };
 
 /// How long the exact measure may hold the writer (decision 186).
@@ -118,13 +120,12 @@ pub(in crate::telemetry) struct Shape {
     lists: Option<u64>,
     /// A bound of the rows: the span of their identifiers.
     rows: u64,
-    /// The hours between the first row and the last.
+    /// The hours from the hour of the first row to the hour of the last, as [`hour_of`] takes them,
+    /// which every row is in.
     hours: u64,
-    /// A bound of the rows past the watermark of the fold.
+    /// A bound of the rows past the watermark of the fold: the span of their identifiers, which is
+    /// more than their count where rows went.
     waiting: u64,
-    /// The time of the first row past the watermark, and of the last row.
-    waiting_from: Option<i64>,
-    last_at: Option<i64>,
 }
 
 /// What the fold of the waiting hours of a redaction of `client` can write.
@@ -158,13 +159,25 @@ pub(in crate::telemetry) fn measure(
     let shape = shape(connection)?;
     let reading = privacy.known().then(|| privacy.reading());
     let folds = column == Column::Client && reading.is_some();
-    let hour_rows = match folds {
-        true => hour_rows(connection, &shape)?,
-        false => 0,
+    let waiting = match folds {
+        true => Some(quick_walk(connection)?),
+        false => None,
     };
+    let backlog = match &waiting {
+        Some(waiting) => backlog(connection, &shape, waiting)?,
+        None => Backlog::default(),
+    };
+    if matches!(waiting, Some(Waiting::Past)) {
+        tracing::info!(
+            walked = walk_rows(),
+            "more rows wait for the fold of the hours than the first figure of a redaction reads \
+             in its bound or its time, so it counts every hour of the log, and each waiting row as \
+             a rebuild"
+        );
+    }
     let quick = quick(
         &shape,
-        hour_rows,
+        &backlog,
         column,
         purge,
         folds.then_some(reading).flatten(),
@@ -185,6 +198,7 @@ pub(in crate::telemetry) fn measure(
             column,
             purge,
             folds.then_some(reading).flatten(),
+            waiting.as_ref(),
         )? {
             Some((figure, found)) => Measured { figure, found },
             None => Measured {
@@ -204,7 +218,7 @@ pub(in crate::telemetry) enum Narrow {
     Yes,
 }
 
-/// The pages of the file and the bounds of its rows, from the header and six seeks: each
+/// The pages of the file and the bounds of its rows, from the header and five seeks: each
 /// `MIN` and `MAX` is a query of its own, which SQLite answers from one end of an index. One
 /// statement with four aggregates walks the whole table instead (review RC-001).
 pub(in crate::telemetry) fn shape(connection: &Connection) -> Result<Shape, StoreError> {
@@ -215,7 +229,7 @@ pub(in crate::telemetry) fn shape(connection: &Connection) -> Result<Shape, Stor
     let count = number("page_count")?;
     let free = number("freelist_count")?;
     let lists = pages::Count::read(connection)?.pages();
-    let (first_id, last_id, first_at, last_at, watermark, waiting_from) = connection
+    let (first_id, last_id, first_at, last_at, watermark) = connection
         .query_row(SHAPE, [], |row| {
             Ok((
                 row.get::<_, Option<i64>>(0)?,
@@ -223,14 +237,16 @@ pub(in crate::telemetry) fn shape(connection: &Connection) -> Result<Shape, Stor
                 row.get::<_, Option<i64>>(2)?,
                 row.get::<_, Option<i64>>(3)?,
                 row.get::<_, Option<i64>>(4)?,
-                row.get::<_, Option<i64>>(5)?,
             ))
         })
         .map_err(failed)?;
-    let span = |first: Option<i64>, last: Option<i64>, unit: i64| match (first, last) {
-        (Some(first), Some(last)) => (last.div_euclid(unit) - first.div_euclid(unit) + 1)
-            .max(0)
-            .unsigned_abs(),
+    // In `i128`, so the span of the times at the two ends of `i64` does not overflow. The hours by
+    // truncation, as the fold takes them: rows at -3,600,000 and -1 are in two hours (RG-P-003).
+    let span = |first: Option<i64>, last: Option<i64>, of: fn(i64) -> i64| match (first, last) {
+        (Some(first), Some(last)) => {
+            u64::try_from((i128::from(of(last)) - i128::from(of(first)) + 1).max(0))
+                .unwrap_or(u64::MAX)
+        }
         _ => 0,
     };
     let waiting = last_id.map_or(0, |last| {
@@ -244,36 +260,140 @@ pub(in crate::telemetry) fn shape(connection: &Connection) -> Result<Shape, Stor
         live: count.saturating_sub(free),
         free,
         lists,
-        rows: span(first_id, last_id, 1),
-        hours: span(first_at, last_at, HOUR_MS),
+        rows: span(first_id, last_id, |id| id),
+        hours: span(first_at, last_at, |at| hour_of(at) / HOUR_MS),
         waiting,
-        waiting_from,
-        last_at,
     })
 }
 
-/// The statement of [`shape`]: six seeks, each a query of its own.
+/// The statement of [`shape`]: five seeks, each a query of its own.
 pub(in crate::telemetry) const SHAPE: &str =
     "SELECT (SELECT MIN(id) FROM queries), (SELECT MAX(id) FROM queries),
             (SELECT MIN(at) FROM queries), (SELECT MAX(at) FROM queries),
-            (SELECT folded_rowid FROM stats_watermark WHERE id = 1),
-            (SELECT at FROM queries
-              WHERE id > COALESCE((SELECT folded_rowid FROM stats_watermark WHERE id = 1), 0)
-              ORDER BY id LIMIT 1)";
+            (SELECT folded_rowid FROM stats_watermark WHERE id = 1)";
 
-/// The hours that the fold can rebuild: from the hour before the first waiting row, which a row
-/// written late can be in, to the hour of the last row, and never more than the waiting rows or the
-/// hours of the log. A row is written within an hour of its time: a query waits for its answer
-/// for seconds, not hours.
-fn waiting_hours(shape: &Shape) -> u64 {
-    match (shape.waiting_from, shape.last_at) {
-        (Some(from), Some(last)) => (last.div_euclid(HOUR_MS) - from.div_euclid(HOUR_MS) + 2)
-            .max(0)
-            .unsigned_abs()
-            .min(shape.hours)
-            .min(shape.waiting),
-        _ => 0,
+/// The most waiting rows that the quick figure reads before it counts every hour of the log
+/// (decision 217, for now).
+const WALK_ROWS: u64 = 65_536;
+
+/// [`WALK_ROWS`], or what a test sets on its thread.
+fn walk_rows() -> u64 {
+    #[cfg(test)]
+    if let Some(rows) = tests::WALK_ROWS.with(std::cell::Cell::get) {
+        return rows;
     }
+    WALK_ROWS
+}
+
+/// The budget of time of the walk of the quick figure, past which it counts every hour of the log,
+/// as past its bound of rows (decision 228). A cooperative budget: the walk checks it after each
+/// read, so a read that blocks on a slow disk runs to its end first, and the probe of the hours
+/// walked, at most [`PROBE_HOURS`] seeks, runs after it with no limit of time (RG-C-001).
+const WALK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// [`WALK_BUDGET`], or what a test sets on its thread.
+fn walk_budget() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(budget) = tests::WALK_BUDGET.with(std::cell::Cell::get) {
+        return budget;
+    }
+    WALK_BUDGET
+}
+
+/// The walk of the quick figure: at most [`walk_rows`] rows within [`walk_budget`]. A walk past
+/// either is [`Waiting::Past`], whose figure is an upper bound of every walk.
+fn quick_walk(connection: &Connection) -> Result<Waiting, StoreError> {
+    let deadline = Instant::now() + walk_budget();
+    let stopped = || Instant::now() >= deadline;
+    match walk(connection, Some(walk_rows()), &stopped) {
+        Err(_) if stopped() => Ok(Waiting::Past),
+        walked => walked,
+    }
+}
+
+/// The statement that reads the time of each waiting row, in the order of the key and at most
+/// `?1` rows: a walk of the rows past the watermark with no sort, so the measure writes no
+/// temporary file (RC-R2-003). `at` is the second column, so no overflow page is read.
+pub(in crate::telemetry) const WAITING_AT: &str = "SELECT at FROM queries
+  WHERE id > COALESCE((SELECT folded_rowid FROM stats_watermark WHERE id = 1), 0)
+  ORDER BY id LIMIT ?1";
+
+/// The rows that wait for the fold, as a walk of them in the order of their identifiers finds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::telemetry) enum Waiting {
+    /// Every waiting row was read: how many, and how many times the fold rebuilds each hour.
+    Walked {
+        rows: u64,
+        rebuilds: BTreeMap<i64, u64>,
+    },
+    /// More rows wait than the walk reads.
+    Past,
+}
+
+/// Walk the waiting rows, at most `limit` of them, and follow the passes of the fold over them: a
+/// pass holds at most [`HOURS_PER_PASS`] hours, and the first row of one more hour starts the next,
+/// as [`crate::telemetry::pending`] cuts them. Each hour of each pass is a rebuild (RC-R3-001,
+/// RG-P-004). `stopped` is asked after each read, the last one included, so a walk that ran past
+/// its time never answers [`Waiting::Walked`]; a read that blocks is not cut short (RG-C-001).
+pub(in crate::telemetry) fn walk(
+    connection: &Connection,
+    limit: Option<u64>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Waiting, StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
+    let asked = limit.map_or(-1, |limit| {
+        i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)
+    });
+    let mut statement = connection.prepare(WAITING_AT).map_err(failed)?;
+    let mut rows = statement.query(params![asked]).map_err(failed)?;
+    let mut rebuilds = BTreeMap::new();
+    let mut pass: Vec<i64> = Vec::with_capacity(HOURS_PER_PASS);
+    let mut read = 0u64;
+    let close = |pass: &mut Vec<i64>, rebuilds: &mut BTreeMap<i64, u64>| {
+        for hour in pass.drain(..) {
+            *rebuilds.entry(hour).or_insert(0u64) += 1;
+        }
+    };
+    let out_of_time =
+        || StoreError::failed("measuring a redaction", &"the measure ran out of its time");
+    loop {
+        if stopped() {
+            return Err(out_of_time());
+        }
+        let Some(row) = rows.next().map_err(failed)? else {
+            break;
+        };
+        if limit.is_some_and(|limit| read >= limit) {
+            return Ok(Waiting::Past);
+        }
+        let hour = hour_of(row.get(0).map_err(failed)?);
+        if !pass.contains(&hour) {
+            if pass.len() == HOURS_PER_PASS {
+                close(&mut pass, &mut rebuilds);
+            }
+            pass.push(hour);
+        }
+        read += 1;
+    }
+    // The read that found no more rows can be the slow one.
+    if stopped() {
+        return Err(out_of_time());
+    }
+    close(&mut pass, &mut rebuilds);
+    Ok(Waiting::Walked {
+        rows: read,
+        rebuilds,
+    })
+}
+
+/// What the quick figure takes of the waiting rows: the rebuilds of the fold, the hours rebuilt,
+/// the rows of the largest of them, and a bound of the waiting rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::telemetry) struct Backlog {
+    pub(in crate::telemetry) rebuilds: u64,
+    pub(in crate::telemetry) hours: u64,
+    pub(in crate::telemetry) hour_rows: u64,
+    pub(in crate::telemetry) rows: u64,
 }
 
 /// The most rows that the quick figure counts in one hour before it takes every row of the log.
@@ -286,45 +406,51 @@ const PROBE_HOURS: u64 = 24;
 pub(in crate::telemetry) const HOUR_ROWS: &str =
     "SELECT COUNT(*) FROM (SELECT 1 FROM queries WHERE at >= ?1 AND at < ?2 LIMIT ?3)";
 
-/// A bound of the rows of the largest hour that the fold rebuilds, with bounded work: the hours
-/// from the hour before the first waiting row, which a row written late can be in, to the last,
-/// each counted up to [`PROBE_ROWS`] through the index of the time. Past [`PROBE_HOURS`] hours, or
-/// an hour of [`PROBE_ROWS`], every row of the log (review RC-R2-005).
-pub(in crate::telemetry) fn hour_rows(
+/// The backlog of a walk. Where every waiting row was read, each hour that the fold rebuilds is
+/// counted up to [`PROBE_ROWS`] through the index of the time, over the rows that its fold reads;
+/// past [`PROBE_HOURS`] hours, or an hour of [`PROBE_ROWS`], every row of the log (RC-R2-005).
+/// Past the bound of the walk, every hour of the log, each waiting row as a rebuild, and every row
+/// of the log in one hour.
+pub(in crate::telemetry) fn backlog(
     connection: &Connection,
     shape: &Shape,
-) -> Result<u64, StoreError> {
-    let (Some(from), Some(last)) = (shape.waiting_from, shape.last_at) else {
-        return Ok(0);
+    waiting: &Waiting,
+) -> Result<Backlog, StoreError> {
+    let Waiting::Walked { rows, rebuilds } = waiting else {
+        return Ok(Backlog {
+            rebuilds: shape.waiting,
+            hours: shape.hours.min(shape.waiting),
+            hour_rows: shape.rows,
+            rows: shape.waiting,
+        });
     };
-    let first = (from.div_euclid(HOUR_MS) - 1).saturating_mul(HOUR_MS);
-    let last = last.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
-    // In `i128`, so the span of times at the two ends of `i64` does not overflow (RG-P-008).
-    if (i128::from(last) - i128::from(first)) / i128::from(HOUR_MS) + 1 > i128::from(PROBE_HOURS) {
-        return Ok(shape.rows);
+    let hours = rebuilds.len() as u64;
+    let mut backlog = Backlog {
+        rebuilds: rebuilds.values().sum(),
+        hours,
+        hour_rows: 0,
+        rows: *rows,
+    };
+    if hours > PROBE_HOURS {
+        backlog.hour_rows = shape.rows;
+        return Ok(backlog);
     }
     let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
     let mut statement = connection.prepare(HOUR_ROWS).map_err(failed)?;
-    let mut most = 0u64;
-    let mut hour = first;
-    while hour <= last {
-        let rows: i64 = statement
+    for &hour in rebuilds.keys() {
+        let counted: i64 = statement
             .query_row(params![hour, hour_end(hour), PROBE_ROWS as i64], |row| {
                 row.get(0)
             })
             .map_err(failed)?;
-        let rows = rows.unsigned_abs();
-        if rows >= PROBE_ROWS {
-            return Ok(shape.rows);
+        let counted = counted.unsigned_abs();
+        if counted >= PROBE_ROWS {
+            backlog.hour_rows = shape.rows;
+            return Ok(backlog);
         }
-        most = most.max(rows);
-        // The last hour of `i64` has no next one.
-        hour = match hour.checked_add(HOUR_MS) {
-            Some(next) => next,
-            None => break,
-        };
+        backlog.hour_rows = backlog.hour_rows.max(counted);
     }
-    Ok(most)
+    Ok(backlog)
 }
 
 /// The pages that `bytes` take.
@@ -490,19 +616,18 @@ fn figure(
 
 /// The bound from the header and the seeks: the table and the index are at most the live pages
 /// less those of the lists, and the lists are at most the live pages where their count is not
-/// known. The fold rebuilds at most every hour with a waiting row, each with full lists of the
-/// longest keys, and sorts at most every row in one hour.
+/// known. The fold rebuilds the hours of the backlog, each rebuild with full lists of the longest
+/// keys, and sorts at most the rows of its largest hour.
 fn quick(
     shape: &Shape,
-    hour_rows: u64,
+    backlog: &Backlog,
     column: Column,
     purge: bool,
     folds: Option<Reading>,
 ) -> Figure {
     let others = shape.live.saturating_sub(shape.lists.unwrap_or(0));
     let fold = folds.map(|reading| {
-        let hours = waiting_hours(shape);
-        let pages = hours.saturating_mul(hour_pages(
+        let pages = backlog.rebuilds.saturating_mul(hour_pages(
             reading,
             LIST_ENTRIES,
             MAX_NAME_TEXT as u64,
@@ -513,10 +638,10 @@ fn quick(
         Fold {
             new_pages: pages,
             freed_pages: pages,
-            temp: match hours {
+            temp: match backlog.rebuilds {
                 0 => 0,
-                _ => sort_bytes(hour_rows, hour_rows, MAX_NAME_TEXT as u64)
-                    .max(shape.waiting.saturating_mul(PENDING_ROW_BYTES)),
+                _ => sort_bytes(backlog.hour_rows, backlog.hour_rows, MAX_NAME_TEXT as u64)
+                    .max(backlog.rows.saturating_mul(PENDING_ROW_BYTES)),
             },
         }
     });
@@ -550,11 +675,20 @@ fn exact(
     column: Column,
     purge: bool,
     folds: Option<Reading>,
+    waiting: Option<&Waiting>,
 ) -> Result<Option<(Figure, Found)>, StoreError> {
     let deadline = Instant::now() + budget();
     let out_of_time = || Instant::now() >= deadline;
     connection.progress_handler(1000, Some(move || Instant::now() >= deadline));
-    let measured = measured(connection, shape, column, purge, folds, &out_of_time);
+    let measured = measured(
+        connection,
+        shape,
+        column,
+        purge,
+        folds,
+        waiting,
+        &out_of_time,
+    );
     connection.progress_handler(1000, None::<fn() -> bool>);
     match measured {
         Ok(found) => Ok(Some(found)),
@@ -570,6 +704,7 @@ fn measured(
     column: Column,
     purge: bool,
     folds: Option<Reading>,
+    waiting: Option<&Waiting>,
     stopped: &dyn Fn() -> bool,
 ) -> Result<(Figure, Found), StoreError> {
     let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
@@ -584,7 +719,7 @@ fn measured(
         )
         .map_err(failed)?;
     let fold = match folds {
-        Some(reading) => Some(waiting_fold(connection, shape, reading, stopped)?),
+        Some(reading) => Some(waiting_fold(connection, shape, reading, waiting, stopped)?),
         None => None,
     };
     let lists = match purge {
@@ -615,11 +750,6 @@ fn measured(
     ))
 }
 
-/// The statement that reads the time of each waiting row, in the order of the key: a walk of the
-/// rows past the watermark with no sort, so the measure writes no temporary file (RC-R2-003).
-pub(in crate::telemetry) const WAITING_AT: &str = "SELECT at FROM queries
-  WHERE id > COALESCE((SELECT folded_rowid FROM stats_watermark WHERE id = 1), 0)";
-
 /// The statement that reads the rows of one hour that the fold counts, and their longest keys,
 /// with no sort.
 pub(in crate::telemetry) const HOUR_KEYS: &str =
@@ -636,42 +766,36 @@ const LISTS: [(&str, &str, bool); 3] = [
 
 /// What the fold of the waiting hours writes. It rebuilds an hour from all of its rows: its lists
 /// from the keys of its questions, which bound the new pages, and in place of the lists that the
-/// hour holds now, which it frees, whatever their size (RC-R2-001). The sorts: the one that finds
-/// the waiting hours, over every waiting row, an update too, and those of the lists of one hour at a
-/// time (RC-R2-002). No statement here sorts, so the measure itself writes no temporary file.
+/// hour holds now, which it frees, whatever their size (RC-R2-001). An hour that the fold rebuilds
+/// in more than one pass writes its lists again each time, and frees the ones that the pass before
+/// wrote (RG-P-004). The sorts: the one that finds the waiting hours, over every waiting row, an
+/// update too, and those of the lists of one hour at a time (RC-R2-002). No statement here sorts,
+/// so the measure itself writes no temporary file. A walk of the quick figure that read every
+/// waiting row is not read again.
 fn waiting_fold(
     connection: &Connection,
     shape: &Shape,
     reading: Reading,
+    waiting: Option<&Waiting>,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Fold, StoreError> {
     let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
-    let mut hours = std::collections::BTreeSet::new();
-    let mut waiting = 0u64;
-    {
-        let mut statement = connection.prepare(WAITING_AT).map_err(failed)?;
-        let mut rows = statement.query([]).map_err(failed)?;
-        loop {
-            if waiting.is_multiple_of(1024) && stopped() {
-                return Err(StoreError::failed(
-                    "measuring a redaction",
-                    &"the measure ran out of its time",
-                ));
-            }
-            let Some(row) = rows.next().map_err(failed)? else {
-                break;
-            };
-            let at: i64 = row.get(0).map_err(failed)?;
-            hours.insert(hour_of(at));
-            waiting += 1;
-        }
-    }
+    let walked = match waiting {
+        Some(walked @ Waiting::Walked { .. }) => walked.clone(),
+        Some(Waiting::Past) | None => walk(connection, None, stopped)?,
+    };
+    let Waiting::Walked { rows, rebuilds } = walked else {
+        return Err(StoreError::failed(
+            "measuring a redaction",
+            &"a walk with no limit stopped at its limit",
+        ));
+    };
     let mut fold = Fold {
-        temp: waiting.saturating_mul(PENDING_ROW_BYTES),
+        temp: rows.saturating_mul(PENDING_ROW_BYTES),
         ..Fold::default()
     };
     let mut keys = connection.prepare(HOUR_KEYS).map_err(failed)?;
-    for hour in hours {
+    for (hour, times) in rebuilds {
         let (rows, name_key, client_key) = keys
             .query_row(params![hour, hour_end(hour)], |row| {
                 Ok((
@@ -711,14 +835,19 @@ fn waiting_fold(
             continue;
         }
         let entries = rows.saturating_add(1).min(LIST_ENTRIES);
-        fold.new_pages = fold.new_pages.saturating_add(hour_pages(
+        let written = hour_pages(
             reading,
             entries,
             name_key,
             entries,
             client_key,
             shape.page_size,
-        ));
+        );
+        // Each rebuild writes the lists, and each after the first frees what the one before wrote.
+        fold.new_pages = fold.new_pages.saturating_add(written.saturating_mul(times));
+        fold.freed_pages = fold
+            .freed_pages
+            .saturating_add(written.saturating_mul(times - 1));
         let key = name_key.max(client_key);
         fold.temp = fold.temp.max(sort_bytes(rows, rows, key));
     }
@@ -979,6 +1108,23 @@ pub(in crate::telemetry) mod tests {
     thread_local! {
         /// The time of the exact measure on this thread, in place of [`BUDGET`].
         pub(in crate::telemetry) static BUDGET: Cell<Option<Duration>> = const { Cell::new(None) };
+        /// The bound of the walk of the quick figure on this thread, in place of [`WALK_ROWS`].
+        pub(in crate::telemetry) static WALK_ROWS: Cell<Option<u64>> = const { Cell::new(None) };
+        /// The time of the walk of the quick figure on this thread, in place of [`WALK_BUDGET`].
+        pub(in crate::telemetry) static WALK_BUDGET: Cell<Option<Duration>> =
+            const { Cell::new(None) };
+    }
+
+    /// The walk of the quick figure, at its bound and in its time.
+    pub(in crate::telemetry) fn waiting_of(connection: &Connection) -> Waiting {
+        quick_walk(connection).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// The backlog that the quick figure of a redaction of `client` takes.
+    pub(in crate::telemetry) fn backlog_of(connection: &Connection) -> Backlog {
+        let shape = shape(connection).unwrap_or_else(|error| panic!("{error}"));
+        backlog(connection, &shape, &waiting_of(connection))
+            .unwrap_or_else(|error| panic!("{error}"))
     }
 
     /// The reading of the switches that a redaction of `column` folds with.
@@ -994,8 +1140,12 @@ pub(in crate::telemetry) mod tests {
         privacy: &Privacy,
     ) -> Figure {
         let shape = shape(connection).unwrap_or_else(|error| panic!("{error}"));
-        let rows = hour_rows(connection, &shape).unwrap_or_else(|error| panic!("{error}"));
-        quick(&shape, rows, column, purge, folds(column, privacy))
+        let folds = folds(column, privacy);
+        let backlog = match folds {
+            Some(_) => backlog_of(connection),
+            None => Backlog::default(),
+        };
+        quick(&shape, &backlog, column, purge, folds)
     }
 
     /// The exact figure of a redaction of `column`, with no time limit.
@@ -1012,6 +1162,7 @@ pub(in crate::telemetry) mod tests {
             column,
             purge,
             folds(column, privacy),
+            None,
             &|| false,
         )
         .unwrap_or_else(|error| panic!("{error}"))
@@ -1022,8 +1173,8 @@ pub(in crate::telemetry) mod tests {
         list_pages(entries, key, page_size)
     }
 
-    /// The quick figure of a log of the shape given, whose waiting rows are in its last two hours,
-    /// for a test of a size no test writes.
+    /// The quick figure of a log of the shape given, whose waiting rows are in one hour of
+    /// `hour_rows` rows, for a test of a size no test writes.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::telemetry) fn quick_of(
         page_size: u64,
@@ -1035,7 +1186,6 @@ pub(in crate::telemetry) mod tests {
         column: Column,
         reading: Option<Reading>,
     ) -> Figure {
-        let last = 1_789_000_000_000;
         let shape = Shape {
             page_size,
             count: live,
@@ -1045,9 +1195,13 @@ pub(in crate::telemetry) mod tests {
             rows,
             hours,
             waiting,
-            waiting_from: Some(last),
-            last_at: Some(last),
         };
-        quick(&shape, hour_rows, column, false, reading)
+        let backlog = Backlog {
+            rebuilds: 1,
+            hours: 1,
+            hour_rows,
+            rows: waiting,
+        };
+        quick(&shape, &backlog, column, false, reading)
     }
 }
