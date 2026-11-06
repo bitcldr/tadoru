@@ -6,6 +6,7 @@ import {
   dropPending,
   EMPTY_ADD,
   importBody,
+  importQuery,
   sentFor,
   startPending,
   withFile,
@@ -82,6 +83,18 @@ test("the key of an import follows the text of the file", () => {
   const pending = startPending(new Map(), "add", "", first)
   assert.equal(sentFor(pending, "add", "", importBody(draft, "a")).key, first.key)
   assert.notEqual(sentFor(pending, "add", "", importBody(draft, "b")).key, first.key)
+})
+
+test("an import carries the serial scheme that the user chose, and a new scheme gives a new key", () => {
+  const draft = withName(EMPTY_ADD, "home.arpa")
+  assert.deepEqual(importBody(draft, "a"), { name: "home.arpa", id: "home-arpa", text: "a" })
+  const dated = importBody({ ...draft, serial: "date" }, "a")
+  assert.deepEqual(dated, { name: "home.arpa", id: "home-arpa", text: "a", serial: "date" })
+  const first = sentFor(new Map(), "add", "", importBody(draft, "a"))
+  const pending = startPending(new Map(), "add", "", first)
+  assert.notEqual(sentFor(pending, "add", "", dated).key, first.key)
+  assert.deepEqual(importQuery(dated), { name: "home.arpa", serial: "date" })
+  assert.deepEqual(importQuery(importBody(draft, "a")), { name: "home.arpa" })
 })
 
 test("fileSize rounds up for the line of a file over the limit", () => {

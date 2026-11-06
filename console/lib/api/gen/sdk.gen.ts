@@ -990,8 +990,10 @@ export const list = <ThrowOnError extends boolean = false>(options?: Options<Lis
 /**
  * Make a zone in one revision. A primary gets its `zone.toml` and a `records.zone` of the
  * defaults, with the SOA, the NS set of one name server and the addresses of that server where it
- * is inside the zone. A stub with `servers` gets its `zone.toml` and a `records.zone` of those
- * servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers from them.
+ * is inside the zone. With `serial`, its `zone.toml` names that scheme, and its first serial is
+ * the step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`
+ * of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers
+ * from them.
  *
  * Role: `operator` or `admin`, or the server's own uid or root on the socket.
  */
@@ -1119,9 +1121,10 @@ export const freeze = <ThrowOnError extends boolean = false>(options: Options<Fr
  * Make a primary zone from the text of a master file, or replace the records of a zone that
  * exists, in one revision.
  *
- * With `name`, it makes zone `id` at that apex: its `zone.toml`, of the kind `primary`, and its
- * `records.zone` with the text. With no `name`, `records.zone` takes the text, and every other
- * master file of the zone goes, because the file holds every record. Without an
+ * With `name`, it makes zone `id` at that apex: its `zone.toml`, of the kind `primary` and with
+ * `serial` where the query names one, and its `records.zone` with the text. With no `name`,
+ * `records.zone` takes the text, and every other master file of the zone goes, because the file
+ * holds every record. Without an
  * `Idempotency-Key`, the same text again is no change. With a key, every request is recorded, so
  * the same text again is a revision of its own, with the same files. The text must hold all the
  * records of the zone: an `$INCLUDE` line is refused, because the file it names is on the machine

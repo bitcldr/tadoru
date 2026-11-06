@@ -153,7 +153,8 @@ test("the reads and the changes pass their signal to fetch", async () => {
     (signal: AbortSignal, send: typeof fetch) => readRecords("home-arpa", {}, signal, send),
     (signal: AbortSignal, send: typeof fetch) => exportZone("home-arpa", signal, send),
     (signal: AbortSignal, send: typeof fetch) => removeZone("home-arpa", { ...GUARD, signal }, send),
-    (signal: AbortSignal, send: typeof fetch) => importZone("a", "a.test", "x", { ...KEY_GUARD, signal }, send),
+    (signal: AbortSignal, send: typeof fetch) =>
+      importZone("a", { name: "a.test" }, "x", { ...KEY_GUARD, signal }, send),
     (signal: AbortSignal, send: typeof fetch) => thawZone("home-arpa", false, { ...KEY_GUARD, signal }, send),
   ]
   for (const start of sends) {
@@ -237,7 +238,7 @@ const ZONE_FILE = "$ORIGIN home.arpa.\n@ 3600 IN SOA ns.home.arpa. hostmaster.ho
 test("importZone sends PUT with the id encoded, the name in the query, a key, no If-Match and the text", async () => {
   session.set({ identity: OPERATOR, csrf: "token-1" })
   const { calls, send } = stubFetch(() => json(APPLIED))
-  const result = await importZone("a b", "home.arpa", ZONE_FILE, { idempotencyKey: "key-5" }, send)
+  const result = await importZone("a b", { name: "home.arpa" }, ZONE_FILE, { idempotencyKey: "key-5" }, send)
   assert.equal(calls[0]?.url, "/api/zones/a%20b/import?name=home.arpa")
   assert.equal(calls[0]?.init.method, "PUT")
   const headers = headersOf(calls[0])
@@ -247,6 +248,22 @@ test("importZone sends PUT with the id encoded, the name in the query, a key, no
   assert.equal(headers.get("content-type"), "text/plain; charset=utf-8")
   assert.equal(calls[0]?.init.body, ZONE_FILE)
   assert.deepEqual(result, { ok: true, data: APPLIED, etag: undefined })
+})
+
+test("importZone sends the serial scheme in the query with the name, and no serial without one", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(APPLIED))
+  await importZone("home-arpa", { name: "home.arpa", serial: "date" }, ZONE_FILE, { idempotencyKey: "key-6" }, send)
+  assert.equal(calls[0]?.url, "/api/zones/home-arpa/import?name=home.arpa&serial=date")
+  await importZone("home-arpa", { name: "home.arpa", serial: undefined }, ZONE_FILE, { idempotencyKey: "key-7" }, send)
+  assert.equal(calls[1]?.url, "/api/zones/home-arpa/import?name=home.arpa")
+})
+
+test("addZone sends the serial scheme of a primary in the body", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(APPLIED))
+  await addZone({ id: "home-arpa", name: "home.arpa", serial: "unixtime" }, KEY_GUARD, send)
+  assert.equal(JSON.parse(String(calls[0]?.init.body)).serial, "unixtime")
 })
 
 test("replaceRecords sends no query, and the tag in If-Match", async () => {

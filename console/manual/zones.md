@@ -102,6 +102,21 @@ These fields are for a primary zone:
   or inside the zone, this field shows. An example is `ns.home.arpa` in `home.arpa`. A name server
   inside the zone needs its addresses on the server. A name server outside the zone needs none, so
   leave the field empty.
+- "Serial number scheme": how the server changes the serial number of the zone at each change.
+  Pick one of four choices. Each choice has a line under it that says what it does.
+  - "The scheme of the DNS settings": the zone uses "Serial number scheme" of the DNS settings.
+    When you change that setting later, the zone follows it. This is the first choice.
+  - `increment`: the server adds one at each change.
+  - `unixtime`: the serial number is the time of the change, in seconds since 1 January 1970. If
+    that number is not higher than the old one, the server adds one to the old one.
+  - `date`: the serial number is the date of the change in UTC (Coordinated Universal Time), then
+    two digits, such as `2026110600`. A second change on the same day adds one.
+
+  The server keeps any other choice in the files of the zone, and the setting of the DNS settings
+  then does not act on the zone. A zone that starts with an SOA and an NS record gets its first
+  serial number from its scheme: 1 under `increment`, the date of today under `date`, and the time
+  under `unixtime`. A zone from a file keeps the serial number of the SOA record of the file until
+  its first change.
 
 These fields are for a stub zone:
 

@@ -58,6 +58,32 @@ test("the body drops addresses when the name server is outside the zone", () => 
   assert.deepEqual(addBody(draft), { name: "home.arpa", id: "home-arpa", name_server: "ns.example.com" })
 })
 
+test("a primary sends the serial scheme that the user chose, and the default sends none", () => {
+  const draft = withName(EMPTY_ADD, "home.arpa")
+  assert.equal(draft.serial, "default")
+  assert.equal("serial" in addBody(draft), false)
+  for (const serial of ["increment", "unixtime", "date"] as const) {
+    assert.deepEqual(addBody({ ...draft, serial }), { name: "home.arpa", id: "home-arpa", serial })
+  }
+})
+
+test("a stub sends no serial scheme, also one that the user chose as a primary", () => {
+  const stub: AddDraft = { ...withName(EMPTY_ADD, "corp.example"), kind: STUB, serial: "date" }
+  assert.equal("serial" in addBody(stub), false)
+  assert.equal("serial" in addBody({ ...stub, source: "listed" }), false)
+})
+
+test("a change of the serial scheme gives a new key, and the same scheme keeps it", () => {
+  const draft = withName(EMPTY_ADD, "home.arpa")
+  const first = sentFor(new Map(), "add", "", addBody(draft))
+  const pending = startPending(new Map(), "add", "", first)
+  assert.equal(sentFor(pending, "add", "", addBody(draft)).key, first.key)
+  const dated = sentFor(pending, "add", "", addBody({ ...draft, serial: "date" }))
+  assert.notEqual(dated.key, first.key)
+  const again = startPending(pending, "add", "", dated)
+  assert.equal(sentFor(again, "add", "", addBody({ ...draft, serial: "date" })).key, dated.key)
+})
+
 test("a learned stub sends its kind and its primaries, and nothing of a primary", () => {
   const draft = {
     ...withName(EMPTY_ADD, "corp.example"),
@@ -265,6 +291,7 @@ test("each field of the Add form that the user sees counts as a change", () => {
     { source: "listed" },
     { records: "file" },
     { file },
+    { serial: "date" },
   ]
   for (const change of changed) assert.equal(addEdited({ ...EMPTY_ADD, ...change }), true, JSON.stringify(change))
   // A field the draft gains later must count too, or say why it does not.

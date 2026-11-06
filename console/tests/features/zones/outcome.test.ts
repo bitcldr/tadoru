@@ -32,6 +32,12 @@ test("an add refused with a 422 shows the words above the form", () => {
   }
 })
 
+test("an add refused with a 400, such as a serial scheme that the server does not take, shows the words above the form", () => {
+  const p = problem(400, "bad-request")
+  assert.deepEqual(zoneOutcome("add", failed(p), NAME), { kind: "form", problem: p })
+  assert.equal(fieldOfZoneProblem(p), null)
+})
+
 test("a stale tag of a remove or a turn on the page of one zone reads again", () => {
   const conflict: SentOutcome<unknown> = { kind: "conflict", problem: problem(409, "stale-revision") }
   for (const action of ["remove", "turnOff", "turnOn"] as const) {

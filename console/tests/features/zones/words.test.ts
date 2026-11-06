@@ -15,6 +15,7 @@ import { nameHint, recordFieldErrors } from "../../../features/zones/records-dra
 import { paramNotes, type SvcKey } from "../../../features/zones/svc-params.ts"
 import { recordsStep } from "../../../features/zones/records-outcome.ts"
 import { zoneRows } from "../../../features/zones/view.ts"
+import { SERIAL_CHOICES } from "../../../features/zones/add.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/06-serve/01-zones.md"
@@ -93,6 +94,7 @@ test("the page and the table use the keys of the table", () => {
     "features/zones/stub-source.tsx",
     "features/zones/stub-servers.tsx",
     "features/zones/records-choice.tsx",
+    "features/zones/scheme-choice.tsx",
     "features/zones/zone-file-field.tsx",
     "features/zones/row-menu.tsx",
     "features/zones/zone-page.tsx",
@@ -397,10 +399,26 @@ test("the page and the table use the keys of the table", () => {
     "zones.transfers.moreConditions",
     "zones.edit.edit",
     "settings.table.ruleFrom",
+    "zones.serialScheme",
+    "zones.serialSchemeHelp",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
   }
+})
+
+test("each choice of the serial scheme has its word and its line, and the choices hold each scheme of the server", () => {
+  for (const choice of SERIAL_CHOICES) {
+    assert.equal(typeof english(`zones.schemeWord.${choice}`), "string", choice)
+    assert.equal(typeof english(`zones.schemeInfo.${choice}`), "string", choice)
+  }
+  const document = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", import.meta.url), "utf8")) as {
+    components: { schemas: { SerialScheme: { enum: string[] } } }
+  }
+  assert.deepEqual(
+    SERIAL_CHOICES.filter((choice) => choice !== "default"),
+    document.components.schemas.SerialScheme.enum,
+  )
 })
 
 // A state or a serving word that a newer server could send is not in the

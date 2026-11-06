@@ -1,7 +1,7 @@
 // The rules of the Add dialog and of the keys of the zone changes. The design
 // is in docs/06-serve/01-zones.md, under "Add a zone". The component keeps
 // the text that the user typed, and these functions turn it into the body.
-import type { NewStubServer, NewZone, NewZoneKind } from "../../lib/api/zones.ts"
+import type { NewImport, NewStubServer, NewZone, NewZoneKind, SerialScheme } from "../../lib/api/zones.ts"
 import type { Pending } from "../../lib/drafts/draft.ts"
 import { keyFor, pendingAfter } from "../../lib/drafts/key.ts"
 import type { SentOutcome } from "../../lib/drafts/save.ts"
@@ -26,6 +26,19 @@ const EMPTY_SERVER: ServerRow = { name: "", addresses: "" }
 // Where the records of a new primary come from.
 export type RecordsSource = "defaults" | "file"
 
+// How the serial of a new primary moves: the scheme of the DNS settings,
+// which sends no `serial`, or a scheme that the zone keeps in its zone.toml.
+export type SerialChoice = "default" | SerialScheme
+
+// Each scheme of the generated types, so a scheme that a newer server adds
+// fails the type check here until the form offers it.
+const SCHEMES = { increment: "increment", unixtime: "unixtime", date: "date" } as const satisfies {
+  [scheme in SerialScheme]: scheme
+}
+
+// The choices of the serial, in the order of the form.
+export const SERIAL_CHOICES: readonly SerialChoice[] = ["default", ...Object.values(SCHEMES)]
+
 export type AddDraft = {
   kind: NewZoneKind
   name: string
@@ -43,6 +56,8 @@ export type AddDraft = {
   // The records of a primary: an SOA and an NS record, or the chosen file.
   records: RecordsSource
   file: File | null
+  // The serial scheme of a primary.
+  serial: SerialChoice
 }
 
 export const EMPTY_ADD: AddDraft = {
@@ -58,6 +73,7 @@ export const EMPTY_ADD: AddDraft = {
   servers: [EMPTY_SERVER],
   records: "defaults",
   file: null,
+  serial: "default",
 }
 
 // The draft after the user typed a name: Id follows until the user edits it.
@@ -78,10 +94,22 @@ export function withFile(draft: AddDraft, file: File): AddDraft {
 // holds the text itself and not a digest of it: the same file gives the same
 // string, so a resend keeps its key, and a changed file gives a new key. The
 // compare of two strings is cheap, and a digest would need an async step.
-export type ImportBody = { name: string; id: string; text: string }
+// `serial` is there only where the user chose a scheme.
+export type ImportBody = { name: string; id: string; text: string; serial?: SerialScheme }
 
 export function importBody(draft: AddDraft, text: string): ImportBody {
-  return { name: draft.name.trim(), id: draft.id.trim(), text }
+  return { name: draft.name.trim(), id: draft.id.trim(), text, ...serialOf(draft) }
+}
+
+// The query of the import of a new zone: its name, and its scheme where the
+// user chose one.
+export function importQuery(body: ImportBody): NewImport {
+  return body.serial === undefined ? { name: body.name } : { name: body.name, serial: body.serial }
+}
+
+// The `serial` of a body: nothing for the scheme of the DNS settings.
+function serialOf(draft: AddDraft): { serial?: SerialScheme } {
+  return draft.serial === "default" ? {} : { serial: draft.serial }
 }
 
 // True when the draft differs from the empty form, so a close asks first
@@ -108,6 +136,7 @@ const SHOWN_KEYS = [
   "source",
   "records",
   "file",
+  "serial",
 ] as const satisfies readonly (keyof AddDraft)[]
 
 // The draft after the user typed an id.
@@ -165,7 +194,8 @@ export function missingAddress(rows: readonly ServerRow[], apex: string): number
 // before. A stub sends its primaries or its servers as they are, so the server
 // refuses an empty list or one over eight. A name server left empty is left out of a
 // primary, and so is a list of addresses that is empty or that the dialog does
-// not show. The server checks the rest.
+// not show, and the serial scheme of the DNS settings. A stub sends no serial,
+// which the server refuses. The server checks the rest.
 export function addBody(draft: AddDraft): NewZone {
   const name = draft.name.trim()
   const id = draft.id.trim()
@@ -181,6 +211,7 @@ export function addBody(draft: AddDraft): NewZone {
     id,
     ...(nameServer === "" ? {} : { name_server: nameServer }),
     ...(addresses.length === 0 ? {} : { addresses }),
+    ...serialOf(draft),
   }
 }
 
