@@ -2301,6 +2301,7 @@ async fn replace_blocking(
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to read this"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 async fn read_accounts(
@@ -2318,11 +2319,12 @@ async fn read_accounts(
         return problem.into_response();
     }
 
-    match state.auth.accounts() {
-        Ok(accounts) => {
+    match auth::read(&state, |store| store.accounts()).await {
+        Ok(Ok(accounts)) => {
             Json(accounts.iter().map(AccountRow::from).collect::<Vec<_>>()).into_response()
         }
-        Err(error) => Problem::storage("The accounts could not be read", error).into_response(),
+        Ok(Err(error)) => Problem::storage("The accounts could not be read", error).into_response(),
+        Err(problem) => problem.into_response(),
     }
 }
 
@@ -2398,8 +2400,7 @@ async fn create_account(
     // database's write lock and waits for another writer up to
     // `state::open::BUSY_TIMEOUT`, and the command line is a second writer now
     // (ADR-026). A wait that long on a worker thread is a worker thread nobody else can
-    // use. The reads stay on the thread: one indexed row, and no lock to wait for.
-    // Found by review.
+    // use. Found by review.
     let auth = std::sync::Arc::clone(&state.auth);
     let made = {
         let name = name.clone();
@@ -2445,6 +2446,7 @@ async fn create_account(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 async fn patch_account(
@@ -2494,7 +2496,7 @@ async fn patch_account(
         change.name = Some(renamed.to_string());
     }
 
-    let account = match found(&state, &id) {
+    let account = match found(&state, &id).await {
         Ok(account) => account,
         Err(problem) => return problem.into_response(),
     };
@@ -2546,6 +2548,7 @@ async fn patch_account(
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The last administrator who can log in"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 async fn delete_account(
@@ -2562,7 +2565,7 @@ async fn delete_account(
         return problem.into_response();
     }
 
-    let account = match found(&state, &id) {
+    let account = match found(&state, &id).await {
         Ok(account) => account,
         Err(problem) => return problem.into_response(),
     };
@@ -2628,6 +2631,7 @@ async fn forgetting(state: &ApiState, id: &str) -> Result<bool, state::StoreErro
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to read this"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 async fn account_history(
@@ -2662,17 +2666,22 @@ async fn account_history(
         Err(problem) => return problem.into_response(),
     };
 
-    match state.auth.account_changes_page(before, limit) {
-        Ok(changes) => Json(
+    match auth::read(&state, move |store| {
+        store.account_changes_page(before, limit)
+    })
+    .await
+    {
+        Ok(Ok(changes)) => Json(
             changes
                 .iter()
                 .map(|(seq, change)| AccountChangeRow::new(*seq, change))
                 .collect::<Vec<_>>(),
         )
         .into_response(),
-        Err(error) => {
+        Ok(Err(error)) => {
             Problem::storage("The account history could not be read", error).into_response()
         }
+        Err(problem) => problem.into_response(),
     }
 }
 
@@ -2722,8 +2731,9 @@ impl AccountHistoryPage {
 /// means a request written against the old name reaches whoever holds it now, and a
 /// client that read a list and then acted on a row would act on a different account.
 /// The identifier never moves and is never reused (ADR-021). Found by review.
-fn found(state: &ApiState, id: &str) -> Result<state::Account, Problem> {
-    match state.auth.account(id) {
+async fn found(state: &ApiState, id: &str) -> Result<state::Account, Problem> {
+    let asked = id.to_string();
+    match auth::read(state, move |store| store.account(&asked)).await? {
         Ok(Some(account)) => Ok(account),
         Ok(None) => Err(Problem::not_found(format!(
             "no account has the identifier {id}"
@@ -5766,7 +5776,7 @@ pub struct NewPassword {
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A password too short to be one"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
@@ -5787,7 +5797,7 @@ async fn set_password(
         Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
     };
-    let account = match found(&state, &id) {
+    let account = match found(&state, &id).await {
         Ok(account) => account,
         Err(problem) => return problem.into_response(),
     };
@@ -5949,6 +5959,7 @@ pub struct Created {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 async fn list_tokens(
@@ -5961,8 +5972,8 @@ async fn list_tokens(
         Err(problem) => return problem.into_response(),
     };
 
-    match state.auth.tokens() {
-        Ok(tokens) => {
+    match auth::read(&state, |store| store.tokens()).await {
+        Ok(Ok(tokens)) => {
             // Yours, unless you are an administrator. A token is a credential, so
             // the list of somebody else's is not an operator's business.
             let rows: Vec<TokenRow> = tokens
@@ -5984,7 +5995,8 @@ async fn list_tokens(
                 .collect();
             Json(rows).into_response()
         }
-        Err(error) => Problem::storage("The tokens could not be read", error).into_response(),
+        Ok(Err(error)) => Problem::storage("The tokens could not be read", error).into_response(),
+        Err(problem) => problem.into_response(),
     }
 }
 
@@ -6108,6 +6120,7 @@ async fn create_token(
         (status = 404, body = Problem, content_type = "application/problem+json", description = "There is no such token"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 async fn revoke_token(
@@ -6124,12 +6137,14 @@ async fn revoke_token(
         Err(problem) => return problem.into_response(),
     };
 
-    let token = match state.auth.token(&id) {
-        Ok(Some(token)) => token,
-        Ok(None) => return Problem::not_found("there is no such token").into_response(),
-        Err(error) => {
+    let asked = id.clone();
+    let token = match auth::read(&state, move |store| store.token(&asked)).await {
+        Ok(Ok(Some(token))) => token,
+        Ok(Ok(None)) => return Problem::not_found("there is no such token").into_response(),
+        Ok(Err(error)) => {
             return Problem::storage("The token could not be read", error).into_response();
         }
+        Err(problem) => return problem.into_response(),
     };
     if token.kind != state::TokenKind::Api {
         return Problem::not_found("there is no such token").into_response();
