@@ -6,7 +6,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
-import { healthProblems, lineProblems } from "../../../features/overview/health.ts"
+import type { Info } from "../../../lib/api/info.ts"
+import { healthProblems, lineProblems, problemHelp } from "../../../features/overview/health.ts"
 import { SERIES } from "../../../features/overview/series.ts"
 import { english, laterWord, wordsTable } from "../../helpers.ts"
 
@@ -85,6 +86,60 @@ test("each key that the helpers give has a text", () => {
   for (const key of new Set(keys)) {
     assert.equal(typeof english(key), "string", key)
   }
+})
+
+// Decision 241: each problem of the status icon has a second line that says what it means and
+// what to do, so each key that the helpers give has its line of help, also the restart.
+test("each problem that the helpers give has its line of help", () => {
+  const sick: Health = {
+    live: true,
+    revision: 1,
+    listen: [],
+    upstreams: 1,
+    query_log: "ready",
+    blocking: { ok: false, serving: 0, sources: 1 },
+    certificates: (["expired", "expires_soon", "reload_failed", "renewal_failing", "waiting_for_acme"] as const).map(
+      (state) => ({ file: "certs/dot.pem", ok: false, state, expires_at: 2_000_000_000 }),
+    ),
+    clock: { state: "wrong", floor: 0, grace: false, graced: 0, now: 0, refused: 0, witnessed: true },
+    discovery: { ok: false, local_answer: [], name: "dns.example", sets: [] },
+    dnssec: { ok: false },
+    last_failure: { revision: 2 } as Health["last_failure"],
+    zones: (["off", "stopped", "at_files", "unsettled", "frozen", laterWord("paused")] as const).map((state) => ({
+      zone: "example.com.",
+      state,
+      reason: "no key",
+    })) as Health["zones"],
+  }
+  const info = { waits_for_restart: ["listen"] } as unknown as Info
+  const problems = [
+    ...lineProblems({ health: sick, readAt: 0, info }, 0, null),
+    ...(["off", laterWord<BlockingState>("paused")] as const).flatMap((state) =>
+      [3600, null].flatMap((remaining_seconds) =>
+        lineProblems({ health: { ...sick, blocking_disabled: { state, remaining_seconds } }, readAt: 0 }, 0, null),
+      ),
+    ),
+    ...healthProblems(
+      { ...sick, certificates: [{ file: "certs/dot.pem", ok: false, state: laterWord("revoked") }] },
+      0,
+      null,
+    ),
+  ]
+  const helps = new Set(problems.map((problem) => problemHelp(problem).key))
+  for (const name of [
+    "restart",
+    "blockingOff",
+    "blockingTill",
+    "blockingState",
+    "certificate.other",
+    "zone.stopped",
+    "zone.other",
+  ]) {
+    assert.ok(helps.has(`overview.health.help.${name}`), name)
+  }
+  for (const key of helps) assert.equal(typeof english(key), "string", key)
+  const table = new Set(wordsTable(FEATURE).map(([key]) => key))
+  for (const key of helps) assert.ok(table.has(key), `the words table has no ${key}`)
 })
 
 // The labels of the cards (01-shell.md, the labels of the values): each key is in

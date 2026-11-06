@@ -71,7 +71,14 @@ is in the top bar of the same page.
 If blocking ends on another day, the time has the date too, for example "Blocking is off until
 2026-10-19 17:00".
 
-When the server says why a certificate failed, its words show in gray under the problem. For
+Under each problem, a gray line says what it means for the devices of your network and what to
+do. For example, under "DNSSEC validation fails", it says that DNSSEC is the check of the
+signatures that prove that an answer is real, and that names with signatures can fail with
+SERVFAIL. Under a zone that takes no update, the line follows the state of the zone: a stopped
+zone answers SERVFAIL for every name in it, and a zone turned off answers none.
+
+When the server says why a certificate failed, its words show in gray right under the problem,
+with a line at their left, and the line that says what to do comes after them. For
 example, the words can name the step of the renewal that the authority refused.
 
 A problem with a link opens the page where you fix it. Click the words of the problem.
@@ -93,7 +100,8 @@ The figures cover the selected time range, and a gray line beside the title name
 - "p95": 95 of 100 answers took less than this time.
 - "p99": 99 of 100 answers took less than this time.
 
-Click a label to read its meaning. Beside the title, a gray line names the range, for example
+Click a label to read its meaning, with an example. For example, a p50 under 0.1 ms is common
+where most answers come from the cache. Beside the title, a gray line names the range, for example
 "Last 24 hours". A change of the time range changes the three times.
 
 The server counts each answer in a band of time, such as from 1.33 ms to 1.78 ms. So each time
@@ -316,7 +324,7 @@ fits. A box taller than the screen covers the ring and scrolls inside. The parts
   asks replied in time. FORMERR: the question breaks the rules of DNS, such as one query with two
   questions. In the hour of an upgrade from an older Tadoru
   release, some answers from a zone can show here.
-- "Blocked": "Blocked by a blocklist". The color is the color of "Blocked" in the chart. Its box
+- "Blocked": "Blocked by a blocklist or a rule of the Rules page". The color is the color of "Blocked" in the chart. Its box
   says what to do when a site that you need stops working: find its names in the query log, and
   add them to "Allowed names" on the [Rules](rules.md) page.
 - "Forwarded": "Sent to an upstream server", a resolver that this server asks, such as one of the
@@ -328,7 +336,7 @@ real, goes out as SERVFAIL. It counts in "Forwarded" or "Resolved", where its an
 
 A failed query is in the part of its source, because a failure can come from any of them. A line
 under the list gives the number of queries that failed, for example "3 queries failed with
-SERVFAIL.".
+SERVFAIL, so their devices got no records, only the code of an error.".
 
 The hole of the ring gives the number of queries in the time range, the same number as the card
 "Queries". A part that is less than 0.1% shows "<0.1%".

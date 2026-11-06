@@ -3,7 +3,13 @@ import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
 import type { Switch } from "../../../lib/blocking/switch.ts"
-import { healthLevel, healthProblems, lineProblems, needsClock } from "../../../features/overview/health.ts"
+import {
+  healthLevel,
+  healthProblems,
+  lineProblems,
+  needsClock,
+  problemHelp,
+} from "../../../features/overview/health.ts"
 import { laterWord, withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.
@@ -349,11 +355,13 @@ test("each zone gives its name and reason as a degraded problem with no link", (
       key: "overview.health.zone",
       level: "degraded",
       values: { zone: "home.arpa", reason: "The journal is stopped." },
+      help: { key: "overview.health.help.zone.stopped", values: {} },
     },
     {
       key: "overview.health.zone",
       level: "degraded",
       values: { zone: "lab.example", reason: "zone.toml turns it off." },
+      help: { key: "overview.health.help.zone.off", values: {} },
     },
   ])
 })
@@ -391,4 +399,32 @@ test("healthLevel gives the worst level, and normal for no problem", () => {
     ),
     "failing",
   )
+})
+
+// Decision 241: the line of help of a problem has the key of the problem under
+// overview.health.help, with the same values.
+test("the line of help of a problem keeps its name and its values", () => {
+  const problem = { key: "overview.health.certificate.expired", level: "failing", values: { file: "a.pem" } } as const
+  assert.deepEqual(problemHelp(problem), { key: "overview.health.help.certificate.expired", values: { file: "a.pem" } })
+})
+
+// Decision 241: a zone that takes no update gets the line of help of its state, because a stopped
+// zone answers SERVFAIL, a zone turned off answers no name, and the others still answer. A state
+// that a newer server gives gets the line of other.
+test("the line of help of a zone follows its state", () => {
+  type ZoneState = NonNullable<Health["zones"]>[number]["state"]
+  const cases: [ZoneState, string][] = [
+    ["off", "off"],
+    ["stopped", "stopped"],
+    ["at_files", "at_files"],
+    ["unsettled", "unsettled"],
+    ["frozen", "frozen"],
+    [laterWord<ZoneState>("paused"), "other"],
+  ]
+  for (const [state, name] of cases) {
+    const health: Health = { ...BASE, zones: [{ zone: "home.arpa", state, reason: "a reason" }] }
+    const [problem] = healthProblems(health, NOW, null)
+    assert.ok(problem, state)
+    assert.deepEqual(problemHelp(problem), { key: `overview.health.help.zone.${name}`, values: {} }, state)
+  }
 })

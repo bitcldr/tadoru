@@ -22,6 +22,7 @@ import {
   healthSummary,
   lineProblems,
   needsClock,
+  problemHelp,
 } from "@/features/overview/health"
 import { runningPhrase } from "@/features/overview/info"
 import type { Switch } from "@/lib/blocking/switch"
@@ -116,8 +117,14 @@ function knownPopup(read: HealthRead, clock: number, current: Switch | null, t: 
                 ) : (
                   t(problem.key, problem.values)
                 )}
-                {/* The words of the server, such as why a certificate failed. */}
-                {problem.detail ? <span className="text-muted-foreground block">{problem.detail}</span> : null}
+                {/* The words of the server, such as why a certificate failed, with a line at their
+                    left, so they stand apart from the line of help of the console under them. */}
+                {problem.detail ? (
+                  <span className="text-muted-foreground mt-0.5 block border-l-2 pl-2">{problem.detail}</span>
+                ) : null}
+                <span className="text-muted-foreground block">
+                  {t(problemHelp(problem).key, problemHelp(problem).values)}
+                </span>
               </li>
             ))}
           </ul>
@@ -144,7 +151,8 @@ type StatusPopupProps = {
 // keyboard, so a popover that opens on hover takes its place, as CodeTip
 // does. The popup is never wider than the screen, so it fits at 360 px.
 // After a "Try again" that works, the button goes, so the focus goes to the
-// title of the popup and is not lost.
+// title of the popup and is not lost. A popup taller than the screen, such as
+// one with many problems on a phone, scrolls inside.
 function StatusPopup({ icon: Icon, color, title, failed, children }: StatusPopupProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -163,7 +171,10 @@ function StatusPopup({ icon: Icon, color, title, failed, children }: StatusPopup
       >
         <Icon aria-hidden="true" className={cn("size-5", color)} />
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 max-w-(--available-width) gap-3 p-3">
+      <PopoverContent
+        align="start"
+        className="max-h-(--available-height) w-80 max-w-(--available-width) gap-3 overflow-y-auto p-3"
+      >
         <PopoverHeader className="flex-row items-center gap-2">
           <Icon aria-hidden="true" className={cn("size-4 shrink-0", color)} />
           <PopoverTitle ref={titleRef} tabIndex={-1} className="font-semibold outline-none">
