@@ -5,7 +5,7 @@ import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { readSetup, setupQuery } from "../../../lib/api/setup.ts"
-import { json, problem, stubFetch } from "../../helpers.ts"
+import { collectGarbage, json, problem, stalledFetch, stubFetch } from "../../helpers.ts"
 
 test("readSetup sends GET /api/setup and gives the state", async () => {
   const { calls, send } = stubFetch(() => json({ needed: true, token_usable: false }))
@@ -28,11 +28,11 @@ test("readSetup refuses a body without a boolean needed", async () => {
   }
 })
 
-test("readSetup stops at its deadline with a network problem", async () => {
-  const send = ((request: Request) =>
-    new Promise<Response>((_resolve, reject) => {
-      request.signal.addEventListener("abort", () => reject(new Error("the read took too long")))
-    })) as typeof fetch
+// A busy machine can collect garbage while the read waits for its deadline. The stub holds the
+// Request as fetch does, so the deadline still stops the read.
+test("readSetup stops at its deadline with a network problem, also after a collection of garbage", async () => {
+  const { send } = stalledFetch()
+  setTimeout(collectGarbage, 5)
   const result = await readSetup(undefined, send, 20)
   assert.equal(result.ok, false)
   if (!result.ok) assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)

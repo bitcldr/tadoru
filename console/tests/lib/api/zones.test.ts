@@ -18,7 +18,7 @@ import {
 } from "../../../lib/api/zones.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
-import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
+import { followsSignal, headersOf, heldFetch, json, problem, stalledFetch, stubFetch } from "../../helpers.ts"
 
 const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
 const TAG = '"7.0123456789abcdef0123456789abcdef"'
@@ -167,13 +167,7 @@ test("the reads and the changes pass their signal to fetch", async () => {
 
 test("an abort before the answer gives a network problem", async () => {
   const controller = new AbortController()
-  const { nextCall, send: held } = heldFetch()
-  const send = ((input: Request) => {
-    void held(input)
-    return new Promise<Response>((_, reject) => {
-      input.signal.addEventListener("abort", () => reject(new DOMException("The call was aborted", "AbortError")))
-    })
-  }) as typeof fetch
+  const { nextCall, send } = stalledFetch()
   const answer = readZone("home-arpa", controller.signal, send)
   await nextCall()
   controller.abort()

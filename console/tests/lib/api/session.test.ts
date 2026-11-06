@@ -19,7 +19,7 @@ import {
   stopSessionCalls,
 } from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
-import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
+import { type Call, collectGarbage, heldFetch, json, stalledFetch, stubFetch } from "../../helpers.ts"
 
 function problem(status: number, title: string, detail: string) {
   return new Response(JSON.stringify({ type: `/problems/${status}`, title, status, detail }), {
@@ -119,25 +119,19 @@ test("readSession gives the state unreachable on a network failure and on a serv
   }
 })
 
-test("readSession stops at its deadline and gives the state unreachable", async () => {
-  const send = ((request: Request) =>
-    new Promise<Response>((_resolve, reject) => {
-      request.signal.addEventListener("abort", () => reject(new Error("the read took too long")))
-    })) as typeof fetch
+// A busy machine can collect garbage while the read waits for its deadline. The stub holds the
+// Request as fetch does, so the deadline still stops the read.
+test("readSession stops at its deadline and gives the state unreachable, also after a collection of garbage", async () => {
+  const { send } = stalledFetch()
+  setTimeout(collectGarbage, 5)
   await readSession(cache, send, 20)
   assert.equal(session.state().kind, "unreachable")
 })
 
 test("a cancel of the query of the session leaves the store as it was", async () => {
-  let called = () => {}
-  const sent = new Promise<void>((resolve) => (called = resolve))
-  const send = ((request: Request) =>
-    new Promise<Response>((_resolve, reject) => {
-      called()
-      request.signal.addEventListener("abort", () => reject(new Error("the read stopped")))
-    })) as typeof fetch
+  const { send, nextCall } = stalledFetch()
   const read = readSession(cache, send)
-  await sent
+  await nextCall()
   const before = session.state()
   await cache.cancelQueries({ queryKey: keys.session })
   await read
@@ -146,15 +140,9 @@ test("a cancel of the query of the session leaves the store as it was", async ()
 })
 
 test("a read of the session after a cancelled one runs, and fills the store", async () => {
-  let called = () => {}
-  const sent = new Promise<void>((resolve) => (called = resolve))
-  const send = ((request: Request) =>
-    new Promise<Response>((_resolve, reject) => {
-      called()
-      request.signal.addEventListener("abort", () => reject(new Error("the read stopped")))
-    })) as typeof fetch
+  const { send, nextCall } = stalledFetch()
   const cancelled = readSession(cache, send)
-  await sent
+  await nextCall()
   await cache.cancelQueries({ queryKey: keys.session })
   await cancelled
 
@@ -492,15 +480,8 @@ test("a logout that answers after a newer login keeps the newer session", async 
 
 test("a logout stopped by a newer login is superseded, and keeps the newer session", async () => {
   session.set({ identity: ADMIN, csrf: "token-1" })
-  const leaving = logOut(
-    // As fetch does, it refuses a signal that was aborted before the call.
-    (async (request: Request) =>
-      new Promise<Response>((_resolve, reject) => {
-        const stop = () => reject(new DOMException("stopped", "AbortError"))
-        if (request.signal.aborted) stop()
-        request.signal.addEventListener("abort", stop)
-      })) as typeof fetch,
-  )
+  // As fetch does, the stub refuses a signal that was aborted before the call.
+  const leaving = logOut(stalledFetch().send)
   session.clear()
   await logIn({ user: "bob", password: "a long enough passphrase" }, (async () =>
     json({ ...BOB, csrf: "token-2" })) as typeof fetch)
