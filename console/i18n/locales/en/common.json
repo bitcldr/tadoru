@@ -789,7 +789,7 @@
     "blocking": {
       "mode": {
         "label": "Answer to a blocked name",
-        "help": "What a blocked name gets. zero answers 0.0.0.0 and ::, nodata answers nothing, nxdomain says that the name does not exist, and address answers the two addresses below. zero keeps a device asking this server."
+        "help": "What a blocked name gets. zero answers 0.0.0.0 and :: for an address, and nothing for other types. nodata answers nothing, nxdomain says that the name does not exist, and address answers the two addresses below. zero is the default, because it keeps a device asking this server. For example, a browser with its own resolver can take nxdomain as a sign of a broken resolver, and ask another one. A resolver can also take nxdomain to mean that no name under it exists, so it can break a name that nobody blocked."
       },
       "block_v4": {
         "label": "IPv4 address of the answer",
@@ -809,15 +809,15 @@
       },
       "canary": {
         "label": "Tell Firefox that this network filters",
-        "help": "The server answers use-application-dns.net with NXDOMAIN, so Firefox keeps asking this server. Turn it off on a server that filters nothing."
+        "help": "The server answers use-application-dns.net with NXDOMAIN, the answer that the name does not exist. Firefox asks for that name before it turns on its own DNS over HTTPS, and this answer tells it that the network filters DNS. Firefox then keeps asking this server, so the blocks still work for it. Turn it off on a server that filters nothing, because the answer then says something false about the network. For example, without it, Firefox can ask its own encrypted resolver, and this server sees none of its questions."
       },
       "private_relay": {
         "label": "Apple Private Relay",
-        "help": "Allow lets Apple devices start Private Relay. Block turns Private Relay off on this network, so the devices ask this server."
+        "help": "Private Relay is a paid feature of iCloud that hides the browsing of an Apple device, and the device then sends many of its DNS questions past this server. allow lets Apple devices start it. block answers its two names, mask.icloud.com and mask-h2.icloud.com, with NXDOMAIN, the answer that the name does not exist, so the devices ask this server. allow is the default, because people pay for Private Relay. For example, pick block when the blocks of this server must also work on the iPhones of your house."
       },
       "block_report": {
         "label": "Say why a name is blocked",
-        "help": "A TXT question about a blocked name gets the list and the rule that blocked it."
+        "help": "A TXT question about a blocked name, a question for its records of free text, gets the list and the rule that blocked it. Whoever asks gets this answer, so it never names a group or a device. Turn it off, and a TXT question gets what \"Answer to a blocked name\" says. For example, on a laptop that asks this server, the command dig ads.example.com TXT answers \"blocked by tadoru: list ads, rule *.ads.example.com\"."
       },
       "bypass": {
         "label": "Clients that are never blocked",
