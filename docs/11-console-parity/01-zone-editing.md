@@ -744,13 +744,26 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       holds the first serial to literal days. A word that is no scheme is a `422` of the body on
       `POST /api/zones` and a `400` of the query on the import, before the identity.
       `tadoru zone import` names no scheme yet: task 26 has the open line.
-- [ ] 3. `config` and `zone`: `ns_ttl` in `[zones]` and in `zone.toml`, with its bound, its schema
+- [x] 3. `config` and `zone`: `ns_ttl` in `[zones]` and in `zone.toml`, with its bound, its schema
       and its row in `manual/configuration.md`. `ZoneDefaults::new_zone_text` writes the NS set of a
       primary and of a static stub at `ns_ttl`. Rule 4 of the lifetimes of an add takes the most
       specific key for the type NS. Tests:
       - a zone made with `ns_ttl`, and the control without it
       - the four levels of the keys for an NS add, and an A add that keeps `default_ttl`
       - a configuration of today that writes the same zone after the upgrade
+
+      What it built: `ns_ttl` of `[zones]` and of `zone.toml`, from 0 to 2147483647, with the rule
+      `zones.ns_ttl` for the schema and the body of `PATCH /api/server`. It has no fixed default, so
+      the default `server.toml` names it in prose. A stub refuses it in `zone.toml`, as it refuses
+      `default_ttl`. `zone::Overrides` carries it. `zone::AddLifetimes` gives rule 4 a lifetime
+      for each type, the default and `ns` for an NS set, and `Zone::edit` takes it in place of one
+      lifetime. The record change finds `ns` by the four keys. `new_zone_text` writes the NS line
+      at `ns_ttl` where the table names one, and the line of before without it. The static stub
+      of `POST /api/zones` writes its NS lines in the same way. A `PATCH /api/server` of a key
+      that the shipped `server.toml` documents in prose alone, `ns_ttl` or `name_server`, brings
+      the commented `# [zones]` to life and writes the key under its paragraph (review NT-A-001).
+      The property test and the seeds of `zone_edit` draw NS sets and hold each to the lifetime
+      that the rules give (review NT-001).
 - [ ] 4. `api`: `ns_ttl` in `GET /api/zones/{id}`, with `set` and `in_force`. `manual/api.md`.
       Tests: a zone that inherits, one that overrides, and a `PATCH` with `null` that clears the
       override and reads back as inherited.

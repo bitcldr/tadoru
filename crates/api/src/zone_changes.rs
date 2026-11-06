@@ -336,11 +336,17 @@ fn new_zone(
             ),
         )],
         Made::Static(servers) => {
-            let ttl = snapshot.server.zone_defaults().default_ttl();
+            let defaults = snapshot.server.zone_defaults();
+            let ttl = defaults.default_ttl();
+            // The NS set at `ns_ttl` where `[zones]` names one, and else at `$TTL`, as before the
+            // key (ADR-334 point 12). The addresses keep `default_ttl`.
+            let ns = defaults
+                .ns_ttl()
+                .map_or_else(String::new, |ttl| format!(" {ttl}"));
             let mut records = format!("$TTL {ttl}\n");
             for server in servers {
                 let name = name_of("the server ", &server.name).map_err(unusable)?;
-                records.push_str(&format!("{apex} IN NS {name}\n"));
+                records.push_str(&format!("{apex}{ns} IN NS {name}\n"));
                 for address in &server.addresses {
                     let rtype = if address.is_ipv4() { "A" } else { "AAAA" };
                     records.push_str(&format!("{name} IN {rtype} {address}\n"));
@@ -1587,6 +1593,41 @@ mod tests {
         let row: serde_json::Value = serde_json::from_str(&row).unwrap();
         assert_eq!(row["kind"], "stub");
         assert_eq!(row["stub"]["source"], "static", "{row}");
+    }
+
+    /// A static stub takes `ns_ttl` of `[zones]` for its NS set, and its addresses keep
+    /// `default_ttl`. The control is `a_static_stub_is_made_with_its_servers`, with no key.
+    #[tokio::test]
+    async fn a_static_stub_takes_ns_ttl_for_its_ns_set() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let path = manager.roots().config.path.join("server.toml");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("ns-ttl").unwrap(),
+                    origin: tadoru_core::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: std::path::PathBuf::from("server.toml"),
+                        content: format!("{text}\n[zones]\nns_ttl = 86400\n"),
+                    },
+                },
+                250,
+            )
+            .unwrap();
+        let body = r#"{"id": "corp-example", "name": "corp.example", "kind": "stub",
+                       "servers": [{"name": "dc1.corp.example", "addresses": ["10.0.0.53"]}]}"#;
+        let (status, _, answer) = call(&router, post(body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (_, records) = files_of(&manager, "corp-example");
+        assert_eq!(
+            records.as_deref(),
+            Some(
+                "$TTL 3600\ncorp.example. 86400 IN NS dc1.corp.example.\n\
+                 dc1.corp.example. IN A 10.0.0.53\n"
+            )
+        );
     }
 
     /// A stub with `primaries` gets a `zone.toml` alone, with its primaries, in one revision, and

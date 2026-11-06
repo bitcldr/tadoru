@@ -75,6 +75,7 @@ A serial is a 32-bit number, and plus 1 wraps from 4294967295 to 0, which RFC 19
 ```toml
 [zones]
 default_ttl = 3600               # a record that the API adds without a lifetime
+ns_ttl = 86400                   # an NS set that the server writes; default_ttl without it
 serial = "increment"             # "increment", "unixtime" or "date"
 name_server = "ns1.example.net"  # MNAME and the NS set of a created zone
 responsible = "hostmaster"       # RNAME: a local part, or a whole address
@@ -89,6 +90,7 @@ query_from = ["0.0.0.0/0", "::/0"]
 | Setting       | Default              | Because                                                           |
 | ------------- | -------------------- | ----------------------------------------------------------------- |
 | `default_ttl` | 3600                 | An hour is the common lifetime of a record that rarely changes   |
+| `ns_ttl`      | `default_ttl`        | Without it, every server of today writes the same zones          |
 | `serial`      | `increment`          | It never runs ahead of a date, whatever the number of changes    |
 | `name_server` | none                 | No value is right for every network. See below                    |
 | `responsible` | `hostmaster`         | RFC 2142 section 7                                               |
@@ -118,7 +120,9 @@ name of a name server in every network, and a wrong NS set breaks a public zone.
 What is built: `ZoneDefaults::new_zone_text` writes the `records.zone` of a new primary, which the
 route of `07-zone-types.md` puts in its `Batch`. It writes `$TTL` of `default_ttl`, the SOA with
 its own lifetime `soa_ttl`, an NS set of one name server, and the A and AAAA records of that server
-where it is inside the zone. The name server of the request wins over the table. The addresses come
+where it is inside the zone. The NS line states `ns_ttl` where the table names one, and else no
+lifetime, so it takes `$TTL` and is the line of before the key
+(`11-console-parity/01-zone-editing.md`, "The lifetime of an NS set"). The name server of the request wins over the table. The addresses come
 as `&[IpAddr]`, and the route maps its body to them. The first serial is `serial.next(0, now)`, the
 step of the scheme from 0: 1 under `increment`, today's `YYYYMMDD00` under `date`, and the time
 under `unixtime`. The scheme is the one of the request, and else the one of the table. The request
@@ -147,17 +151,21 @@ The manual page of `server.toml` lists the table, and its test holds it to `raw.
 
 ### The keys in `zone.toml`
 
-`default_ttl`, `serial` and `query_from` can stand in `zone.toml` as well, and the value there wins.
+`default_ttl`, `ns_ttl`, `serial` and `query_from` can stand in `zone.toml` as well, and the value
+there wins.
 The SOA fields belong to the SOA record in `records.zone` once the zone exists, so they have no key in
 `zone.toml`.
 
-What is built: `zones::overrides_of` reads the three keys into `zone::Overrides`, each `None` where
-the file writes none. Each key is held to the bound of the table: `default_ttl` to 2^31 - 1,
+What is built: `zones::overrides_of` reads the four keys into `zone::Overrides`, each `None` where
+the file writes none. Each key is held to the bound of the table: `default_ttl` and `ns_ttl` to
+2^31 - 1,
 `serial` to the three words through `zone_defaults::serial_of`, and `query_from` through the reader
 of `allow_recursion`. A stub takes none of them, and `tadoru config validate` of a `zone.toml`
 refuses what the read refuses. `Zone::with_overrides` carries them, and an update, a replay and a
 stop keep them, beside the policy. The update path reads `serial` of the zone ahead of the table.
-`default_ttl` waits for the record routes of `07-zone-types.md`.
+The record change of `07-zone-types.md` reads `default_ttl` and `ns_ttl`: a new set with no
+lifetime takes `default_ttl` of the zone, else of the table, and a new NS set takes `ns_ttl` of the
+zone, else of the table, else that `default_ttl` (`zone::AddLifetimes`, ADR-334 point 9).
 
 ### The scheme in code
 

@@ -1617,6 +1617,56 @@ mod tests {
         assert_eq!(zones["default_ttl"], 600);
     }
 
+    /// A key of `[zones]` that the shipped `server.toml` documents in prose alone, `ns_ttl` and
+    /// `name_server`, is written by `PATCH /api/server` on that file, each from a fresh server, and
+    /// the server runs it. It was refused, because no commented line of the key stood under
+    /// `# [zones]`. Review found it (NT-A-001).
+    #[tokio::test]
+    async fn a_patch_writes_a_key_that_the_shipped_file_documents_in_prose() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt as _;
+
+        for body in [
+            "{\"zones.ns_ttl\":86400}",
+            "{\"zones.name_server\":\"ns1.example.net\"}",
+        ] {
+            let (_dir, state, manager, token) = testing::served();
+            let before = manager.generations().current().unwrap().unwrap();
+            let answer = router(state.clone(), Door::Socket)
+                .oneshot(
+                    Request::builder()
+                        .method("PATCH")
+                        .uri("/api/server")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = answer.status();
+            let text = axum::body::to_bytes(answer.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            assert_eq!(status, 200, "{body}: {}", String::from_utf8_lossy(&text));
+            assert_eq!(
+                manager.generations().current().unwrap().unwrap(),
+                before + 1,
+                "{body}"
+            );
+            let snapshot = state.live.snapshot();
+            let zones = snapshot.server.zone_defaults();
+            match body.contains("ns_ttl") {
+                true => assert_eq!(zones.ns_ttl(), Some(86400)),
+                false => assert_eq!(
+                    zones.name_server().map(ToString::to_string),
+                    Some(String::from("ns1.example.net."))
+                ),
+            }
+        }
+    }
+
     /// The body of `PATCH /api/server` has a schema of its own, which lists each key of `[zones]`
     /// by its dotted name and no `zones` object, so a client built from the schema sends what the
     /// route takes. `GET` still answers with the object.

@@ -17,6 +17,9 @@
 //! - A refusal is one of the closed set of rule tokens, and never a defect of this build
 //!   (`unreplayable`) or a guard of the zone.
 //! - A request whose every line is in effect is unchanged, with the serial of the zone.
+//! - The set of each add has the lifetime that the rules give: its `set_ttl` item, else the
+//!   lifetime that the zone serves it with, else the lifetime that an add states, else 600 for an
+//!   NS set and 300 for any other.
 //! - A change that holds something moves the serial once by the scheme in use, its replay onto
 //!   the zone before gives the zone after whole, and the same request again on the zone after is
 //!   unchanged: one outcome per line, each in effect, and the serial of the zone after. The
@@ -28,12 +31,12 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use dns_proto::{Name, Record, RecordType, Ttl};
+use dns_proto::{Name, RData, Record, RecordType, Ttl};
 use libfuzzer_sys::fuzz_target;
 use zone::journal::Transaction;
 use zone::{
-    Add, Edit, EditError, EditLine, EditList, Edited, Item, Lists, Outcome, Sent, SerialScheme,
-    SetTtl, Zone, ZoneId,
+    Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Item, Lists, Outcome, Sent,
+    SerialScheme, SetTtl, Zone, ZoneId,
 };
 
 /// The apex of the zone and of every line.
@@ -82,16 +85,32 @@ fn off(zone: &Zone) -> Vec<Vec<u8>> {
     zone.turned_off().iter().map(wire).collect()
 }
 
-/// The one record of `line` in a zone at the apex, or `None`.
+/// The one record of `line` in a zone at the apex, or `None`: any record but the SOA and the NS
+/// record `ns` of the apex that the text around it holds, told by its owner and its data together,
+/// so a line can be an NS record, `ns.home.arpa.` as the server of a delegation too. A line that is
+/// that very record of the apex reads as it, from the zone without the record around it.
 fn read_line(line: &str) -> Option<Record<'static>> {
-    let text = format!("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n{line}\n");
-    let zone = Zone::read(ZoneId::new("fuzz").ok()?, Name::from_text(APEX)?, &text).ok()?;
-    let mut records = zone
-        .holds()
-        .filter(|record| !matches!(record.record_type(), RecordType::SOA | RecordType::NS));
-    match (records.next(), records.next()) {
-        (Some(record), None) => Some(record.clone()),
-        _ => None,
+    let read = |head: &str| {
+        let text = format!("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n{head}{line}\n");
+        Zone::read(ZoneId::new("fuzz").ok()?, Name::from_text(APEX)?, &text).ok()
+    };
+    let apex = Name::from_text(APEX)?;
+    let held = RData::Ns(Name::from_text("ns.home.arpa")?);
+    let synthetic = |record: &Record<'_>| record.name == apex && record.rdata == held;
+    let one = |zone: &Zone, keep: &dyn Fn(&Record<'_>) -> bool| {
+        let mut records = zone
+            .holds()
+            .filter(|record| record.record_type() != RecordType::SOA && keep(record));
+        match (records.next(), records.next()) {
+            (Some(record), None) => Some(record.clone()),
+            _ => None,
+        }
+    };
+    // The record of the apex twice is a zone that does not read, and the line is then that
+    // record.
+    match read("@ IN NS ns\n").and_then(|zone| one(&zone, &|record| !synthetic(record))) {
+        Some(record) => Some(record),
+        None => one(&read("")?, &|record| synthetic(record)),
     }
 }
 
@@ -127,6 +146,55 @@ fn lists_of(text: &str) -> Lists {
         }
     }
     lists
+}
+
+/// The lifetime that the set of each add of `lists` has in `after`, from the request and the zone
+/// before alone: the `set_ttl` item of the set, else the lifetime that `before` serves it with,
+/// else the lifetime that an add of the set states, else 600 for an NS set and 300 for any other
+/// (ADR-095 Decision 3, ADR-334 point 9). A set that a turn on names is passed over, because its
+/// `;off` line gives the lifetime.
+fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone) {
+    let key = |owner: &Name<'_>| owner.to_string().to_ascii_lowercase();
+    for add in &lists.add {
+        let (owner, rtype) = (key(add.item.item.owner()), add.item.item.record_type());
+        let of =
+            |record: &&Record<'static>| record.record_type() == rtype && key(&record.name) == owner;
+        let set: Vec<u32> = after
+            .holds()
+            .filter(of)
+            .map(|record| record.ttl.seconds())
+            .collect();
+        if set.is_empty()
+            || lists
+                .turn_on
+                .iter()
+                .any(|line| line.item.record_type() == rtype && key(line.item.owner()) == owner)
+        {
+            continue;
+        }
+        let named = lists
+            .set_ttl
+            .iter()
+            .find(|item| item.rtype == rtype && key(&item.owner) == owner)
+            .map(|item| item.ttl.seconds());
+        let served = before.holds().find(of).map(|record| record.ttl.seconds());
+        let stated = lists
+            .add
+            .iter()
+            .filter(|other| {
+                other.item.item.record_type() == rtype && key(other.item.item.owner()) == owner
+            })
+            .find_map(|other| other.item.lifetime)
+            .map(|ttl| ttl.seconds());
+        let wanted = named.or(served).or(stated).unwrap_or(match rtype {
+            RecordType::NS => 600,
+            _ => 300,
+        });
+        assert!(
+            set.iter().all(|ttl| *ttl == wanted),
+            "{owner} {rtype} is at {set:?}, and the rules give {wanted}"
+        );
+    }
 }
 
 fn reversed(lists: &Lists) -> Lists {
@@ -203,10 +271,11 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
 
 fn edit_of(zone: &Zone, edit: &Edit) -> Result<Edited, EditError> {
     let default = Ttl::new(300).expect("a lifetime this target writes");
+    let ns = Ttl::new(600).expect("a lifetime this target writes");
     zone.edit(
         edit,
         SerialScheme::Increment,
-        default,
+        AddLifetimes::new(default).with_ns(ns),
         SystemTime::UNIX_EPOCH,
     )
 }
@@ -253,6 +322,7 @@ fuzz_target!(|data: &[u8]| {
         Ok(Edited::Applied { applied, outcomes }) => {
             assert_eq!(outcomes.lines().len(), edit.len());
             assert!(!outcomes.unchanged() && !applied.change.is_empty());
+            check_lifetimes(&before, &lists, &applied.zone);
             let serials = (before.soa().serial, applied.zone.soa().serial);
             assert_eq!(serials.1, serials.0.wrapping_add(1), "the serial after");
             let transaction = Transaction::change(1, serials, 0, [0; 16], &applied.change)

@@ -1055,7 +1055,7 @@ mod fixture {
             let Ok(zone::Edited::Applied { applied, .. }) = zone.edit(
                 self.sent.change().edit(),
                 zone::SerialScheme::Increment,
-                ttl,
+                zone::AddLifetimes::new(ttl),
                 at,
             ) else {
                 panic!("the change acts");

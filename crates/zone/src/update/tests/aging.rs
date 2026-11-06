@@ -346,7 +346,7 @@ fn an_edit_of_the_api_gives_no_time() {
         .edit(
             &Edit::new(lists).unwrap(),
             SerialScheme::Increment,
-            Ttl::new(300).unwrap(),
+            crate::AddLifetimes::new(Ttl::new(300).unwrap()),
             now(),
         )
         .unwrap();

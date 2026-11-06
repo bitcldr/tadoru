@@ -131,6 +131,41 @@ pub struct SetTtl {
     pub ttl: Ttl,
 }
 
+/// The lifetime of a set that the zone does not serve and that no line gives one: rule 4 of the
+/// lifetimes of ADR-095 Decision 3. An NS set takes `ns`, and a set of any other type takes the
+/// default (ADR-334 point 9). `config` finds each value in `zone.toml`, else in `[zones]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddLifetimes {
+    default: Ttl,
+    ns: Ttl,
+}
+
+impl AddLifetimes {
+    /// `default` for a new set of every type, the type NS included.
+    #[must_use]
+    pub const fn new(default: Ttl) -> Self {
+        Self {
+            default,
+            ns: default,
+        }
+    }
+
+    /// These lifetimes, with `ns` for a new NS set.
+    #[must_use]
+    pub const fn with_ns(self, ns: Ttl) -> Self {
+        Self { ns, ..self }
+    }
+
+    /// The lifetime of a new set of `rtype`.
+    pub fn of(self, rtype: RecordType) -> Ttl {
+        if rtype == RecordType::NS {
+            self.ns
+        } else {
+            self.default
+        }
+    }
+}
+
 /// One record line as sent: the parsed item, and the line as the request holds it. The reader of
 /// the API makes both from one value, so they cannot part.
 #[derive(Debug, Clone, PartialEq, Eq)]

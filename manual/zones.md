@@ -74,8 +74,8 @@ the journal, so a stub made again under the id holds it too: it takes the settin
 
 `secondary` is refused, because this build copies no zone from another server. Any other word is
 refused as no kind of zone. A key of the other kind is refused too: `[[update.allow]]` and the
-defaults `default_ttl`, `serial` and `query_from` are keys of a primary, and `primaries`, `dnssec`
-and `rebind_protection` are keys of a stub. `tadoru zone list` shows the kind of each zone that the
+defaults `default_ttl`, `ns_ttl`, `serial`, `query_from`, `notify` and `transfer` are keys of a
+primary, and `primaries`, `dnssec` and `rebind_protection` are keys of a stub. `tadoru zone list` shows the kind of each zone that the
 server runs.
 
 ## A record line
