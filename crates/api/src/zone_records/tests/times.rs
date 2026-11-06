@@ -226,3 +226,142 @@ async fn an_aname_line_takes_the_time_of_its_generation() {
         "{body}"
     );
 }
+
+/// A hand edit of `static-zone` at `at` that writes `text` as its `records.zone`.
+fn hand_edit(manager: &config::ConfigManager, name: &str, text: &str, at: i64) {
+    manager
+        .submit(
+            config::Command {
+                id: config::CommandId::new(name).unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::ReplaceFile {
+                    path: std::path::PathBuf::from("zones/static-zone/records.zone"),
+                    content: text.into(),
+                },
+            },
+            at,
+        )
+        .unwrap();
+}
+
+/// The `records.zone` of `static-zone` with the mark `mark` on `aged`, and none on `plain`.
+fn marked(mark: &str) -> String {
+    format!(
+        "$TTL 300\n@ IN SOA ns admin ( 8 3600 600 604800 300 )\n@ IN NS ns\n\
+         ns IN A 192.0.2.1\nplain IN A 192.0.2.40\naged IN A 192.0.2.41 ;refreshed={mark}\n"
+    )
+}
+
+/// The line of `page` that starts with `record`.
+fn line_of<'p>(page: &'p serde_json::Value, record: &str) -> &'p serde_json::Value {
+    page["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| line["record"].as_str().unwrap().starts_with(record))
+        .unwrap_or_else(|| panic!("no line {record}: {page}"))
+}
+
+/// A record that ages shows the time of its `;refreshed=` mark as `refreshed_at`, and a record
+/// that does not age has no such field, never `null` or 0. A new mark with the same record moves
+/// `refreshed_at` and leaves `modified_at`, because a refresh is not a change of the record.
+/// The mark is part of the files of the zone, so the refresh moves the version and the entity tag,
+/// and one version gives one `refreshed_at`. Breaks: give every record the time of
+/// the zone, write the field as `null` for none, or read `modified_at` from the mark.
+#[tokio::test]
+async fn a_record_that_ages_shows_the_time_of_its_mark() {
+    let (_dir, state, manager) = four_zones_state(Role::Operator);
+    manager.start_record_times();
+    hand_edit(&manager, "aged-1", &marked("2026-10-01T00:00:00Z"), 400);
+    let router = bare(state);
+    let (_, first_tag, body) = call(&router, records("static-zone")).await;
+    let first = json(&body);
+    let aged = line_of(&first, "aged.static.test.");
+    assert_eq!(aged["refreshed_at"], 1_790_812_800_u64, "{body}");
+    assert_eq!(aged["modified_at"], 400, "{body}");
+    for plain in [
+        "plain.static.test.",
+        "ns.static.test.",
+        "static.test. 300 IN NS",
+    ] {
+        let line = line_of(&first, plain).as_object().unwrap();
+        assert!(!line.contains_key("refreshed_at"), "{plain}: {body}");
+    }
+    let version = first["version"].clone();
+
+    // The same records with a later mark: a refresh, not a change.
+    hand_edit(&manager, "aged-2", &marked("2026-10-02T00:00:00Z"), 500);
+    let (_, second_tag, body) = call(&router, records("static-zone")).await;
+    let second = json(&body);
+    let aged = line_of(&second, "aged.static.test.");
+    assert_eq!(aged["refreshed_at"], 1_790_899_200_u64, "{body}");
+    assert_eq!(
+        aged["modified_at"], 400,
+        "a refresh leaves modified_at: {body}"
+    );
+    assert!(
+        !line_of(&second, "plain.static.test.")
+            .as_object()
+            .unwrap()
+            .contains_key("refreshed_at"),
+        "{body}"
+    );
+    assert_ne!(second["version"], version, "the refresh moves the version");
+    assert_ne!(second_tag, first_tag, "the refresh moves the entity tag");
+    let (_, again_tag, body) = call(&router, records("static-zone")).await;
+    assert_eq!(again_tag, second_tag, "one version, one tag");
+    assert_eq!(
+        line_of(&json(&body), "aged.static.test.")["refreshed_at"],
+        1_790_899_200_u64,
+        "one version gives one refreshed_at: {body}"
+    );
+}
+
+/// The schema gives `refreshed_at` as an optional number that is never null.
+#[test]
+fn the_time_of_aging_is_optional_and_never_null() {
+    use utoipa::OpenApi as _;
+    let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+    let line = &document["components"]["schemas"]["RecordLine"];
+    let required = line["required"].as_array().unwrap();
+    assert!(
+        !required.contains(&serde_json::json!("refreshed_at")),
+        "{line}"
+    );
+    let schema = &line["properties"]["refreshed_at"];
+    assert_eq!(schema["type"], "integer", "{schema}");
+    assert!(!schema.to_string().contains("null"), "{schema}");
+}
+
+/// A record that is turned off has no `refreshed_at`, and has none after it is turned on again,
+/// because a record turned off loses its mark. Break: keep the mark of a record that is off.
+#[tokio::test]
+async fn a_record_that_is_turned_off_has_no_refreshed_at() {
+    let (_dir, state, manager) = four_zones_state(Role::Operator);
+    manager.start_record_times();
+    hand_edit(&manager, "aged-1", &marked("2026-10-01T00:00:00Z"), 400);
+    let router = bare(state);
+    let line = "aged.static.test. 300 IN A 192.0.2.41";
+    let (_, _, body) = call(&router, records("static-zone")).await;
+    assert_eq!(
+        line_of(&json(&body), line)["refreshed_at"],
+        1_790_812_800_u64,
+        "control: {body}"
+    );
+    for (key, change, off) in [
+        ("off-1", format!(r#"{{"turn_off": ["{line}"]}}"#), true),
+        ("on-1", format!(r#"{{"turn_on": ["{line}"]}}"#), false),
+    ] {
+        let (status, _, body) = call(&router, post("static-zone", key, &change)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, _, body) = call(&router, records("static-zone")).await;
+        let page = json(&body);
+        let aged = line_of(&page, line);
+        assert_eq!(aged["off"], off, "{body}");
+        assert!(
+            !aged.as_object().unwrap().contains_key("refreshed_at"),
+            "{key}: {body}"
+        );
+    }
+}

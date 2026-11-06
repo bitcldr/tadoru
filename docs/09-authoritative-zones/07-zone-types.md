@@ -1563,13 +1563,14 @@ drifted from its record shows no time. A read opens no SQLite.
 
 - `modified_at`: the time of the change, in seconds since 1970. Absent where the time is not known.
 - `refreshed_at`: the time of the `;refreshed=` mark of a record that ages (ADR-156), in seconds
-  since 1970. Absent on a record that does not age. A later task adds it, from the times that the
-  zone already holds.
+  since 1970. Absent on a record that does not age. It comes from the times that the zone already
+  holds (`Zone::time_of`), so it needs no check of a version, and one version gives one value.
 
-A time is never `null` and never 0. Neither field is part of the records version. The entity tag
-stays the records version, strong. It names the records, not the bytes of the body, as each page of
-one version already shows with one tag over other bytes. For one version the times change only
-after a failed write, a repair or a restart. The route answers no `If-None-Match`, so no client
+A time is never `null` and never 0. `modified_at` is not part of the records version. `refreshed_at`
+is part of the files of the zone, so a refresh moves the version and the tag, and one version gives
+one `refreshed_at`. The entity tag stays the records version, strong. It names the records, not the
+bytes of the body, as each page of one version already shows with one tag over other bytes. For one
+version `modified_at` changes only after a failed write, a repair or a restart. The route answers no `If-None-Match`, so no client
 reads a cached time through the tag. A weak tag is not used, because `If-Match` compares strongly.
 
 **The command.** `tadoru zone records` ends the line of each record that has a time with a comment,
@@ -2893,10 +2894,15 @@ jumps gives the times of that clock.
         already passed each line of the route on whole, so the field comes with no new code, and a
         test holds it. The test of the text reads it back with `zone::Zone::read`, with a TXT
         value that holds a `;`, and finds the same records and the record turned off.
-- [ ] The time of aging in the API (needs 6): `api`: `refreshed_at` on each `RecordLine`, the time
+- [x] The time of aging in the API (needs 6): `api`: `refreshed_at` on each `RecordLine`, the time
       of the `;refreshed=` mark of a record that ages (ADR-156), absent on a record that does not
       age, with `manual/api.md` regenerated and `manual/zones.md`. Tests: a record that ages, one
       that does not, and a refresh that moves `refreshed_at` and leaves `modified_at`.
+      - What it built, beyond the line. `Line::timed` reads `Zone::time_of` of the zone of the
+        page, so the field is as old as the page and no map is checked. A record turned off has no
+        time in the zone, so it has no field. No build refreshes a record yet (`[update.aging]` is
+        read and not acted on), so the test of a refresh sets a later mark by a hand edit of the
+        same records: `refreshed_at` moves, `modified_at` stays. `manual/zones.md` has the field.
 - [x] `tadoru`: the refresh task of the learned stubs ends when its `Live` goes. `learned::watch`
       holds a strong `Arc<config::Live>`, which owns the sender of `Live::changed`, so its arm for
       a closed signal can never run, and the task lives as long as the runtime. Hold a
