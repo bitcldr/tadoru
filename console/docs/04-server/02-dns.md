@@ -152,7 +152,11 @@ The label and the help of each field are not in this table. Each field has
 `settingsFields.server.<key>.label` and `settingsFields.server.<key>.help`, such as
 `settingsFields.server.zones.retry.label`. A member of an entry of a list of tables has
 `settingsTableMembers.<table>.<member>.label` and `.help`. The words test makes sure that each
-field and each member has both keys, and that neither is empty.
+field and each member has both keys, and that neither is empty. Each help says in plain words what
+the setting does, defines each term at its first use, such as upstream, time to live (TTL) and
+secondary server, and ends with an example that starts with "For example" where that helps
+(decision 241). Each fact comes from the manual of the server, or from its code where the manual
+is silent.
 
 | Key                                              | Text                                                                                   |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------- |
@@ -210,6 +214,10 @@ field and each member has both keys, and that neither is empty.
       239). Route: `PATCH /api/server`, on server main 3bb16260. A setting with no default says
       "Not set" after "Use the default", with `showsNotSet` and `resetLine`. The lifetime of the
       NS records of one zone waits for its read in `GET /api/zones/{id}`.
+- [x] Give the help of the settings more context, with each term defined at its first use and an
+      example of when the setting matters, such as the router of `home.lan` for "Forwarding by
+      name" (the maintainer, 2026-11-06, decision 241). "Who can ask the zones" now says that an
+      empty list refuses every device, and the probe of "Names not checked" says what it does.
 
 ## Testing
 

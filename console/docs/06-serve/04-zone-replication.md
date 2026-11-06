@@ -46,8 +46,9 @@ routes shape the design:
 - `GET /api/server` answers `zones.transfer` as `{ "allow": [{ "from": ["192.0.2.53"] }] }`, or
   `null` where `server.toml` holds no rule. It answers `zones.notify` as a list, each entry with
   its port, such as `192.0.2.53:53`. The list is empty by default.
-- No rule means that nobody can transfer a zone, loopback included. That is the opposite of
-  `query_from`, where an empty list means every address. The words of the page say it.
+- No rule means that nobody can transfer a zone, loopback included. An empty `query_from` refuses
+  every client too, but its default lets every address ask, as `configuration.md` of the server
+  says. The words of the page say it.
 - A client can transfer a zone where a rule names its address, and where the `query_from` of the
   zone and of each zone below it hold the address too. The server decides that. The console shows
   the rules, and does not judge an address.

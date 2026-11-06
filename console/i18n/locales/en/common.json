@@ -369,19 +369,19 @@
     "server": {
       "resolution": {
         "label": "Resolution mode",
-        "help": "How the server answers a name that no zone and no forward entry holds. forward sends the question to the forwarders. recurse asks the servers of the DNS itself, from the root down. The server refuses recurse while the forwarders list has entries."
+        "help": "How the server answers a name that no zone and no entry of \"Forwarding by name\" holds. forward sends the question to the \"Forwarders\". recurse asks the servers of DNS itself: first the root servers, the servers at the top of DNS, and then the servers of each level below. The server refuses recurse while \"Forwarders\" has entries. For example, pick forward to use a resolver that you trust, such as the one of your internet provider. Pick recurse so that no single resolver sees every name that your network asks for."
       },
       "forwarders": {
         "label": "Forwarders",
-        "help": "The resolvers that get each question in the forward mode, one address on each line, such as 192.0.2.1 or 192.0.2.1:5353. Without a port, the server uses port 53. A name is not allowed. Empty by default, and then every name outside your zones gets NXDOMAIN."
+        "help": "The resolvers, DNS servers that find answers for others, that get each question in the forward mode, one on each line, such as your router or a public DNS service. A plain entry is an address, such as 192.0.2.1 or 192.0.2.1:5353, and takes no name. Without a port, the server uses port 53. An entry that starts with tls://, https:// or quic:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1). With more than one, the server asks the fastest most often. Empty by default, and then every name that no zone and no entry of \"Forwarding by name\" holds gets NXDOMAIN, the answer that the name does not exist."
       },
       "root_hints": {
         "label": "Root hints",
-        "help": "The addresses that the recurse mode asks for the root servers, one IP address on each line, with no port. If the file leaves this out, the server uses its own list. An empty list is not allowed."
+        "help": "The addresses of the root servers, the servers at the top of DNS where the recurse mode starts, one IP address on each line, with no port. If the file leaves this out, the server uses its own list, which the operators of the root publish. An empty list is not allowed. Change it only for a root of your own."
       },
       "qname_minimization": {
         "label": "Name minimization",
-        "help": "How much of a name the recurse mode tells each server on the way down. relaxed gives each server only the next label, and asks the whole name once if a server refuses a part. strict never sends the whole name early, so a few badly run zones stop working. off sends the whole name to every server."
+        "help": "How much of a name the recurse mode tells each server on the way down. A label is one part of a name between dots, so mail.example.com has three labels. relaxed gives each server only the next label, and asks the whole name once if a server says that a part does not exist. strict never sends the whole name early, so a few badly run zones stop working. off sends the whole name to every server. For example, with relaxed, the root servers hear only com, and only the servers of example.com hear mail.example.com."
       },
       "ipv6": {
         "label": "IPv6 to name servers",
@@ -393,7 +393,7 @@
       },
       "max_retries": {
         "label": "Retries after a failure",
-        "help": "How many more times the server tries after the first failure. Every upstream gets at least one try."
+        "help": "How many more times the server tries after the first failure. An upstream is a server that this one asks, such as a forwarder. A failure is an upstream that does not reply in time, or that replies with an error, such as SERVFAIL, the code that says it could not get an answer. Every upstream gets at least one try. For example, with 2, the server can ask two more times after a forwarder failed, until \"Deadline of a resolution\" ends."
       },
       "upstream_timeout_ms": {
         "label": "Wait for one upstream",
@@ -401,11 +401,11 @@
       },
       "resolution_deadline_ms": {
         "label": "Deadline of a resolution",
-        "help": "The longest time that one resolution can take, across all of its tries."
+        "help": "The longest time that one resolution can take, across all of its tries. A resolution is the work of finding one answer that the cache does not hold. When the time ends, the device gets SERVFAIL, the code that says the server could not get an answer, or an old answer from the cache where it has one. For example, when a forwarder stops answering, the first devices that ask for a name wait this long before they get SERVFAIL."
       },
       "latency_alpha": {
         "label": "Weight of a new measurement",
-        "help": "How much one new measurement moves the average response time of an upstream, in hundredths. A higher number follows a change faster."
+        "help": "How much one new measurement moves the average response time of an upstream, a server that this one asks, in hundredths. The server sends most questions to the upstream with the shortest average. A higher number follows a change faster. For example, with 20, the average moves a fifth of the way to each new time, so a forwarder that gets slow loses its questions sooner with a higher number."
       },
       "hedge": {
         "label": "Ask a second server when slow",
@@ -421,15 +421,15 @@
       },
       "lame_interval_minutes": {
         "label": "Rest time of a bad name server",
-        "help": "How long the recurse mode stops asking a name server about a zone after it answered as if it did not hold that zone."
+        "help": "How long the recurse mode stops asking a name server, a server that holds the records of a zone, about a zone after it answered as if it did not hold that zone. In that time, the server asks the other servers of the zone. If every server of the zone answers so, the server asks them anyway. For example, a zone moved to new name servers, and an old server that is still on the list answers that it does not know the zone."
       },
       "forward": {
         "label": "Forwarding by name",
-        "help": "Names that go to a resolver that you pick, not to the forwarders. Each entry gives a suffix and its destinations."
+        "help": "Names that go to a resolver that you pick, not to the \"Forwarders\". Each entry gives a suffix, a name and every name under it, and the servers to send them to. An entry works in both resolution modes, and a zone of yours wins over it. For example, send home.lan to your router at 192.168.1.1, because the router knows the names of the devices that it gave addresses to. Turn off its \"Rebinding protection\", because the router answers with private addresses."
       },
       "cache_bytes": {
         "label": "Cache size",
-        "help": "How much memory the cache of answers can use. A size near the smallest value leaves very little room for each part of the cache."
+        "help": "How much memory the cache of answers can use. When the cache is full, the server drops the answers that devices did not use for the longest time, to make room. A size near the smallest value leaves very little room for each part of the cache. For example, a network whose devices visit many different sites gets more answers at once from a bigger cache, with no question to an upstream."
       },
       "delegation_bytes": {
         "label": "Size of the delegation store",
@@ -437,31 +437,31 @@
       },
       "minimum_ttl": {
         "label": "Shortest time to keep an answer",
-        "help": "The shortest time that the cache keeps an answer, even if the answer asks for less. It must not be more than the longest time."
+        "help": "The shortest time that the cache keeps an answer, even if the answer asks for less. Each answer carries a time to live (TTL), the seconds that the owner of the name sets for how long a copy stays good. An answer with a TTL of 0 is never kept. It must not be more than \"Longest time to keep an answer\". For example, with 60, an answer with a TTL of 5 seconds stays in the cache for 60 seconds, but a name that moved can give its old address for that long."
       },
       "maximum_ttl": {
         "label": "Longest time to keep an answer",
-        "help": "The longest time that the cache keeps an answer, so a name that changed does not stay old for too long."
+        "help": "The longest time that the cache keeps an answer, so a name that changed does not stay old for too long. For example, the owner of a site moves it to a new address, but the old answer asked to be kept for a week. With 86400 seconds, one day, this server asks again after a day at most, and gets the new address."
       },
       "failure_ttl": {
         "label": "Time to remember a failure",
-        "help": "How long the cache remembers that a name failed to resolve."
+        "help": "How long the cache remembers that a name failed to resolve, such as when its servers did not reply, or its answer failed the DNSSEC check. In that time, the server does not ask again for that name. For example, an app asks every second for a name whose servers are down. With 60, the server asks for it once a minute, not every second."
       },
       "prefetch_minimum_ttl": {
         "label": "Shortest time for a refresh",
-        "help": "An answer that lives at least this long gets a fresh copy before it ends. It must not be more than the longest time to keep an answer."
+        "help": "The shortest time to live (TTL) that an answer needs to get an early refresh. An early refresh is a fresh copy that the server gets before the answer ends, so the next device does not wait for it. It must not be more than \"Longest time to keep an answer\". For example, with 10, an answer with a TTL of 5 seconds gets no early refresh, and an answer with a TTL of 300 seconds gets one."
       },
       "prefetch_trigger_percent": {
         "label": "Refresh point",
-        "help": "When a client asks for an answer that has this share of its time left, the server gets a fresh copy before it ends. 0 turns the early refresh off."
+        "help": "When a device asks for an answer that has this share of its time to live (TTL) left, the server gets a fresh copy before the answer ends. The device gets the answer of the cache at once. 0 turns the early refresh off. For example, with 10, an answer with a TTL of 300 seconds gets a fresh copy when a device asks for it in its last 30 seconds. A name that devices ask for often then stays in the cache."
       },
       "stale_ttl": {
         "label": "Keep old answers for",
-        "help": "How long the cache keeps an answer after its time ends, so the server can still answer when the source fails. 0 turns this off."
+        "help": "How long the cache keeps an answer after its time to live (TTL) ends, so the server can still answer when the source fails. 0 turns this off. For example, your forwarder stops answering for an hour while the internet still works. Devices still get answers for most of the names that they used before."
       },
       "stale_answer_ttl": {
         "label": "Lifetime of an old answer",
-        "help": "The time to live that the server gives an old answer when it sends one."
+        "help": "The time to live (TTL) that the server gives an old answer when it sends one: how long the device can keep the answer before it asks again. For example, with 30, a device that got an old answer during an outage asks again after 30 seconds, and gets a fresh answer once the outage ends."
       },
       "stale_max_wait_ms": {
         "label": "Wait before an old answer",
@@ -469,27 +469,27 @@
       },
       "stale_reset_ttl": {
         "label": "Pause after a failed refresh",
-        "help": "After a refresh fails, how long the server answers with old data at once before it tries again."
+        "help": "After a refresh of a name fails, how long the server answers that name with old data at once before it tries again. So during an outage, a name costs the wait of \"Wait before an old answer\" once in each such time, not on every query. For example, with 30, while your forwarder does not answer, the first query for a name waits and gets the old answer. For the next 30 seconds, each query for that name gets the old answer at once."
       },
       "dnssec_validation": {
         "label": "Check DNSSEC signatures",
-        "help": "The server checks each answer against the DNSSEC signatures of its zone. A name with a broken chain gets SERVFAIL, not data that an attacker could write. On by default."
+        "help": "DNSSEC is a system of signatures that prove that an answer comes from the owner of the name, and that nobody changed it. The server checks each signed answer along a chain of keys from the root down. A name whose chain is broken gets SERVFAIL, the code that says the server could not get an answer, not data that an attacker could write. A name whose zone is not signed still answers, with nothing to prove it. On by default. For example, turn it off for a while to find out whether the check stops a name, or when your forwarders remove the signatures."
       },
       "dnssec_sha1": {
         "label": "Zones signed with SHA-1",
-        "help": "What a zone signed with SHA-1 proves. insecure treats it as an unsigned zone. validate checks it as any other zone. A change empties the cache."
+        "help": "What a zone signed only with SHA-1 proves. SHA-1 is an old method of signatures that the DNS standards no longer recommend. insecure treats such a zone as an unsigned zone: its names answer, but nothing proves them. validate checks it as any other zone: an answer that passes carries the mark that the server proved it, and one that fails gets SERVFAIL. A change empties the cache. Keep insecure unless a device on your network needs that mark for such a zone."
       },
       "aggressive_nsec": {
         "label": "Use proofs of absence",
-        "help": "A checked proof that a name does not exist answers other names in the same range, with no question upstream. On by default. It does nothing while the DNSSEC check is off. A name that a zone just added can stay missing until the proof ends."
+        "help": "A signed zone can prove with one record that a whole range of names does not exist. The server checks such a proof, and then answers the other names of the range from it, with no question upstream. On by default. It does nothing while \"Check DNSSEC signatures\" is off. A name that a zone just added can stay missing until the proof ends, for three hours at most. For example, a proof says that no name exists between apple.example and cherry.example, so a question for banana.example gets NXDOMAIN at once."
       },
       "negative_trust_anchor": {
         "label": "Names not checked",
-        "help": "Names whose DNSSEC signatures are broken. The server does not check them until the time of each entry, so the names still answer."
+        "help": "Names whose DNSSEC signatures are broken. The server does not check them until the time of each entry, so the names still answer, with nothing to prove them. For example, a site that you need today answers SERVFAIL, because its owner broke its signatures. Add its name here until the owner fixes them, for 7 days at most."
       },
       "ecs_accept": {
         "label": "Accept client subnet",
-        "help": "Whether the server uses the client subnet option of a query, which tells where the client is. off ignores it. trusted uses it only from the trusted senders of the This node page."
+        "help": "Whether the server uses the client subnet option of a query: a part of the address of the device, which a resolver in front of this one can add. off ignores it. trusted uses it only from the senders in \"Trusted client subnet senders\" in This node, and the option then also picks the device by the subnet that it names. For example, pick trusted when another resolver of yours sends the questions of your devices to this one, so that this server can still tell the networks of your devices apart."
       },
       "ecs_send": {
         "label": "Send client subnet",
@@ -505,7 +505,7 @@
       },
       "rebind_allow": {
         "label": "Names allowed private addresses",
-        "help": "Names whose private answers are expected, one on each line. A name below an entry is not covered. Empty by default."
+        "help": "Names that can answer with a private address from the internet, one on each line. A private address works only inside a network, such as 192.168.1.10 or 10.8.0.1. A name below an entry is not covered. Empty by default. For example, the name of your work VPN, such as vpn.example.com, answers 10.8.0.1. \"Refuse private addresses from outside\" refuses that answer until you add the name here."
       },
       "rebind_inside": {
         "label": "Addresses of this network",
@@ -517,7 +517,7 @@
       },
       "rate_queries_per_minute": {
         "label": "Queries per minute",
-        "help": "How many queries one client address can send in a minute. The server drops the rest until the minute ends. 0 turns the limit off."
+        "help": "How many queries one client address can send in a minute. The server drops the rest until the minute ends. 0 turns the limit off. For example, an app that asks for the same name again and again reaches the limit, and the other devices still get their answers. A router that sends the questions of many devices from one address can need a higher limit, or a place in \"No rate limit for\" in This node."
       },
       "rate_resolutions_per_minute": {
         "label": "Resolutions per minute",
@@ -541,7 +541,7 @@
       },
       "retention_days": {
         "label": "Keep the query log for",
-        "help": "How long the query log keeps each row."
+        "help": "How long the query log keeps each row. After that, the server deletes the row. The hourly counts of the overview stay for \"Keep the hourly counts for\". A longer time takes more room on disk, up to \"Room for the query log\", and when that room is full, the oldest rows go first. For example, with 30, you can still see what a device asked for three weeks ago."
       },
       "retention_mib": {
         "label": "Room for the query log",
@@ -558,11 +558,11 @@
         },
         "expire": {
           "label": "Expire",
-          "help": "How long a secondary server answers for the zone without a check. It must be at least the refresh time plus the retry time."
+          "help": "How long a secondary server, a server that keeps a copy of a zone and answers for it too, keeps answering for a new zone while it cannot reach this server to check it. This server does not use this time itself. It must be at least \"Refresh\" plus \"Retry\". For example, with 1209600 seconds, two weeks, a secondary still answers for the zone two weeks after this server stopped."
         },
         "minimum": {
           "label": "Lifetime of a negative answer",
-          "help": "How long other servers keep the answer that a name of a new zone does not exist."
+          "help": "How long other servers keep the answer that a name of a new zone does not exist, or that it has no record of the type asked for. They keep the smaller of this time and \"Lifetime of the SOA record\". For example, a resolver on the internet asks for www.example.com before you add it. It then keeps the answer that the name does not exist for this long, also after you add the name."
         },
         "name_server": {
           "label": "Primary name server",
@@ -578,11 +578,11 @@
         },
         "query_from": {
           "label": "Who can ask the zones",
-          "help": "The networks whose clients get answers from a zone, one on each line. Empty means every address."
+          "help": "The networks whose devices get answers from your zones, one on each line. A zone that names its own list uses that list. The default lets every address ask. An empty list refuses every device. A device outside the list gets REFUSED, the code that says the server will not answer, also when it is in \"Who can use the resolver\" in This node. For example, write 192.168.1.0/24, 127.0.0.0/8 and the IPv6 prefix of your house, so that only your devices get the names of your zones. A zone that holds the record of the dns-01 check needs every address."
         },
         "refresh": {
           "label": "Refresh",
-          "help": "How often a secondary server asks whether a new zone changed."
+          "help": "How often a secondary server asks whether a new zone changed. It compares the serial number of the zone, and takes a new copy when the number is higher. This server does not use this time itself. For example, with 3600, a secondary that heard of no change still gets it within about an hour."
         },
         "responsible": {
           "label": "Responsible mailbox",
@@ -590,7 +590,7 @@
         },
         "retry": {
           "label": "Retry",
-          "help": "How long a secondary server waits after a failed check before it tries again."
+          "help": "How long a secondary server waits to check a new zone again after it could not reach this server. This server does not use this time itself. For example, with 900, a secondary tries again 15 minutes after a failed check, and does not wait for the next \"Refresh\"."
         },
         "serial": {
           "label": "Serial number scheme",
@@ -598,7 +598,7 @@
         },
         "soa_ttl": {
           "label": "Lifetime of the SOA record",
-          "help": "The time to live of the SOA record of a new zone."
+          "help": "The time to live of the SOA record of a new zone: how long other servers keep a copy of it before they ask again. The SOA record, the start of authority, is the record at the top of a zone. It holds the serial number of the zone and the times of \"Refresh\", \"Retry\", \"Expire\" and \"Lifetime of a negative answer\". Other servers keep the answer that a name does not exist for the smaller of this time and \"Lifetime of a negative answer\"."
         },
         "transfer": {
           "allow": {
@@ -2453,7 +2453,7 @@
       },
       "probe": {
         "label": "Ask again",
-        "help": "A later release asks the suffix again and ends the entry early once its answers validate. This release does nothing with it."
+        "help": "Every 5 minutes, the server asks for the SOA record of the suffix, the record at the top of a zone. When the answers pass the check again, the entry ends before its end time. Turn it off to keep the entry until its end time in any case. For example, turn it off when the SOA record of the suffix passes the check but www does not, or for a suffix below the top of its zone."
       }
     },
     "zones": {
