@@ -13,7 +13,7 @@
 //! of the trees and of the waiting hours runs, for [`BUDGET`] at most; past it the quick figure
 //! decides. The free space is read again just before the decision.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use rusqlite::{Connection, params};
@@ -790,18 +790,102 @@ pub(in crate::telemetry) fn free_space(path: &Path, stage: &str) -> Option<u64> 
     }
 }
 
-/// What a redaction can write, and what the disk holds, at the moment of the decision.
+/// Where SQLite's temporary directory is, against the disk of the query log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::telemetry) enum TempDisk {
+    /// On the same file system: the temporary files count with the log.
+    Same,
+    /// On another, with its free space.
+    Apart { directory: PathBuf, free: u64 },
+    /// Its place or its free space could not be read: the temporary files go unchecked.
+    Unknown,
+}
+
+/// The directory where SQLite puts its temporary files, in the order of its unix file system: the
+/// first of `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/usr/tmp`, `/tmp` and `.` that is a directory
+/// this process can write and search.
+pub(in crate::telemetry) fn temp_directory() -> Option<PathBuf> {
+    let mut asked: Vec<PathBuf> = ["SQLITE_TMPDIR", "TMPDIR"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect();
+    asked.extend(["/var/tmp", "/usr/tmp", "/tmp", "."].map(PathBuf::from));
+    asked.into_iter().find(|directory| {
+        directory.is_dir()
+            && rustix::fs::access(
+                directory.as_path(),
+                rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+            )
+            .is_ok()
+    })
+}
+
+/// Whether `directory` is on the file system of the query log at `path`, and its free space where
+/// it is not. A test gives its own answer, so the disk of the host does not decide (RC-A-009).
+pub(in crate::telemetry) fn temp_disk(path: &Path) -> TempDisk {
+    #[cfg(test)]
+    return crate::telemetry::gate::reported_temp(path).unwrap_or(TempDisk::Same);
+    #[cfg(not(test))]
+    match temp_directory() {
+        Some(directory) => disk_of(path, directory),
+        None => {
+            tracing::warn!(
+                "found no temporary directory that SQLite can write, so the redaction does not \
+                 check the room of its temporary files"
+            );
+            TempDisk::Unknown
+        }
+    }
+}
+
+/// Where `directory` is, against the disk of the query log at `path`.
+pub(in crate::telemetry) fn disk_of(path: &Path, directory: PathBuf) -> TempDisk {
+    let unknown = |error: &dyn std::fmt::Display| {
+        tracing::warn!(
+            %error,
+            directory = %directory.display(),
+            "could not read the disk of SQLite's temporary directory, so the redaction does not \
+             check the room of its temporary files"
+        );
+        TempDisk::Unknown
+    };
+    let parent = match crate::open::resolved(path) {
+        Ok(resolved) => resolved.parent().map(Path::to_path_buf).unwrap_or_default(),
+        Err(error) => return unknown(&error),
+    };
+    let (log, temp) = match (
+        rustix::fs::stat(&parent),
+        rustix::fs::stat(directory.as_path()),
+    ) {
+        (Ok(log), Ok(temp)) => (log, temp),
+        (Err(error), _) | (_, Err(error)) => return unknown(&error),
+    };
+    if log.st_dev == temp.st_dev {
+        return TempDisk::Same;
+    }
+    match rustix::fs::statvfs(directory.as_path()) {
+        Ok(measured) => TempDisk::Apart {
+            free: measured.f_bavail.saturating_mul(measured.f_frsize),
+            directory,
+        },
+        Err(error) => unknown(&error),
+    }
+}
+
+/// What a redaction can write, and what the disks hold, at the moment of the decision.
 #[derive(Debug, Clone)]
 pub(in crate::telemetry) struct Room {
     pub(in crate::telemetry) measured: Measured,
     /// The free space of the disk of the query log, or `None` where it could not be read.
     pub(in crate::telemetry) free: Option<u64>,
+    pub(in crate::telemetry) temp: TempDisk,
 }
 
 /// Measure the room of a redaction of `column`, inside its transaction and before its first write.
 /// The free space is read before the measure, which decides whether the exact one runs, and again
-/// just before the answer, whatever the first reading gave: the other stores of the disk write
-/// meanwhile. A second reading that fails leaves the first (RC-R2-004).
+/// just before the answer: the other stores of the disk write meanwhile. A second reading that
+/// fails leaves the first.
 pub(in crate::telemetry) fn room_of(
     connection: &Connection,
     path: &Path,
@@ -810,8 +894,13 @@ pub(in crate::telemetry) fn room_of(
     privacy: &Privacy,
 ) -> Result<Room, StoreError> {
     let first = free_space(path, "before the measure");
+    let temp = temp_disk(path);
     let fits = |figure: &Figure| -> Narrow {
-        match first.is_some_and(|free| needed(figure, true) > free) {
+        let short = first.is_some_and(|free| needed(figure, temp == TempDisk::Same) > free);
+        let temp_short = matches!(&temp, TempDisk::Apart { free: room, .. } if figure.temp > *room);
+        // Where only the temporary disk is short, the exact measure narrows only the sorts of the
+        // fold (RC-A-008).
+        match short || (temp_short && figure.fold > 0) {
             true => Narrow::Yes,
             false => Narrow::No,
         }
@@ -819,30 +908,58 @@ pub(in crate::telemetry) fn room_of(
     let measured = measure(connection, column, purge, privacy, &fits)?;
     #[cfg(test)]
     crate::telemetry::redaction_steps::run(crate::telemetry::redaction_steps::Step::Decision);
+    // Read again whatever the first reading gave, and judge each disk on its own (RC-R2-004).
     let free = free_space(path, "before the decision").or(first);
+    let temp = temp_disk(path);
+    let (temp_dir, temp_free) = match &temp {
+        TempDisk::Apart { directory, free } => (Some(directory.display().to_string()), Some(*free)),
+        TempDisk::Same | TempDisk::Unknown => (None, None),
+    };
     tracing::info!(
         column = column.label(),
-        needed = needed(&measured.figure, true),
+        needed = needed(&measured.figure, temp == TempDisk::Same),
         free,
         temp = measured.figure.temp,
+        temp_dir,
+        temp_free,
         found = ?measured.found,
         "measured the room of a redaction"
     );
-    Ok(Room { measured, free })
+    Ok(Room {
+        measured,
+        free,
+        temp,
+    })
 }
 
 impl Room {
-    /// The refusal where the disk does not hold the redaction, or `None` where it does or where its
-    /// free space could not be read. The temporary files count on the disk of the log.
+    /// The refusal where a disk does not hold the redaction, or `None` where it does or where its
+    /// free space could not be read.
     pub(in crate::telemetry) fn refusal(&self, path: &Path, column: Column) -> Option<StoreError> {
-        let free = self.free?;
-        let needed = needed(&self.measured.figure, true);
-        (needed > free).then(|| StoreError::NoRoomToRedact {
-            path: path.to_path_buf(),
-            column: column.label(),
-            needed,
-            free,
-        })
+        let figure = &self.measured.figure;
+        let needed = needed(figure, self.temp == TempDisk::Same);
+        if let Some(free) = self.free
+            && needed > free
+        {
+            return Some(StoreError::NoRoomToRedact {
+                path: path.to_path_buf(),
+                column: column.label(),
+                needed,
+                free,
+            });
+        }
+        match &self.temp {
+            TempDisk::Apart {
+                directory,
+                free: room,
+            } if figure.temp > *room => Some(StoreError::NoTempRoomToRedact {
+                directory: directory.clone(),
+                column: column.label(),
+                needed: figure.temp,
+                free: *room,
+            }),
+            _ => None,
+        }
     }
 }
 

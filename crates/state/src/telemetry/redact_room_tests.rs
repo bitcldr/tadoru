@@ -7,12 +7,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::gate::{Reported, Room};
+use super::gate::{Reported, Room, TempApart};
 use super::live_tests::{HOUR, Log, NOW, log};
 use super::redact_figure_tests::{filled, questions};
 use super::redaction_steps::{self, Step};
 use super::room::redaction::tests::{BUDGET, exact_figure, quick_figure};
-use super::room::redaction::{Figure, Found, needed};
+use super::room::redaction::{Figure, Found, TempDisk, disk_of, needed};
 use super::*;
 
 /// The state root of `log`.
@@ -245,6 +245,74 @@ fn a_redaction_of_clients_before_the_switches_answers() {
     assert!(began.elapsed() < Duration::from_secs(10));
 }
 
+/// SQLite's temporary directory on another file system with too little room: the redaction refuses
+/// and names the directory; with room, it clears. Break: count the temporary files on the disk of
+/// the log alone, and the first redaction clears.
+#[test]
+fn a_temporary_directory_apart_is_checked_on_its_own() {
+    let log = filled(300);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let state_root = root(&log);
+    let _room = Room::report(&state_root, Reported::Free(u64::MAX)).unwrap();
+    {
+        let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
+        match redact(&log, Column::Client, false) {
+            Err(StoreError::NoTempRoomToRedact {
+                directory, free, ..
+            }) => {
+                assert_eq!((directory.as_path(), free), (elsewhere.path(), 0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let _apart = TempApart::report(&state_root, elsewhere.path(), Some(u64::MAX));
+    assert_eq!(redact(&log, Column::Client, false).unwrap(), 300);
+}
+
+/// A redaction of `client` where no row carries a client still folds the waiting rows, whose names
+/// the sorts of the fold write to temporary files: a temporary disk with no room refuses it.
+/// Break: count no temporary files where the `UPDATE` clears nothing, and the redaction clears
+/// (review RC-003).
+#[test]
+fn the_sorts_of_the_fold_count_where_nothing_is_cleared() {
+    let log = filled(100);
+    log.privacy.set(true, false);
+    log.writer
+        .execute(
+            "UPDATE queries SET client = NULL, client_name = NULL, via = NULL, block_group = NULL,
+                    client_group = NULL, transport = NULL",
+            [],
+        )
+        .unwrap();
+    log.write(&questions(HOUR, 50));
+    let state_root = root(&log);
+    let _room = Room::report(&state_root, Reported::Free(u64::MAX)).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
+    match redact(&log, Column::Client, false) {
+        Err(StoreError::NoTempRoomToRedact { needed, free, .. }) => {
+            assert!(needed > 0);
+            assert_eq!(free, 0);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A temporary directory whose disk cannot be read is not the disk of the log: its files go
+/// unchecked, with a warning, and do not count against the log. Break: count them on the disk of
+/// the log, and a redaction with the room of the log alone refuses (review RC-004).
+#[test]
+fn an_unread_temporary_disk_is_not_the_disk_of_the_log() {
+    let log = filled(300);
+    let state_root = root(&log);
+    let (exact, _) = exact_figure(&log.writer, Column::Client, false, &log.privacy);
+    assert!(exact.temp > 0);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let _apart = TempApart::report(&state_root, elsewhere.path(), None);
+    let _room = Room::report(&state_root, Reported::Free(needed(&exact, false))).unwrap();
+    assert_eq!(redact(&log, Column::Client, false).unwrap(), 300);
+}
+
 /// A second reading of the free space that fails, after a first that is short, decides on the
 /// first: the redaction refuses. Break: run unchecked where the second reading fails, and it clears
 /// (review RC-A-006).
@@ -268,6 +336,28 @@ fn a_failed_second_reading_decides_on_the_first() {
     );
 }
 
+/// Where only the temporary disk is short and no fold is part of its files, the exact measure does
+/// not run: it cannot narrow the files of the `UPDATE`. Break: run the exact measure whenever a
+/// disk is short, and the figure is the exact one (review RC-A-008).
+#[test]
+fn a_short_temporary_disk_alone_skips_the_exact_measure() {
+    let log = filled(300);
+    let state_root = root(&log);
+    let _room = Room::report(&state_root, Reported::Free(u64::MAX)).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
+    log.writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let measured =
+        room::redaction::room_of(&log.writer, &log.path, Column::Name, false, &log.privacy)
+            .unwrap();
+    log.writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(measured.measured.found, Found::Quick);
+    assert!(matches!(
+        measured.refusal(&log.path, Column::Name),
+        Some(StoreError::NoTempRoomToRedact { .. })
+    ));
+}
+
 /// The steps of a redaction come in order: the decision, then the fold of `client`, then the
 /// `UPDATE`; a refusal stops at the decision, before any fold. Break: fold before the check of the
 /// room, inside the transaction, and the fold comes first (review RC-A-010).
@@ -286,6 +376,22 @@ fn the_fold_comes_after_the_decision() {
     };
     assert_eq!(order(u64::MAX), [Step::Decision, Step::Fold, Step::Update]);
     assert_eq!(order(1), [Step::Decision]);
+}
+
+/// The directory that SQLite takes for its temporary files exists and can be written.
+#[test]
+fn the_temporary_directory_is_one_that_sqlite_can_write() {
+    let directory = room::redaction::temp_directory().unwrap();
+    assert!(directory.is_dir(), "{}", directory.display());
+}
+
+/// A directory in the state root is on the disk of the query log.
+#[test]
+fn a_directory_beside_the_log_is_on_its_disk() {
+    let log = log();
+    let beside = log.path.parent().unwrap().join("temp");
+    std::fs::create_dir(&beside).unwrap();
+    assert_eq!(disk_of(&log.path, beside), TempDisk::Same);
 }
 
 /// The fold frees the lists that its hours hold now, whatever their size: long lists that a
@@ -327,6 +433,41 @@ fn the_fold_frees_the_lists_that_its_hours_hold() {
     }
     let frames = sizes(&log.path).1.saturating_sub(wal_before);
     assert!(frames <= figure.frames(), "{frames} {figure:?}");
+}
+
+/// A backlog of updates alone, with `store_clients` off: the redaction of `client` clears nothing,
+/// but the fold still sorts every waiting row to find their hours, so a temporary disk with no room
+/// refuses it. Break: count the sorts of the fold from the questions alone, and it clears (review
+/// RC-R2-002).
+#[test]
+fn a_backlog_of_updates_counts_its_sort() {
+    let log = filled(50);
+    log.privacy.set(true, false);
+    log.writer
+        .execute(
+            "UPDATE queries SET client = NULL, client_name = NULL, via = NULL, block_group = NULL,
+                    client_group = NULL, transport = NULL",
+            [],
+        )
+        .unwrap();
+    let updates: Vec<QueryRow> = (0..40)
+        .map(|row| QueryRow {
+            kind: Kind::Update,
+            ..super::live_tests::asked(HOUR + row, 2, 6, 0, Source::Local)
+        })
+        .collect();
+    log.write(&updates);
+    let state_root = root(&log);
+    let _room = Room::report(&state_root, Reported::Free(u64::MAX)).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
+    assert!(
+        matches!(
+            redact(&log, Column::Client, false),
+            Err(StoreError::NoTempRoomToRedact { free: 0, .. })
+        ),
+        "a backlog of updates passed a full temporary disk"
+    );
 }
 
 /// No statement of the measure sorts into a temporary tree, so the measure writes no temporary file
@@ -396,6 +537,22 @@ fn a_failed_first_reading_is_read_again() {
         matches!(refused, Err(StoreError::NoRoomToRedact { free: 1, .. })),
         "{refused:?}"
     );
+}
+
+/// Each disk is judged on its own: where the free space of the log cannot be read, a temporary disk
+/// whose room is known and short still refuses. Break: skip every check where the log's disk is
+/// unread, and the redaction clears (review RC-R2-004).
+#[test]
+fn an_unread_log_disk_still_checks_the_temporary_disk() {
+    let log = filled(300);
+    let state_root = root(&log);
+    let _room = Room::report(&state_root, Reported::Failed).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
+    assert!(matches!(
+        redact(&log, Column::Client, false),
+        Err(StoreError::NoTempRoomToRedact { free: 0, .. })
+    ));
 }
 
 /// Where the free space cannot be read, the redaction runs without its check.

@@ -545,6 +545,17 @@ measure does not end in time. The server reads the free space before the measure
 its answer. Where it cannot read the free space of the disk of the state root, the redaction runs
 without that check, and the log says so.
 
+The temporary files of SQLite count too, for a redaction of either column, on the disk of the
+directory that SQLite uses for them: `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/usr/tmp` or `/tmp`,
+the first one that the server can write. Where that directory is on another disk, the redaction
+checks it on its own, also where the disk of the state root cannot be read. Where the server cannot
+read the free space of that disk, it does not check the temporary files, and the log says so.
+
+The check does not cover every case yet. The first figure can count too little after the clock of
+the machine steps back while rows wait, and where a redaction of `client` clears old lists of names
+with both privacy switches off. Before a redaction of a large log, keep free space of about twice
+the size of the log on the disk of the state root.
+
 A request that waits more than 20 seconds for the writer answers 503 `still-clearing`, and then
 the server log says whether the redaction cleared or was refused.
 

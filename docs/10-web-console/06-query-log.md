@@ -954,7 +954,7 @@ what it adds too.
         later changes (decision 191). The command trusts its own process and the folders of the
         state root; a hostile process with write access to them is outside its promise.
         `manual/cli.md`, `manual/troubleshooting.md` and `manual/databases.md`.
-- [ ] A check of the room of a redaction before its `UPDATE`, with a refusal that names the
+- [x] A check of the room of a redaction before its `UPDATE`, with a refusal that names the
       figures, as the migrations have. The `UPDATE` can write about as much as the table, and `ON`
       adds the pages that it frees. ADR-333, decisions 169, 186 to 189 and 194, plan pass RC-P-001
       to RC-P-008, reviews RC-001 to RC-004, RC-A-001 to RC-A-013 and RC-R2-001 to RC-R2-007.
@@ -995,7 +995,23 @@ what it adds too.
               under a reader that holds the log. Not built: a statement that fails late, which no
               path of the server has, and a refusal decided after the 20 s of the route, which
               answers `still-clearing` as for every redaction.
-      - [ ] SQLite's temporary directory checked on its own disk.
+      - [x] SQLite's temporary directory checked on its own disk.
+            - What it built. The directory is found in SQLite's own order. Where it is on another
+              disk than the log, its files are checked against that disk, on its own even where
+              the log's disk cannot be read, and a refusal names it. Where its disk cannot be read,
+              its files go unchecked with a warning and do not count against the log (RC-004).
+- [ ] The waiting hours of the quick figure from the rows that wait, not from a range of hours.
+      After the clock of the machine steps back, a waiting row can belong to an hour before the
+      range, which the fold rebuilds and the figure leaves out. Find the hours with bounded work,
+      and charge the whole log where the bound is reached (RC-R3-001, the maintainer, 2026-11-05).
+- [ ] The lists that a fold frees in the quick figure, apart from the privacy switches. With both
+      switches off, a fold of `client` clears the old lists of hours whose rows are gone, and the
+      quick figure counts none of them. Charge the lists that the file holds, and let the exact
+      figure narrow it (RC-R3-002, the maintainer, 2026-11-05).
+- [ ] A redaction of `client` before the first reload of the privacy switches folds none of the
+      rows that wait (`fold_pending` returns at once), so their devices and transports are not
+      kept in `stats_kept` before the rows are cleared. Fold them, or refuse the redaction until
+      the switches are known (finding 8 of the plan of the room check).
 - [x] `auth.sqlite` and the other state stores zero what they delete: a deleted account or session
       leaves its bytes in the free pages of the file, and a backup copies them (ADR-324 point 7).
       - What it built (ADR-328, maintainer decision 144, plan pass AZ-P-001 to AZ-P-010).
