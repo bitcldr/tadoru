@@ -53,6 +53,26 @@ A tab can show a mark after its name:
 If a tab holds more than one of these, it shows the first in this order: the error, the
 conflict, the change.
 
+### Find a setting
+
+To find a setting without a look through the tabs, open the search box with Cmd+K on a Mac, or
+Ctrl+K on another computer, or click "Search" in the top bar. Type a part of the label, of the help
+text, or of the name of the setting in the file, such as `ns_ttl`. Then pick the setting.
+[Moving Around the Console](the-console.md) tells more about the box.
+
+The page opens on the tab of the setting. The setting moves to the middle of the screen, and the
+focus goes to its input. For a viewer, and for a setting that the console only shows, the focus
+goes to the whole setting. The background of the setting shows in gray for a moment, then fades.
+If your computer asks for less motion, the gray stays for the same time with no fade.
+
+The address of the page then holds the tab, such as `/settings/dns/?tab=zones`. An address that
+also names a setting, such as `/settings/dns/?tab=zones&setting=zones.ns_ttl`, opens that
+setting in the same way.
+
+On the Blocking page, "IPv4 address of the answer" and "IPv6 address of the answer" show only
+when "Answer to a blocked name" is `address`. Else the search box opens the section "The answer"
+in place of the address.
+
 ### A setting
 
 Each setting shows these parts, from top to bottom:
