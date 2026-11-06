@@ -235,10 +235,10 @@ async fn the_open_routes_answer_accounts_busy_while_the_store_is_held() {
     assert_eq!(status, 200, "{detail}");
 }
 
-/// Each route of the accounts and of the tokens reads the store through the places, once in the
-/// handler. The proofs of the caller are not counted yet: they still read on the request thread.
-/// Break: a handler that reads `state.auth` itself, such as `state.auth.accounts()`. Its count is
-/// then 0.
+/// Each route of the accounts and of the tokens reads the store through the places: the token and
+/// the account in the guard, then once in the handler. The proof of the handler is not counted yet,
+/// as it still reads on the request thread. An open route reads once. Break: a handler that reads
+/// `state.auth` itself, such as `state.auth.accounts()`. Its count is then one less.
 #[tokio::test]
 async fn each_account_route_reads_through_the_bound() {
     let (_dir, state, _manager, _token) = crate::testing::served();
@@ -258,10 +258,10 @@ async fn each_account_route_reads_through_the_bound() {
         .unwrap()
     };
     let cases = [
-        (with("GET", "/api/accounts", None), 200, 1),
-        (with("GET", "/api/accounts/history", None), 200, 1),
-        (with("GET", "/api/tokens", None), 200, 1),
-        (with("DELETE", "/api/tokens/nosuchtoken", None), 404, 1),
+        (with("GET", "/api/accounts", None), 200, 3),
+        (with("GET", "/api/accounts/history", None), 200, 3),
+        (with("GET", "/api/tokens", None), 200, 3),
+        (with("DELETE", "/api/tokens/nosuchtoken", None), 404, 3),
         (
             with(
                 "PATCH",
@@ -269,9 +269,9 @@ async fn each_account_route_reads_through_the_bound() {
                 Some(serde_json::json!({"display": "X"})),
             ),
             404,
-            1,
+            3,
         ),
-        (with("DELETE", "/api/accounts/nosuchaccount", None), 404, 1),
+        (with("DELETE", "/api/accounts/nosuchaccount", None), 404, 3),
         (
             with(
                 "PUT",
@@ -279,7 +279,7 @@ async fn each_account_route_reads_through_the_bound() {
                 Some(serde_json::json!({"password": "a long enough passphrase"})),
             ),
             404,
-            1,
+            3,
         ),
         (with("GET", "/api/setup", None), 200, 1),
         (
@@ -315,4 +315,568 @@ async fn each_account_route_reads_through_the_bound() {
             "{what}: {detail}"
         );
     }
+}
+
+/// Two reads in one budget of 1 second: the first waits 700 ms for a held store and gets its
+/// answer, and the second, on a store held again, answers 503 with what was left. Break: each read
+/// takes a whole budget. The second then waits the whole second.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_budget_is_shared_by_the_reads_of_a_request() {
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let request = async {
+        let held = holding(&state.auth);
+        let letting = std::thread::spawn(move || {
+            std::thread::sleep(ms(700));
+            held.let_go();
+        });
+        let first = read(&state, |store| store.tokens()).await;
+        letting.join().unwrap();
+        assert!(matches!(first, Ok(Ok(_))), "{first:?}");
+
+        let held = holding(&state.auth);
+        let since = Instant::now();
+        let second = read(&state, |store| store.tokens()).await;
+        let waited = since.elapsed();
+        held.let_go();
+        assert_late(second, "still reading");
+        assert!(waited < ms(600), "the second read waited {waited:?}");
+    };
+    with_budget(Duration::from_secs(1), request).await;
+}
+
+/// The token of the test with another secret, which proves nobody.
+fn wrong_token() -> String {
+    let (id, secret) = crate::testing::TOKEN.split_once('.').unwrap();
+    let flipped = if secret.ends_with('f') { "e" } else { "f" };
+    format!("{id}.{}{flipped}", &secret[..secret.len() - 1])
+}
+
+fn headers(pairs: &[(&str, &str)]) -> axum::http::HeaderMap {
+    let mut headers = axum::http::HeaderMap::new();
+    for (name, value) in pairs {
+        headers.append(
+            axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            axum::http::HeaderValue::from_str(value).unwrap(),
+        );
+    }
+    headers
+}
+
+/// A session of `tester` that ends at `ends`, and the value of its cookie.
+fn session_of_tester(state: &ApiState, ends: i64) -> String {
+    let tester = state.auth.account_named("tester").unwrap().unwrap();
+    let (presented, whole) = tadoru_core::Presented::generate();
+    let row = state::Session {
+        id: presented.id.clone(),
+        verifier: tadoru_core::hash_token(&presented.secret),
+        account: tester.id.clone(),
+        csrf: String::from("the-forgery-token"),
+        created_at: 900,
+        expires_at: ends,
+    };
+    assert!(
+        state
+            .auth
+            .start_session(&row, tester.verifier.as_deref().unwrap())
+            .unwrap()
+    );
+    format!("{}={}", crate::auth::COOKIE, whole.expose())
+}
+
+/// The proof reads the clock after the read of the session. A session that ends at 1000 is read
+/// while the clock says 999, and the clock moves to 1000 while the read waits: 401. With the
+/// clock left at 999 it proves the caller, and read at 1000 with no wait it is refused. The refusal
+/// is the verdict of the session, which counts a failure. Break: the clock read before the read of
+/// the session. The check after the read of the account still refuses, and counts nothing.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_ends_while_its_read_waits_is_refused() {
+    use std::sync::atomic::AtomicI64;
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let cookie = session_of_tester(&state, 1000);
+    let asked = headers(&[("cookie", &cookie)]);
+    let clock = Arc::new(AtomicI64::new(999));
+    let proving = |state: &ApiState| {
+        let (state, asked, clock) = (state.clone(), asked.clone(), Arc::clone(&clock));
+        tokio::spawn(async move {
+            crate::auth::prove(
+                &state,
+                &asked,
+                None,
+                move || clock.load(Ordering::SeqCst),
+                crate::auth::Changes::No,
+            )
+            .await
+            .map(|(caller, _)| caller.name)
+        })
+    };
+
+    assert_eq!(proving(&state).await.unwrap().unwrap(), "tester");
+
+    let held = holding(&state.auth);
+    let before = started(&state);
+    let waiting = proving(&state);
+    until("the read of the session started", || {
+        started(&state) > before
+    })
+    .await;
+    clock.store(1000, Ordering::SeqCst);
+    held.let_go();
+    let refused = waiting.await.unwrap().unwrap_err();
+    assert_eq!(refused.status, 401, "{refused:?}");
+    // Refused at the verdict of the session, which counts a failure, and not only by the check
+    // after the read of the account, which counts none.
+    let id = cookie
+        .split_once('=')
+        .and_then(|(_, value)| value.split_once('.'))
+        .map(|(id, _)| id)
+        .unwrap();
+    assert_eq!(state.attempts.count(&format!("id {id}")), (1, 0));
+
+    assert_eq!(proving(&state).await.unwrap().unwrap_err().status, 401);
+}
+
+/// A wrong secret is refused before the account is read, and so is a change by a session without
+/// its forgery token. With the table of the accounts broken, those two answer 401 and 403, and a
+/// good token, or a session with its token, answers 500. Breaks: the account read before the
+/// verdict of the token; the same for the session.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_refusal_of_the_credential_never_reads_the_account() {
+    let (dir, state, _manager, _token) = crate::testing::served();
+    let cookie = session_of_tester(&state, 2000);
+    state::auth::testing::break_table(&dir.path().join("state"), "accounts").unwrap();
+    let proved = |asked: axum::http::HeaderMap, changes| {
+        let state = state.clone();
+        async move {
+            crate::auth::prove(&state, &asked, None, || 1000, changes)
+                .await
+                .map(|_| ())
+                .unwrap_err()
+                .status
+        }
+    };
+    let bearer = |token: &str| headers(&[("authorization", &format!("Bearer {token}"))]);
+    use crate::auth::Changes;
+    assert_eq!(proved(bearer(&wrong_token()), Changes::No).await, 401);
+    assert_eq!(
+        proved(bearer(crate::testing::TOKEN), Changes::No).await,
+        500
+    );
+    assert_eq!(
+        proved(headers(&[("cookie", &cookie)]), Changes::Yes).await,
+        403
+    );
+    let with_token = headers(&[
+        ("cookie", &cookie),
+        (crate::auth::CSRF_HEADER, "the-forgery-token"),
+    ]);
+    assert_eq!(proved(with_token, Changes::Yes).await, 500);
+}
+
+/// A wrong token whose read runs out of the budget answers 503, and counts no failure on its
+/// identifier. Break: the attempt reserved and counted as a failure on the 503.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credential_that_waited_counts_no_failure() {
+    let (_dir, mut state, _manager, _token) = crate::testing::served();
+    state.auth_reads = Arc::new(Reads::new(Reads::AT_ONCE, ms(200)));
+    let wrong = wrong_token();
+    let asked = headers(&[("authorization", &format!("Bearer {wrong}"))]);
+    let held = holding(&state.auth);
+    let answer = crate::auth::prove(&state, &asked, None, || 1000, crate::auth::Changes::No).await;
+    held.let_go();
+    let problem = answer.map(|_| ()).unwrap_err();
+    assert_eq!(
+        (problem.status, problem.kind.as_str()),
+        (503, "/problems/accounts-busy")
+    );
+    let (id, _) = wrong.split_once('.').unwrap();
+    assert_eq!(state.attempts.count(&format!("id {id}")), (0, 0));
+    // The control: the same token with the store free counts one failure.
+    let refused = crate::auth::prove(&state, &asked, None, || 1000, crate::auth::Changes::No).await;
+    assert_eq!(refused.map(|_| ()).unwrap_err().status, 401);
+    assert_eq!(state.attempts.count(&format!("id {id}")), (1, 0));
+}
+
+/// Sixteen proofs of one token at once, all waiting for a held store, all prove the caller once
+/// the store answers: no reservation of the attempt waits for the store, so none is refused as a
+/// try in flight. Break: the attempt reserved before the read, as `allow` there. Past the 10 of
+/// the identifier, the proofs then answer 429 `too-many-in-flight`.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn many_proofs_of_one_token_at_once_are_not_refused() {
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let asked = headers(&[(
+        "authorization",
+        &format!("Bearer {}", crate::testing::TOKEN),
+    )]);
+    let held = holding(&state.auth);
+    let proofs: Vec<_> = (0..16)
+        .map(|_| {
+            let (state, asked) = (state.clone(), asked.clone());
+            tokio::spawn(async move {
+                crate::auth::prove(&state, &asked, None, || 1000, crate::auth::Changes::No)
+                    .await
+                    .map(|(caller, _)| caller.name)
+            })
+        })
+        .collect();
+    until("the sixteen reads hold their places", || {
+        state.auth_reads.free() == 0
+    })
+    .await;
+    held.let_go();
+    for proof in proofs {
+        assert_eq!(proof.await.unwrap().unwrap(), "tester");
+    }
+}
+
+/// A credential past its limit is refused before its read: ten failures of a wrong token, and the
+/// eleventh try answers 429 with no read of the store. Break: no check before the read. The try is
+/// then read, and refused after it.
+#[tokio::test]
+async fn a_credential_past_its_limit_costs_no_read() {
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let asked = headers(&[("authorization", &format!("Bearer {}", wrong_token()))]);
+    let prove = || crate::auth::prove(&state, &asked, None, || 1000, crate::auth::Changes::No);
+    for _ in 0..10 {
+        assert_eq!(prove().await.map(|_| ()).unwrap_err().status, 401);
+    }
+    let before = started(&state);
+    assert_eq!(prove().await.map(|_| ()).unwrap_err().status, 429);
+    assert_eq!(started(&state), before);
+}
+
+/// While the store is held, `GET /api/health` on a TCP door with no credential says that the
+/// server lives, and with a cookie it answers 503 `accounts-busy` and leaves the cookie alone. The
+/// socket gives its whole report, with no read. Break: the cookie cleared on any refusal.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_answers_by_door_in_a_stall() {
+    let (_dir, mut state, _manager, _token) = crate::testing::served();
+    state.auth_reads = Arc::new(Reads::new(Reads::AT_ONCE, ms(200)));
+    let cookie = session_of_tester(&state, i64::MAX);
+    let tcp = crate::testing::router(state.clone(), crate::Door::Api);
+    let socket = crate::testing::router(state.clone(), crate::Door::Socket);
+    let held = holding(&state.auth);
+    let health = |cookie: Option<&str>| {
+        let request = Request::builder().uri("/api/health");
+        match cookie {
+            Some(cookie) => request.header("cookie", cookie),
+            None => request,
+        }
+        .body(Body::empty())
+        .unwrap()
+    };
+    let read = |router: axum::Router, request: Request<Body>| async move {
+        let answer = router.oneshot(request).await.unwrap();
+        let status = answer.status().as_u16();
+        let cleared = answer
+            .headers()
+            .get(axum::http::header::SET_COOKIE)
+            .is_some();
+        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        (status, cleared, body)
+    };
+
+    let (status, cleared, body) = read(tcp.clone(), health(None)).await;
+    assert_eq!((status, cleared), (200, false));
+    assert_eq!(body, serde_json::json!({"live": true}));
+
+    let (status, cleared, body) = read(tcp, health(Some(&cookie))).await;
+    assert_eq!((status, cleared), (503, false), "{body}");
+    assert_eq!(body["type"], "/problems/accounts-busy");
+
+    let (status, _, body) = read(socket, health(Some(&cookie))).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.get("upstreams").is_some(), "{body}");
+    held.let_go();
+}
+
+/// The OpenAPI document gives the 503 `accounts-busy` to every protected operation and to the open
+/// ones that read the store. A route that had a 503 of its own keeps that reason first. Breaks:
+/// the guard adds no 503; the annotation of `GET /api/health` without its 503.
+#[test]
+fn the_document_declares_accounts_busy() {
+    let document: serde_json::Value =
+        serde_json::to_value(<crate::routes::ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
+    let busy = |method: &str, path: &str| {
+        document["paths"][path][method]["responses"]["503"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    for route in crate::guard::ROUTES {
+        let method = route.method.as_str().to_ascii_lowercase();
+        if route.needs == crate::guard::Needs::Open
+            || document["paths"][route.path][&method].is_null()
+        {
+            continue;
+        }
+        let said = busy(&method, route.path);
+        assert!(
+            said.contains("`accounts-busy`"),
+            "{method} {}: {said:?}",
+            route.path
+        );
+    }
+    for (method, path) in [
+        ("get", "/api/health"),
+        ("get", "/api/setup"),
+        ("post", "/api/setup"),
+        ("post", "/api/session"),
+    ] {
+        assert!(
+            busy(method, path).contains("`accounts-busy`"),
+            "{method} {path}"
+        );
+    }
+    assert!(
+        busy("get", "/api/queries").starts_with("The query log is not running"),
+        "{}",
+        busy("get", "/api/queries")
+    );
+}
+
+/// The reads of a held store hold no worker of the runtime. With two workers and eight requests
+/// whose proofs wait for the store, `GET /api/health` with no credential answers, and a task of
+/// the same runtime runs, each within 500 ms. Judged on the test thread, because a runtime whose
+/// workers are blocked runs no timer. Break: the read runs as a task on a worker.
+#[cfg(debug_assertions)]
+#[test]
+fn a_held_store_holds_no_worker() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let router = crate::testing::router(state.clone(), crate::Door::Api);
+    let held = holding(&state.auth);
+    let bearer = format!("Bearer {}", crate::testing::TOKEN);
+    let waiting: Vec<_> = (0..8)
+        .map(|_| {
+            let request = Request::builder()
+                .uri("/api/server")
+                .header("authorization", &bearer)
+                .body(Body::empty())
+                .unwrap();
+            runtime.spawn(router.clone().oneshot(request))
+        })
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while started(&state) < 8 && Instant::now() < deadline {
+        std::thread::sleep(ms(5));
+    }
+
+    let (seen, heard) = mpsc::channel();
+    let probe = router.clone();
+    let told = seen.clone();
+    runtime.spawn(async move {
+        let request = Request::builder()
+            .uri("/api/health")
+            .body(Body::empty())
+            .unwrap();
+        let answer = probe.oneshot(request).await.unwrap();
+        let _ = told.send(("health", answer.status().as_u16()));
+    });
+    runtime.spawn(async move {
+        let _ = seen.send(("task", 0));
+    });
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        answers.push(
+            heard
+                .recv_timeout(ms(500))
+                .expect("an answer while the store is held"),
+        );
+    }
+    answers.sort_unstable();
+    assert_eq!(answers, [("health", 200), ("task", 0)]);
+    assert_eq!(started(&state), 8);
+
+    held.let_go();
+    for request in waiting {
+        let answer = runtime.block_on(request).unwrap().unwrap();
+        assert_eq!(answer.status(), 200);
+    }
+}
+
+/// A session that ends while its account is read is refused: the session ends at 1000, its read
+/// passes at 999, and the clock moves to 1000 while the read of the account waits at a gate. The
+/// control, with the clock left at 999, proves the caller. Break: no check of the session after the
+/// read of the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_ends_during_the_read_of_its_account_is_refused() {
+    use std::sync::atomic::AtomicI64;
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let cookie = session_of_tester(&state, 1000);
+    let asked = headers(&[("cookie", &cookie)]);
+    let clock = Arc::new(AtomicI64::new(999));
+    for moves in [false, true] {
+        clock.store(999, Ordering::SeqCst);
+        // The read of the session is the next read, and the read of the account the one after.
+        let (arrived, go) = state.auth_reads.stop_at(started(&state) + 2);
+        let proof = {
+            let (state, asked, clock) = (state.clone(), asked.clone(), Arc::clone(&clock));
+            tokio::spawn(async move {
+                crate::auth::prove(
+                    &state,
+                    &asked,
+                    None,
+                    move || clock.load(Ordering::SeqCst),
+                    crate::auth::Changes::No,
+                )
+                .await
+                .map(|(caller, _)| caller.name)
+            })
+        };
+        tokio::task::spawn_blocking(move || arrived.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .expect("the read of the account reached its gate");
+        if moves {
+            clock.store(1000, Ordering::SeqCst);
+        }
+        go.send(()).unwrap();
+        let answer = proof.await.unwrap();
+        if moves {
+            assert_eq!(answer.unwrap_err().status, 401);
+        } else {
+            assert_eq!(answer.unwrap(), "tester");
+        }
+    }
+}
+
+/// A wrong token of its own identifier, numbered `at`.
+#[cfg(debug_assertions)]
+fn wrong_token_numbered(at: usize) -> String {
+    let (_, secret) = crate::testing::TOKEN.split_once('.').unwrap();
+    format!("burst{at}.{secret}")
+}
+
+/// The texts of the keys of an address that a try of a credential from `address` counts under:
+/// its prefix, then its `/48` where it has one.
+#[cfg(debug_assertions)]
+fn address_keys(address: std::net::IpAddr) -> Vec<String> {
+    crate::auth::Key::of(crate::auth::Class::Credential, Some(address), "x")
+        .into_iter()
+        .filter(|key| !key.clears)
+        .map(|key| key.text)
+        .collect()
+}
+
+/// The answers of a burst: `tries` proofs at once against a held store. The proofs that the limits
+/// refuse before their read answer while the store is held. Once `reads` reads have started and
+/// those refusals are in, the store goes, and the rest answer.
+#[cfg(debug_assertions)]
+async fn answers_of_a_burst(
+    state: &ApiState,
+    tries: Vec<(String, Option<std::net::IpAddr>)>,
+    reads: usize,
+) -> Vec<u16> {
+    let held = holding(&state.auth);
+    let before = started(state);
+    let proofs: Vec<_> = tries
+        .into_iter()
+        .map(|(token, address)| {
+            let state = state.clone();
+            let asked = headers(&[("authorization", &format!("Bearer {token}"))]);
+            tokio::spawn(async move {
+                crate::auth::prove(&state, &asked, address, || 1000, crate::auth::Changes::No)
+                    .await
+                    .map_or_else(|problem| problem.status, |_| 200)
+            })
+        })
+        .collect();
+    let refused = proofs.len() - reads;
+    until(
+        "the reads of the burst started and the refusals came",
+        || {
+            started(state) - before == reads
+                && proofs.iter().filter(|proof| proof.is_finished()).count() == refused
+        },
+    )
+    .await;
+    // Nothing more reads while the store is held, and nothing more answers.
+    tokio::time::sleep(ms(100)).await;
+    assert_eq!(started(state) - before, reads);
+    let mut answers = Vec::new();
+    held.let_go();
+    for proof in proofs {
+        answers.push(proof.await.unwrap());
+    }
+    answers.sort_unstable();
+    answers
+}
+
+/// How many of `answers` are `status`.
+#[cfg(debug_assertions)]
+fn of(answers: &[u16], status: u16) -> usize {
+    answers.iter().filter(|answer| **answer == status).count()
+}
+
+/// Forty wrong tries at one identifier at once, on the socket, against a held store: all forty read,
+/// because the key of the identifier is reserved after the read (decision 223), and ten are judged,
+/// the limit of the identifier. The thirty others answer 429 after their read, which is the cost
+/// of the choice: a read each. The places all come back. Break: no reservation of the key of the
+/// identifier after the read. Then every try is judged.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_at_one_identifier_judges_ten() {
+    let (_dir, mut state, _manager, _token) = crate::testing::served();
+    state.auth_reads = Arc::new(Reads::new(256, Duration::from_secs(10)));
+    let token = wrong_token_numbered(0);
+    let answers = answers_of_a_burst(&state, vec![(token.clone(), None); 40], 40).await;
+    assert_eq!((of(&answers, 401), of(&answers, 429)), (10, 30));
+    let (id, _) = token.split_once('.').unwrap();
+    assert_eq!(state.attempts.count(&format!("id {id}")), (10, 0));
+    until("the places came back", || state.auth_reads.free() == 256).await;
+}
+
+/// Fifty wrong tries at distinct identifiers from one IPv4 address at once, against a held store:
+/// the keys of the address are reserved before the read, so thirty read and twenty answer 429 with
+/// no read. The thirty are judged as failures of the address (decision 234). Break: the keys of the
+/// address reserved after the read, with the key of the identifier. Then all fifty read.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_from_one_address_is_cut_before_it_reads() {
+    let (_dir, mut state, _manager, _token) = crate::testing::served();
+    state.auth_reads = Arc::new(Reads::new(256, Duration::from_secs(10)));
+    let address: std::net::IpAddr = "192.0.2.7".parse().unwrap();
+    let tries = (0..50)
+        .map(|at| (wrong_token_numbered(at), Some(address)))
+        .collect();
+    let answers = answers_of_a_burst(&state, tries, 30).await;
+    assert_eq!((of(&answers, 401), of(&answers, 429)), (30, 20));
+    assert_eq!(state.attempts.count(&address_keys(address)[0]), (30, 0));
+    until("the places came back", || state.auth_reads.free() == 256).await;
+}
+
+/// 180 wrong tries at distinct identifiers from six `/64`s of one `/48` at once, against a held
+/// store: each `/64` lets 30 in flight, and the `/48` 120, so 120 read and 60 answer 429 with no
+/// read. The 120 are failures of the `/48`. Break: no key of the `/48` reserved before the read.
+/// Then all 180 read.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_from_the_slash_64s_of_one_slash_48_judges_120() {
+    let (_dir, mut state, _manager, _token) = crate::testing::served();
+    state.auth_reads = Arc::new(Reads::new(256, Duration::from_secs(10)));
+    let addresses: Vec<std::net::IpAddr> = (0..6)
+        .map(|at| format!("2001:db8:1:{at}::1").parse().unwrap())
+        .collect();
+    let tries = (0..180)
+        .map(|at| (wrong_token_numbered(at), Some(addresses[at % 6])))
+        .collect();
+    let answers = answers_of_a_burst(&state, tries, 120).await;
+    assert_eq!((of(&answers, 401), of(&answers, 429)), (120, 60));
+    let wide = &address_keys(addresses[0])[1];
+    assert!(wide.ends_with("/48"), "{wide}");
+    assert_eq!(state.attempts.count(wide), (120, 0));
+    until("the places came back", || state.auth_reads.free() == 256).await;
 }

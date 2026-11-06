@@ -1315,7 +1315,11 @@ mod tests {
     /// anything.
     #[tokio::test(start_paused = true)]
     async fn a_held_write_path_answers_still_checking() {
-        let (_dir, state, router, manager, hold) = refusing();
+        let (_dir, mut state, _, manager, hold) = refusing();
+        // The clock is paused, and tokio moves it to the next timer while a read of the accounts
+        // runs on a thread of its own, so the reads of this test run on the thread of the request.
+        state.auth_reads = Arc::new(crate::auth::Reads::inline());
+        let router = crate::testing::router(state.clone(), crate::Door::Socket);
         let _release = Release(Arc::clone(&hold));
         let entered = hold.entered.load(SeqCst);
         hold.held.store(true, SeqCst);

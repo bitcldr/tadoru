@@ -29,7 +29,18 @@ pub struct Reads {
     /// Whether the reads run on the thread of the request ([`Reads::inline`]).
     #[cfg(test)]
     inline: bool,
+    /// A gate of a test in front of the store call of the read of one number ([`Reads::stop_at`]).
+    #[cfg(test)]
+    gate: Mutex<Option<Gate>>,
 }
+
+/// The number of a read that a test stops, where that read says it arrived, and what it waits on.
+#[cfg(test)]
+type Gate = (
+    usize,
+    std::sync::mpsc::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
 
 impl Reads {
     /// How many reads may be waiting for a blocking thread or running on one at once.
@@ -52,12 +63,61 @@ impl Reads {
             started: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             inline: false,
+            #[cfg(test)]
+            gate: Mutex::new(None),
+        }
+    }
+
+    /// Reads on the thread of the request, with no place and no budget, for a test whose clock is
+    /// paused: tokio moves a paused clock to its next timer while a read runs on a thread of its
+    /// own, and the timeout of the request then ends it.
+    #[cfg(test)]
+    pub(crate) fn inline() -> Self {
+        Self {
+            inline: true,
+            ..Self::default()
         }
     }
 
     /// The budget of one request.
     pub fn budget(&self) -> Duration {
         self.budget
+    }
+
+    /// Stop the read of number `number`, counted as [`Reads::started`] counts, on its thread before
+    /// it calls the store: it sends on the first channel when it arrives, and calls the store once
+    /// the second one sends, or once its sender goes. For a test of what happens during one read.
+    #[cfg(test)]
+    pub(crate) fn stop_at(
+        &self,
+        number: usize,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (arrived, at) = std::sync::mpsc::channel();
+        let (go, waiting) = std::sync::mpsc::channel();
+        *self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((number, arrived, waiting));
+        (at, go)
+    }
+
+    /// Wait at the gate of [`Reads::stop_at`], where it names the read of `number`.
+    #[cfg(test)]
+    fn wait_at(&self, number: usize) {
+        let gate = {
+            let mut gate = self
+                .gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match gate.as_ref() {
+                Some((at, _, _)) if *at == number => gate.take(),
+                _ => None,
+            }
+        };
+        if let Some((_, arrived, waiting)) = gate {
+            let _ = arrived.send(());
+            let _ = waiting.recv();
+        }
     }
 
     /// The places that no read holds now, for a test.
@@ -87,6 +147,11 @@ tokio::task_local! {
     /// What is left of the budget of the reads of the request of this task. The guard of the role
     /// sets it around the request, so the reads of the guard and of the handler share it.
     static LEFT: Cell<Duration>;
+}
+
+/// Run `request` with one budget for all of its reads of the store.
+pub(crate) async fn with_budget<F: std::future::Future>(budget: Duration, request: F) -> F::Output {
+    LEFT.scope(Cell::new(budget), request).await
 }
 
 /// Where a read was when its request stopped waiting for it.
@@ -201,7 +266,10 @@ where
             let _place = take(&held)?;
             started.store(true, Ordering::SeqCst);
             #[cfg(test)]
-            counted.started.fetch_add(1, Ordering::SeqCst);
+            {
+                let number = counted.started.fetch_add(1, Ordering::SeqCst) + 1;
+                counted.wait_at(number);
+            }
             Some(reading(&store))
         });
         match (Waiting { handle, ticket }).await {
