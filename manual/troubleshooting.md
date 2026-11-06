@@ -3001,7 +3001,10 @@ log says `could not clear a column`, with the same figures.
 
 The figure is an upper bound. Where the disk is nearly full, the server measures the rows and the
 index of the column for at most 5 seconds; on a very large log that measure can run out of time,
-and the server then refuses with the larger first figure. [The query log](query-log.md#privacy)
+and the server then refuses with the larger first figure. A first figure far past the size of the
+log can mean that many rows, or rows in many hours, wait for the fold of the hours. Where the
+server log says that more rows wait for the fold of the hours than the first figure of a redaction
+reads, wait a few minutes for the fold to catch up, and ask again. [The query log](query-log.md#privacy)
 says how the figure is made.
 
 ## The write-ahead log of the accounts is not cut
