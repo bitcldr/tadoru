@@ -1849,6 +1849,34 @@ pub mod testing {
     pub fn hold(store: &super::AuthStore) -> Held<'_> {
         Held(store.locked())
     }
+
+    /// Whether a call of `store` holds its lock now, such as a write that waits for another writer.
+    pub fn busy(store: &super::AuthStore) -> bool {
+        store.connection.try_lock().is_err()
+    }
+
+    /// A connection of its own that holds the write lock of a file, as a `tadoru accounts` command
+    /// holds it in its transaction. Dropped, it gives the lock back.
+    #[derive(Debug)]
+    pub struct WriteHeld(super::Connection);
+
+    impl Drop for WriteHeld {
+        fn drop(&mut self) {
+            let _ = self.0.execute_batch("ROLLBACK");
+        }
+    }
+
+    /// Take the write lock of the `auth.sqlite` under `state_root` on a connection of its own, so a
+    /// write of a store waits for it, up to `BUSY_TIMEOUT`, with the lock of that store held.
+    pub fn hold_writes(state_root: &Path) -> Result<WriteHeld, StoreError> {
+        let path = state_root.join(super::FILE);
+        let connection = super::Connection::open(&path)
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
+        connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|error| StoreError::failed("holding the write lock", &error))?;
+        Ok(WriteHeld(connection))
+    }
 }
 
 /// A build without debug assertions holds no module above. A twin of its name makes such a build fail to

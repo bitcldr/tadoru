@@ -2502,10 +2502,18 @@ async fn patch_account(
     };
     let now = now_seconds();
     let auth = std::sync::Arc::clone(&state.auth);
+    let root = state.config.roots().state.path.clone();
     let changed = {
         let id = account.id.clone();
         let by = actor(&caller);
-        tokio::task::spawn_blocking(move || auth.change_account(&id, &change, &by, now)).await
+        tokio::task::spawn_blocking(move || {
+            let changed = auth.change_account(&id, &change, &by, now);
+            if matches!(changed, Ok(state::Changed::Applied(_))) {
+                settle_setup_token(&root, &auth);
+            }
+            changed
+        })
+        .await
     };
     match changed {
         // The account the store read inside the transaction that changed it, rather
@@ -2513,7 +2521,6 @@ async fn patch_account(
         // that had happened, whenever somebody removed the account in between, and it
         // could answer with another request's state. Found by review.
         Ok(Ok(state::Changed::Applied(changed))) => {
-            settle_setup_token(&state);
             tracing::info!(by = %caller.name, user = %changed.name, "an account changed");
             Json(AccountRow::from(&changed)).into_response()
         }
@@ -2577,14 +2584,21 @@ async fn delete_account(
     // credential that came back to life when the name was reused (ADR-021).
     let now = now_seconds();
     let auth = std::sync::Arc::clone(&state.auth);
+    let root = state.config.roots().state.path.clone();
     let removed = {
         let id = account.id.clone();
         let by = actor(&caller);
-        tokio::task::spawn_blocking(move || auth.remove_account(&id, &by, now)).await
+        tokio::task::spawn_blocking(move || {
+            let removed = auth.remove_account(&id, &by, now);
+            if matches!(removed, Ok(state::Removed::Applied(_))) {
+                settle_setup_token(&root, &auth);
+            }
+            removed
+        })
+        .await
     };
     match removed {
         Ok(Ok(state::Removed::Applied(_))) => {
-            settle_setup_token(&state);
             tracing::info!(by = %caller.name, user = %account.name, "an account was removed");
             StatusCode::NO_CONTENT.into_response()
         }
@@ -2794,8 +2808,12 @@ fn not_the_password_being_replaced() -> Problem {
 /// After an account change rather than only at a start and a configuration change. An
 /// account change is now the way a server loses its last administrator, so this is
 /// where the way back in has to be written. Found by review.
-fn settle_setup_token(state: &ApiState) {
-    setup_token::after_a_change(&state.config.roots().state.path, &state.auth, now_seconds());
+///
+/// On the blocking thread of the change, after it committed, so the answer comes after it and a
+/// client that goes away while the change runs does not skip it (ADR-336 point 8). It never fails
+/// the change.
+fn settle_setup_token(state_root: &std::path::Path, auth: &state::AuthStore) {
+    setup_token::after_a_change(state_root, auth, now_seconds());
 }
 
 /// One account, as a read answers it. Never a verifier.
@@ -3389,6 +3407,7 @@ async fn setup(
     // number of them at once can take the machine's memory instead of guessing a
     // password. Found by review.
     let auth = std::sync::Arc::clone(&state.auth);
+    let root = state.config.roots().state.path.clone();
     let secret = tadoru_core::Secret::new(asked.password);
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
@@ -3410,18 +3429,22 @@ async fn setup(
             Ok(verifier) => verifier,
             Err(error) => return Err(Refusal::Hashing(error.to_string())),
         };
-        auth.redeem_setup_token(&row.id, &name, &verifier, now)
-            .map_err(Refusal::from)
+        let redeemed = auth
+            .redeem_setup_token(&row.id, &name, &verifier, now)
+            .map_err(Refusal::from)?;
+        // The file goes with the row, so the state root does not keep a secret that no longer
+        // works. In the step that spent the token, so a client that goes away does not leave it.
+        if redeemed.is_some()
+            && let Err(error) = setup_token::forget(&root, &auth)
+        {
+            tracing::warn!(%error, "the setup token was redeemed and its file stayed");
+        }
+        Ok(redeemed)
     })
     .await;
 
     match redeemed {
         Ok(Ok(Some(set_up))) => {
-            // The file goes with the row, so the state root does not keep a secret
-            // that no longer works.
-            if let Err(error) = setup_token::forget(&state.config.roots().state.path, &state.auth) {
-                tracing::warn!(%error, "the setup token was redeemed and its file stayed");
-            }
             // Which of the two it was. A token redeemed under the name of an
             // administrator nobody could log in as sets a password on that account,
             // and reporting a creation for it says something untrue. Found by
