@@ -611,8 +611,14 @@ test("sourcesDonut never gives a part below 0, where local is less than authorit
 test("failedPhrase gives the line of the failed queries only where some failed", () => {
   assert.equal(failedPhrase(0), null)
   assert.deepEqual(failedPhrase(3), { key: "overview.parts.failed", values: { count: 3 } })
-  assert.equal(english("overview.parts.failed_one"), "{{count, number}} query failed with SERVFAIL.")
-  assert.equal(english("overview.parts.failed"), "{{count, number}} queries failed with SERVFAIL.")
+  assert.equal(
+    english("overview.parts.failed_one"),
+    "{{count, number}} query failed with SERVFAIL, so its device got no records, only the code of an error.",
+  )
+  assert.equal(
+    english("overview.parts.failed"),
+    "{{count, number}} queries failed with SERVFAIL, so their devices got no records, only the code of an error.",
+  )
   const missing = missingPhrase(SOURCES_DONUT.missingKey, 2)
   assert.ok(missing)
   assert.match(english(missing.key) as string, /queries have no source/)

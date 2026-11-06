@@ -15,11 +15,14 @@ import { restartProblem } from "./info.ts"
 export type HealthLevel = "failing" | "degraded" | "normal"
 
 // `detail` holds words of the server, such as why a certificate failed. The
-// popup shows them as they come, under the words of the console.
+// popup shows them as they come, under the words of the console. `help` is
+// the line of help where it depends on more than the key, such as the state
+// of a zone (decision 241).
 export type HealthProblem = Phrase & {
   level: Exclude<HealthLevel, "normal">
   detail?: string
   href?: HealthPage
+  help?: Phrase
 }
 
 // The pages that a problem of the status icon links to.
@@ -30,6 +33,11 @@ type Certificate = NonNullable<Health["certificates"]>[number]
 // The states of a certificate that the console has words for. An expired
 // certificate is failing. The others still serve, so they are degraded.
 const CERTIFICATE_STATES = new Set(["expired", "expires_soon", "reload_failed", "renewal_failing", "waiting_for_acme"])
+
+// The states of a zone that takes no update, each with its line of help: a
+// zone turned off answers no name, a stopped zone answers SERVFAIL, and the
+// others answer from their files or as before. A newer state gets `other`.
+const ZONE_STATES = new Set(["off", "stopped", "at_files", "unsettled", "frozen"])
 
 // `now` is the clock of the browser in epoch milliseconds. It gives the end
 // time of a timed disable of blocking and the days left of a certificate.
@@ -67,7 +75,13 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
     problems.push({ key: "overview.health.discovery", level: "degraded", values: {}, href: "/settings/node/" })
   }
   for (const zone of health.zones ?? []) {
-    problems.push({ key: "overview.health.zone", level: "degraded", values: { zone: zone.zone, reason: zone.reason } })
+    const state = ZONE_STATES.has(zone.state) ? zone.state : "other"
+    problems.push({
+      key: "overview.health.zone",
+      level: "degraded",
+      values: { zone: zone.zone, reason: zone.reason },
+      help: { key: `overview.health.help.zone.${state}`, values: {} },
+    })
   }
   // A later change that works clears a refusal, so only a refusal above the
   // running revision is a problem.
@@ -109,6 +123,16 @@ export function needsClock(read: HealthRead | null, current: Switch | null): boo
 function knownSwitch(read: HealthRead, current: Switch | null): Switch | null {
   const disabled = read.health.blocking_disabled
   return current ?? (disabled ? switchOf(disabled, read.readAt) : null)
+}
+
+// The second line of a problem, in the muted color under it: what the problem
+// means for the devices of the network and what to do, with an example where
+// it helps (decision 241). Each problem has one, by its key, with its values,
+// or the `help` of the problem where it has its own.
+export function problemHelp(problem: HealthProblem): Phrase {
+  return (
+    problem.help ?? { key: problem.key.replace(/^overview\.health\./, "overview.health.help."), values: problem.values }
+  )
 }
 
 // The worst level of the problems. The status icon takes its color and shape.
