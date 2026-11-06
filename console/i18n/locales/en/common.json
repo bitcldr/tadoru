@@ -2673,5 +2673,8 @@
     "busy": "Another search is running on the server. Try again in a moment.",
     "unavailable": "The server cannot search now.",
     "noClient": "clients.toml has no device {{client}} now. Pick another device."
+  },
+  "searchBox": {
+    "userMenu": "User menu"
   }
 }

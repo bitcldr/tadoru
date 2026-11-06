@@ -227,7 +227,7 @@ screen reader only.
 
 ## Tasks
 
-- [ ] The places and the match: `lib/places/table.ts` and `lib/places/match.ts`, with their
+- [x] The places and the match: `lib/places/table.ts` and `lib/places/match.ts`, with their
       tests.
 - [ ] The box, the shortcut and the button of the top bar, with the manual section.
 - [ ] The move to a setting: `?setting=` on the settings routes, the view key of the leave guard,
