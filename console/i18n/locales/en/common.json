@@ -623,7 +623,7 @@
       },
       "outbound_addresses": {
         "label": "Outgoing addresses",
-        "help": "The addresses of this machine that the server sends its queries from, one on each line. For each query, the server picks one of them at random. Empty by default, and then the operating system picks."
+        "help": "The addresses of this machine that the server sends its queries from, one on each line. For each query, the server picks one of them at random, of the family of the destination. Empty by default, and then the operating system picks, which is right on a machine with one address of each family. For example, set it on a machine with several addresses, where a firewall lets DNS out from one address only."
       },
       "exclude_ports": {
         "label": "Ports not to send from",
@@ -643,7 +643,7 @@
       },
       "proxy_protocol_from": {
         "label": "Load balancers with PROXY protocol",
-        "help": "The load balancers that put a PROXY protocol header before each query, to name the client behind them. One address or subnet on each line. Each of them must send the header on every DNS listener. A list that holds every address, such as 0.0.0.0/0, is not allowed. Empty by default."
+        "help": "The load balancers that put a PROXY protocol header, a short line that names the device, before each query. A load balancer that relays TCP hides the address of the device, so the server sees the load balancer, and the header gives the address back. One address or subnet on each line. Each of them must send the header on every DNS listener, except the QUIC listeners, which never read one. A list that holds every address, such as 0.0.0.0/0, is not allowed. Empty by default. Leave it empty unless such a load balancer sits in front of this server."
       },
       "ecs_trust": {
         "label": "Trusted client subnet senders",
@@ -663,31 +663,31 @@
       },
       "http_client_header": {
         "label": "Client header",
-        "help": "The header in which a trusted proxy names the client. The server reads the last address of the last such header."
+        "help": "The header in which a trusted proxy names the device. The server reads the last address of the last such header. For example, X-Forwarded-For holds a list of addresses. A proxy adds the address that it saw at the end, and the earlier addresses come from the device, which can write anything."
       },
       "http_path": {
         "label": "URL path",
-        "help": "The URL path of every HTTP listener. It starts with / and holds no ?, # or space."
+        "help": "The URL path of every HTTP listener. It starts with / and holds no ?, # or space. For example, with /dns-query, a device asks https://dns.example.net/dns-query, where dns.example.net is the host name of this server, as in \"Server name\"."
       },
       "tls_listen": {
         "label": "DNS over TLS addresses",
-        "help": "The addresses where the server answers DNS over TLS, one on each line. Without a port, the server uses port 853. Port 53 is not allowed. Empty by default. This needs a certificate file and a private key file."
+        "help": "The addresses where the server answers DNS over TLS (DoT), one on each line. DoT sends DNS inside TLS, the encryption of HTTPS sites, so others on the network cannot read the names. Without a port, the server uses port 853. Port 53 is not allowed. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, an Android phone asks over DoT when its \"Private DNS\" names this server."
       },
       "https_listen": {
         "label": "DNS over HTTPS addresses",
-        "help": "The addresses where the server answers DNS over HTTPS on TCP, one on each line. Without a port, the server uses port 443. Empty by default. This needs a certificate file and a private key file."
+        "help": "The addresses where the server answers DNS over HTTPS (DoH) on TCP, one on each line. DoH sends DNS inside HTTPS, as a browser loads a web page. Without a port, the server uses port 443. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, a browser with secure DNS, or an iPhone with an encrypted DNS profile, asks over DoH when it names this server."
       },
       "quic_listen": {
         "label": "DNS over QUIC addresses",
-        "help": "The addresses where the server answers DNS over QUIC on UDP, one on each line. Without a port, the server uses port 853. Port 53 is not allowed. Empty by default. This needs a certificate file and a private key file."
+        "help": "The addresses where the server answers DNS over QUIC (DoQ) on UDP, one on each line. QUIC is a newer encrypted transport on UDP. Without a port, the server uses port 853. Port 53 is not allowed. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, an app that you set up with quic://dns.example.net, the DoQ address of this server, asks over DoQ."
       },
       "http3_listen": {
         "label": "DNS over HTTP/3 addresses",
-        "help": "The addresses where the server answers DNS over HTTPS on HTTP/3, which uses UDP, one on each line. Without a port, the server uses port 443. Empty by default. This needs a certificate file and a private key file."
+        "help": "The addresses where the server answers DNS over HTTPS on HTTP/3, which uses UDP, one on each line. Without a port, the server uses port 443. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, a browser that asks over DNS over HTTPS can move to HTTP/3 by itself, when \"DNS over HTTPS addresses\" names the same IP address."
       },
       "tls_certificate_file": {
         "label": "Certificate file",
-        "help": "The full path of the PEM file with the certificate chain that the encrypted listeners show, the server certificate first. Set it together with the private key file. Not set by default."
+        "help": "The full path of the PEM file with the certificate chain that the encrypted listeners show, the server certificate first. Set it together with the private key file. Not set by default. The server reads the file again every hour, so a renewed certificate serves with no change here. For example, /etc/letsencrypt/live/dns.example.net/fullchain.pem, the file that certbot writes."
       },
       "tls_private_key_file": {
         "label": "Private key file",
@@ -699,7 +699,7 @@
       },
       "advertise_encrypted": {
         "label": "Tell clients about encrypted DNS",
-        "help": "Tell clients the encrypted addresses of this node when they ask at _dns.resolver.arpa. On by default."
+        "help": "Tell devices that this node also answers encrypted DNS. A device asks plain DNS for the name _dns.resolver.arpa, gets the encrypted addresses of this node, and can move to them by itself. It needs \"Server name\", a record in one of your zones that gives that name one address of this node, and a certificate. Without them, the answer names no address. On by default. For example, some phones and computers move to DNS over TLS or HTTPS this way, with no setting on the device."
       },
       "quic_backlog": {
         "label": "QUIC waiting connections",
@@ -715,11 +715,11 @@
       },
       "acme_names": {
         "label": "Certificate names",
-        "help": "The host names on the certificate that the server gets and renews by itself, one on each line, up to 100. A wildcard such as *.example.com needs the dns-01 check. Empty by default, which turns ACME off. Names here need Agree to the terms and an encrypted listener, and no certificate file."
+        "help": "The host names on the certificate that the server gets and renews by itself, one on each line, up to 100. ACME is the way the server gets a certificate from a certificate authority, such as Let's Encrypt, and renews it by itself. A wildcard such as *.example.com needs the dns-01 check. Empty by default, which turns ACME off. Names here need \"Agree to the terms\" and an encrypted listener, and no certificate file. For example, write dns.example.net, a name of yours that points to this server, so that a phone can name it as its Private DNS."
       },
       "acme_challenge": {
         "label": "How to prove the names",
-        "help": "How the certificate authority checks that the names are yours. http-01 asks on port 80 of the HTTP-01 addresses. tls-alpn-01 asks on the TLS listeners. dns-01 asks for a TXT record, and this release refuses it."
+        "help": "How the certificate authority checks that the names are yours. It asks from the internet. http-01: the authority asks port 80 of the name, which your router forwards to an address of \"HTTP-01 addresses\". tls-alpn-01: it asks port 443, which goes to an address of \"DNS over TLS addresses\" or \"DNS over HTTPS addresses\". dns-01: it asks for a TXT record, a record of free text, in a zone of this server, which the server writes and removes. It is the only check for a wildcard. For example, on a home network, pick http-01, and forward port 80 of your router to this server."
       },
       "acme_directory": {
         "label": "Certificate authority",
@@ -727,7 +727,7 @@
       },
       "acme_contact": {
         "label": "Contact addresses",
-        "help": "The mailto: addresses of the account at the certificate authority, one on each line. Empty by default."
+        "help": "The mailto: addresses of the account at the certificate authority, one on each line, so that the authority can reach you. Empty by default. For example, mailto:you@example.com."
       },
       "acme_terms_agreed": {
         "label": "Agree to the terms",
@@ -755,7 +755,7 @@
       },
       "clock_grace_minutes": {
         "label": "Clock wait after a start",
-        "help": "How long after a start the server does not trust the clock, if no time client set it. 0 trusts the clock from the start."
+        "help": "How long after a start the server does not trust the clock, if no time client set it. A time client is a program that sets the clock from the internet, such as systemd-timesyncd. DNSSEC signatures hold dates, so a wrong clock, such as that of a Raspberry Pi with no clock battery, makes signed names fail. While the server does not trust the clock, the names of \"Time server names\" answer without a DNSSEC check, so the time client can reach them. After this time, the server trusts a clock that reads later than this release. 0 does that from the start. A shorter time applies at once, and a longer one at the next start."
       },
       "clock_grace_names": {
         "label": "Time server names",
