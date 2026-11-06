@@ -535,6 +535,13 @@ redaction. But a count can still say something about one machine. On a network w
 of DNS over HTTPS, the `https` count of an hour says when that machine asked, and how much. The
 redaction does not clear that.
 
+Those counts include the rows that wait for the fold of their hour: a redaction of `client` folds
+them first, by the privacy settings. Before the query log has read those settings, a redaction of
+`client` answers 503 with the type `/problems/privacy-not-read`. Nothing is cleared, and no record
+is written. A running server reads the settings before it serves the API, so it does not send this answer:
+it is a guard. Where it comes, [When something is refused](troubleshooting.md#a-redaction-answers-privacy-not-read)
+says what to do. A redaction of `name` keeps no counts, so it does not wait.
+
 The clearing is written down in the query log's own record: when, which column, how many
 rows, and who asked. Clearing a column is a thing somebody did, so it is a thing the record
 holds.

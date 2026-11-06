@@ -2713,6 +2713,11 @@ First it measures what it can write, about the size of the rows of the log and o
 the column, and refuses with 507 `no-room` where the disk does not hold that: nothing is
 cleared, and the detail names both figures.
 
+A redaction of `client` keeps the counts of each hour first, by the privacy settings. Before
+the query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.
+A running server reads them before it serves the API, so it does not send this answer: it is
+a guard.
+
 Role: `operator` or `admin`.
 
 | In | Name | Type | Required | Description |
@@ -2731,7 +2736,7 @@ Role: `operator` or `admin`.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), it is still opening its database (`query-log-starting`), or it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`). That last one cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 | 507 | [`Problem`](#schema-problem) as `application/problem+json` | Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures |
 
 ```bash

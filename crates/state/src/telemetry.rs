@@ -1736,6 +1736,9 @@ impl QueryLog {
     ///
     /// `who` goes into the record of the redaction, because clearing a column is a
     /// thing somebody did.
+    ///
+    /// A redaction of `client` before the first [`TelemetryStore::reload`] answers
+    /// [`StoreError::PrivacyNotRead`], and clears and records nothing.
     pub fn redact(
         &self,
         column: Column,
@@ -2638,6 +2641,19 @@ fn do_work(
         } => (column, purge, who, at, live, done),
         Work::Row(_) => return,
     };
+    // A redaction of `client` folds the rows that wait before it clears them, and the fold needs
+    // the switches. Before the first reload it refuses, ahead of every write and of the measure
+    // of its room, so it owes no scrub. The switches never go back to not known, so a redaction
+    // that passes here folds (decision 237). A redaction of `name` folds nothing.
+    if column == Column::Client && !privacy.known() {
+        tracing::warn!(
+            column = column.label(),
+            %who,
+            "refused to clear a column before the privacy settings are read"
+        );
+        let _ = done.send(Err(StoreError::PrivacyNotRead));
+        return;
+    }
     let answer = scrub::Redacting::begin(connection).and_then(|redacting| {
         let answer = redact_column(connection, path, column, purge, &who, at, privacy);
         drop(redacting);
@@ -7656,10 +7672,12 @@ fn watermark_of(connection: &Connection) -> Result<i64, StoreError> {
 /// Fold every hour past the watermark, pass after pass, inside the transaction of the caller.
 ///
 /// For a redaction of `client`, which folds what waits before it clears the rows, so the counts
-/// that it keeps hold every row that it clears.
+/// that it keeps hold every row that it clears. Before the first reload of the switches it
+/// refuses rather than fold nothing, which kept no count of the rows that wait. The writer refuses
+/// such a redaction before it begins, so this guards a call that does not pass through it.
 fn fold_pending(connection: &Connection, privacy: &Privacy) -> Result<(), StoreError> {
     if !privacy.known() {
-        return Ok(());
+        return Err(StoreError::PrivacyNotRead);
     }
     loop {
         let (hours, newest, more) = pending(connection)?;

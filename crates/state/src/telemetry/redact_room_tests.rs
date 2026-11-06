@@ -220,15 +220,20 @@ fn a_refused_redaction_of_clients_folds_nothing() {
     assert_eq!(redactions(&log), 0);
 }
 
-/// Before the first reload of the switches, a redaction of `client` answers at once, with no fold.
+/// Before the first reload of the switches, a redaction of `client` that does not pass through the
+/// writer still refuses at once at its fold, rather than fold nothing, and the transaction keeps
+/// every row and writes no record. Control: with the switches known, the same call clears. Break:
+/// let `fold_pending` return at once where the switches are not known, as it did, and the first
+/// call clears the rows (decision 237).
 #[test]
-fn a_redaction_of_clients_before_the_switches_answers() {
+fn a_redaction_of_clients_before_the_switches_refuses() {
     let log = filled(100);
     log.write(&questions(HOUR, 50));
+    let watermark = log.watermark();
     let unknown = Privacy::default();
     let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
     let began = Instant::now();
-    let cleared = redact_column(
+    let refused = redact_column(
         &log.writer,
         &log.path,
         Column::Client,
@@ -236,10 +241,17 @@ fn a_redaction_of_clients_before_the_switches_answers() {
         "test",
         NOW,
         &unknown,
-    )
-    .unwrap();
-    assert_eq!(cleared, 150);
+    );
+    assert!(
+        matches!(refused, Err(StoreError::PrivacyNotRead)),
+        "{refused:?}"
+    );
     assert!(began.elapsed() < Duration::from_secs(10));
+    assert_eq!(carrying(&log, Column::Client), 150);
+    assert_eq!(log.watermark(), watermark, "a refused redaction folded");
+    assert_eq!(redactions(&log), 0);
+    assert_eq!(redact(&log, Column::Client, false).unwrap(), 150);
+    assert_eq!(redactions(&log), 1);
 }
 
 /// SQLite's temporary directory on another file system with too little room: the redaction refuses
