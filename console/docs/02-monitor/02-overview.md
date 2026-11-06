@@ -39,27 +39,31 @@ cover a range one hour later than the hours. The next poll reads them all again 
   `last_failure`, `blocking`, `blocking_disabled`, `dnssec`, `clock`, `certificates`,
   `discovery` and `zones`. A part is absent in the normal case.
 - `GET /api/stats/hourly` answers the hours that have counts, oldest first:
-  `{ hour, queries, blocked, cached, failed, counting, p50_us, p95_us, p99_us }`. `counting` is
-  `true` for the current hour, and for the hour before it until the server folds it, which the
-  server counts from the rows of the query log. `hour` is the start of a UTC hour in epoch
-  milliseconds. A `from` after `to` answers 400. A query log that does not run answers 503. The
-  page also uses `devices`, `qtypes`, `transports`, and the sources `stale`, `synthesized`,
+  `{ hour, queries, blocked, cached, failed, counting, behind, p50_us, p95_us, p99_us }`.
+  `counting` is `true` for the current hour, and for the hour before it until the server folds
+  it, which the server counts from the rows of the query log. `behind` is `true` where such an
+  hour gives only what the last fold counted, which can be minutes behind its rows: a very busy
+  hour, or an hour a short time after a restart. `behind` is never `true` without `counting`.
+  `hour` is the start of a UTC hour in epoch milliseconds. A `from` after `to` answers 400. A
+  query log that does not run answers 503. The page also uses `devices`, `qtypes`, `transports`,
+  and the sources `stale`, `synthesized`,
   `forwarded`, `recursed`, `local` and `authoritative`, the part of `local` with the AA bit. The
   schema `Hour` of `manual/api.md` in the server repository says what each one counts. A query has
   one source, so `cached`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` and `blocked`
   add up to `queries`. An hour that an older build counted has none of these fields. `devices` is
   also absent for an hour where no question names a client, and for an hour first counted with
   `store_clients` off.
-- `GET /api/stats/latency` answers `{ answers, queries, since, counting, p50, p95, p99 }` for the
-  same `from` and `to`. Each percentile is a band `{ from_us, to_us }`, the band of time that holds
-  it. `from_us` is inside the band, and `to_us` is outside it. The last band, 10 s and more, has no
-  `to_us`. The bands of the hours add up, so the percentiles are of the whole range. `answers`
-  counts the answers that the bands hold. It is less than `queries` where hours keep no bands, such
-  as hours that an older build counted. `since` is the start of the oldest hour with bands, and is
-  absent where no hour has them. The three bands are absent where `answers` is 0. `counting` is
-  `true` where an hour of the range is still being counted, as on `GET /api/stats/hourly`. Every
-  range of the overview ends now, so it is nearly always `true`, and the card does not use it. A
-  query log that does not run answers 503.
+- `GET /api/stats/latency` answers `{ answers, queries, since, counting, behind, p50, p95, p99 }`
+  for the same `from` and `to`. Each percentile is a band `{ from_us, to_us }`, the band of time
+  that holds it. `from_us` is inside the band, and `to_us` is outside it. The last band, 10 s and
+  more, has no `to_us`. The bands of the hours add up, so the percentiles are of the whole range.
+  `answers` counts the answers that the bands hold. It is less than `queries` where hours keep no
+  bands, such as hours that an older build counted. `since` is the start of the oldest hour with
+  bands, and is absent where no hour has them. The three bands are absent where `answers` is 0.
+  `counting` is `true` where an hour of the range is still being counted, as on
+  `GET /api/stats/hourly`. Every range of the overview ends now, so it is nearly always `true`, and
+  the card does not use it. `behind` is `true` where such an hour is behind its rows, as on
+  `GET /api/stats/hourly`. A query log that does not run answers 503.
 - `GET /api/stats/top` answers `{ ranks, names_since, names_missing }` since contract 3
   (ADR-055). `ranks` is `[{ key, queries, blocked }]`, busiest first. One last row with the key
   `other` sums the rest. The page sends `limit=10`. `names_since` is the start of the oldest hour

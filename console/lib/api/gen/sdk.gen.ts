@@ -602,6 +602,10 @@ export const queries = <ThrowOnError extends boolean = false>(options?: Options<
  * down in the query log's own record, because clearing a column is a thing somebody
  * did.
  *
+ * First it measures what it can write, about the size of the rows of the log and of the index of
+ * the column, and refuses with 507 `no-room` where the disk does not hold that: nothing is
+ * cleared, and the detail names both figures.
+ *
  * Role: `operator` or `admin`.
  */
 export const redact = <ThrowOnError extends boolean = false>(options: Options<RedactData, ThrowOnError>): RequestResult<RedactResponses, RedactErrors, ThrowOnError> => (options.client ?? client).post<RedactResponses, RedactErrors, ThrowOnError>({
@@ -827,7 +831,8 @@ export const setup = <ThrowOnError extends boolean = false>(options: Options<Set
  * outlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
  * the minutes after it ended, are counted from the query log where the buckets do not hold all of
  * it yet, and `counting` marks them. One count of them answers every read of the statistics for
- * 10 seconds, so they can be that far behind the log. An older hour answers what was folded of
+ * 10 seconds, so they can be that far behind the log. Such an hour that the read did not count
+ * answers what was folded of it, and `behind` marks it. An older hour answers what was folded of
  * it, or is absent, until the folding reaches it.
  *
  * One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer

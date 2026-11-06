@@ -12,7 +12,8 @@ export type HourTransports = Gen.HourTransports
 export type Rank = Gen.Rank
 // The response times of a range: the band of time of p50, p95 and p99, with `answers`, the answers
 // that the bands count, `queries`, the questions of the range, `since`, the oldest hour that keeps
-// bands, and `counting`, whether an hour of the range is still being counted.
+// bands, `counting`, whether an hour of the range is still being counted, and `behind`, whether
+// such an hour gives only what the last fold counted, which can be minutes behind its rows.
 export type Latency = Gen.Latency
 // One band of time: the answers that took at least `from_us` and less than `to_us`. The last band,
 // 10 s and more, has no `to_us`.
@@ -39,6 +40,9 @@ const KINDS: Record<TopList, Gen.TopKind> = { names: "domains", devices: "client
 // GET /api/stats/hourly. It answers only the hours that have counts, oldest
 // first. The server counts the current hour, and the hour before it until
 // its fold, from the rows of the query log, and marks them with `counting`.
+// A very busy hour, or an hour a short time after a restart, gives only what
+// the last fold counted. `behind` marks it, and its counts can be minutes
+// behind its rows. `behind` is never true without `counting`.
 export function readHourly({ from, to }: Range, signal?: AbortSignal, send?: typeof fetch): Promise<Result<Hour[]>> {
   return call(hourly({ query: { from, to }, signal, fetch: send }))
 }

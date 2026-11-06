@@ -1736,6 +1736,16 @@ export type Hour = {
      */
     authoritative?: number | null;
     /**
+     * Whether the hour answers what was folded of it, though rows of it wait that the answer did
+     * not count: the hour holds more than 30 000 rows, or the read waited a second for another
+     * count. Such an hour can be minutes behind the query log, and `counting` is true too. It is
+     * `false` for an hour counted from the query log, which is 10 seconds behind it at most, and
+     * for every hour that the folding has reached. One exception: after a restart, until the
+     * first fold reaches the rows that the server wrote since, the read cannot tell which rows of
+     * an hour of more than 30 000 rows wait, so such an hour can read `true` though it is folded.
+     */
+    behind: boolean;
+    /**
      * How many of them a blocklist answered.
      */
     blocked: number;
@@ -1747,8 +1757,9 @@ export type Hour = {
      * Whether the hour is still being counted. It is `true` for the hour that holds now, and for
      * the hour before it where rows of it wait for a fold. Such an hour comes from the query log,
      * up to 10 seconds behind it, or from what was folded of it where the hour holds more than
-     * 30 000 rows or the read waited a second for another count. An hour that reads `false` can
-     * still change: a later fold, or a row written late into it, can move its counts.
+     * 30 000 rows or the read waited a second for another count. `behind` tells the two apart.
+     * An hour that reads `false` can still change: a later fold, or a row written late into it,
+     * can move its counts.
      */
     counting: boolean;
     /**
@@ -1995,12 +2006,19 @@ export type Latency = {
      */
     answers: number;
     /**
+     * Whether an hour of the range answers what was folded of it, though rows of it wait that the
+     * figures do not count: the hour holds more than 30,000 rows, or another read counted it for
+     * longer than 1 second. The figures can then be minutes behind the query log, and they hold
+     * none of the questions of such an hour before its first fold. `counting` is true too.
+     */
+    behind: boolean;
+    /**
      * Whether an hour of the range is still being counted, as `counting` of
      * `GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding
      * has not reached all of its rows. Such an hour is counted from the query log, up to 10
      * seconds behind it. Where the hour has more than 30,000 rows, or another read counts it for
      * longer than 1 second, it answers what was folded of it, which can be minutes behind, and
-     * none of its questions before its first fold. It is true then too.
+     * none of its questions before its first fold. It is true then too, and `behind` says so.
      */
     counting: boolean;
     p50?: null | LatencyBand;
@@ -3296,6 +3314,13 @@ export type RecordLine = {
      * otherwise, so the line reads back into the same record.
      */
     record: string;
+    /**
+     * The time of the `;refreshed=` mark of a record that ages (ADR-156), in seconds since 1970.
+     * Absent on a record that does not age, and on a record that is turned off. A refresh moves
+     * it and leaves `modified_at`. The mark is part of the files of the zone, so a refresh moves
+     * the version and the entity tag, and one version gives one `refreshed_at`.
+     */
+    refreshed_at?: number;
 };
 
 /**
@@ -7263,6 +7288,10 @@ export type RedactErrors = {
      * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
+    /**
+     * Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures
+     */
+    507: Problem;
 };
 
 export type RedactError = RedactErrors[keyof RedactErrors];
@@ -7435,7 +7464,7 @@ export type RollbackErrors = {
      */
     408: Problem;
     /**
-     * A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none
+     * A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen primary zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -7443,7 +7472,7 @@ export type RollbackErrors = {
      */
     413: Problem;
     /**
-     * The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`
+     * The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze (ADR-332). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`
      */
     422: Problem;
     /**
@@ -9103,7 +9132,7 @@ export type RecordsError = RecordsErrors[keyof RecordsErrors];
 
 export type RecordsResponses = {
     /**
-     * One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag
+     * One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag
      */
     200: RecordsPage;
 };
