@@ -32,7 +32,8 @@ with something else that answers differently.
 | Zone data and its journal             | Cluster                                | Yes                                        |
 | Signed zone output                    | Node, derived from the keys here       | No                                         |
 | Secondary zone data                   | Node, from the primary                 | No, and phase 12 revisits that             |
-| Compiled blocklists                   | Node, from the source URL              | No                                         |
+| Compiled blocklists                   | Node, from the source URL or the list file | No                                     |
+| List files of `path` sources          | Cluster                                | Yes, with the generation                   |
 | The cache snapshot                    | Node, derived                          | No                                         |
 | Telemetry                             | Node                                   | On request                                 |
 | Zone signing keys                     | Cluster, by secret command             | Yes, encrypted                             |
@@ -74,7 +75,8 @@ Where each piece of it lives, one row per file.
 | `bootstrap.toml`               | Paths and startup-only settings                      | No                 |
 | `node.toml`                    | Listen addresses, interfaces, which services run, what this machine writes to disk how often, and the time client of this machine | No |
 | `server.toml`                  | Resolver, forwarders, cache policy                   | Yes                |
-| `blocking.toml`                | Blocklist source URLs, blocking defaults, rules      | Yes                |
+| `blocking.toml`                | Blocklist source URLs or list file paths, blocking defaults, rules | Yes  |
+| `blocklists/<id>.txt`          | A list file that a `[[source]]` with a `path` reads, up to 16 MiB under `blocklists/` (ADR-337). A list file at another path has 4 MiB. A name that the watcher skips cannot hold one. If it goes: the source has no file. A refresh cannot rebuild its set, a set that serves can go on serving, and a restart cannot load it, so its names stop blocking or allowing. A rollback to a kept generation, or a new upload, brings the file back | Yes |
 | `clients.toml`                 | Client identities, groups, selectors, group policies | Yes                |
 | `dhcp.toml`                    | Scopes, reservations, options, and never leases      | Yes                |
 | `zones/<zone-id>/zone.toml`    | The name, the kind and the update policy of the zone | Yes                |
@@ -143,8 +145,8 @@ unencrypted.
 | `zones/<zone-id>/secondary.zone` | Data received by zone transfer                                    | No                                          | It comes back from the primary, and not before                | No     |
 | `zones/<zone-id>/stub.zone`      | The time and timers of the last refresh, the primaries that the servers came from, and the NS set and the server addresses that a stub zone learned. A start loads it only for a stub with the same primaries, and deletes the file of a stub that is not in the revision. The refresh task deletes it when the stub leaves the revision or its primaries change. A stub turned off keeps it | No                                          | The stub asks its primaries again, and resolves nothing until one answers | No     |
 | `zones/<zone-id>/.stub.zone.<pid>.<n>.tmp` | A refresh cut short before its rename | No | Nothing: the server never reads it, and the last `stub.zone` stays whole | No     |
-| `blocklists/<source-id>.bin`     | One source's compiled set, and the record of the body it came from | No                                          | The source is fetched again: nothing else says what the body beside it is | No     |
-| `blocklists/<source-id>.body`    | That body, as this server read it                                 | No                                          | It is fetched again from the source URL                       | No     |
+| `blocklists/<source-id>.bin`     | One source's compiled set, and the record of the body it came from | No                                          | The source is fetched again, or compiled again from its list file: nothing else says what the body beside it is | No     |
+| `blocklists/<source-id>.body`    | That body, as this server read it                                 | No                                          | It is fetched again from the source URL, or compiled again from the list file | No     |
 | `blocklists/attempts.toml`       | Per source: when it was last asked, what happened, and which body a gate refused | No | Every source reads as never checked until the next pass, and the history goes: the time of the last success and the checksum an `accept` would name | No     |
 | `cache/snapshot.bin`             | The answer cache at the last write: names, records, denials, and the wall-clock time each expires. No failure, no tailored answer, no client | No | Nothing. The next start is a cold one | No |
 | `trust-anchors.toml`             | The root's keys as RFC 5011 tracks them, and the time of the last query to the root | No | The server starts from the keys built into it. A key it learned since that build is learned again, with a new hold-down | No |
@@ -210,8 +212,12 @@ Rules:
   (`secure_delete=FAST`), and their freed pages keep their bytes. `telemetry.sqlite` follows
   ADR-324. In every store, the unused space inside pages still in use can keep copies until a
   rewrite of the file.
-- Blocklist content is state, not config. Config holds only the source URLs. A list
-  with millions of domains has no business in a file a human edits.
+- Downloaded blocklist content and compiled sets are state, not config. A list file that a source
+  names is configuration (ADR-337), because the list and the source that names it must commit,
+  restore and replicate together (ADR-022). Config holds the source URLs and those list files. A
+  list with millions of domains has no business in a file a human edits, so a list file has a
+  bound of 16 MiB under `blocklists/` and 4 MiB elsewhere. A larger list stays a source with a
+  URL.
 - `auth.sqlite` holds the whole account: the name, the role, and what proves the
   identity (ADR-021). The name and the role used to be in a `users.toml` in the config
   root, and that split one object across two consistency boundaries. There is no
@@ -250,10 +256,10 @@ Rules:
   this file is there, and running the same archive again finishes the job
   (`03-config-store-and-api/14-backup-restore.md`).
 - The "if it goes" column is why two categories that used to share one tag are apart
-  now. A cache snapshot costs nothing. A blocklist costs a download from a host that has
-  to answer, and secondary zone data costs a transfer from a primary that has to be
-  reachable. The old tag said "safe to delete" about all three, which was true of one
-  (ADR-022).
+  now. A cache snapshot costs nothing. A URL-backed blocklist needs another download, so its host
+  must answer. A file-backed blocklist needs a local compile, with no network. Secondary zone data
+  needs another transfer, so its primary must be reachable. The old tag said "safe to delete" about
+  all of them, which was true of one (ADR-022).
 
 ## Ownership and permissions
 
@@ -354,7 +360,8 @@ secondary zone data, telemetry. Telemetry can be included on request.
 from before a revocation holds the revoked key as trusted.
 
 Two of those are excluded on a promise that has to hold. A compiled blocklist comes back
-from its source URL, and secondary zone data from its primary. A restore onto a machine
+from its source URL, or from its list file in the generation, and secondary zone data from its
+primary. A restore onto a machine
 whose primary is gone therefore restores a zone this server cannot answer for until the
 primary is back. Phase 12 decides whether the archive carries the secondary data for
 that reason, and this is the note that asks the question (ADR-022).

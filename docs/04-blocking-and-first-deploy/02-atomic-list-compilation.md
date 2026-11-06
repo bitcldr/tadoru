@@ -16,6 +16,12 @@ URL, the validators, the checksum of the body, and the counts. The attempt half 
 separate file: when this server last asked, what refused the last try, and which content it
 refused.
 
+> Note (ADR-337): the read, the publish and the load of a list file follow ADR-337. The pass
+> reads a list file from the generation of its revision, not from the checkout. The publish
+> compares the SHA-256 digest that the revision records, and a start serves a stored set only
+> where the file of the running revision has the checksum that the set records. Where this page
+> says that the pass reads the file in the config root, read it as the file of the generation.
+
 ## Why
 
 Two failures are the reason this is a feature rather than a paragraph in

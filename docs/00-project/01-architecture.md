@@ -101,7 +101,8 @@ Dependency rules that prevent cycles (from external review):
   (`jws.rs`, `der.rs`, `order.rs`) has no IO, in the shape of ADR-044
   (`08-encrypted-transports/06-acme.md`).
 - `blocklist-sources` is the impure half: the HTTPS client, the file reader and the refresh
-  timer. It depends on `blocklist` and on `config`, and nothing on the query path depends on
+  timer. It reads a list file through the config manager, from the generation of a revision
+  (ADR-337). It depends on `blocklist` and on `config`, and nothing on the query path depends on
   it. The binary spawns its task and hands the query path the pointer that task writes to
   (ADR-029). One crate for both halves is a cycle, because the task reads a checked source out
   of `config` and `config` reads the checked types out of `blocklist`. "They change together" is not a reason to put a socket in the request path's

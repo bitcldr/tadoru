@@ -234,8 +234,9 @@ An uploaded list goes into the config root, as the file of a source with a `path
 - A file under `blocklists/` of the config root gets a bound of its own: 16 MiB,
   `MAX_LIST_FILE_BYTES` (decision 2). That is the bound of a master file of a zone. A list file
   holds about 25 octets a name, so 16 MiB is about 600,000 names. Some published lists are larger,
-  and they stay sources with a `url`. Every other configuration file keeps 4 MiB, a list file at
-  another place too. The whole set keeps its bound of 256 MiB.
+  and they stay sources with a `url`. The other bounds stay as they are: 4 MiB for a list file at
+  another place and for each other configuration file, and 16 MiB for a master file of a zone
+  (`MAX_ZONE_FILE_BYTES`). The whole set keeps its bound of 256 MiB.
 - The stage links an unchanged list file to the one of the generation before it, as it links an
   unchanged master file of a zone (`links_between_generations` in `generation.rs`). So ten kept
   generations hold one copy of a list that did not change. The stage makes a link only where the
@@ -288,8 +289,8 @@ reads one file of a revision, and holds its bytes to the digest that the manifes
   generation follows no link and waits on no pipe (`read_recorded`), so the guarantee stays. The
   race of a directory swapped under the checkout goes with the read of the checkout.
 
-So the read never waits for the projection. An upload serves within the pass that its revision
-wakes. A hand edit serves only after the watcher takes it as a revision. A projection that fails
+So the read never waits for the projection. The pass that an upload wakes reads the bytes of its
+revision. The gates and the accept decide whether it publishes them. A hand edit serves only after the watcher takes it as a revision. A projection that fails
 changes nothing that serves.
 
 **The digest.** The check of a generation records the SHA-256 of the list file of each source. It
@@ -830,23 +831,27 @@ tests the start and the answers of the older build after these steps.
 Task 2 writes it into the log, with the next free number (ADR-337 at `b4c74a51`). Its title:
 
 > A list file of a source is configuration and serves the bytes of its revision. An allow source
-> cancels every block of its groups. `blocking.toml` turns blocking off. (Supersedes part of
-> ADR-030, and adds to ADR-012, ADR-025, ADR-093 and ADR-150.)
+> cancels every block of its groups. `blocking.toml` turns blocking off. (Adds to ADR-012, ADR-025,
+> ADR-093 and ADR-150, and supersedes part of ADR-030, of rule 1 of ADR-012, of point 6 of
+> ADR-025, of point 4 of ADR-093 and of point 9 of ADR-150.)
 
-Its points:
+Its points follow ADR-337 as it reads in the log, which has thirteen points. The log is the text
+that counts. In short:
 
-1. The list file of a source is configuration. It is a file of the generation, in `blocklists/` of
-   the config root, with a bound of 16 MiB, and the stage links it while it does not change. The
-   upload writes it through the command write path, with its `[[source]]`, in one revision. The
-   compiled set and its body stay state. This adds list files to rule 1 of ADR-012, by the rule of
-   ADR-022. It replaces the rule of `05-storage-layout.md` that the config holds the source URLs
-   alone.
+1. The list file of a source is configuration. An upload writes it as `blocklists/<id>.txt` in the
+   generation, through the command write path, with its `[[source]]`, in one revision. A file
+   under `blocklists/` has a bound of 16 MiB, and a list file at another path keeps 4 MiB. The
+   stage links it while it does not change. The compiled set and its body stay state. This adds
+   raw list text to the configuration of rule 1 of ADR-012, by the rule of ADR-022. It replaces
+   the rule of `05-storage-layout.md` that the config holds the source URLs alone.
 2. A pass reads a list file from the generation of its revision, with `ConfigManager::file_of`,
-   and not from the checkout. The publish and the load of a stored set at a start hold it to the
-   SHA-256 that the running revision records. A new digest makes its source due. The gates of a
-   list file stay as they are. This replaces the read of the checkout of
-   `02-atomic-list-compilation.md`. It also replaces the walk of a `path` source by `openat` of
-   ADR-030, and the read of a generation keeps its guarantee.
+   and not from the checkout. The publish compares the SHA-256 that the running revision records.
+   The load of a stored set at a start serves it only where the blake3 checksum of the file is the
+   one that the set records. A new digest makes its source due. The gates of a list file stay as
+   they are. This replaces the read of the checkout of `02-atomic-list-compilation.md`, and the
+   walk of the checkout by `blocklist-sources`. `file_of` reads through the held walk of ADR-030,
+   so the guarantee of ADR-030 stays. The pass that an upload wakes reads the bytes of its
+   revision, and the gates and the accept decide whether it publishes them.
 3. `action = "allow"` on a source reads every rule of its body as an allow rule, in the first
    allow tier, as `exceptions = "global"` does. It cancels every block of the groups that use it.
    The floor and each report count the rules of the action. The continuity gate compares all four
@@ -858,16 +863,18 @@ Its points:
 5. The kernel's word on the socket proves an operator for `POST /api/blocking/import`, through
    `writer_or_socket`, for `tadoru blocklist import`, and for no other route of this feature. The
    rest of ADR-025 and ADR-093 applies unchanged: two uids, the role `operator`, a credential that
-   arrives wins, the actor `uid:<n>`, and no such trust on a TCP door. The command line sends a
-   random `Idempotency-Key` for each run, as ADR-150 point 9 says.
+   arrives wins, the actor `uid:<n>`, and no such trust on a TCP door. The one departure is that
+   `tadoru blocklist import` sends a random `Idempotency-Key` for each run, as ADR-150 point 9
+   says of the zone import. It departs from point 6 of ADR-025 and point 4 of ADR-093.
 6. The upload takes the rules of a large body of ADR-150 points 7 and 8, at 16 MiB. Its command is
    named by what the request asks for, with the digest of the text in place of the text. A smaller
    list takes its accept by checksum in the same request.
 7. The catalog of known lists is a table built into the server, with the license of each list and
    a dated estimate of its size. It fetches nothing.
 
-`AGENTS.md` says "Blocklist content, signed zones and cache snapshots are generated state". Task 2
-asks Zeus to change that wording, as `agents-notes.md` beside this file says.
+`AGENTS.md` says "Blocklist content, signed zones and cache snapshots are generated state". Zeus
+changes that wording at the landing of task 2, to say that a list file of a source is
+configuration.
 
 ### Decisions
 
@@ -932,8 +939,10 @@ needs reports, the reports land first and read a value that is fixed until the k
 AB-A-021).
 
 - [x] 1. Docs: this feature file, as one file, with the size exception of decision 255.
-- [ ] 2. Docs: the ADR of "The ADR this feature needs", in `docs/00-project/02-decisions.md`. In the
-      same commit:
+- [x] 2. Docs: the ADR of "The ADR this feature needs", in `docs/00-project/02-decisions.md`. In the
+      same commit. What it built: ADR-337 with thirteen points and the decisions, "Superseded in
+      part by ADR-337" marks on ADR-012, ADR-025, ADR-030, ADR-093 and ADR-150, and the edits
+      below.
       - `00-project/05-storage-layout.md` (review AB-A-024): a row `blocklists/<id>.txt` in the
         table of the config root, same on every node, with what deleting it costs. The rule
         "Blocklist content is state, not config" names downloaded content and list files. Four
@@ -950,9 +959,10 @@ AB-A-021).
         that the setting now exists.
       - `00-project/01-architecture.md`: `blocklist-sources` reads a list file through the config
         manager.
-      - `11-console-parity/00-phase.md`: the feature line of `00-phase-notes.md` (review AB-A-023).
+      - `11-console-parity/00-phase.md`: the feature line of item 2, which names the import and
+        the export of the entries as gap C10 (review AB-A-023).
       - `99-reference/glossary.md`: "List file", "Allow source".
-      Zeus makes the edits of `AGENTS.md` that `agents-notes.md` names.
+      Zeus makes the edit of the `AGENTS.md` rule on blocklist content at the landing.
 - [ ] 3. `blocklist`: the action of a compile, with no key that reaches it yet. `Reading` gains
       `action`. In an allow compile every rule goes into the allow sets, and a `$badfilter` line
       cancels its name on either side. The floor of `admissible` and `admissible_stored` counts the
@@ -1026,7 +1036,11 @@ AB-A-021).
 - [ ] 9. `config`: the bound of a list file. `MAX_LIST_FILE_BYTES` (16 MiB) for a file under
       `blocklists/`, through `max_bytes_of`, `kind_of_file` ("one list file") and
       `set_within_bounds`, so the walk, a command and a restore apply it alike. The stage links an
-      unchanged list file. `manual/configuration.md` and `manual/blocking.md`. Tests:
+      unchanged list file. The commit updates the paragraph of
+      `09-authoritative-zones/04-zone-files.md` on linked files, and the comment on
+      `links_between_generations` in `generation.rs`: a list file is linked too, and a damaged
+      file is damaged in each kept generation that links it. `manual/configuration.md` and
+      `manual/blocking.md`. Tests:
       - a list file of 16 MiB taken, and one byte more refused by the walk, a command and a restore
       - a file of 5 MiB at another place still refused, and a set at the total of 256 MiB
       - an unchanged list file linked across two generations, a changed one copied, and the copy

@@ -50,11 +50,15 @@ engine of a later phase stays with that phase, and the list at the end of this f
    clock before the graces of aging. A comment that the API reads back and a mark of an expiry
    time extend the master file. ADR-069 says that its marks are the only extension, so this
    feature needs an ADR that supersedes that rule.
-2. `02-allow-and-block-lists.md` - an upload of a list file through the API, which is gap C10 of
-   `99-reference/admin-portal-gaps.md`. A source of plain names that allows them. A catalog of
-   known lists that the console offers. The time of the next refresh of each source. One switch
-   in `blocking.toml` that turns blocking on and off. The routes of `blocking.toml` are
-   tasks of `10-web-console/05-blocking-and-clients.md`, and this feature extends them.
+2. `02-allow-and-block-lists.md` - an upload of a list file through the API, as a file of the
+   config root that a source reads, up to 16 MiB. A source of plain names that allows them. A
+   catalog of known lists that the console offers. The time of the next refresh of each source.
+   One switch in `blocking.toml` that turns blocking on and off, beside the switch in memory. The
+   import and the export of the operator's own entries through the API, which is gap C10 of
+   `99-reference/admin-portal-gaps.md`. The routes of `blocking.toml` are tasks of
+   `10-web-console/05-blocking-and-clients.md`, and this feature extends them. A list file as
+   configuration, its read from the generation and the switch need an ADR that extends ADR-012,
+   ADR-025, ADR-093 and ADR-150, and supersedes part of ADR-030.
 3. `03-dns-client.md` - a route that asks any server over any transport that the server speaks,
    and `tadoru dig`. It answers with the message, the transport, the server and the time it took.
    An answer can go into a zone as records. This was feature 07 of ops polish.

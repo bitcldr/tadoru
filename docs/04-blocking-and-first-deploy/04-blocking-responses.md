@@ -233,7 +233,8 @@ tadoru blocking enable
 ```
 
 This is runtime state rather than configuration, and it lives in memory. A restart therefore
-brings blocking back, whatever the timer said. That is the safe direction: a server that comes
+turns the switch back on, whatever the timer said. Blocking resumes only where the setting
+`enabled` of `blocking.toml` is true (ADR-337). That is the safe direction: a server that comes
 up with blocking off, because somebody typed a command last week, is a server nobody notices
 is not blocking.
 
@@ -255,9 +256,10 @@ meaning "on". That has no state for "off until somebody says otherwise", and it 
 sentinel out of a number. Review was right that ADR-011 rules that out.
 
 Nothing owns a timer. `OffUntil` expires by being read. A request compares the
-deadline with the time now, and blocking is on again once the deadline is behind it. No task needs cancelling when an operator enables
+deadline with the time now, and the switch is on again once the deadline is behind it. Blocking
+is in force again where the setting `enabled` is true (ADR-337). No task needs cancelling when an operator enables
 early, and no timer leaks when they disable twice. The first request past the deadline
-writes the log line that says blocking is back. `/api/health` computes the same answer for a
+writes the log line that says the switch is on again. `/api/health` computes the same answer for a
 reader who asks first.
 
 The gauge is not written on that read. `report_switch` in the binary samples it every ten
@@ -271,6 +273,12 @@ away sends them to a bigger hammer. What makes it safe is that it is loud. `/api
 it, `tadoru blocking status` says it, `dns_blocking_disabled` is 1, and a restart ends it.
 The first draft claimed the durable alternative was a configuration setting, which does not
 exist, and review found that too.
+
+> Note (ADR-337): the setting now exists. `enabled = false` in `blocking.toml` turns blocking off
+> as a revision that a restart keeps. The switch in memory of this section stays as it is. Blocking
+> is in force where the setting is `true` and the switch is on. Each status, log line and metric
+> names the state that it reports: the setting, the switch, or blocking in force. An enable while
+> the setting is false turns the switch on, and says that the setting keeps blocking off.
 
 `/api/blocking/state` reads and writes the switch. It is an operator route on the socket, so it
 belongs in the ADR that `02-atomic-list-compilation.md` asks for: ADR-025 admits the kernel's

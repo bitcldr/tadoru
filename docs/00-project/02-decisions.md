@@ -141,6 +141,9 @@ rationale is superseded by ADR-022**: a consistency boundary is what a store is 
 layout and rule 5, which says no secret is ever configuration, stand. Kept as written,
 because this log is append-only.
 
+**Rule 1 is superseded in part by ADR-337**: a list file of a source is raw text, not TOML, and
+it is configuration.
+
 Decided 2026-08-28 after studying how the reference server and a common blocker store data, and after an
 external model review (Codex) of the proposed reversal.
 
@@ -648,7 +651,8 @@ while the server runs.
      key derived from the change alone has no time in it: set A, set B, set A again, and
      the third one carries the first one's key. It is then answered as already applied,
      without applying anything. The first version of this sent such a key, and review
-     caught it. ADR-319 amends this point for `config rollback`.
+     caught it. ADR-319 amends this point for `config rollback`. Superseded in part by ADR-337:
+     `tadoru blocklist import` sends a random `Idempotency-Key`.
 - **Supersedes part of ADR-014:** that decision said `config edit` takes the config
   manager's lock. It still does with no server running. Against a running server it
   holds nothing and sends the revision instead. ADR-014's reasoning holds. There is no
@@ -882,6 +886,9 @@ Decided 2026-09-15, while closing the two hardenings `01-blocklist-engine.md` as
     `lstat` walk, which leaves the race, and says so in a comment rather than pretending.
   - The next caller that needs `openat`, `fstatat` or `renameat` has a crate to use rather than a
     decision to make again.
+- **Superseded in part by ADR-337:** the first consequence, for a list file. The pass no longer
+  walks the checkout of the config root to read it. It reads the file from the generation of its
+  revision, through the held walk of this decision.
 
 ## ADR-031: The kernel's word on the socket also proves an operator for the blocklist routes (extends ADR-025)
 
@@ -3453,7 +3460,8 @@ Decided 2026-10-19, with the design of `10-web-console/05-blocking-and-clients.m
      records the actor as `uid:<n>`.
   4. The command line follows points 5 and 6 of ADR-025 for the two files. `tadoru config apply`
      sends no `If-Match` and no `Idempotency-Key`. `tadoru config edit` sends the revision that it
-     read.
+     read. Superseded in part by ADR-337: `tadoru blocklist import` sends a random
+     `Idempotency-Key`.
 - **Why not a token for these:** ADR-031 gave the reason, and it holds. A token is right for a
   program and wrong for a person at a shell. An account for these routes moves the operator to the
   files of the roots, which do the same with fewer checks.
@@ -3888,7 +3896,8 @@ Decided 2026-10-20, with `tadoru zone import` against a running server
      after it, and a zone that exists for `--name` is never one that this run made. The client
      waits 40 seconds for an answer, past the 35 seconds that the server gives a request. A
      replace sends the entity tag of `GET /api/zones/{id}` as `If-Match`, so it is not written
-     over a change between the read and the import.
+     over a change between the read and the import. Superseded in part by ADR-337: "for this
+     command alone". `tadoru blocklist import` sends a random key the same way.
 - **Why not a token for this:** the reason of ADR-031 and ADR-087. A token is right for a program,
   and wrong for a person at a shell who imports a zone on the machine.
 - **Why not a field of `POST /api/zones`:** a master file in JSON is escaped, which makes the body
@@ -10045,3 +10054,140 @@ AR-P-001 to AR-P-012).
     rewrite of the store); `block_in_place` (no bound, and not on a current-thread runtime); a
     budget of 5 seconds and a `REQUEST_TIMEOUT` of 40 (it moves a limit that the manual gives,
     decision 210).
+
+## ADR-337: A list file of a source is configuration and serves the bytes of its revision. An allow source cancels every block of its groups. `blocking.toml` turns blocking off (extends ADR-012, ADR-025, ADR-093 and ADR-150, and supersedes part of ADR-030, of rule 1 of ADR-012, of point 6 of ADR-025, of point 4 of ADR-093 and of point 9 of ADR-150)
+
+Decided 2026-11-06 by the maintainer (decisions 246 to 252 and 258) and by Zeus (decisions 255 to
+257 and 259 to 261), for `11-console-parity/02-allow-and-block-lists.md` (reviews AB-A-001 to
+AB-A-029, AB-P-001 to AB-P-017 and AB-C-001 to AB-C-005). The number is to confirm at landing.
+
+- **Context:**
+  - The console needs uploads, allow sources, a built-in catalog, a durable blocking setting, and
+    the import of entries. The import closes gap C10 of `99-reference/admin-portal-gaps.md`.
+  - A list file is already part of a generation. The walk of the config root takes every regular
+    file, and a hand-written `path = "blocklists/ours.txt"` names one. But `05-storage-layout.md`
+    says that the config holds the source URLs alone, and the pass reads the file from the
+    checkout, not from the generation.
+  - The projection writes the checkout after the snapshot is published and the refresher is woken.
+    So a pass that a revision wakes can read the file of the revision before. A hand edit that the
+    watcher refuses is read too. A start serves a stored set with no look at the file. An upload
+    makes each of these common.
+  - ADR-030 walks a `path` source with `openat`, one step at a time, to close a race on the
+    checkout. That walk reads the checkout, and the pass no longer reads the checkout.
+  - A source blocks its names, and it allows a name only through its own `@@` lines. A published
+    list of names to allow can only be typed in as `[[allow]]` entries, 10,000 at most.
+  - Blocking stays off only until the next restart (ADR-032). The durable way is
+    `bypass = ["0.0.0.0/0", "::/0"]`, which reads as a rule for some clients, not as a switch.
+  - `tadoru blocklist import` refuses while the server runs, and no route does what it does.
+- **Decision:**
+  1. The list file of a source is configuration (decision 246). It is a file of the generation, in
+     `blocklists/` of the config root. The upload writes it through the command write path
+     (ADR-005), with its `[[source]]`, in one revision. The stage links an unchanged list file to
+     the one of the generation before it, so ten kept generations hold one copy. The compiled set
+     and its stored body stay state. This adds raw list text to the configuration of rule 1 of
+     ADR-012, which names TOML files, by the rule of ADR-022: the list and the source that names
+     it must commit, restore and replicate together. It replaces the rule of
+     `05-storage-layout.md` that the config holds the source URLs alone. A list file at another
+     path of the config root is configuration too, and the same text applies to it.
+  2. A file under `blocklists/` has a bound of 16 MiB, `MAX_LIST_FILE_BYTES` (decision 247). That
+     is the bound of a master file of a zone. A list file at another path keeps 4 MiB. Every
+     other file keeps the bound that it has, and a master file of a zone keeps 16 MiB. The whole
+     set keeps 256 MiB.
+  3. A pass reads a list file from the generation of its revision, with
+     `ConfigManager::file_of`, and not from the checkout. The read holds the bytes to the SHA-256
+     digest that the manifest records (ADR-013). The publish compares the digest, and the
+     deadline of a source stands for it, so a new file makes its source due at once. The load of a
+     stored set at a start serves it only where the blake3 checksum of the file of the running
+     revision is the checksum that the stored set records. This replaces the read of the checkout
+     in `02-atomic-list-compilation.md`. The walk of the checkout by `blocklist-sources` no
+     longer serves a list file. `file_of` reads the generation through the walk below a held
+     directory that ADR-030 introduced, which follows no link and waits on no pipe, so the
+     guarantee of ADR-030 stays. The binding of the stored set at a start lands before the
+     read from the generation (decision 260).
+  4. A read error under a revision that no longer runs is a stale generation (decision 259). The
+     pass writes no record and keeps no deadline of its own. The source is read again under the
+     snapshot that runs. Where the revision still runs, the error is real, and the source is
+     `unreachable`.
+  5. The check of `blocking.toml` refuses a `path` that the watcher skips, such as an editor's
+     file, because no revision can hold it (decision 258). The message names the file and says to
+     rename it. This is a new refusal of a key of today, and the upgrade notes say what it does.
+  6. `action = "allow"` on a source reads every rule of its body as an allow rule, in the first
+     allow tier, as `exceptions = "global"` does (decision 248). It cancels every block of the
+     groups that use it. The built-in answers for the canary and the Private Relay names come
+     earlier in the order, and it does not change them. `exceptions` on an allow source is
+     refused. The floor and each report count the rules of the action. The continuity gate
+     compares all four sets, as today. The fingerprint of a block source does not change, so no
+     stored set compiles again at the upgrade.
+  7. `enabled = false` in `blocking.toml` turns blocking off in each path of the blocking test,
+     beside the switch in memory of ADR-032, which stays memory (decision 249). Blocking is in
+     force where both say on. Each status, log line, label and metric names the state that it
+     gives: the setting, the switch, or blocking in force. An enable turns the switch on, and says
+     that the setting keeps blocking off. This amends the reason of `04-blocking-responses.md`
+     that no durable setting exists. The sources stay current while blocking is off.
+  8. The kernel's word on the socket proves an operator for `POST /api/blocking/import`, through
+     `writer_or_socket`, for `tadoru blocklist import`, and for no other route of this feature.
+     The rest of ADR-025 and ADR-093 applies unchanged: two uids, the role `operator`, a
+     credential that arrives wins, the actor `uid:<n>`, and no such trust on a TCP door. The
+     upload, the read and the delete of a list file have no command of the command line, so they
+     take no socket (ADR-093 point 2). `tadoru blocklist import` departs from point 6 of ADR-025
+     and point 4 of ADR-093, and it widens point 9 of ADR-150 past the zone import: it sends a
+     random `Idempotency-Key` for each run, for this command alone. Gap C10 closes in this
+     feature, and its work takes a high-risk review (decision 252).
+  9. The upload takes the rules of a large body of ADR-150 points 7 and 8, at 16 MiB. Its command
+     is named by what the request asks for, with the SHA-256 of the text in place of the text. A
+     keyed repeat gets its first answer. The gates of a list file stay on, the continuity gate
+     included, because a digest proves which bytes a revision holds and not that a person meant
+     them (decision 251). A list that fails the continuity gate alone gets `409 list-shrinks`
+     with the checksum of the body, and the same request with `accept=<checksum>` takes it.
+  10. The catalog of known lists is a table built into the server, changed by a release (decision
+      250). It holds the license of each list and a dated estimate of its size. The route fetches
+      nothing.
+  11. A keyed import that adds nothing records its command, as a keyed upload of the same text
+      does. The answer with no command is for a request with no key alone (decision 261).
+  12. Two names that an operator sees: the gauge `dns_blocking_setting_disabled`, and the label
+      `action` on `dns_blocklist_rules` (decision 256). `/api/health` gives `blocking_disabled`
+      while blocking is not in force for either reason (decision 257).
+  13. The feature file lands as one file, with a size exception (decision 255).
+- **Why not:**
+  - Entries of the list in `blocking.toml`: they hold 10,000 names at most and lose the list that
+    they came from.
+  - A body in the state root: no backup and no other node carries it, so a restore onto a new
+    machine and a node that joins a cluster both lose it (ADR-022).
+  - A bound of 4 MiB for a list file is too small for a real list. A bound of 64 MiB makes each
+    command read too much, because each command reads the whole configuration.
+  - A place for an allow source after the operator's own blocks: it changes the test of every
+    query, and it gives two kinds of allow rule two orders.
+  - A refusal of the enable while the setting keeps blocking off: scripts run the enable after
+    each change.
+  - A catalog downloaded from the project: whoever controls it chooses the addresses that the
+    console offers.
+  - Gates off for every list file: the digest does not show the intent of a person.
+  - Reading the checkout and checking it again: the race goes only when the pass reads the
+    generation.
+  - The import without a key, as the other commands of the command line: a retry with the same
+    `If-Match` after a lost answer gets `409`, or reads as `unchanged`, and the operator cannot
+    tell a landed import from one that never landed.
+- **Consequences:**
+  - A restore, a rollback and a cluster carry a list file with its source, because they were one
+    revision. After a restore, the first pass compiles each list file again, with no request to
+    the network.
+  - The pass that an upload wakes reads the bytes of its revision. The gates and the accept decide
+    whether it publishes them, and an accept that outlasts its deadline answers `202`. A hand edit
+    serves after the watcher takes it as a revision. An edit that the watcher refuses never
+    serves.
+  - A deleted list file leaves its source with no file. Refresh cannot rebuild the set, a set that
+    serves can go on serving, and a restart cannot load it. A rollback to a kept generation, or a
+    new upload, brings the file back.
+  - A linked list file is one file in many generations. A list file damaged on the disk is damaged
+    in each kept generation that links it, and a rollback to those is refused, as for a master
+    file of a zone (`09-authoritative-zones/04-zone-files.md`). Task 9 updates that paragraph.
+  - A start reads each list file once, 256 MiB at most in all.
+  - A config root of today with a source whose `path` the watcher skips does not start after the
+    upgrade. The notes of the feature file and `manual/troubleshooting.md` give the way through.
+  - An older build refuses `action` and `enabled` and a list file past 4 MiB. The feature file
+    gives the steps of the way back.
+  - `/api/health` gives `blocking_disabled` while the setting is false too. A monitor that alerts
+    on it sees both states.
+  - `manual/blocking.md`, `manual/configuration.md`, `manual/api.md`, `manual/cli.md`,
+    `manual/observability.md`, `manual/query-log.md`, `manual/backup.md` and
+    `manual/troubleshooting.md` change with the tasks of the feature file.
