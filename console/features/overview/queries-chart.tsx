@@ -1,10 +1,12 @@
-import { useTranslation } from "react-i18next"
+import { Trans, useTranslation } from "react-i18next"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
+import { hourTime } from "@/features/overview/card-data"
 import { formatCount, formatHourOfDate } from "@/lib/format"
 import type { OverviewRange } from "@/lib/polling/overview-range"
 import {
+  type ChartBehind,
   hasQueries,
   queriesSummary,
   SERIES,
@@ -17,6 +19,8 @@ import type { Panel } from "@/lib/polling/panel"
 type QueriesChartProps = {
   panel: Panel<SeriesPoint[]>
   range: OverviewRange
+  // Whether the counts can be a few minutes behind the query log, and from which hour, or null.
+  behind: ChartBehind | null
   // Reads again after a failed first read.
   retry: Retry
 }
@@ -26,8 +30,11 @@ type QueriesChartProps = {
 // which the content security policy refuses in the HTML (ADR-017). So the
 // chart draws only in the browser, after its data arrives. The prerendered
 // page holds the gray bars of the loading state. The chart has the title of
-// its panel as its name, and a line for a screen reader sums it up.
-export function QueriesChart({ panel, range, retry }: QueriesChartProps) {
+// its panel as its name, and a line for a screen reader sums it up. A gray
+// note under the bars, or under the line of an empty range, says that the
+// counts can be a few minutes behind the query log, and names the hour from
+// which they can be where the hours say so. Its time does not wrap.
+export function QueriesChart({ panel, range, behind, retry }: QueriesChartProps) {
   const { t } = useTranslation()
   const title = t("overview.chart.title")
   return (
@@ -49,7 +56,23 @@ export function QueriesChart({ panel, range, retry }: QueriesChartProps) {
           </>
         )}
       </PanelState>
+      {panel.data !== null && behind !== null ? <BehindNote behind={behind} range={range} /> : null}
     </PanelSection>
+  )
+}
+
+function BehindNote({ behind, range }: { behind: ChartBehind; range: OverviewRange }) {
+  const { t } = useTranslation()
+  if (behind.kind === "newest")
+    return <p className="text-muted-foreground text-sm">{t("overview.chart.behindNewest")}</p>
+  return (
+    <p className="text-muted-foreground text-sm tabular-nums">
+      <Trans
+        i18nKey="overview.chart.behind"
+        values={{ time: hourTime(behind.hour, range) }}
+        components={{ time: <span className="whitespace-nowrap" /> }}
+      />
+    </p>
   )
 }
 

@@ -99,6 +99,7 @@ test("the labels of the values use keys of the table", () => {
     "overview.cards.latencySince",
     "overview.cards.latencyNone",
     "overview.cards.latencySome",
+    "overview.cards.latencyBehind",
     "overview.cards.p50Info",
     "overview.cards.p95Info",
     "overview.cards.p99Info",
@@ -166,4 +167,24 @@ test("the three cards share the five rows of the grid", () => {
   assert.match(source, /xl:grid-rows-\[auto_auto_auto_1fr_auto\]/)
   assert.match(source, /xl:row-span-5 xl:grid xl:grid-rows-subgrid/)
   assert.equal(source.match(/<Card\n/g)?.length, 3)
+})
+
+// The note of an hour that is behind shows only where the card says so, in the notes under the
+// figures, with the other notes (decision 212 of the maintainer).
+test("the response time card shows the note of an hour that is behind with its other notes", () => {
+  const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
+  assert.match(source, /\{card\.note \|\| card\.behind \? \(\s*<div className="flex flex-col gap-1">/)
+  assert.match(
+    source,
+    /return <p className="text-muted-foreground text-sm">\{t\("overview\.cards\.latencyBehind"\)\}<\/p>/,
+  )
+  // The empty card and the card with no times show the note under their line (Athena BH-A-001).
+  assert.match(
+    source,
+    /\{t\(card\.kind === "empty" \? "overview\.noQueries" : "overview\.cards\.latencyNone"\)\}\s*<\/p>\s*\{card\.behind \? <BehindNote \/> : null\}/,
+  )
+  // The figures show it after the note of `since` or of `some`.
+  const some = source.indexOf('t("overview.cards.latencySome")')
+  const after = source.indexOf("{card.behind ? <BehindNote /> : null}", some)
+  assert.ok(some > 0 && after > some, "the note does not follow the other notes")
 })

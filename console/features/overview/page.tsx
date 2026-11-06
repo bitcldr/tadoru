@@ -43,7 +43,7 @@ import {
   type TopRead,
 } from "@/features/overview/reads"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
-import { hourlySeries } from "@/features/overview/series"
+import { chartBehind, hourlySeries } from "@/features/overview/series"
 import { PANEL_PROBES, panelReady } from "@/features/overview/waiting"
 import { blockedRows, topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
@@ -142,6 +142,11 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   )
   const types = useMemo(() => hoursData && typesDonut(hoursData.hours), [hoursData])
   const transports = useMemo(() => hoursData && transportsDonut(hoursData.hours), [hoursData])
+  const latencyBehind = latencyRead.data?.behind === true
+  const behind = useMemo(
+    () => (hoursData ? chartBehind(hoursData.hours, hoursData.from, hoursData.to, latencyBehind) : null),
+    [hoursData, latencyBehind],
+  )
   const series = panelOf({ data: points, error: hourly.error })
   const activeDevices = panelOf({ data: devicePoints, error: hourly.error })
   const rules = rulesCard(sources)
@@ -176,7 +181,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
         />
       </div>
       <Cards hours={hours} latency={latency} rules={rules} range={range} retry={retry} />
-      <QueriesChart panel={series} range={range} retry={retry} />
+      <QueriesChart panel={series} range={range} behind={behind} retry={retry} />
       <WaitingPanel title={t("overview.devices")} panel="devicesPerHour">
         <DevicesChart panel={activeDevices} range={range} retry={retry} />
       </WaitingPanel>
