@@ -110,6 +110,9 @@ target found is `fix`.
 The subject says what changed. The body says why, and what was considered and rejected. A body that
 restates the subject is a body that was never written.
 
+Do not wrap the body. Each paragraph of the body is one line, however long, and so is each item of a
+list. A blank line separates two paragraphs. The maintainer chose this on 2026-11-05.
+
 Nothing goes after the last paragraph: no `Co-Authored-By`, no `Claude-Session`, no generated-by
 line. A pull request body follows the same rule.
 
