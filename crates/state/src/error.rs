@@ -83,6 +83,21 @@ pub enum StoreError {
         free: u64,
     },
 
+    /// A redaction of the query log found too little free space for its temporary files in the
+    /// temporary directory of SQLite, on another file system than the log, and wrote nothing.
+    #[error(
+        "a redaction of {column} can write up to {needed} bytes of temporary files in \
+         {directory}, where {free} are free. Nothing was cleared. Free some space there, or set \
+         SQLITE_TMPDIR to a directory with room, and ask again",
+        directory = directory.display()
+    )]
+    NoTempRoomToRedact {
+        directory: PathBuf,
+        column: &'static str,
+        needed: u64,
+        free: u64,
+    },
+
     /// A statement failed.
     #[error("{operation}: {problem}")]
     Failed {

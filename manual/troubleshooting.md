@@ -2988,6 +2988,7 @@ log says `could not clear a column`, with the same figures.
 | The detail says                                                                     | What it means and what to do |
 | ----------------------------------------------------------------------------------- | ---------------------------- |
 | `a redaction of ... can write up to N bytes on the disk of the query log, where M are free` | The disk of the state root is short. Free some space there and ask again. A smaller `retention_mib` lets the prune remove old rows and give their space back first, which also makes the redaction smaller |
+| `... bytes of temporary files in the temporary directory of the query log, where M are free` | SQLite's temporary directory is on another disk, and that disk is short. Free space there, or start the server with `SQLITE_TMPDIR` set to a directory with room |
 
 The figure is an upper bound. Where the disk is nearly full, the server measures the rows and the
 index of the column for at most 5 seconds; on a very large log that measure can run out of time,

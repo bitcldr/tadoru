@@ -293,6 +293,67 @@ pub(crate) fn reported(path: &Path) -> Option<std::io::Result<u64>> {
     })
 }
 
+/// Where SQLite's temporary directory of the query log under a state root is, as a test gives it,
+/// until this is dropped (ADR-333). Without one, a test's temporary directory is on the disk of
+/// the log, whatever the disks of the host are (RC-A-009).
+#[cfg(test)]
+#[derive(Debug)]
+pub(in crate::telemetry) struct TempApart {
+    file: PathBuf,
+}
+
+/// The temporary directories that tests give, one entry per held [`TempApart`].
+#[cfg(test)]
+static APART: Mutex<Vec<(PathBuf, super::room::redaction::TempDisk)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+impl TempApart {
+    /// Say that SQLite's temporary directory of the query log under `state_root` is `directory`,
+    /// on a file system of its own with `free` bytes free, or one whose free space cannot be read.
+    pub(in crate::telemetry) fn report(
+        state_root: &Path,
+        directory: &Path,
+        free: Option<u64>,
+    ) -> Self {
+        let file = crate::open::resolved(&state_root.join(super::FILE)).unwrap_or_default();
+        let disk = match free {
+            Some(free) => super::room::redaction::TempDisk::Apart {
+                directory: directory.to_path_buf(),
+                free,
+            },
+            None => super::room::redaction::TempDisk::Unknown,
+        };
+        APART
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((file.clone(), disk));
+        Self { file }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempApart {
+    fn drop(&mut self) {
+        APART
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(file, _)| *file != self.file);
+    }
+}
+
+/// The temporary directory that a test gives the database at `path`.
+#[cfg(test)]
+pub(in crate::telemetry) fn reported_temp(path: &Path) -> Option<super::room::redaction::TempDisk> {
+    let file = crate::open::resolved(path).ok()?;
+    APART
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .rev()
+        .find(|(held, _)| *held == file)
+        .map(|(_, disk)| disk.clone())
+}
+
 /// The version of the query log under `state_root`, as its committed rows say.
 ///
 /// For a test that shows a step held by a gate did not commit. It reads through a read-only

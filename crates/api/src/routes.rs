@@ -4886,6 +4886,17 @@ fn no_room(error: &state::StoreError) -> Option<Problem> {
              log, where {free} are free. Nothing was cleared. Free some space on that disk, and \
              ask again"
         ),
+        state::StoreError::NoTempRoomToRedact {
+            column,
+            needed,
+            free,
+            ..
+        } => format!(
+            "a redaction of {column} can write up to {needed} bytes of temporary files in the \
+             temporary directory of the query log, where {free} are free. Nothing was cleared. \
+             Free some space there, or start the server with SQLITE_TMPDIR set to a directory \
+             with room, and ask again"
+        ),
         _ => return None,
     };
     Some(Problem::new(
