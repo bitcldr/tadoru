@@ -4388,6 +4388,13 @@ export type ServerPatch = {
      */
     'zones.notify'?: Array<string> | null;
     /**
+     * The lifetime of the NS set of a primary or a stub that the API creates, and of an NS set
+     * that the API adds without a lifetime, in seconds. 0 to 2147483647. Without it, an NS set takes
+     * `default_ttl`, so the value of `default_ttl` is its default. A stub serves no lifetime of
+     * its own, so for a stub `ns_ttl` sets only the text of its `records.zone`.
+     */
+    'zones.ns_ttl'?: number | null;
+    /**
      * The networks whose clients get answers from a zone. Every address by default. 64 entries
      * at most.
      */
@@ -5069,6 +5076,13 @@ export type ZoneDefaults = {
      */
     notify?: Array<string> | null;
     /**
+     * The lifetime of the NS set of a primary or a stub that the API creates, and of an NS set
+     * that the API adds without a lifetime, in seconds. 0 to 2147483647. Without it, an NS set takes
+     * `default_ttl`, so the value of `default_ttl` is its default. A stub serves no lifetime of
+     * its own, so for a stub `ns_ttl` sets only the text of its `records.zone`.
+     */
+    ns_ttl?: number | null;
+    /**
      * The networks whose clients get answers from a zone. Every address by default. 64 entries
      * at most.
      */
@@ -5284,6 +5298,10 @@ export type ReadAccountsErrors = {
      * Reading or writing the store failed
      */
     500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`)
+     */
+    503: Problem;
 };
 
 export type ReadAccountsError = ReadAccountsErrors[keyof ReadAccountsErrors];
@@ -5348,7 +5366,7 @@ export type CreateAccountErrors = {
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -5402,6 +5420,10 @@ export type AccountHistoryErrors = {
      * Reading or writing the store failed
      */
     500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`)
+     */
+    503: Problem;
 };
 
 export type AccountHistoryError = AccountHistoryErrors[keyof AccountHistoryErrors];
@@ -5471,7 +5493,7 @@ export type DeleteAccountErrors = {
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`).
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -5547,7 +5569,7 @@ export type PatchAccountErrors = {
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`).
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -5623,7 +5645,7 @@ export type SetPasswordErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -5669,6 +5691,10 @@ export type ReadBlockingErrors = {
      * Asked for the text, and reading the generation failed
      */
     500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
 };
 
 export type ReadBlockingError = ReadBlockingErrors[keyof ReadBlockingErrors];
@@ -5748,7 +5774,7 @@ export type PatchBlockingErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -5826,7 +5852,7 @@ export type ReplaceBlockingErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -5908,7 +5934,7 @@ export type CheckBlockingErrors = {
      */
     500: Problem;
     /**
-     * The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -5971,7 +5997,7 @@ export type RefreshAllErrors = {
      */
     500: Problem;
     /**
-     * Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6039,7 +6065,7 @@ export type SearchErrors = {
      */
     429: Problem;
     /**
-     * Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`)
+     * Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6076,7 +6102,7 @@ export type BlockingSourcesErrors = {
      */
     429: Problem;
     /**
-     * Nothing keeps the lists current, so there is nothing to report
+     * Nothing keeps the lists current, so there is nothing to report. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6145,7 +6171,7 @@ export type AcceptBlocklistSourceErrors = {
      */
     500: Problem;
     /**
-     * Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6215,7 +6241,7 @@ export type RefreshBlocklistSourceErrors = {
      */
     500: Problem;
     /**
-     * Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6255,6 +6281,10 @@ export type BlockingStateErrors = {
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
 };
 
 export type BlockingStateError = BlockingStateErrors[keyof BlockingStateErrors];
@@ -6312,7 +6342,7 @@ export type SetBlockingStateErrors = {
      */
     429: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6363,7 +6393,7 @@ export type BrowseErrors = {
      */
     429: Problem;
     /**
-     * Nothing answers cache requests, or the browse outlasted the wait
+     * Nothing answers cache requests, or the browse outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6427,7 +6457,7 @@ export type FlushErrors = {
      */
     500: Problem;
     /**
-     * Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6473,6 +6503,10 @@ export type ClientsErrors = {
      * Reading `clients.toml` of the running revision failed, for either answer
      */
     500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
 };
 
 export type ClientsError = ClientsErrors[keyof ClientsErrors];
@@ -6552,7 +6586,7 @@ export type PatchClientsErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6630,7 +6664,7 @@ export type ReplaceClientsErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6712,7 +6746,7 @@ export type CheckClientsErrors = {
      */
     500: Problem;
     /**
-     * The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6748,6 +6782,10 @@ export type HealthErrors = {
      * On a TCP door, too many failed attempts with this credential, or too many attempts at once
      */
     429: Problem;
+    /**
+     * On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared
+     */
+    503: Problem;
 };
 
 export type HealthError = HealthErrors[keyof HealthErrors];
@@ -6786,7 +6824,7 @@ export type ReadErrors = {
      */
     500: Problem;
     /**
-     * Nothing handed the API what runs, as in an API mounted without the server behind it
+     * Nothing handed the API what runs, as in an API mounted without the server behind it. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6836,6 +6874,10 @@ export type ReadNodeErrors = {
      * Asked for the text, and reading the generation failed
      */
     500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
 };
 
 export type ReadNodeError = ReadNodeErrors[keyof ReadNodeErrors];
@@ -6915,7 +6957,7 @@ export type PatchNodeErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -6993,7 +7035,7 @@ export type ReplaceNodeErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -7075,7 +7117,7 @@ export type CheckNodeErrors = {
      */
     500: Problem;
     /**
-     * The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -7232,7 +7274,7 @@ export type QueriesErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -7291,7 +7333,7 @@ export type RedactErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
     /**
@@ -7345,6 +7387,10 @@ export type RevisionsErrors = {
      * Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false
      */
     500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
 };
 
 export type RevisionsError = RevisionsErrors[keyof RevisionsErrors];
@@ -7410,7 +7456,7 @@ export type DifferenceErrors = {
      */
     500: Problem;
     /**
-     * Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again
+     * Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -7490,7 +7536,7 @@ export type RollbackErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -7540,6 +7586,10 @@ export type ReadServerErrors = {
      * Asked for the text, and reading the generation failed
      */
     500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
 };
 
 export type ReadServerError = ReadServerErrors[keyof ReadServerErrors];
@@ -7619,7 +7669,7 @@ export type PatchServerErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -7697,7 +7747,7 @@ export type ReplaceServerErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -7779,7 +7829,7 @@ export type CheckServerErrors = {
      */
     500: Problem;
     /**
-     * The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -7842,7 +7892,7 @@ export type LogOutErrors = {
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -7888,6 +7938,10 @@ export type ReadSessionErrors = {
      * Reading the store failed
      */
     500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
 };
 
 export type ReadSessionError = ReadSessionErrors[keyof ReadSessionErrors];
@@ -7938,7 +7992,7 @@ export type LogInErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -7970,6 +8024,10 @@ export type SetupStateErrors = {
      * Reading the store failed. The answer names no cause, and the log of the server says why
      */
     500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`)
+     */
+    503: Problem;
 };
 
 export type SetupStateError = SetupStateErrors[keyof SetupStateErrors];
@@ -8028,7 +8086,7 @@ export type SetupErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -8082,7 +8140,7 @@ export type HourlyErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8134,7 +8192,7 @@ export type LatencyErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8195,7 +8253,7 @@ export type TopErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8251,7 +8309,7 @@ export type TopBlockedErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8291,6 +8349,10 @@ export type ListTokensErrors = {
      * Reading or writing the store failed
      */
     500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`)
+     */
+    503: Problem;
 };
 
 export type ListTokensError = ListTokensErrors[keyof ListTokensErrors];
@@ -8354,7 +8416,7 @@ export type CreateTokenErrors = {
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8422,7 +8484,7 @@ export type RevokeTokenErrors = {
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`).
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -8459,7 +8521,7 @@ export type ListErrors = {
      */
     429: Problem;
     /**
-     * The read of the zones did not finish
+     * The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8541,7 +8603,7 @@ export type CreateErrors = {
      */
     500: Problem;
     /**
-     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8625,7 +8687,7 @@ export type DeleteErrors = {
      */
     500: Problem;
     /**
-     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8671,7 +8733,7 @@ export type OneErrors = {
      */
     429: Problem;
     /**
-     * The read of the zones did not finish
+     * The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8764,7 +8826,7 @@ export type PatchErrors = {
      */
     500: Problem;
     /**
-     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8844,7 +8906,7 @@ export type CheckpointErrors = {
      */
     500: Problem;
     /**
-     * The zones are not published yet, too many changes wait, the server is stopping, or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Or the checkpoint did not settle inside the write timeout (`still-writing`): the answer names its command, and a repeat with the same key answers what it did. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The zones are not published yet, too many changes wait, the server is stopping, or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Or the checkpoint did not settle inside the write timeout (`still-writing`): the answer names its command, and a repeat with the same key answers what it did. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8890,7 +8952,7 @@ export type ExportErrors = {
      */
     429: Problem;
     /**
-     * The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone
+     * The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -8970,7 +9032,7 @@ export type FreezeErrors = {
      */
     500: Problem;
     /**
-     * The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -9069,7 +9131,7 @@ export type ImportErrors = {
      */
     500: Problem;
     /**
-     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`).
+     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -9135,7 +9197,7 @@ export type RecordsErrors = {
      */
     429: Problem;
     /**
-     * The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone
+     * The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -9223,7 +9285,7 @@ export type ChangeErrors = {
      */
     500: RecordProblem;
     /**
-     * The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: RecordProblem;
 };
@@ -9310,7 +9372,7 @@ export type ThawErrors = {
      */
     500: Problem;
     /**
-     * The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };

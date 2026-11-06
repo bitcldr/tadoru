@@ -3,7 +3,17 @@ import { test } from "node:test"
 
 import { FIELDS, type Field, type SettingsFile } from "../../../lib/drafts/fields.ts"
 import { type RuleBook, rulesOf, withRules } from "../../../lib/drafts/rules.ts"
-import { canReset, flatten, inputOf, sameValue, shownInput, valueOf, valueShape } from "../../../lib/drafts/values.ts"
+import {
+  canReset,
+  flatten,
+  inputOf,
+  resetLine,
+  sameValue,
+  shownInput,
+  showsNotSet,
+  valueOf,
+  valueShape,
+} from "../../../lib/drafts/values.ts"
 import { readFixture } from "../../helpers.ts"
 
 function field(key: string): Field {
@@ -214,6 +224,30 @@ test("canReset of a setting with no default needs a value that is not empty", ()
   assert.equal(canReset(ruled("name"), "dns1"), true)
   assert.equal(canReset(ruled("name"), null), false)
   assert.equal(canReset(ruled("name"), ""), false)
+})
+
+test("canReset of ns_ttl of [zones] offers to take a set lifetime out, and nothing while it is not set", () => {
+  assert.equal(canReset(ruled("zones.ns_ttl"), 86400), true)
+  assert.equal(canReset(ruled("zones.ns_ttl"), 0), true)
+  assert.equal(canReset(ruled("zones.ns_ttl"), null), false)
+  assert.equal(shownInput(ruled("zones.ns_ttl"), null), "")
+})
+
+test("showsNotSet marks a value that the file leaves out, and a reset of a field with no default", () => {
+  assert.equal(showsNotSet(ruled("zones.ns_ttl"), null, ""), true)
+  assert.equal(showsNotSet(ruled("zones.ns_ttl"), 86400, "86400"), false)
+  assert.equal(showsNotSet(ruled("zones.ns_ttl"), 86400, null), true)
+  assert.equal(showsNotSet(ruled("name"), "dns1", null), true)
+  // A reset of a field with a default shows that default, not "Not set".
+  assert.equal(showsNotSet(ruled("max_retries"), 4, null), false)
+  assert.equal(showsNotSet(ruled("max_retries"), 4, "4"), false)
+})
+
+test("resetLine says that a field with no default goes back to not set", () => {
+  assert.equal(resetLine(ruled("zones.ns_ttl")), "settings.goesToNotSet")
+  assert.equal(resetLine(ruled("name")), "settings.goesToNotSet")
+  assert.equal(resetLine(ruled("max_retries")), "settings.goesToDefault")
+  assert.equal(resetLine(ruled("hedge")), "settings.goesToDefault")
 })
 
 test("canReset gives false with no rules, for a read-only field and for a table", () => {

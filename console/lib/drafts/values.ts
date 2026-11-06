@@ -105,6 +105,24 @@ export function shownInput(field: Field, input: Input): string | boolean {
   return input === null ? inputOf(field, field.initial ?? null) : input
 }
 
+// True when the input of a field says "Not set": while the file leaves the
+// value out, and after "Use the default" on a field with no default, which
+// goes back to no value.
+export function showsNotSet(field: Field, value: unknown, input: Input): boolean {
+  if (input === null) return !hasDefault(field)
+  return value === null || value === undefined
+}
+
+// The key of the line after "Use the default": a field with no default goes
+// back to not set, and not to a default.
+export function resetLine(field: Field): string {
+  return hasDefault(field) ? "settings.goesToDefault" : "settings.goesToNotSet"
+}
+
+function hasDefault(field: Field): boolean {
+  return field.initial !== undefined && field.initial !== null
+}
+
 // Compares two values in depth. A list compares entry by entry, in order, and
 // a number is never the same as its text.
 export function sameValue(a: unknown, b: unknown): boolean {

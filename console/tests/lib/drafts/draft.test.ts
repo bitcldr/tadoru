@@ -136,6 +136,18 @@ test("bodyOf holds only the changed keys, and an empty input on a null value sen
   assert.equal("zones" in body, false)
 })
 
+test("ns_ttl of [zones] goes by its dotted name, and Use the default sends a null that takes the key out", () => {
+  let draft = newDraft({ ...BASE, "zones.ns_ttl": null }, serverTag(41))
+  assert.deepEqual(editDraft(draft, "zones.ns_ttl", "").edits, {})
+  draft = editDraft(draft, "zones.ns_ttl", "86400")
+  assert.deepEqual(bodyOf(changesOf(draft).changes), { "zones.ns_ttl": 86400 })
+
+  const set = newDraft({ ...BASE, "zones.ns_ttl": 86400 }, serverTag(42))
+  const reset = editDraft(set, "zones.ns_ttl", null)
+  assert.deepEqual(changesOf(reset).changes, [{ key: "zones.ns_ttl", old: 86400, new: null, restart: false }])
+  assert.deepEqual(bodyOf(changesOf(reset).changes), { "zones.ns_ttl": null })
+})
+
 test("restartPhrase counts the restart settings, and gives nothing without one", () => {
   const restart = { key: "udp_workers", old: 4, new: 8, restart: true }
   const other = { key: "max_retries", old: 2, new: 3, restart: false }
