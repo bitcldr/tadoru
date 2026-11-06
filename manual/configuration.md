@@ -1164,7 +1164,8 @@ decides who gets answers from your zones, `transfer` decides who can transfer th
 names the secondaries that hear of each change. The API
 uses the rest when it creates a primary zone (`POST /api/zones`): `default_ttl`, `name_server`,
 `responsible`, `soa_ttl`, `refresh`, `retry`, `expire` and `minimum` give the SOA record and the NS
-record of the new zone. A value out of its range is refused.
+record of the new zone. `serial` gives its first serial too, unless the request names a scheme of
+its own, as [The serial](zones.md#the-serial) says. A value out of its range is refused.
 
 ```toml
 [zones]
@@ -1931,7 +1932,10 @@ kind = "primary"
 `server.toml`, for this zone alone, and the value here wins over the table
 ([Defaults of a zone](#defaults-of-a-zone)). A key you leave out takes the value of the table. They
 are keys of a primary alone. `serial` acts on the next dynamic update and the next `zone thaw --serial-bump`,
-and `query_from` on the next query. This release reads and checks `default_ttl` here, and a later release acts on it.
+and `query_from` on the next query. `POST /api/zones` and `PUT /api/zones/{id}/import` with `name`
+write `serial` into the `zone.toml` of a new zone where the request names a scheme, and the first
+serial of `POST /api/zones` is the first step of that scheme. [The serial](zones.md#the-serial)
+says more. This release reads and checks `default_ttl` here, and a later release acts on it.
 
 A zone with a `query_from` narrower than the zone of an ANAME that points into it is refused,
 because the addresses of the ANAME go to every client of the owner's zone. That holds for every zone

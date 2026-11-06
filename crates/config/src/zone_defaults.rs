@@ -254,13 +254,15 @@ impl ZoneDefaults {
     ///
     /// The name server is `name_server` from the request, or else the one of the table. The first
     /// serial is the step of the scheme from 0 at `now`: 1 under `increment`, today's
-    /// `YYYYMMDD00` under `date`, and the time under `unixtime`. Every name is written absolute
-    /// and with its escapes, so the reader reads back the same names.
+    /// `YYYYMMDD00` under `date`, and the time under `unixtime`. The scheme is `serial` from the
+    /// request, which the `zone.toml` of the zone names, or else the one of the table. Every name
+    /// is written absolute and with its escapes, so the reader reads back the same names.
     pub fn new_zone_text(
         &self,
         apex: &dns_proto::Name<'_>,
         name_server: Option<&dns_proto::Name<'static>>,
         addresses: &[std::net::IpAddr],
+        serial: Option<zone::SerialScheme>,
         now: std::time::SystemTime,
     ) -> Result<String, NewZoneError> {
         use std::fmt::Write as _;
@@ -305,7 +307,7 @@ impl ZoneDefaults {
                 responsible: self.responsible.to_string(),
                 apex: apex.clone().into_owned(),
             })?;
-        let serial = self.serial.next(0, now);
+        let serial = serial.unwrap_or(self.serial).next(0, now);
         let [soa_ttl, refresh, retry, expire, minimum] = self.soa_times();
         let mut text = format!(
             "$TTL {ttl}\n\
@@ -376,6 +378,15 @@ pub enum NewZoneError {
         responsible: String,
         apex: dns_proto::Name<'static>,
     },
+}
+
+/// The word of `scheme`, as `serial` of `zone.toml` and `zones.serial` of `server.toml` write it.
+pub fn serial_word(scheme: zone::SerialScheme) -> &'static str {
+    match scheme {
+        zone::SerialScheme::Increment => SERIAL_WORDS[0],
+        zone::SerialScheme::UnixTime => SERIAL_WORDS[1],
+        zone::SerialScheme::Date => SERIAL_WORDS[2],
+    }
 }
 
 /// The scheme that `word` names, for the setting `setting` of `file`: `zones.serial` of
@@ -568,11 +579,7 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
     fn from(zones: &ZoneDefaults) -> Self {
         Self {
             default_ttl: Some(zones.default_ttl),
-            serial: Some(String::from(match zones.serial {
-                zone::SerialScheme::Increment => SERIAL_WORDS[0],
-                zone::SerialScheme::UnixTime => SERIAL_WORDS[1],
-                zone::SerialScheme::Date => SERIAL_WORDS[2],
-            })),
+            serial: Some(String::from(serial_word(zones.serial))),
             // No default, so the default file names it in prose and writes no key.
             name_server: zones.name_server.as_ref().map(ToString::to_string),
             responsible: Some(zones.responsible.to_string()),
@@ -938,7 +945,7 @@ mod tests {
         )
         .unwrap();
         let text = defaults
-            .new_zone_text(&name("example.com"), None, &[], noon())
+            .new_zone_text(&name("example.com"), None, &[], None, noon())
             .unwrap();
         let zone = zone_of("example.com", &text);
         let soa = zone.soa();
@@ -977,13 +984,41 @@ mod tests {
             ))
             .unwrap();
             let text = defaults
-                .new_zone_text(&name("example.com"), None, &[], noon())
+                .new_zone_text(&name("example.com"), None, &[], None, noon())
                 .unwrap();
             assert_eq!(
                 zone_of("example.com", &text).soa().serial,
                 serial,
                 "{scheme}"
             );
+        }
+    }
+
+    /// The scheme of the request wins over the table for the first serial, each scheme over a
+    /// table of another one. The control is the same table with no scheme in the request.
+    #[test]
+    fn the_scheme_of_the_request_gives_the_first_serial() {
+        for (table, asked, serial) in [
+            ("date", zone::SerialScheme::Increment, 1),
+            ("increment", zone::SerialScheme::Date, 2_026_101_600),
+            ("increment", zone::SerialScheme::UnixTime, 1_792_152_000),
+        ] {
+            let defaults = read(&format!(
+                "[zones]\nserial = \"{table}\"\nname_server = \"ns1.example.net\"\n"
+            ))
+            .unwrap();
+            let first = |asked| {
+                let text = defaults
+                    .new_zone_text(&name("example.com"), None, &[], asked, noon())
+                    .unwrap();
+                zone_of("example.com", &text).soa().serial
+            };
+            assert_eq!(first(Some(asked)), serial, "{asked:?} over {table}");
+            let control = match table {
+                "date" => 2_026_101_600,
+                _ => 1,
+            };
+            assert_eq!(first(None), control, "{table}");
         }
     }
 
@@ -999,6 +1034,7 @@ mod tests {
                 &name("home.example"),
                 Some(&name("ns.home.example")),
                 &[four, six],
+                None,
                 noon(),
             )
             .unwrap();
@@ -1031,7 +1067,7 @@ mod tests {
         let address: std::net::IpAddr = "192.0.2.53".parse().unwrap();
         let none = ZoneDefaults::default();
         assert_eq!(
-            none.new_zone_text(&apex, None, &[], noon()),
+            none.new_zone_text(&apex, None, &[], None, noon()),
             Err(NewZoneError::NoNameServer)
         );
         let why = NewZoneError::NoNameServer.to_string();
@@ -1040,38 +1076,38 @@ mod tests {
             "{why}"
         );
         let named = none
-            .new_zone_text(&apex, Some(&name("ns1.example.net")), &[], noon())
+            .new_zone_text(&apex, Some(&name("ns1.example.net")), &[], None, noon())
             .unwrap();
         assert_control(&named, "example.com", "ns1.example.net", &[]);
 
         let inside = name("ns.example.com");
         assert_eq!(
-            none.new_zone_text(&apex, Some(&inside), &[], noon()),
+            none.new_zone_text(&apex, Some(&inside), &[], None, noon()),
             Err(NewZoneError::NoAddress {
                 server: inside.clone(),
                 apex: apex.clone(),
             })
         );
         let glued = none
-            .new_zone_text(&apex, Some(&inside), &[address], noon())
+            .new_zone_text(&apex, Some(&inside), &[address], None, noon())
             .unwrap();
         assert_control(&glued, "example.com", "ns.example.com", &[address]);
         // The apex itself is inside the zone.
         assert!(matches!(
-            none.new_zone_text(&apex, Some(&apex), &[], noon()),
+            none.new_zone_text(&apex, Some(&apex), &[], None, noon()),
             Err(NewZoneError::NoAddress { .. })
         ));
 
         let outside = name("ns1.example.net");
         assert_eq!(
-            none.new_zone_text(&apex, Some(&outside), &[address], noon()),
+            none.new_zone_text(&apex, Some(&outside), &[address], None, noon()),
             Err(NewZoneError::AddressOutside {
                 server: outside,
                 apex: apex.clone(),
             })
         );
         assert_eq!(
-            none.new_zone_text(&apex, Some(&inside), &[address, address], noon()),
+            none.new_zone_text(&apex, Some(&inside), &[address, address], None, noon()),
             Err(NewZoneError::AddressTwice { address })
         );
 
@@ -1085,11 +1121,11 @@ mod tests {
         let long_apex = name(&long);
         let local = read("[zones]\nresponsible = \"hostmaster\"\n").unwrap();
         assert!(matches!(
-            local.new_zone_text(&long_apex, Some(&outside_server()), &[], noon()),
+            local.new_zone_text(&long_apex, Some(&outside_server()), &[], None, noon()),
             Err(NewZoneError::LongRname { .. })
         ));
         let short = local
-            .new_zone_text(&apex, Some(&outside_server()), &[], noon())
+            .new_zone_text(&apex, Some(&outside_server()), &[], None, noon())
             .unwrap();
         assert_control(&short, "example.com", "ns1.example.net", &[]);
     }
@@ -1143,11 +1179,11 @@ mod tests {
             .collect();
         let most = &addresses[..MAX_ADDRESSES];
         let text = defaults
-            .new_zone_text(&apex, Some(&server), most, noon())
+            .new_zone_text(&apex, Some(&server), most, None, noon())
             .unwrap();
         assert_control(&text, "example.com", "ns.example.com", most);
         assert_eq!(
-            defaults.new_zone_text(&apex, Some(&server), &addresses, noon()),
+            defaults.new_zone_text(&apex, Some(&server), &addresses, None, noon()),
             Err(NewZoneError::TooManyAddresses {
                 count: MAX_ADDRESSES + 1
             })
@@ -1155,7 +1191,7 @@ mod tests {
         let mut twice = most.to_vec();
         twice[MAX_ADDRESSES - 1] = twice[0];
         assert_eq!(
-            defaults.new_zone_text(&apex, Some(&server), &twice, noon()),
+            defaults.new_zone_text(&apex, Some(&server), &twice, None, noon()),
             Err(NewZoneError::AddressTwice { address: twice[0] })
         );
     }
@@ -1174,7 +1210,7 @@ mod tests {
             ("ns_1.example.net", "the label"),
         ] {
             let refused = defaults
-                .new_zone_text(&apex, Some(&name(server)), &[address], noon())
+                .new_zone_text(&apex, Some(&name(server)), &[address], None, noon())
                 .expect_err(server);
             assert!(
                 matches!(&refused, NewZoneError::NotAHost { why: said, .. } if said.contains(why)),
@@ -1182,7 +1218,7 @@ mod tests {
             );
         }
         let text = defaults
-            .new_zone_text(&apex, Some(&name("ns1.example.net")), &[], noon())
+            .new_zone_text(&apex, Some(&name("ns1.example.net")), &[], None, noon())
             .unwrap();
         assert_control(&text, "example.com", "ns1.example.net", &[]);
     }
@@ -1198,7 +1234,13 @@ mod tests {
         );
         let address: std::net::IpAddr = "192.0.2.53".parse().unwrap();
         let text = ZoneDefaults::default()
-            .new_zone_text(&root, Some(&name("ns1.example.net")), &[address], noon())
+            .new_zone_text(
+                &root,
+                Some(&name("ns1.example.net")),
+                &[address],
+                None,
+                noon(),
+            )
             .unwrap();
         assert!(!text.contains(".."), "{text}");
         let zone = zone_of(".", &text);

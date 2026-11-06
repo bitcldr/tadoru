@@ -723,7 +723,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       What it built: ADR-334, with a line that names it on each ADR that it supersedes in part
       (ADR-069, ADR-095, ADR-156). Its header names the ADRs that it adds to. It also built the
       three renames, the split of A6a and the glossary term "Zone clock".
-- [ ] 2. `api` and `config`: `serial` of a new zone, in `POST /api/zones` and in the query of
+- [x] 2. `api` and `config`: `serial` of a new zone, in `POST /api/zones` and in the query of
       `PUT /api/zones/{id}/import` with `name`. The key goes into `zone.toml`, and the first serial
       of `POST /api/zones` follows the scheme. `serial` is part of the identity of a keyed request:
       `new_zone_identity` and the `identity_of` of the import take a new form only where `serial`
@@ -733,6 +733,17 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a stub with `serial` is `invalid-zone`, and `serial` without `name` is a `400`
       - one key with another `serial` is no repeat, on both routes
       - control: a request with no `serial` writes no key and keeps the identity of today
+
+      What it built: the schema `SerialScheme` (`increment`, `unixtime`, `date`) for the body of
+      `POST /api/zones` and the query of the import. `ZoneDefaults::new_zone_text` takes the scheme
+      of the request for the first serial, and `zone_defaults::serial_word` writes the key. A
+      request with `serial` takes form 4 of `new_zone_identity`, which is form 3 with the scheme
+      at its end. The import names the key in the `zone.toml` of its identity, and a make with no
+      `serial` writes the text of before. Two tests hold the command of a request of today to
+      the literal that the build before gave. `new_zone` takes the clock as `now`, so a test
+      holds the first serial to literal days. A word that is no scheme is a `422` of the body on
+      `POST /api/zones` and a `400` of the query on the import, before the identity.
+      `tadoru zone import` names no scheme yet: task 26 has the open line.
 - [ ] 3. `config` and `zone`: `ns_ttl` in `[zones]` and in `zone.toml`, with its bound, its schema
       and its row in `manual/configuration.md`. `ZoneDefaults::new_zone_text` writes the NS set of a
       primary and of a static stub at `ns_ttl`. Rule 4 of the lifetimes of an add takes the most
@@ -929,6 +940,10 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       `--no-comment <record>`, `--expires <record> <time>` and `--no-expires <record>`.
       `tadoru zone import` gains `--merge` and `--merge --replace-sets`, through the socket.
       `manual/cli.md`. Tests: each flag builds its item, and a merge against a running server.
+      - [ ] `tadoru zone import --name` gains `--serial <scheme>`, which writes `serial` into the
+            `zone.toml` of the new zone, as the query `serial` of the import route does (task 2,
+            decision 220). Tests: each scheme writes its key, and `--serial` without `--name` is
+            refused.
 
 Notes for Zeus:
 

@@ -1000,8 +1000,9 @@ fn import_zone(roots: &Roots, zone: &str, name: Option<&str>, from: &str) -> Res
                 .ok_or_else(|| format!("{name} is not a domain name"))?;
             let import = config::zone_import::Import::Make {
                 name: name.to_owned(),
+                serial: None,
             };
-            config::check_file(&meta_path, &config::zone_import::meta_text(name))
+            config::check_file(&meta_path, &config::zone_import::meta_text(name, None))
                 .map_err(|error| error.to_string())?;
             imported(&id, apex, &text, from)?;
             let digest = config::zone_import::digest(text.as_bytes());

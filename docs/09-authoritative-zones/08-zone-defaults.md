@@ -121,7 +121,9 @@ its own lifetime `soa_ttl`, an NS set of one name server, and the A and AAAA rec
 where it is inside the zone. The name server of the request wins over the table. The addresses come
 as `&[IpAddr]`, and the route maps its body to them. The first serial is `serial.next(0, now)`, the
 step of the scheme from 0: 1 under `increment`, today's `YYYYMMDD00` under `date`, and the time
-under `unixtime`. Every name is written absolute with its escapes, and a test reads the text back
+under `unixtime`. The scheme is the one of the request, and else the one of the table. The request
+names it in `serial`, which the route also writes into `zone.toml`
+(`11-console-parity/01-zone-editing.md`, "A new zone takes its serial scheme"). Every name is written absolute with its escapes, and a test reads the text back
 through the reader of `records.zone`.
 
 `NewZoneError` names seven refusals:
