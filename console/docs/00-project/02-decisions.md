@@ -1833,3 +1833,40 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   same range. A figure can be up to about a third above the real time, and more where the
   rounding to four signs adds to it, such as "<0.2 ms" for an edge of 0.133 ms. The exact
   percentiles of each hour stay in `GET /api/stats/hourly`, and the console no longer shows them.
+
+## ADR-064: A search box of the shell opens a page, a tab or a setting, and `?setting=` names the setting (extends ADR-045.9 and ADR-047.2)
+
+- **Context:** The three settings pages hold about 120 settings on 11 tabs. On 2026-11-06, the
+  maintainer asked for a search box like the one of the documentation site of shadcn. The box
+  shows the setting or the place that matches, with its group where two places share a label, and
+  a choice opens it. The maintainer chose Cmd+K on a Mac, Ctrl+K elsewhere, and a button in the
+  top bar (decision 253). Zeus chose the `Dialog` and the `Combobox` of Base UI that the console
+  has, with no new package (decision 254).
+- **Decision:**
+  1. The shell owns the box, in `components/shell/search-box.tsx`, so it shows on each page of
+     the frame. It is a `Dialog` with an inline `Combobox`, and it does no filter of its own.
+  2. The places are data of the core, in `lib/places/table.ts`: each page of `navigation`, Your
+     account, the tabs of the settings pages, of Rules and of Your account, and each field of
+     `FIELDS`. The labels are the keys that the pages show. The core cannot import a feature
+     (ADR-048), so the table copies the tabs of Rules and Your account, and a test holds the copy
+     to the features.
+  3. `searchPlaces` in `lib/places/match.ts` ranks the places with a score per word of the query:
+     the label and the key score high, the trail less, and the start of a word of the help least.
+     The words can come in any order. A place matches only where each word matches.
+  4. The box lists only the places that `canOpen` lets the role open, as the sidebar does.
+     The shortcut does nothing while another dialog, question or drawer is open (decision 267),
+     and the page behind the box gets the dim of a drawer, with no blur (decision 264).
+  5. A move to a setting takes `?setting=<key>` in the address. The three settings routes read
+     it, and the leave guard counts it as a view key. The form opens the tab of the setting,
+     takes the key out of the address with `replace`, then scrolls the setting into view, focuses
+     it, and marks its row for 1.6 seconds. The mark does not fade under `prefers-reduced-motion`.
+- **Why not `cmdk`:** it is a new package, and the stack prefers what it has
+  (`06-typescript-style.md`, "Dependencies"). Base UI has a combobox that renders its list inline, with the keyboard rules of a
+  combobox of ARIA. **Why not the hash of the address:** the router scrolls to the hash before
+  the tab of the setting shows, and the hash stays after the scroll. **Why not the state of the
+  history:** a link of another page, such as a problem of the overview, cannot carry it, and the
+  leave guard reads only the path and the query string.
+- **Consequences:**
+  - A new tab of a feature must join the copy of the table, or the test fails.
+  - Another page can link to a setting with the same address.
+  - The design is in `docs/01-foundation/09-search.md`.

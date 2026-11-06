@@ -56,6 +56,7 @@ Its poll counts the rows after the newest page, and merges the count into the ca
    API generates.
 8. `08-feature-folders.md` - a folder per feature, the shared core, and the lint rule of the
    layers.
+9. `09-search.md` - the search box of the shell, which opens a page, a tab or a setting.
 
 On 2026-10-30, the maintainer decided to move the console off Next.js before more pages. So
 features 6 and 7 come back into this phase after it was almost done. They come before the next
@@ -63,3 +64,6 @@ task of every other phase, and feature 6 comes before feature 7.
 
 On the same day, the maintainer decided to move the code into a folder per feature (ADR-048).
 Feature 8 runs after task 4 of feature 7, and before its task 5.
+
+On 2026-11-06, the maintainer asked for a search box over the pages and the settings. It belongs
+to the shell, so it joins this phase as feature 9 (ADR-064).

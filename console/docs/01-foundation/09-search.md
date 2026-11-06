@@ -1,0 +1,277 @@
+# Search
+
+## What
+
+A search box finds a page, a tab or a setting of the console, and opens it. The user presses
+Cmd+K on a Mac, or Ctrl+K on another computer, or clicks "Search" in the top bar. A box opens in
+the middle of the screen, as on the documentation site of shadcn. Each result shows its label and
+the places above it, such as "DNS > Zones". So two results with the same label, such as the page
+Zones and the tab Zones of the DNS page, look different. A choice opens the page and the tab. A
+setting also scrolls into view, takes the focus, and shows a short mark.
+
+## Why
+
+The DNS page, the This node page and the Blocking page hold about 120 settings on 11 tabs. A user can
+know the name of a setting, or its key in the file, such as `zones.ns_ttl`. Without the box, the
+user must open each tab to find it. The maintainer asked for the box on 2026-11-06, because the number of settings
+grows.
+
+## Routes
+
+The box calls no route. It reads the session for the role, the sidebar of `lib/navigation.ts`,
+and the table of settings of `lib/drafts/fields.ts`.
+
+## Design
+
+### The places
+
+A place is one result: a page, a tab of a page, or a setting. `placesFor(role, t)` in
+`lib/places/table.ts` gives the places that the role can open, in the order of the sidebar and
+of each page. Each place has these parts:
+
+- The kind: `page`, `tab` or `setting`.
+- The label, from the key that the page itself shows. A page takes its key of the sidebar, such
+  as `nav.zones`. A tab takes the key of its tab, such as `settingsTabs.server.zones`. A setting
+  takes `settingsFields.<file>.<key>.label`. So a label never says one thing in the box and
+  another on the page.
+- The trail: the labels of the places above it. A page has its group of the sidebar, such as
+  "Serve". A tab has the group and the page, such as "Settings > DNS". A setting has the page and
+  the tab, such as "DNS > Zones", because all settings are in the group "Settings" of the box.
+  Your account is in the user menu, not in the sidebar, so its trail is "User menu".
+- The help of a setting, from `settingsFields.<file>.<key>.help`, and its key in the file, such as
+  `zones.ns_ttl`. A page and a tab have neither.
+- The address: the path, `?tab=` for a tab, and `?setting=` for a setting (see "The move to a
+  place"). A tab that the page opens first, such as "Resolving", has no `?tab=`, as each link of
+  the console leaves a default out.
+
+The places are:
+
+| Kind    | Places                                                                                        |
+| ------- | --------------------------------------------------------------------------------------------- |
+| Page    | Each page of the sidebar, and Your account                                                    |
+| Tab     | The tabs of DNS, This node and Blocking, the three tabs of Rules, and the two of Your account |
+| Setting | Each field of `FIELDS`, on the page and the tab that show it                                  |
+
+The page of one zone is no place, because its id is data. The list of zones is a later task (see
+"Tasks").
+
+The tabs of Rules and Your account are data of their features, and the core cannot import a
+feature (ADR-048). So the table copies their ids and keys, and a test holds the copy to
+`RULE_TABS` of `features/rules/view.ts` and `ACCOUNT_TABS` of `features/accounts/tabs.ts`.
+
+### The roles
+
+The box lists only the places that the role can open. `canOpen(role, path)` of
+`lib/navigation.ts` decides, as it does for the sidebar. Today, it removes Accounts for an
+operator and a viewer. A viewer sees each setting, because a viewer can open each settings page
+and reads the values there as text (ADR-007).
+
+### The match
+
+`searchPlaces(places, query)` in `lib/places/match.ts` gives the results in two groups, "Pages"
+and "Settings". "Pages" holds the pages and the tabs. The groups keep that order, and a group with
+no result goes.
+
+- With no query, the box lists the pages of the sidebar and Your account, under "Pages".
+- The query splits into words at each space. If each word of the query matches a part of a
+  place, the place matches. The words can come in any order.
+- Case and accents do not count. "Zone" matches "zones", and "e" matches "é".
+- Each word of the query scores the best part that it matches:
+
+  | Part                                                 | Score |
+  | ---------------------------------------------------- | ----- |
+  | The key in the file is the word, such as `retry`     | 8     |
+  | A word of the label starts with the word             | 8     |
+  | A part of the key starts with the word, such as `ns` | 6     |
+  | The label holds the word inside a word               | 4     |
+  | The key holds the word, such as `ns_ttl`             | 4     |
+  | A word of the trail starts with the word             | 3     |
+  | A word of the help starts with the word              | 1     |
+
+  The parts of a key are split at `.` and `_`. The help counts only at the start of its words,
+  because a long help holds most short strings inside a word. A word of the query with fewer
+  than three letters does not look in the help, because most help texts hold a word that starts
+  with any one or two letters.
+
+- A label that starts with the whole query adds 4. A label that is the whole query adds 8 more.
+  A key that is the whole query adds both, so the query `name` puts the setting `name` before
+  a label such as "Name minimization".
+- The results of a group sort by the score, highest first. A tie keeps the order of the table.
+
+So a word of the label always ranks above a word of the help alone. A key typed whole, such as
+`zones.ns_ttl`, puts its setting first. A one-letter query matches many places, and the list
+scrolls.
+
+### The box
+
+`SearchBox` in `components/shell/search-box.tsx` is the button of the top bar and the box. The
+shell owns it, as it owns the sidebar. It is a `Dialog` of `components/ui/dialog.tsx` with an
+inline `Combobox` of `components/ui/combobox.tsx` inside (decision 254). The combobox gets the
+groups of `searchPlaces` as its items and does no filter of its own (`filter={null}`).
+
+- The box sits near the top of the screen, 36rem wide at most, so the input does not move while
+  the list changes. On a phone, it is 1rem from each edge. The page behind it gets a light dim
+  with no blur, as behind a drawer (decision 264).
+- The first row is the input, with a search icon and the close button.
+- Under it, the list scrolls, at most 24rem high, or 60 percent of the screen on a phone.
+- Each group has its name, "Pages" or "Settings", in small gray type.
+- Each result has the icon of its page, as in the sidebar, then its label. Under the label, the
+  trail is in small gray type, with an arrow icon between two parts. A setting also shows its key
+  in the mono face at the right end of the first line. Under 40rem the key hides, and the trail
+  says where the setting is. A screen reader hears the parts of the trail with a comma between
+  them, from `searchBox.trailSeparator`.
+- With no result, the list says "No page or setting matches "...".", with the query, and a screen
+  reader hears it.
+- The first result has the highlight while the user types. Arrow Up and Arrow Down move the
+  highlight, Enter opens the result, and Escape closes the box. A click or a tap opens a result.
+  A click outside the box closes it. A press on the name of a group or on the space between two
+  results keeps the focus in the input, so the user can type on.
+- When the box closes with no choice, the focus goes back to where it was: the button, or the
+  part of the page that had it before the shortcut. After the choice of a page or a tab, the
+  focus goes back there too, before the move. Where that part leaves the page with the move, the
+  focus goes to the page. After the choice of a setting, the focus does not go back, and the
+  settings form gives it to the setting (see "The move to a place"). The box keeps the kind of
+  the choice until it opens again, because the dialog asks for the focus after the box is closed.
+- The box opens empty each time.
+
+### The button and the shortcut
+
+- The button "Search" is in the top bar, before the blocking switch. It shows a search icon, the
+  word and the keys of the shortcut: the Command sign and K on a Mac, and "Ctrl K" elsewhere.
+  Under 48rem, the button shows the icon alone, and a screen reader still hears "Search". The
+  button gives the shortcut in `aria-keyshortcuts`.
+- `isApple(platform)` in `lib/places/shortcut.ts` reads `navigator.platform`. A Mac, an iPhone
+  and an iPad are Apple computers.
+- `opensSearch(press, apple, modal)` tells whether a key press opens or closes the box. On an
+  Apple computer, it takes Cmd+K and leaves Ctrl+K alone. A text field on a Mac uses Ctrl+K to
+  remove the text to the end of the line. Elsewhere it takes Ctrl+K. These presses do not count:
+  a press with Shift or Alt, a press that a field already handled (`defaultPrevented`), a repeat
+  of a key that is held down, and a press inside the composition of an input method. A press
+  that counts toggles the box, and the browser does not act on it.
+- The letter of the key decides on a Latin layout, so a layout that puts K on another key keeps
+  it. A layout with no Latin letters, such as a Russian one, gives another letter, so there the
+  key K of the keyboard counts (`code` is `KeyK`).
+- The shortcut works on each page of the frame, also inside a text field (decision 263). The
+  login and setup pages have no box.
+- While another modal part is open, such as a drawer, the review before a save, the sheet of the
+  sidebar or the question "Leave this page?", the shortcut does nothing. The box never opens over
+  it (decision 267). `MODAL_PARTS` names those parts by their `data-slot`. When the box itself is
+  open, the shortcut closes it.
+
+### The move to a place
+
+A choice closes the box first. When the box is closed, the console moves to the address of the
+place with `navigate({ href })`. The leave guard asks as for any other move. A move to another
+page with changes asks "Leave this page?". A move on the same settings page changes only view
+keys, so it does not ask. A move to the page that shows, such as another tab of it, replaces the
+entry of the history, as a click on a tab does. So Back leaves the page.
+
+A setting opens with `?setting=<key>` in the address, such as
+`/settings/dns/?tab=zones&setting=zones.ns_ttl`. The three settings routes read the key, and the
+leave guard counts it as a view key (ADR-064). The form of a settings page acts on it once the
+read of its file is in:
+
+1. `settingStep(file, key, active)` in `features/settings/find.ts` gives the step. A key that no
+   field of the file holds gives `drop`. A setting on another tab than the open tab gives `open`
+   with that tab. Else it gives `show`, with the ids of the input, the row and the section.
+2. On `open`, the form opens the tab and keeps `?setting=` in the address.
+3. On `show`, the form takes `?setting=` out of the address with `replace`, so Back does not come
+   back to it. When that move ends, and one frame later, it gives the focus to the input of the
+   setting, then scrolls the setting into the middle of the screen. The wait is there because the
+   router puts the scroll of the page back when a move ends. A switch hands the focus from its
+   hidden input to the visible switch, so a focus anywhere in the row counts. A setting with no
+   input, for a viewer or a read-only setting, gives the focus to its row, which its label names.
+   A setting that the draft hides, such as an address of `blocking.toml` while the mode is not
+   `address`, shows its section in its place. The row and the section get `tabIndex` -1 only
+   then, so Tab never stops on them.
+4. The row of the setting, or the section, gets the attribute `data-found` for 1.6 seconds. Its
+   background starts in `accent` and fades out. Under `prefers-reduced-motion`, the background
+   stays in `accent` with no fade for the same time, then goes. A second pick before the end
+   takes the old mark away and starts the new one from the start.
+5. On `drop`, the form takes `?setting=` out of the address and does nothing more.
+
+The mark is the neutral `accent`, because a state color marks a state and nothing else.
+
+### The code
+
+| File                              | Holds                                                  |
+| --------------------------------- | ------------------------------------------------------ |
+| `lib/places/table.ts`             | `Place`, `placesFor`, and the address of each place    |
+| `lib/places/match.ts`             | `searchPlaces` and the scores                          |
+| `lib/places/shortcut.ts`          | `isApple`, `opensSearch` and `MODAL_PARTS`             |
+| `components/shell/search-box.tsx` | The button, the shortcut and the box                   |
+| `features/settings/find.ts`       | `settingStep` and the ids of a setting                 |
+| `features/settings/use-find.ts`   | The hook that acts on `?setting=` in the settings form |
+
+`settingId` moves from `features/settings/field.tsx` to `features/settings/find.ts`, because a
+pure file gives the ids, and a pure file cannot import a component.
+
+### Words on the screen
+
+| Key                     | Text                                    |
+| ----------------------- | --------------------------------------- |
+| `searchBox.button`      | Search                                  |
+| `searchBox.title`       | Search the console                      |
+| `searchBox.placeholder` | Search pages and settings               |
+| `searchBox.pages`       | Pages                                   |
+| `searchBox.settings`    | Settings                                |
+| `searchBox.none`        | No page or setting matches "{{query}}". |
+| `searchBox.close`       | Close the search                        |
+| `searchBox.keys`        | Ctrl K                                  |
+| `searchBox.userMenu`    | User menu                               |
+
+`searchBox.keysMac` is the Command sign and K, which this file cannot write.
+`searchBox.trailSeparator` is a comma and a space, which a cell of the table cannot hold. The labels of the
+places come from the keys of the pages, as "The places" says. The title of the box is for a
+screen reader only.
+
+## Tasks
+
+- [ ] The places and the match: `lib/places/table.ts` and `lib/places/match.ts`, with their
+      tests.
+- [ ] The box, the shortcut and the button of the top bar, with the manual section.
+- [ ] The move to a setting: `?setting=` on the settings routes, the view key of the leave guard,
+      the step of the form, the focus and the mark.
+- [ ] The zones as places, from the list of zones, once the box can read a list of the server.
+      The maintainer chose to keep this task (decision 262).
+
+## Testing
+
+- `tests/lib/places/table.test.ts`: each setting of `FIELDS` has one place, on the page and the
+  tab that `tabOf` gives. Each label and trail key has a text. A viewer and an operator get no
+  Accounts, and an admin gets it. The copies of the tabs of Rules and Your account are the tabs of
+  those features. The address of a field is `/settings/dns/?tab=zones&setting=zones.ns_ttl`, and
+  a field of a first tab has no `?tab=`.
+- `tests/lib/places/match.test.ts`: a word of the label ranks before a word of the help. A key
+  typed whole puts its setting first, also before a label that starts with it. A word of one or
+  two letters does not look in the help. The words of a query match in any order. A query with no
+  match gives no group. No query gives the pages only. The query "zones" gives two results with
+  the label "Zones" and two trails.
+- `tests/lib/places/shortcut.test.ts`: Cmd+K on a Mac and Ctrl+K elsewhere open the box. Ctrl+K
+  on a Mac, Cmd+K elsewhere, a press with Shift or Alt, a handled press, a repeat, a composition
+  and a press while another modal part is open do not. On a layout with no Latin letters, the key
+  K counts.
+- `tests/features/settings/find.test.ts`: the step of a setting on the open tab, on another tab,
+  and of an unknown key.
+- `tests/lib/leave-guard.test.ts`: a move that adds or takes out `?setting=` does not ask.
+- `tests/lib/places/words.test.ts` holds `common.json` to the table of words.
+- By hand, at 1366 px and 360 px, in both themes: the box with the query "zones", the keyboard
+  path (Arrow Down, Enter, Escape), the focus back after Escape, and the mark of a setting with
+  and without reduced motion. Also: the focus on the switch of `hedge`, the focus in the input
+  after a press on a group name, the length of the history after a move on the same page, and a
+  second pick before the mark ends.
+
+## Decisions
+
+1. The maintainer chose the shortcut on 2026-11-06: Cmd+K on a Mac, Ctrl+K elsewhere, and a
+   button in the top bar that shows the shortcut and opens the box with a click or a tap. Not
+   Cmd+P (decision 253).
+2. Zeus, the main agent, chose to build the box on the installed `Dialog` and `Combobox` of Base
+   UI, with no new package (decision 254).
+3. ADR-064 records the address `?setting=` and the table of places.
+4. The maintainer chose to keep the task of the zones as places (decision 262).
+5. The maintainer chose that the shortcut works inside a text field too, as built (decision 263).
+6. The maintainer chose that the page behind the box gets the dim of a drawer, with no blur
+   (decision 264).
+7. Zeus chose that the shortcut does nothing while another dialog, question or drawer is open
+   (decision 267).
