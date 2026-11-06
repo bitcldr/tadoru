@@ -82,13 +82,27 @@ has a rule, else on "Blocklists". The address of the page keeps the tab that you
 or a reload shows the same tab. A new search, and "Search" again with the same fields, open the
 tab of the rule that decides again.
 
-Each tab holds a table of its rules, in the order of the test. Each row has these columns:
+Each tab holds a card for each of its rules, in the order of the test. The top line of a card
+gives the list or the rule, what the rule does, and one more fact:
+
+- On "Blocklists": the list, such as "List hagezi-pro", then "Block" or "Allow", the effect, and
+  the rule, such as "Rule ads.example.com".
+- On "Rules": the rule, such as "Rule \*.example.com", then "Block" or "Allow", the effect, and the
+  place of the rule, such as "Blocked names".
+
+A short gray label names each value of the top line that does not name itself: "Action",
+"Effect" and "Where".
+
+If a tab has one rule, its card is open. If it has more, each card shows its top line only. To open
+a card, click its top line, or press Enter or Space on it. Do the same again to close it. A dark
+mark at the left edge marks the card of the rule that decides. An open card gives these details:
 
 - "Effect": "Decides", "Cancelled by an allow on its own list", "Cancels a block on its own list"
-  or "Changes nothing". A dark mark at the left edge marks the row that decides.
+  or "Changes nothing".
 - "Action": "Block" or "Allow".
-- "Rule": the rule, such as `*.example.com`. A built-in name has no rule, so the cell names it,
-  such as "A Private Relay name".
+- "Rule": the rule, such as `*.example.com`. A built-in name has no rule, so the card leaves it
+  out.
+- "Kind of rule": where the rule comes from, such as "A pattern on the Rules page".
 - "Where": the place of the rule. Click it to open the page that changes it. "List hagezi-pro"
   opens the Blocklists page. "Blocked names", "Allowed names" and "Patterns" open their tab of the
   Rules page. "Own rules of group kids" opens the Devices page. "A built-in name" has no link,
@@ -96,8 +110,8 @@ Each tab holds a table of its rules, in the order of the test. Each row has thes
 
 If no rule covers the name, the section says "No rule on the lists of group kids covers this
 name.", and shows no tab. A tab with no rule says "No rule outside the blocklists covers this
-name." or "No blocklist of group kids covers this name.". On a phone, each row shows the rule
-first, then the effect and the action, then the place, each with its label.
+name." or "No blocklist of group kids covers this name.". A new search closes the cards again. On
+a phone, the top line of a card gives the list or the rule first, and the rest under it.
 
 ## When the search fails
 

@@ -30,12 +30,14 @@ export type RulePlace =
 // The cell "Rule": the rule in the mono face, or the origin in words where the match has no rule.
 export type RuleCell = { kind: "rule"; rule: string } | { kind: "origin"; origin: Phrase }
 
-// One row of "Rules that cover the name". `decides` marks the row of the rule that decided.
+// One rule of "Rules that cover the name". `origin` is the kind of the rule in words, which its
+// open card gives. `decides` marks the rule that decided.
 export type MatchRow = {
   effect: Phrase
   action: Phrase
   rule: RuleCell
   where: Phrase & { link: RulePlace | null }
+  origin: Phrase
   decides: boolean
 }
 
@@ -122,6 +124,7 @@ export function matchRows(answer: SearchAnswer): MatchRow[] {
     action: word("search.action", ACTIONS, "action", match.action),
     rule: match.rule ? { kind: "rule", rule: match.rule } : { kind: "origin", origin: originOf(match.origin) },
     where: whereOf(match, answer.group),
+    origin: originOf(match.origin),
     decides: match.effect === "decides",
   }))
 }
@@ -175,4 +178,26 @@ export function shownTab(asked: MatchTab | undefined, tabs: MatchTabs): MatchTab
     MATCH_TABS.find((tab) => tabs[tab].length > 0) ??
     "rules"
   )
+}
+
+// The one line of a closed card. `lead` names the list of a rule of a blocklist, and the rule of
+// every other rule. `fact` is the key fact after what the rule does: the rule of a blocklist, and
+// the place of every other rule. A rule with no rule gives its origin in words. "List hagezi-pro"
+// and "Rule ads.example.com" name themselves. A place, such as "Patterns", does not, so
+// `factLabel` gives the key of its label (03-design-system.md, "Words").
+export type CardLine = { lead: Phrase; fact: Phrase; factLabel: string | null }
+
+export function cardLine(row: MatchRow, tab: MatchTab): CardLine {
+  const rule: Phrase =
+    row.rule.kind === "rule" ? { key: "search.rule", values: { rule: row.rule.rule } } : row.rule.origin
+  const where: Phrase = { key: row.where.key, values: row.where.values }
+  return tab === "lists"
+    ? { lead: where, fact: rule, factLabel: null }
+    : { lead: rule, fact: where, factLabel: "search.matches.where" }
+}
+
+// Whether a card is open. A tab with one rule opens its card, and a tab with several shows each
+// card closed. `turned` says that the user turned the card from that start.
+export function cardOpen(count: number, turned: boolean): boolean {
+  return turned !== (count === 1)
 }

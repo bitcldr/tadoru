@@ -1,27 +1,23 @@
-import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useMemo } from "react"
+import { RiArrowRightSLine } from "@remixicon/react"
+import { useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
 import { Line } from "@/components/path/stops"
 import { PageTab } from "@/components/shell/page-tab"
-import { PhoneLabel } from "@/components/tables/phone-label"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import type { SearchAnswer } from "@/lib/api/search"
 import { formatCount } from "@/lib/format"
 import { textOf } from "@/lib/phrase"
-import { MATCH_TABS, type MatchRow, type MatchTab, matchTabs, shownTab } from "@/features/search-lists/answer"
-
-type ColumnId = "effect" | "action" | "rule" | "where"
-
-// The class of the header and of the cells of each column. On a phone, the header goes and each
-// row stacks: the rule on the first line, then the effect and the action, then the place.
-const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> = {
-  effect: { head: "", cell: "max-md:order-2" },
-  action: { head: "", cell: "whitespace-nowrap max-md:order-3" },
-  rule: { head: "", cell: "wrap-anywhere max-md:order-1 max-md:basis-full" },
-  where: { head: "", cell: "max-md:order-4 max-md:basis-full" },
-}
+import {
+  cardLine,
+  cardOpen,
+  MATCH_TABS,
+  type MatchRow,
+  type MatchTab,
+  matchTabs,
+  shownTab,
+} from "@/features/search-lists/answer"
 
 // The label of each tab, and the line of a tab with no match.
 const TAB_LABEL: Readonly<Record<MatchTab, string>> = {
@@ -40,17 +36,22 @@ type MatchesProps = {
   onTab: (tab: MatchTab) => void
 }
 
-const features = tableFeatures({})
-const helper = createColumnHelper<typeof features, MatchRow>()
-
 // "Rules that cover the name": each rule that covers the name, in the order of the test, with
 // what it did and a link to the page that changes it. Two tabs split the rules: the rules of the
 // blocklists, and every other rule. Each tab gives its count. The tab of the address shows, else
-// the first tab with a match. With no match, the section gives one line and no tab.
+// the first tab with a match. With no match, the section gives one line and no tab. The page
+// mounts it again for each answer, so the cards that the user opened close for a new answer.
 export function Matches({ answer, tab, onTab }: MatchesProps) {
   const { t, i18n } = useTranslation()
   const tabs = useMemo(() => matchTabs(answer), [answer])
   const shown = shownTab(tab, tabs)
+  // The cards that the user turned from their start, by tab and place. A hidden tab keeps them.
+  const [turned, setTurned] = useState<ReadonlySet<string>>(new Set())
+  const turn = (key: string) => {
+    const next = new Set(turned)
+    if (!next.delete(key)) next.add(key)
+    setTurned(next)
+  }
   return (
     <section className="flex flex-col gap-2">
       <h2 className="text-base font-semibold">{t("search.matches.title")}</h2>
@@ -80,7 +81,22 @@ export function Matches({ answer, tab, onTab }: MatchesProps) {
                   <Line line={{ key: TAB_EMPTY[each], values: { group: answer.group } }} />
                 </p>
               ) : (
-                <MatchTable rows={tabs[each]} label={t(TAB_LABEL[each])} />
+                <ul className="flex flex-col gap-2">
+                  {tabs[each].map((row, index) => {
+                    // A rule can cover the name twice, as a block and as an allow, so the place
+                    // is the key.
+                    const key = `${each}-${index}`
+                    return (
+                      <MatchCard
+                        key={key}
+                        row={row}
+                        tab={each}
+                        open={cardOpen(tabs[each].length, turned.has(key))}
+                        onTurn={() => turn(key)}
+                      />
+                    )
+                  })}
+                </ul>
               )}
             </TabsContent>
           ))}
@@ -90,112 +106,84 @@ export function Matches({ answer, tab, onTab }: MatchesProps) {
   )
 }
 
-// The rules of one tab: a row for each rule. The row that decides has a mark at its left edge.
-// The table has no state color, because the stop of the decision has it.
-function MatchTable({ rows, label }: { rows: MatchRow[]; label: string }) {
+type MatchCardProps = { row: MatchRow; tab: MatchTab; open: boolean; onTurn: () => void }
+
+// One rule as a card. Its button is one line: the list or the rule, what the rule does to the
+// name, and the key fact. Each value that does not name itself has a short gray label, with the
+// words of the open card. A click, Enter or Space opens the details under it, and the focus stays
+// on the button. The card of the rule that decides has a mark at its left edge, with a word for a
+// screen reader. The card has no state color, because the stop of the decision has it.
+function MatchCard({ row, tab, open, onTurn }: MatchCardProps) {
   const { t } = useTranslation()
-  const columns = useMemo(
-    () =>
-      helper.columns([
-        helper.display({
-          id: "effect" satisfies ColumnId,
-          header: t("search.matches.effect"),
-          cell: ({ row }) => (
-            <>
-              <PhoneLabel text={t("search.matches.effect")} />
-              {textOf(row.original.effect, t)}
-            </>
-          ),
-        }),
-        helper.display({
-          id: "action" satisfies ColumnId,
-          header: t("search.matches.action"),
-          cell: ({ row }) => (
-            <>
-              <PhoneLabel text={t("search.matches.action")} />
-              {textOf(row.original.action, t)}
-            </>
-          ),
-        }),
-        helper.display({
-          id: "rule" satisfies ColumnId,
-          header: t("search.matches.rule"),
-          cell: ({ row }) => {
-            const rule = row.original.rule
-            return (
-              <>
-                <PhoneLabel text={t("search.matches.rule")} />
-                {rule.kind === "rule" ? <span className="font-mono">{rule.rule}</span> : textOf(rule.origin, t)}
-              </>
-            )
-          },
-        }),
-        helper.display({
-          id: "where" satisfies ColumnId,
-          header: t("search.matches.where"),
-          cell: ({ row }) => {
-            const { link, ...words } = row.original.where
-            return (
-              <>
-                <PhoneLabel text={t("search.matches.where")} />
-                {link === null ? (
-                  <Line line={words} />
-                ) : (
-                  <NavLink {...link} className="underline underline-offset-4">
-                    <Line line={words} />
-                  </NavLink>
-                )}
-              </>
-            )
-          },
-        }),
-      ]),
-    [t],
-  )
-  // A rule can cover the name twice, as a block and as an allow, so the place is the id.
-  const table = useTable({ features, columns, data: rows, getRowId: (_row, index) => String(index) })
+  const id = useId()
+  const { lead, fact, factLabel } = cardLine(row, tab)
+  const { link, ...where } = row.where
   return (
-    <div className="rounded-lg border">
-      <table className="w-full text-sm max-md:block" aria-label={label}>
-        <thead className="text-muted-foreground text-left max-md:hidden">
-          {table.getHeaderGroups().map((group) => (
-            <tr key={group.id} className="h-10 border-b">
-              {group.headers.map((header) => (
-                <th
-                  key={header.id}
-                  scope="col"
-                  className={`px-3 font-normal whitespace-nowrap ${COLUMN_CLASS[header.column.id as ColumnId].head}`}
-                >
-                  <table.FlexRender header={header} />
-                </th>
-              ))}
-            </tr>
-          ))}
-        </thead>
-        <tbody className="max-md:block">
-          {table.getRowModel().rows.map((row) => (
-            <tr
-              key={row.id}
-              className={`border-b align-top last:border-b-0 max-md:flex max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:px-3 max-md:py-2.5 ${
-                row.original.decides ? "shadow-[inset_3px_0_0_var(--color-foreground)]" : ""
-              }`}
-            >
-              {row.getAllCells().map((cell, index) => (
-                <td
-                  key={cell.id}
-                  className={`px-3 py-2.5 max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as ColumnId].cell}`}
-                >
-                  {/* The mark of the row that decides, for a screen reader. */}
-                  {index === 0 && row.original.decides ? (
-                    <span className="sr-only">{t("search.matches.decides")}: </span>
-                  ) : null}
-                  <table.FlexRender cell={cell} />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <li className={`rounded-lg border text-sm ${row.decides ? "shadow-[inset_3px_0_0_var(--color-foreground)]" : ""}`}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={onTurn}
+        className="hover:bg-muted/50 focus-visible:ring-ring/50 flex w-full items-start gap-2 rounded-lg px-3 py-2.5 text-left outline-none focus-visible:ring-3"
+      >
+        <RiArrowRightSLine
+          aria-hidden="true"
+          className={`mt-0.5 size-4 shrink-0 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
+        />
+        <span className="flex min-w-0 flex-1 flex-wrap gap-x-4 gap-y-1">
+          <span className="wrap-anywhere max-md:basis-full">
+            {row.decides ? <span className="sr-only">{t("search.matches.decides")}: </span> : null}
+            <Line line={lead} />
+          </span>
+          <span>
+            <ValueLabel text={t("search.matches.action")} />
+            {textOf(row.action, t)}
+          </span>
+          <span>
+            <ValueLabel text={t("search.matches.effect")} />
+            {textOf(row.effect, t)}
+          </span>
+          <span className="wrap-anywhere">
+            {factLabel === null ? null : <ValueLabel text={t(factLabel)} />}
+            <Line line={fact} />
+          </span>
+        </span>
+      </button>
+      <div id={id} hidden={!open} className="border-t px-3 py-3 md:pl-9">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2">
+          <dt className="text-muted-foreground">{t("search.matches.effect")}</dt>
+          <dd>{textOf(row.effect, t)}</dd>
+          <dt className="text-muted-foreground">{t("search.matches.action")}</dt>
+          <dd>{textOf(row.action, t)}</dd>
+          {/* A built-in name has no rule, and "Kind of rule" names it. */}
+          {row.rule.kind === "rule" ? (
+            <>
+              <dt className="text-muted-foreground">{t("search.matches.rule")}</dt>
+              <dd className="font-mono wrap-anywhere">{row.rule.rule}</dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">{t("search.matches.kind")}</dt>
+          <dd>{textOf(row.origin, t)}</dd>
+          <dt className="text-muted-foreground">{t("search.matches.where")}</dt>
+          <dd className="wrap-anywhere">
+            {link === null ? (
+              <Line line={where} />
+            ) : (
+              <NavLink {...link} className="underline underline-offset-4">
+                <Line line={where} />
+              </NavLink>
+            )}
+          </dd>
+        </dl>
+      </div>
+    </li>
   )
+}
+
+// The label of a value of the closed line of a card, in small gray text. It ends with a space, so
+// a copy or a screen reader keeps the label apart from the value. The line has no header at any
+// width, so the label shows on a wide screen too, where PhoneLabel hides.
+function ValueLabel({ text }: { text: string }) {
+  return <span className="text-muted-foreground mr-1">{text} </span>
 }

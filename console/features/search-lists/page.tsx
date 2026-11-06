@@ -117,7 +117,8 @@ export function SearchLists() {
         </section>
       ) : null}
       {shown && !query.isFetching && query.error === null && query.data !== undefined ? (
-        <Matches answer={query.data} tab={tab} onTab={openTab} />
+        // A new answer closes the cards that the user opened.
+        <Matches key={query.dataUpdatedAt} answer={query.data} tab={tab} onTab={openTab} />
       ) : null}
     </div>
   )
