@@ -205,8 +205,18 @@ function ResponseTimes({
 }) {
   const { t } = useTranslation()
   if (card.kind === "waiting") return <p className="text-muted-foreground text-sm">{t("overview.waiting")}</p>
-  if (card.kind === "empty") return <p className="text-muted-foreground text-sm">{t("overview.noQueries")}</p>
-  if (card.kind === "none") return <p className="text-muted-foreground text-sm">{t("overview.cards.latencyNone")}</p>
+  if (card.kind === "empty" || card.kind === "none") {
+    // An hour with no bucket before its first fold counts no query yet, so an empty card can be
+    // behind too. The two lines are one element, which takes the rows of the card.
+    return (
+      <div className="flex flex-col gap-1">
+        <p className="text-muted-foreground text-sm">
+          {t(card.kind === "empty" ? "overview.noQueries" : "overview.cards.latencyNone")}
+        </p>
+        {card.behind ? <BehindNote /> : null}
+      </div>
+    )
+  }
   return (
     <div className="flex flex-col gap-1 xl:grid xl:grid-rows-subgrid">
       <dl aria-describedby={rangeId} className="grid grid-cols-3 gap-x-3 gap-y-1 xl:row-span-2 xl:grid-rows-subgrid">
@@ -220,22 +230,34 @@ function ResponseTimes({
           <Band band={card.p99} lang={lang} />
         </Stat>
       </dl>
-      {/* The note, in the row of the notes. The time of the first hour with
-          times does not wrap, so its date and its hour stay together. */}
-      {card.note?.kind === "since" ? (
-        <p className="text-muted-foreground text-sm tabular-nums">
-          <Trans
-            i18nKey="overview.cards.latencySince"
-            values={{ time: hourTime(card.note.hour, range) }}
-            components={{ time: <span className="whitespace-nowrap" /> }}
-          />
-        </p>
-      ) : null}
-      {card.note?.kind === "some" ? (
-        <p className="text-muted-foreground text-sm">{t("overview.cards.latencySome")}</p>
+      {/* The notes, together in the row of the notes. The time of the first
+          hour with times does not wrap, so its date and its hour stay together.
+          The note of an hour that is behind can show beside either. */}
+      {card.note || card.behind ? (
+        <div className="flex flex-col gap-1">
+          {card.note?.kind === "since" ? (
+            <p className="text-muted-foreground text-sm tabular-nums">
+              <Trans
+                i18nKey="overview.cards.latencySince"
+                values={{ time: hourTime(card.note.hour, range) }}
+                components={{ time: <span className="whitespace-nowrap" /> }}
+              />
+            </p>
+          ) : null}
+          {card.note?.kind === "some" ? (
+            <p className="text-muted-foreground text-sm">{t("overview.cards.latencySome")}</p>
+          ) : null}
+          {card.behind ? <BehindNote /> : null}
+        </div>
       ) : null}
     </div>
   )
+}
+
+// The gray line of response times that can be a few minutes behind the query log.
+function BehindNote() {
+  const { t } = useTranslation()
+  return <p className="text-muted-foreground text-sm">{t("overview.cards.latencyBehind")}</p>
 }
 
 // A band of time as a figure: the edge in the size of a figure, after "<" or

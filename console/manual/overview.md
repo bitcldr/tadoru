@@ -106,6 +106,11 @@ before 14:00 have no times. The ranges "7 days" and "30 days" include the date. 
 range have no times." means that some later hours have no times.
 
 The newest hour of the range is still being counted, so the times can change at the next refresh.
+In a very busy hour, or a short time after a restart of the server, the times can be a few minutes
+behind the query log. A gray line under the three times then says "The times of the newest hours
+can be a few minutes behind the query log." The query log can then show queries that the times do
+not count yet. The line also shows under "No queries in this range" and under "No hour of this
+range has times", because the newest queries can be missing from the times.
 
 If the range has no queries, the card says "No queries in this range". If the range has queries
 but no hour has times, the card says "No hour of this range has times". This happens when an older
@@ -142,6 +147,14 @@ parts. So the parts can add up to more than the number of queries.
 
 An hour with no query has no bar. If the whole range has no query, the chart says "No queries in
 this range".
+
+The newest hours are still being counted, so their bars can change at the next refresh. In a very
+busy hour, or a short time after a restart of the server, the counts can be a few minutes behind
+the query log. A gray line under the chart then names the first such hour, for example "The counts
+from 14:00 on can be a few minutes behind the query log." Where the server has not counted such
+an hour at all yet, the line names no hour: "The counts of the newest hours can be a few minutes
+behind the query log." The line also shows under "No queries in this range". The card "Query
+activity" counts the same hours, so its figures can be behind too.
 
 A screen reader reads the hour with the most queries, for example "The most queries in one hour:
 120, at 14:00.". It also reads the hours with the most blocked queries and the most failed

@@ -64,18 +64,31 @@ export function hourTime(hour: number, range: OverviewRange): string {
 // "some" names no hour. A later `since` with every question counted is a quiet first hour, so it
 // gives no note. Every range ends now, so an hour is nearly always still being counted, and
 // `counting` gives no note.
+//
+// `behind` says that an hour of the range gives only what the last fold counted, so the times can
+// be a few minutes behind the query log (decision 212 of the maintainer). It is rare, only in a
+// very busy hour or a short time after a restart, so it has a note of its own, beside `note`.
+// An empty card and a card with no times carry it too: an hour with no bucket before its first
+// fold counts no query yet, and is behind all the same.
 export type LatencyNote = { kind: "since"; hour: number } | { kind: "some" }
 
 export type LatencyCard =
   | { kind: "waiting" }
-  | { kind: "empty" }
-  | { kind: "none" }
-  | { kind: "figures"; p50: LatencyBand; p95: LatencyBand; p99: LatencyBand; note: LatencyNote | null }
+  | { kind: "empty"; behind: boolean }
+  | { kind: "none"; behind: boolean }
+  | {
+      kind: "figures"
+      p50: LatencyBand
+      p95: LatencyBand
+      p99: LatencyBand
+      note: LatencyNote | null
+      behind: boolean
+    }
 
-export function latencyCard({ from, answers, queries, since, p50, p95, p99 }: LatencyRead): LatencyCard {
-  if (queries === 0) return { kind: "empty" }
-  if (answers === 0 || !p50 || !p95 || !p99) return { kind: "none" }
-  return { kind: "figures", p50, p95, p99, note: latencyNote(from, answers, queries, since) }
+export function latencyCard({ from, answers, queries, since, behind, p50, p95, p99 }: LatencyRead): LatencyCard {
+  if (queries === 0) return { kind: "empty", behind }
+  if (answers === 0 || !p50 || !p95 || !p99) return { kind: "none", behind }
+  return { kind: "figures", p50, p95, p99, note: latencyNote(from, answers, queries, since), behind }
 }
 
 function latencyNote(from: number, answers: number, queries: number, since?: number | null): LatencyNote | null {

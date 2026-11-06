@@ -1128,13 +1128,16 @@
       "p99Info": "99 of 100 answers in this range took less than this time.",
       "latencySince": "The times count from <time>{{time}}</time> on. Hours that an older Tadoru release counted have no times.",
       "latencyNone": "No hour of this range has times. An older Tadoru release counted its hours.",
-      "latencySome": "Some hours of this range have no times."
+      "latencySome": "Some hours of this range have no times.",
+      "latencyBehind": "The times of the newest hours can be a few minutes behind the query log."
     },
     "chart": {
       "title": "Queries per hour, by answer",
       "summary": "The most queries in one hour: {{queries, number}}, at {{time}}.",
       "blockedSummary": "The most blocked queries in one hour: {{blocked, number}}, at {{time}}.",
-      "failedSummary": "The most failed queries in one hour: {{failed, number}}, at {{time}}."
+      "failedSummary": "The most failed queries in one hour: {{failed, number}}, at {{time}}.",
+      "behind": "The counts from <time>{{time}}</time> on can be a few minutes behind the query log.",
+      "behindNewest": "The counts of the newest hours can be a few minutes behind the query log."
     },
     "series": {
       "cached": "Cached",

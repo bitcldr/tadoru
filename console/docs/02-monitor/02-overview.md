@@ -246,9 +246,13 @@ gives the current rule count from its own read. Three cards group the figures by
   says "Some hours of this range have no times." Where every question is counted, a later `since`
   is only a quiet first hour, and the card has no note. The time in the note is a span that does
   not wrap, and ranges of 7 or 30 days include the date. The card has no note of `counting`,
-  because every range ends now, so an hour is nearly always still being counted (review RC-002). A
-  range with no queries says "No queries in this range". A range with queries and no bands says
-  "No hour of this range has times".
+  because every range ends now, so an hour is nearly always still being counted (review RC-002).
+  Where `behind` is `true`, a second gray note says "The times of the newest hours can be a few
+  minutes behind the query log." It shows beside the note of `since` or of `some`, or alone
+  (decision 212 of the maintainer, "A note of an hour that is behind" below). A range with no
+  queries says "No queries in this range". A range with queries and no bands says "No hour of this
+  range has times". Both show the note of `behind` under their line too, because an hour with no
+  bucket before its first fold counts no query yet and is behind all the same (Athena BH-A-001).
 - A server without the route keeps the card in its place with "Arrives with a later Tadoru
   release" (ADR-013). The page reads the times only where the OpenAPI document has the route, and
   the card loads while the document loads (`latencyPanel`).
@@ -330,6 +334,37 @@ would do nothing.
   has gives no line.
 - Recharts sets its styles through the DOM, which the policy allows. The build has one
   `index.html` with no page in it, so no style attribute of a page reaches the HTML (ADR-045).
+- Where an hour that the chart draws has `behind`, a gray note under the bars names the oldest
+  such hour: "The counts from 14:00 on can be a few minutes behind the query log." The time is a
+  span that does not wrap, and ranges of 7 or 30 days include the date, as in the note of Response
+  time. Where no hour of the chart is behind and `behind` of `GET /api/stats/latency` is `true`,
+  the note names no hour: "The counts of the newest hours can be a few minutes behind the query
+  log." `chartBehind(hours, from, to, latencyBehind)` in `features/overview/series.ts` gives the
+  note, or null, and `behindFrom` the oldest hour. The note sits under the state of the panel, so
+  a range with no queries shows it under its line too (Zeus decision 218, Athena BH-A-002).
+
+### A note of an hour that is behind
+
+The server counts the newest hour from the rows of the query log, up to 10 seconds behind them, and
+marks it with `counting`. In a very busy hour, of more than 30,000 rows, or a short time after a
+restart, it gives only what its last fold counted, which can be minutes behind the rows, and marks
+the hour with `behind` too. Then the query log shows rows that the chart and the times do not count
+yet. The maintainer chose on 2026-11-06 that the page says so (decision 212).
+
+Response time shows the note from `behind` of `GET /api/stats/latency`, and the chart of queries
+from `behind` of the hours that it draws. The cards of Query activity sum the same hours, and the
+note of the chart sits right under them, so they have no note of their own.
+
+The hourly read leaves out an hour with no bucket before its first fold, though the latency read
+counts it as behind. So the chart also takes the note from the latency read, with no hour named.
+The two reads poll at different moments, so for a few seconds one of them can say behind and the
+other not. The note follows each read as it comes.
+
+`counting` gives no note, and `behind` does. Every range ends now, so `counting` is nearly always
+`true`, and a note of it would show at all times and say nothing (review RC-002). `behind` is rare,
+so its note shows only when the figures really lag. The words say "can be a few minutes behind",
+because the server does not tell how far behind an hour is. The server can also mark an hour of
+more than 30,000 rows as `behind` after a restart, though it is folded, until its first fold.
 
 ### The chart of devices
 
@@ -697,10 +732,13 @@ lists:
 | `overview.cards.latencySince`                  | The times count from <time>{{time}}</time> on. Hours that an older Tadoru release counted have no times.                                             |
 | `overview.cards.latencyNone`                   | No hour of this range has times. An older Tadoru release counted its hours.                                                                          |
 | `overview.cards.latencySome`                   | Some hours of this range have no times.                                                                                                              |
+| `overview.cards.latencyBehind`                 | The times of the newest hours can be a few minutes behind the query log.                                                                             |
 | `overview.chart.title`                         | Queries per hour, by answer                                                                                                                          |
 | `overview.chart.summary`                       | The most queries in one hour: {{queries, number}}, at {{time}}.                                                                                      |
 | `overview.chart.blockedSummary`                | The most blocked queries in one hour: {{blocked, number}}, at {{time}}.                                                                              |
 | `overview.chart.failedSummary`                 | The most failed queries in one hour: {{failed, number}}, at {{time}}.                                                                                |
+| `overview.chart.behind`                        | The counts from <time>{{time}}</time> on can be a few minutes behind the query log.                                                                  |
+| `overview.chart.behindNewest`                  | The counts of the newest hours can be a few minutes behind the query log.                                                                            |
 | `overview.series.cached`                       | Cached                                                                                                                                               |
 | `overview.series.answered`                     | Answered                                                                                                                                             |
 | `overview.series.blocked`                      | Blocked                                                                                                                                              |
@@ -854,6 +892,11 @@ lists:
       `subnets` pick it, from `GET /api/clients`, in the order of the server (`deviceNames`,
       decision 193 of the maintainer). Show the address under the name, and keep the link by the
       address.
+- [x] Say in a gray note under Response time and under the chart of queries that the figures can
+      be a few minutes behind the query log, where `behind` of `GET /api/stats/latency` or of an
+      hour of the chart is `true` (decision 212 of the maintainer), also on an empty card and an
+      empty chart. The chart takes the note from the times where no hour it draws is behind
+      (decision 218). `counting` keeps no note.
 
 ## Testing
 
@@ -900,7 +943,12 @@ lists:
   the most blocked and failed queries, the oldest of a tie, and no line for a count that no hour
   has. The text of each line, and of each line of `devicesSummary`, has a place for each of its
   values. From the source: the chart has the title of its panel as its name and the line for a
-  screen reader.
+  screen reader. `behindFrom` gives null where no hour is behind, also for an hour that is only
+  `counting` or outside the range, and the oldest hour that is behind otherwise. `chartBehind`
+  gives that hour, also where the times are behind, the note with no hour where only the times are
+  behind, also for a range with no hours, and null where neither is. From the source: the chart
+  shows the note under the state of its panel, so also under the line of an empty range, with a
+  time that does not wrap, and the page gives it `chartBehind` with `behind` of the times.
 - `tests/features/overview/device-series.test.ts`: one point per hour, 0 for an hour with no
   query, `null` for an hour with queries and no count, the note, the line in place of the chart,
   the runs of hours that were not counted, the point of the label of the tip with a hour that was
@@ -925,15 +973,18 @@ lists:
 - `tests/features/overview/card-data.test.ts`: the sums of the cards and the rule count. The
   response times are the three bands of the answer, a range with no queries is empty, a range
   whose hours keep no bands has no figures, `since` shows only where hours were left out and it is
-  later than the first hour of the range, a `since` at the first hour gives the general note, and
-  `counting` gives no note. `latencyPanel` waits for a server without the route, loads while the
-  document loads, and keeps the last times after a failed read. `bandParts` gives each upper edge
+  later than the first hour of the range, a `since` at the first hour gives the general note,
+  `counting` gives no note, and `behind` gives its note, also beside the note of `since` or of
+  `some`, and on an empty card and a card with no times. `latencyPanel` waits for a server
+  without the route, loads while the document loads, and keeps the last times after a failed
+  read. `bandParts` gives each upper edge
   rounded up after "<" in four signs at most, also for each of the 41 edges of the server, the last band after "≥", and the numbers of the
   language.
   `words.test.ts` holds from the source that the range is beside the title of Query activity and
   of Response time, and not of Blocklists, before the figures,
   that it describes the list of the figures, that no hour and no slowest hour is named, and that
-  the time of `since` is a span that does not wrap. `waiting.test.ts` holds that the times are read
+  the time of `since` is a span that does not wrap, and that the card shows the note of `behind`.
+  `waiting.test.ts` holds that the times are read
   only where the probe of the card is ready.
 - `tests/features/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each

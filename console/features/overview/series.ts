@@ -41,6 +41,38 @@ export function hourlySeries(hours: readonly Hour[], from: number, to: number): 
   return points
 }
 
+// The oldest hour that the chart draws, from `from` up to and with `to`, whose counts can be a
+// few minutes behind the query log: the server gave only what its last fold counted (`behind`).
+// Null where no such hour is in the range. The chart then names it in a note (decision 212 of
+// the maintainer).
+export function behindFrom(hours: readonly Hour[], from: number, to: number): number | null {
+  let oldest: number | null = null
+  for (const hour of hours) {
+    if (hour.behind && hour.hour >= from && hour.hour <= to && (oldest === null || hour.hour < oldest)) {
+      oldest = hour.hour
+    }
+  }
+  return oldest
+}
+
+// The note of the chart where its counts can be behind the query log. "from" names the oldest hour
+// of the chart that is behind. The hourly read leaves out an hour with no bucket before its first
+// fold, so the latency read can be behind where no hour of the chart is. Then "newest" names no
+// hour. The two reads poll at different moments, so for a few seconds one can say behind and the
+// other not.
+export type ChartBehind = { kind: "from"; hour: number } | { kind: "newest" }
+
+export function chartBehind(
+  hours: readonly Hour[],
+  from: number,
+  to: number,
+  latencyBehind: boolean,
+): ChartBehind | null {
+  const hour = behindFrom(hours, from, to)
+  if (hour !== null) return { kind: "from", hour }
+  return latencyBehind ? { kind: "newest" } : null
+}
+
 // The parts of a bar, from the bottom up, with the key of their words, of
 // the line that says what the part means, and their color. The colors are
 // tokens of app/globals.css (ADR-018): two steps of gray for the normal mass,
