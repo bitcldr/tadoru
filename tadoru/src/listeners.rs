@@ -4201,6 +4201,7 @@ pub(crate) mod tests {
             live,
             auth: Arc::new(auth),
             attempts: Arc::default(),
+            auth_reads: Arc::default(),
             writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),
             checking: Arc::new(tokio::sync::Semaphore::new(api::CHECKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),

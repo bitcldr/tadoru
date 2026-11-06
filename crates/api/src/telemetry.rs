@@ -1,5 +1,5 @@
 //! Metric names for the TCP doors of the API (`10-web-console/01-console-listener.md`, "Metrics
-//! and logs").
+//! and logs"), and for the reads of the accounts by the API (ADR-336).
 //!
 //! Same rules as the other telemetry modules: a name reads `dns_<subsystem>_<name>_<unit>`, a
 //! counter ends in `_total`, and the `dns_` prefix names the domain rather than this program. The
@@ -22,6 +22,11 @@ pub const ATTEMPTS_REFUSED: &str = "dns_api_attempts_refused_total";
 
 /// Answers of 503 `busy`, where the bodies in flight filled their budget, labelled `door`.
 pub const BODIES_WAITING: &str = "dns_api_bodies_waiting_total";
+
+/// Reads of `auth.sqlite` whose request stopped waiting for them, at the end of the budget of the
+/// request, labelled `stage`: `place`, `thread` or `read` (`auth::Reads`, ADR-336). It has no label
+/// `door`, because the store is one for every door, the socket included.
+pub const AUTH_READS_LATE: &str = "dns_auth_reads_late_total";
 
 /// Connections of a door closed at the accept because the peer was an IPv4 address written as
 /// IPv6, labelled `door`. Every door is IPv6 only, so no real client arrives in that form

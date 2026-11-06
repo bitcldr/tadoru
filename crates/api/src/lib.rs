@@ -69,6 +69,9 @@ pub struct ApiState {
     pub auth: Arc<state::AuthStore>,
     /// Failed attempts, counted so that guessing a token is slow.
     pub attempts: Arc<auth::Attempts>,
+    /// The places of the reads of `auth` and the budget of one request (`auth::Reads`, ADR-336).
+    /// Every read of the store by a handler goes through `auth::read`, on a blocking thread.
+    pub auth_reads: Arc<auth::Reads>,
     /// How many changes may be waiting for the write path at once.
     ///
     /// Every change queues a blocking task that waits for the one write lock. A
@@ -913,6 +916,7 @@ pub(crate) mod testing {
             live,
             auth: store,
             attempts: Arc::new(auth::Attempts::default()),
+            auth_reads: Arc::default(),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
@@ -1176,6 +1180,7 @@ pub(crate) mod testing {
             live,
             auth: Arc::new(store),
             attempts: Arc::new(auth::Attempts::default()),
+            auth_reads: Arc::default(),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),

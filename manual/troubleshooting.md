@@ -2824,7 +2824,7 @@ Until the step ends, `control.sqlite` stays at version 14.
 | 413    | The body passes the limit of the route (`body-too-large`)                                                                                                                                                                                                                                                                                                                                                         | Send a smaller body. The answer names the limit                                                                                                                                                                                                                                          |
 | 422    | A setting the server cannot use                                                                                                                                                                                                                                                                                                                                                                                   | Read the `setting` and `line` in the problem document                                                                                                                                                                                                                                    |
 | 429    | Too many failed attempts with this credential, or too many attempts at once (`too-many-in-flight`)                                                                                                                                                                                                                                                                                                                | Wait the seconds the answer names. For `too-many-in-flight`, try again after a second                                                                                                                                                                                                    |
-| 503    | The query log is off (`unavailable`), the query log is still opening its database (`query-log-starting`), a change did not settle in time (`still-writing`), a check of a change did not finish in time (`still-checking`), too many changes or checks wait (`too-many-changes`: at most four checks wait at once, so a save keeps at least four places), the server is stopping (`stopping`), too many bodies arrive at once (`busy`), two comparisons of revisions run already (`busy-comparing`), the request ran out of time with nothing recorded (`out-of-time`), the ledger did not answer for a key (`ledger-unread`), or a proxy left `api_trust` and its connection closes (no body, `Connection: close`) | For `still-writing` or `ledger-unread`, send it again with the same Idempotency-Key, or read `GET /api/revisions` and look for the command that the answer names, or for that name with `#` and a revision after it, a later attempt of a change sent with no key. After `still-checking`, send the check again: a check writes nothing. After `stopping`, send it again once the server is back. After a proxy left `api_trust`, its next connection is served as one client. Otherwise, and after `query-log-starting`, try again in a moment |
+| 503    | The query log is off (`unavailable`), the query log is still opening its database (`query-log-starting`), a change did not settle in time (`still-writing`), a check of a change did not finish in time (`still-checking`), too many changes or checks wait (`too-many-changes`: at most four checks wait at once, so a save keeps at least four places), the server is stopping (`stopping`), a read of the accounts did not end within 3 seconds (`accounts-busy`), too many bodies arrive at once (`busy`), two comparisons of revisions run already (`busy-comparing`), the request ran out of time with nothing recorded (`out-of-time`), the ledger did not answer for a key (`ledger-unread`), or a proxy left `api_trust` and its connection closes (no body, `Connection: close`) | For `still-writing` or `ledger-unread`, send it again with the same Idempotency-Key, or read `GET /api/revisions` and look for the command that the answer names, or for that name with `#` and a revision after it, a later attempt of a change sent with no key. After `still-checking`, send the check again: a check writes nothing. After `stopping`, send it again once the server is back. After a proxy left `api_trust`, its next connection is served as one client. Otherwise, and after `query-log-starting`, try again in a moment |
 
 A change of records has answers of its own, which
 [A change of records that the API refuses](#a-change-of-records-that-the-api-refuses) lists.
@@ -2890,6 +2890,27 @@ A body past the limit of its route is a 413 problem document, and a body the ser
 finish reading is a 400 one, such as a connection that closed halfway. One answer is the
 framework's own, with a bare status and no problem document: a request that outlives the timeout
 of 35 seconds answers 503.
+
+## The API answers accounts-busy
+
+A request that reads the accounts in `auth.sqlite` answers 503 `accounts-busy` when the read does
+not end within 3 seconds. The state of setup, a setup token and a login read them. Nothing changed,
+so send the request again in a moment.
+
+The read waits on a thread of its own, so it holds none of the workers that answer DNS and the
+other requests. DNS answers that need only a worker go on. Work that needs a thread of its own,
+such as a DNSSEC validation, can still wait where every such thread is busy. At most 16 reads run or
+wait for a thread at once, and the rest wait for one of those places. `dns_auth_reads_late_total`
+counts each late read, and its label `stage` says where the read was:
+
+| `stage`  | The read waited for                                   | Look at                                                  |
+| -------- | ----------------------------------------------------- | -------------------------------------------------------- |
+| `place`  | one of the 16 places, which other reads held          | the reads behind them, at `read`                         |
+| `thread` | a thread of the server, which other work held         | the load of the machine                                  |
+| `read`   | the store, which a write or the disk held             | a `tadoru accounts` command that holds its write, the disk of the state root, and `dns_auth_log_cut_pending` |
+
+The line `reads of auth.sqlite ran past their budget` comes at most once a minute, with the count
+of each stage since the last line.
 
 ## The query log answers query-log-starting
 

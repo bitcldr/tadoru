@@ -255,6 +255,7 @@ These lines say that a part of the server is not working, while the rest goes on
 | `the TLS certificate did not reload, and the old one keeps serving`                     | Look at the certificate files that `node.toml` names          |
 | `an ACME order failed`                                                                  | [Encrypted DNS](encrypted-dns.md) has the steps of an order   |
 | `the clock reads earlier than this build, so no signature can be judged and signed names outside the grace names fail` | Set the clock, or start the time client. [DNSSEC](dnssec.md) explains the grace names |
+| `reads of auth.sqlite ran past their budget, so their requests answered 503 accounts-busy` | `place`, `thread` and `read` count the late reads since the last such line, which comes once a minute at most. [When something is refused](troubleshooting.md) has "The API answers accounts-busy" |
 | `cannot watch the configuration directory; falling back to the timer`                   | A change to a file takes effect at the next pass, at most 30 seconds later |
 | `a record is too large for a zone transfer`                                             | A record of the zone fits no message, so each transfer of the zone ends with SERVFAIL. Make the record smaller. The line names its owner and its type |
 | `a write of the serial witness failed, so the change of a zone is refused`              | Look at the disk of the state root. The `error` says what failed. [A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) has the rest |
@@ -355,6 +356,7 @@ These alerts catch what goes wrong most often:
 | `time() - dns_cache_snapshot_last_write_timestamp_seconds > 7200`  | The cache snapshot, written every 15 minutes by default, has not been written for two hours. That is most often a full disk |
 | `rate(dns_querylog_dropped_total{reason!="log_off"}[15m]) > 0`     | The query log loses rows. The label `reason` says why. `queue_full` is load, or a log that still opens, and no line is logged for it. `write_failed` comes with the line `could not write query log rows`. [When something is refused](troubleshooting.md) has "The query log answers query-log-starting" |
 | `increase(dns_querylog_dropped_total{reason="log_off"}[15m]) > 0`  | The query log is off. Either its database did not open, and the line `the query log could not be opened, so nothing is recorded` says why, or its writer ended in a panic, whose message goes to standard error only |
+| `rate(dns_auth_reads_late_total[5m]) > 0`                         | Reads of the accounts wait past their budget, and their requests answer 503 `accounts-busy`. The label `stage` says where they waited. [When something is refused](troubleshooting.md) has "The API answers accounts-busy" |
 | `increase(dns_log_dropped_total[15m]) > 0`                         | The log loses lines, because standard output does not take them. Look at what reads it: the journal, the log driver of the container, or a paused terminal |
 | `rate(dns_upstream_mismatched_replies_total[5m]) > 0`              | Replies that match no query arrive, which can be a spoofing attempt |
 | `dns_blocking_disabled == 1` for more than an hour                 | Somebody turned blocking off and did not turn it back on       |
@@ -678,6 +680,7 @@ writes the witness first. Look at the disk of the state root then.
 | `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `queue_full` for a full queue, `too_large` for a line larger than the queue, `write_failed` for a line that standard output refused, and `writer_gone` for the lines of a thread of the log that ended in a panic. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
 | `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |
 | `dns_auth_log_cut_pending`     | gauge   |        | 1 while the write-ahead log of `auth.sqlite` holds frames that the last cut of the server could not take, and 0 after a cut. A reader of the file, such as a `tadoru accounts` command, or a failure such as a full disk, holds the cut. The server retries every minute, and the log line gives the reason |
+| `dns_auth_reads_late_total`    | counter | `stage` | Reads of `auth.sqlite` that did not end within the 3 seconds that a request gives them, so the request answered 503 `accounts-busy`. `stage` says where the read was: `place` while it waited for one of the 16 places of the reads, `thread` while it waited for a thread, `read` while the store did not answer |
 
 ### The doors of the API
 

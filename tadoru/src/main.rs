@@ -2897,6 +2897,7 @@ async fn run(
         live: Arc::clone(live),
         auth: Arc::clone(auth),
         attempts: Arc::new(api::auth::Attempts::default()),
+        auth_reads: Arc::default(),
         writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),
         checking: Arc::new(tokio::sync::Semaphore::new(api::CHECKING_AT_ONCE)),
         hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),

@@ -26,6 +26,11 @@ use tadoru_core::{Presented, Role, Secret, token_matches};
 use crate::ApiState;
 use crate::problem::Problem;
 
+mod reads;
+
+pub use reads::Reads;
+pub(crate) use reads::read;
+
 /// The cookie a logged-in browser sends.
 pub const COOKIE: &str = "tadoru_session";
 
