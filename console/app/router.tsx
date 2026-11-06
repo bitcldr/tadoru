@@ -57,6 +57,8 @@ const dashboard = createRoute({
 // the frame, so the sidebar stays.
 const inFrame = { getParentRoute: () => dashboard, errorComponent: FramedCrashPage } as const
 const tabSearch = (search: Record<string, unknown>) => textKeys(search, ["tab"])
+// A settings page also reads the setting that the search box opens (ADR-064).
+const settingsSearch = (search: Record<string, unknown>) => textKeys(search, ["tab", "setting"])
 
 const login = createRoute({
   getParentRoute: () => auth,
@@ -108,20 +110,20 @@ const zone = createRoute({
 const dns = createRoute({
   ...inFrame,
   path: "settings/dns",
-  validateSearch: tabSearch,
+  validateSearch: settingsSearch,
   component: () => <SettingsForm file="server" />,
 })
 const node = createRoute({
   ...inFrame,
   path: "settings/node",
-  validateSearch: tabSearch,
+  validateSearch: settingsSearch,
   component: () => <SettingsForm file="node" />,
 })
 // The single settings of blocking.toml. The Blocklists and Rules pages change its four lists (ADR-040).
 const blocking = createRoute({
   ...inFrame,
   path: "settings/blocking",
-  validateSearch: tabSearch,
+  validateSearch: settingsSearch,
   component: () => <SettingsForm file="blocking" scope={BLOCKING_SCOPE} />,
 })
 const accounts = createRoute({ ...inFrame, path: "settings/accounts", component: AccountsPage })

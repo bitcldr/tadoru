@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next"
 
 import { ConflictChoice, conflictId } from "@/features/settings/conflict"
+import { settingId, settingRowId } from "@/features/settings/find"
 import { TableField, tableInput } from "@/features/settings/table-field"
 import { Unit, ValueView } from "@/features/settings/value"
 import { Button } from "@/components/ui/button"
@@ -35,11 +36,6 @@ type SettingProps = {
   onPick?: (key: string, pick: Choice) => void
 }
 
-// The id of the input of a setting, also for the scroll to a refused field.
-export function settingId(field: Pick<SettingField, "file" | "key">): string {
-  return `setting-${field.file}-${field.key.replace(".", "-")}`
-}
-
 // One setting of a form. It shows its label, its input, its help, the line
 // of its limits and its error, in that order (03-design-system.md). When the
 // form is 56rem wide or more, the row has two columns (ADR-025): the label,
@@ -60,7 +56,9 @@ export function Setting(props: SettingProps) {
   const waits = conflict !== undefined && conflict.pick === null
   const mark = waits ? "border-l-ochre" : changed ? "border-l-primary" : "border-l-transparent"
   return (
-    <Field className={cn(ROW, mark)}>
+    // The row takes the focus where the search box opens a setting with no
+    // input (features/settings/use-find.ts), and its mark. Its label names it.
+    <Field id={settingRowId(field)} aria-labelledby={`${id}-label`} className={cn(ROW, mark)}>
       <FieldLabel
         id={`${id}-label`}
         htmlFor={editable && field.kind !== "table" ? id : undefined}

@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next"
 
 import { Failure, Loading, ProblemLines, StaleProblem } from "@/components/feedback/states"
 import { conflictId } from "@/features/settings/conflict"
-import { Setting, settingId } from "@/features/settings/field"
+import { Setting } from "@/features/settings/field"
+import { sectionId, settingId } from "@/features/settings/find"
 import { Review } from "@/features/settings/review"
 import { SaveBar } from "@/components/forms/save-bar"
 import { TabMarkIcon } from "@/components/forms/tab-mark"
@@ -14,6 +15,7 @@ import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
+import { useFind } from "@/features/settings/use-find"
 import { useSettingsForm } from "@/features/settings/use-settings-form"
 import { problemText } from "@/lib/feedback/problem-message"
 import { canWrite } from "@/lib/session/store"
@@ -175,6 +177,8 @@ function FormTabs(props: FormTabsProps) {
   const tabs = tabsOf(file, others.length > 0)
   const active = useAddressTab((value) => parseTab(file, value, others.length > 0))
   const openTab = useOpenTab()
+  // A setting that the search box opens (docs/01-foundation/09-search.md).
+  useFind(file, active)
   const errors = Object.keys(changes.errors)
   if (refusal?.field) errors.push(refusal.field)
   const marks = tabMarks(file, draft, { errors, conflicts: waiting })
@@ -273,10 +277,13 @@ function OtherSettings({ others }: { others: OtherSetting[] }) {
   )
 }
 
+// A section takes the focus where the search box opens a setting that the
+// draft hides, such as an address of blocking.toml while the mode is not
+// address.
 function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
   return (
-    <section id={`section-${id}`} aria-labelledby={`section-${id}-title`} className="flex scroll-mt-4 flex-col gap-6">
-      <h2 id={`section-${id}-title`} className="text-lg font-semibold">
+    <section id={sectionId(id)} aria-labelledby={`${sectionId(id)}-title`} className="flex scroll-mt-4 flex-col gap-6">
+      <h2 id={`${sectionId(id)}-title`} className="text-lg font-semibold">
         {title}
       </h2>
       {children}

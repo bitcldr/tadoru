@@ -21,6 +21,14 @@ test("a move that changes only a view key, such as a tab or a filter, does not a
   assert.ok(!asksBeforeMove(2, at("/queries/", { range: "1h" }), at("/queries/", { range: "24h", device: "x" })))
 })
 
+// The search box opens a setting with ?setting=, and the form takes it out again (ADR-064).
+test("a move that adds or takes out ?setting= does not ask", () => {
+  const dns = "/settings/dns/"
+  assert.ok(!asksBeforeMove(2, at(dns), at(dns, { tab: "zones", setting: "zones.ns_ttl" })))
+  assert.ok(!asksBeforeMove(2, at(dns, { tab: "zones", setting: "zones.ns_ttl" }), at(dns, { tab: "zones" })))
+  assert.ok(asksBeforeMove(2, at(dns), at("/settings/node/", { setting: "listen" })))
+})
+
 test("a move to another zone asks, because the zone is in the path", () => {
   assert.ok(asksBeforeMove(1, at("/zones/a/"), at("/zones/b/")))
   assert.ok(asksBeforeMove(1, at("/zones/a/", { tab: "records" }), at("/zones/b/", { tab: "records" })))
