@@ -25,7 +25,6 @@ network. So every save shows its changes first (ADR-016), and a save can never a
 | `GET /api/node`          | Any role              | Shows `node.toml`, with the tag from `ETag`                    |
 | `PATCH /api/node`        | `operator` or `admin` | Saves the changed settings of `node.toml`                      |
 | `POST /api/node/check`   | `operator` or `admin` | Shows in the review what the save of `node.toml` will answer   |
-| `GET /api/revisions`     | Any role              | Gives who made the running revision, for the header            |
 
 - `lib/api/settings.ts` holds six functions, three for each file:
 
@@ -109,10 +108,10 @@ it. The choices below go past the page map, and the maintainer reviews them:
 - The key belongs to the draft, not to one click. It stays until the outcome is known or the body
   changes.
 - The merge after a conflict follows a table of four rows. "Read again" with edits runs it too.
-- The header says "Running revision", with who made it and the summary of the server. The who
-  and the summary come from `newestRevisionsQuery` of `lib/api/revisions.ts`, the newest page of
-  `GET /api/revisions` under `["revisions", "newest"]`. It reads on open, on "Read again", and
-  after a save or a conflict.
+- The header gives the name of the page and the file, with "Read again" on the right. It shows no
+  line of the running revision, because the summary of a revision can be a long list. The History
+  page shows each revision and what it changed. The maintainer asked for this on 2026-11-06
+  (decision 225), in place of the line "Running revision 41, by dana: ..." of task 18.
 - The sections are in tabs that group related sections (ADR-024). The maintainer asked for the
   tabs on 2026-10-18.
 - On a wide screen, each setting is a row of two columns (ADR-025). The maintainer asked for
@@ -120,8 +119,8 @@ it. The choices below go past the page map, and the maintainer reviews them:
 
 ```
 +----------------------------------------------------------------------------+
-| DNS                                  server.toml, shared by every node     |
-| Running revision 41, by dana: set max_retries to 4 in...      [Read again] |
+| DNS                                                         [Read again]   |
+| File server.toml, shared by every node                                     |
 +----------------------------------------------------------------------------+
 | [Resolving /] [Cache and DNSSEC] [Safety] [Query log and privacy] [Zones]  |
 | Resolution                                                                 |
@@ -237,7 +236,7 @@ time, and `withRules` puts them on the field (ADR-031):
 - `base` is the flat copy of the answer that the form shows. `etag` is the `ETag` of that read,
   such as `"41.9f86d081884c7d659a2feaa0c55ad015"`. The form sends it back in `If-Match` as it
   came, and no code builds a tag (ADR-029).
-- `revision` is the revision of `base`, for the header and the merge. A read takes it from its
+- `revision` is the revision of `base`, for the merge and the toasts. A read takes it from its
   tag. A save gives it from `Applied` until the next read.
 - `pending` is `{ key, body }` of the last save with no known outcome, or `null`.
 - `checked` is `{ key, body }` of the last check of the review, or absent ("The check in the
@@ -267,16 +266,11 @@ time, and `withRules` puts them on the field (ADR-031):
 - `features/settings/use-settings-form.ts` wires the rules for one file. `features/settings/` draws the
   form: the header, the sections, the fields, the save bar, the review list and a field in
   conflict.
-- The header names the file and says whether every node shares it. Its second line gives the
-  running revision: "Running revision 41, by dana: set max_retries to 4 in server.toml".
-- The who and the summary come from the row of that revision in `GET /api/revisions`. Without the
-  row, the line gives the revision alone. The extra read costs one request on open.
-- The `ETag` of `/api/server` can be a revision that changed only `node.toml`. So the line says
-  "running revision", not "saved". The summary of the server names the file of that revision.
-- The who follows `origin`: "by dana" for `api`, "edited in the file on the server" for
-  `filesystem`, "from the cluster" for `cluster`, "from a dynamic update" for `dynamic-update`,
-  "from a certificate order (ACME)" for `acme`, "by the serial witness" for `witness`
-  (`06-serve/04-zone-replication.md`), and the word of the server otherwise.
+- The header names the file and says whether every node shares it. "Read again" is on its
+  right, as on the History page. Where the row has no room for it, the button goes under the name
+  of the file.
+- The form reads no list of revisions. The tag of the read stays on the draft, and the save sends
+  it in `If-Match` as before (ADR-029).
 - The sections are one column under the tabs. Each section has a heading and an id. "The tabs"
   below gives the rules of the tabs.
 - The form is a container (`@container`). When it is 56rem wide or more (`@4xl`), each setting
@@ -604,11 +598,6 @@ These are the words of the frame of the form. The words of each page, section an
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `settings.readAgain`              | Read again                                                                                                         |
 | `settings.fileLabel`              | File                                                                                                               |
-| `settings.header.revision`        | Running revision {{revision}}                                                                                      |
-| `settings.header.byActor`         | Running revision {{revision}}, by {{actor}}: {{summary}}                                                           |
-| `settings.header.byFile`          | Running revision {{revision}}, edited in the file on the server: {{summary}}                                       |
-| `settings.header.byCluster`       | Running revision {{revision}}, from the cluster: {{summary}}                                                       |
-| `settings.header.byOther`         | Running revision {{revision}}, {{origin}}: {{summary}}                                                             |
 | `settings.tabs`                   | Groups of settings                                                                                                 |
 | `settings.tabMark.changed`        | Has changes                                                                                                        |
 | `settings.tabMark.error`          | Has an error                                                                                                       |
@@ -729,7 +718,8 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Write the field in conflict, the merge after a 409 and the wait of the save bar (task 15).
 - [x] Put each setting in two columns on a wide screen, also for a viewer. Write ADR-025
       (task 15a).
-- [x] Give the header the who and the summary of the running revision (task 18).
+- [x] Give the header the who and the summary of the running revision (task 18). Note: the line
+      went on 2026-11-06, as the last task says.
 - [x] Check the forms in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
 - [x] Read the limits, the defaults, the closed words and the restart mark from the schema of the
@@ -740,6 +730,10 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Send the dry run of the server as "Review and save" opens, with the key of the draft. Show
       the answer, each refusal under its field and the settings that wait for a restart, with
       `checkOutcome`, `checkLines` and their tests. Write ADR-036 (C5).
+- [x] Remove the line of the running revision from the header, with `headerPhrase`, its keys and
+      the read of the newest revisions. Keep "Read again" and the tag of the save. Test that the
+      words hold no `settings.header` and that no query key reads the newest revisions. The
+      maintainer asked for this in feedback on 2026-11-06 (decision 225).
 
 ## Testing
 

@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { families, keys } from "../../../lib/api/keys.ts"
 import { fieldsOf, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
 import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
 import { english, wordsTable } from "../../helpers.ts"
@@ -20,8 +21,8 @@ const BLOCKING = "docs/03-filter/05-blocking-settings.md"
 const TRANSFERS = "docs/06-serve/04-zone-replication.md"
 
 // The rows of the table of zone replication that the settings forms use: the
-// transfers of the DNS page and the header lines of three origins. The other
-// rows are the words of the page of a zone and of History.
+// transfers of the DNS page. The other rows are the words of the page of a
+// zone and of History.
 function transferRows(): [string, string][] {
   return wordsTable(TRANSFERS).filter(([key]) => /^settings(Sections|Fields|TableMembers)?\./.test(key))
 }
@@ -147,5 +148,17 @@ test("the labels of the values use keys of the table", () => {
   for (const key of ["settings.fileLabel"]) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
     assert.ok(table.has(key), `the words table has no ${key}`)
+  }
+})
+
+// The header names the page and its file, with "Read again", and no line of the running revision.
+// The maintainer asked for that line to go on 2026-11-06 (decision 225). The History page shows each
+// revision, so no query reads the newest revisions for a form.
+test("the header of a form shows no line of the running revision", () => {
+  assert.equal(english("settings.header"), undefined)
+  const newest = JSON.stringify(["revisions", "newest"])
+  for (const family of families) assert.notEqual(JSON.stringify(family.key), newest)
+  for (const [name, key] of Object.entries(keys)) {
+    if (Array.isArray(key)) assert.notEqual(JSON.stringify(key), newest, name)
   }
 })

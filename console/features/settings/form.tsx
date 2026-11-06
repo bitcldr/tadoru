@@ -34,7 +34,7 @@ const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node", blocki
 // file.
 const REFUSAL_ID = "settings-refusal"
 
-// A settings form: the header with the running revision and "Read again",
+// A settings form: the header with the name of the file and "Read again",
 // the tabs with their sections, and the save bar. The form keeps one draft
 // for all its tabs (ADR-024). The DNS page and the This node page are this
 // form with another file. The design is in docs/04-server/01-forms.md, under
@@ -45,7 +45,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
   const session = useSession()
   const navigate = useNavigate()
   const form = useSettingsForm(file, scope)
-  const { panel, reading, readAgain, header, fields, noRules, draft, changes, count, edit, discard } = form
+  const { panel, reading, readAgain, fields, noRules, draft, changes, count, edit, discard } = form
   const { conflicts, merged, waiting, pick, saving, save, refusal, unknown, check, startCheck, closeCheck } = form
   const writer = session !== null && canWrite(session.identity.role)
 
@@ -108,21 +108,16 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
 
   return (
     <div className="flex flex-col gap-6 px-4 pt-8 pb-8 md:px-8">
-      <header className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-2xl font-semibold">{t(`settings.${PAGE[file]}.title`)}</h1>
           <p className="text-muted-foreground text-sm">
             {t("settings.fileLabel")} <span className="font-mono">{t(`settings.${PAGE[file]}.file`)}</span>
           </p>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-muted-foreground min-w-0 text-sm break-words tabular-nums">
-            {header === null ? null : t(header.key, header.values)}
-          </p>
-          <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
-            {t("settings.readAgain")}
-          </Button>
-        </div>
+        <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
+          {t("settings.readAgain")}
+        </Button>
       </header>
       {body}
       {writer && count > 0 && draft !== null ? (

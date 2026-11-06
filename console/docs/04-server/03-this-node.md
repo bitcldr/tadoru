@@ -14,11 +14,10 @@ listener or of the log level needs a shell on the server. The user then edits th
 
 ## Routes
 
-| Route                | Role                  | What the page does with the answer                  |
-| -------------------- | --------------------- | --------------------------------------------------- |
-| `GET /api/node`      | Any role              | Shows each setting, with the revision from `ETag`   |
-| `PATCH /api/node`    | `operator` or `admin` | Saves the changed settings                          |
-| `GET /api/revisions` | Any role              | Gives who made the running revision, for the header |
+| Route             | Role                  | What the page does with the answer                           |
+| ----------------- | --------------------- | ------------------------------------------------------------ |
+| `GET /api/node`   | Any role              | Shows each setting, and keeps the tag of `ETag` for the save |
+| `PATCH /api/node` | `operator` or `admin` | Saves the changed settings                                   |
 
 - `readNodeSettings` and `changeNodeSettings` in `lib/api/settings.ts` call them.
 - `node.toml` has no table. `exclude_ports` holds numbers and text: a number for one port, and

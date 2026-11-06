@@ -368,9 +368,9 @@ A revision with the origin `acme` says "Certificate order (ACME)": the server wr
 a DNS check into a zone, to get its own certificate. For these three origins, the server gives the
 zone as the `actor`, and the page shows the word in its place.
 
-The header line of a settings form names the same three origins. `headerPhrase` of
-`features/settings/header.ts` gives `settings.header.byUpdate`, `settings.header.byAcme` and
-`settings.header.byWitness`, as it gives `settings.header.byCluster` for `cluster`.
+The header of a settings form named the same three origins in its line of the running revision.
+That line went on 2026-11-06 (`04-server/01-forms.md`, decision 225), so only the History page
+names them now.
 
 ### The states
 
@@ -441,9 +441,6 @@ The header line of a settings form names the same three origins. `headerPhrase` 
 | `revisions.origin.witness`                             | Serial witness                                                                                                                                                                                                                                                                          |
 | `revisions.origin.dynamic-update`                      | Dynamic update                                                                                                                                                                                                                                                                          |
 | `revisions.origin.acme`                                | Certificate order (ACME)                                                                                                                                                                                                                                                                |
-| `settings.header.byUpdate`                             | Running revision {{revision}}, from a dynamic update: {{summary}}                                                                                                                                                                                                                       |
-| `settings.header.byAcme`                               | Running revision {{revision}}, from a certificate order (ACME): {{summary}}                                                                                                                                                                                                             |
-| `settings.header.byWitness`                            | Running revision {{revision}}, by the serial witness: {{summary}}                                                                                                                                                                                                                       |
 
 The keys `zones.thawFirst`, `zones.gone`, `feedback.back`, `settings.showInHistory`,
 `settings.table.editLabel` and `settings.table.removeLabel` exist already. `{{suffix}}` of the table
@@ -530,7 +527,8 @@ Five lines that this design found, and that it does not change:
 - [x] The History page shows the words of the server for the origins `dynamic-update` and `acme`.
       Give each a word, as task 3 does for `witness`. The header line of a settings form
       (`headerPhrase` of `features/settings/header.ts`) shows the word of the server for
-      `witness`, `dynamic-update` and `acme`. Give each its line there too.
+      `witness`, `dynamic-update` and `acme`. Give each its line there too. Note: the header line
+      went on 2026-11-06 (`04-server/01-forms.md`, decision 225).
 - [x] Give the title of `PanelSection` and of the ANAME table the weight 600 that
       `03-design-system.md` gives every heading (the maintainer, 2026-11-03). Both used 500, as did
       the headings of the Cache, Accounts and History pages and the group titles of the review of

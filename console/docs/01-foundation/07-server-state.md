@@ -365,7 +365,6 @@ family of its routes.
 | `GET /api/cache/...`                                                        | `["cache", name]`, its pages under it                            | no               |
 | `GET /api/server`, `/api/node`, `/api/clients`, the read of `blocking.toml` | `["settings", file]`                                             | yes              |
 | `GET /api/revisions`, a difference                                          | `["revisions", "list"]`, `["revisions", "difference", revision]` | no               |
-| The newest revisions of the header of a settings form                       | `["revisions", "newest"]`                                        | no               |
 | `GET /api/accounts`, the history, tokens                                    | `["accounts", "list"]`, `["accounts", "history"]`, `["tokens"]`  | no               |
 | `GET /api/zones`                                                            | `["zones", "list"]`                                              | no               |
 | `GET /api/zones/{id}`                                                       | `["zones", "one", id]`                                           | yes              |
@@ -403,28 +402,28 @@ whether the key matches exactly or as a prefix:
   query log keeps the real reset.
 - `set` writes the answer of the change into the key, with no read.
 
-| Change                                              | Actions                                                                                                                                                                                     |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Save of `server.toml`, `node.toml`, `blocking.toml` | invalidate `["settings", file]` exact, restart `["revisions", "list"]`, invalidate `["revisions", "newest"]`, invalidate `["health"]`, invalidate `["blocking"]` prefix for `blocking.toml` |
-| Save of the devices (`clients`)                     | invalidate `["settings", "clients"]` exact, restart `["revisions", "list"]`, invalidate `["revisions", "newest"]`, invalidate `["blocking", "search"]` prefix                               |
-| Save of a settings file that gets 409               | invalidate `["settings", file]` exact, so the merge runs on the new read, and invalidate `["revisions", "newest"]`                                                                          |
-| Rollback                                            | reset each family of pages, restart each family that restarts, invalidate every other key except `["openapi"]` and `["session"]`                                                            |
-| Rollback refused, stale or failed                   | restart `["revisions", "list"]`, invalidate `["revisions", "newest"]`. A rollback with no known outcome counts as one that applied                                                          |
-| Blocking switch                                     | set `["blocking", "state"]` from the answer, invalidate `["blocking", "search"]` prefix                                                                                                     |
-| Blocking switch that fails                          | invalidate `["blocking", "state"]` exact, because the change stopped the read in flight, and invalidate `["blocking", "search"]` prefix                                                     |
-| Refresh, accept, "Refresh all" of blocklists        | invalidate `["blocking", "sources"]` exact, invalidate `["health"]`, invalidate `["blocking", "search"]` prefix                                                                             |
-| Flush of the cache                                  | reset `["cache"]` prefix                                                                                                                                                                    |
-| Clear of the query log                              | reset `["queries"]` prefix, invalidate `["stats"]` prefix                                                                                                                                   |
-| Account added, changed, removed, a password set     | invalidate `["accounts", "list"]` and `["tokens"]` exact, restart `["accounts", "history"]`                                                                                                 |
-| Token added, revoked                                | the same: the history holds each change of a token                                                                                                                                          |
-| Account removed or token revoked: 404 or no answer  | the same, because the row is gone or may be. A refusal changes nothing                                                                                                                      |
-| Zone added, made from a file, removed from the list | invalidate `["zones", "list"]` exact, restart `["revisions", "list"]`, invalidate `["revisions", "newest"]`                                                                                 |
-| Zone turned, frozen, or removed on its page         | invalidate `["zones", "list"]` and `["zones", "one", id]` exact, restart `["revisions", "list"]`, invalidate `["revisions", "newest"]`                                                      |
-| Zone thawed, or its records replaced                | the same, and reset `["zones", "records", id]`                                                                                                                                              |
-| A zone action refused, or with no answer            | the actions of its change, so a stale tag reads the zone again                                                                                                                              |
-| A zone action that gets 404                         | nothing on the page of the zone, which goes back to the list. From the list, its actions                                                                                                    |
-| Records of a zone                                   | invalidate `["zones", "one", id]` and `["zones", "list"]` exact, reset `["zones", "records", id]`                                                                                           |
-| Login, setup, log out                               | "The end of a session"                                                                                                                                                                      |
+| Change                                              | Actions                                                                                                                                               |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Save of `server.toml`, `node.toml`, `blocking.toml` | invalidate `["settings", file]` exact, restart `["revisions", "list"]`, invalidate `["health"]`, invalidate `["blocking"]` prefix for `blocking.toml` |
+| Save of the devices (`clients`)                     | invalidate `["settings", "clients"]` exact, restart `["revisions", "list"]`, invalidate `["blocking", "search"]` prefix                               |
+| Save of a settings file that gets 409               | invalidate `["settings", file]` exact, so the merge runs on the new read                                                                              |
+| Rollback                                            | reset each family of pages, restart each family that restarts, invalidate every other key except `["openapi"]` and `["session"]`                      |
+| Rollback refused, stale or failed                   | restart `["revisions", "list"]`. A rollback with no known outcome counts as one that applied                                                          |
+| Blocking switch                                     | set `["blocking", "state"]` from the answer, invalidate `["blocking", "search"]` prefix                                                               |
+| Blocking switch that fails                          | invalidate `["blocking", "state"]` exact, because the change stopped the read in flight, and invalidate `["blocking", "search"]` prefix               |
+| Refresh, accept, "Refresh all" of blocklists        | invalidate `["blocking", "sources"]` exact, invalidate `["health"]`, invalidate `["blocking", "search"]` prefix                                       |
+| Flush of the cache                                  | reset `["cache"]` prefix                                                                                                                              |
+| Clear of the query log                              | reset `["queries"]` prefix, invalidate `["stats"]` prefix                                                                                             |
+| Account added, changed, removed, a password set     | invalidate `["accounts", "list"]` and `["tokens"]` exact, restart `["accounts", "history"]`                                                           |
+| Token added, revoked                                | the same: the history holds each change of a token                                                                                                    |
+| Account removed or token revoked: 404 or no answer  | the same, because the row is gone or may be. A refusal changes nothing                                                                                |
+| Zone added, made from a file, removed from the list | invalidate `["zones", "list"]` exact, restart `["revisions", "list"]`                                                                                 |
+| Zone turned, frozen, or removed on its page         | invalidate `["zones", "list"]` and `["zones", "one", id]` exact, restart `["revisions", "list"]`                                                      |
+| Zone thawed, or its records replaced                | the same, and reset `["zones", "records", id]`                                                                                                        |
+| A zone action refused, or with no answer            | the actions of its change, so a stale tag reads the zone again                                                                                        |
+| A zone action that gets 404                         | nothing on the page of the zone, which goes back to the list. From the list, its actions                                                              |
+| Records of a zone                                   | invalidate `["zones", "one", id]` and `["zones", "list"]` exact, reset `["zones", "records", id]`                                                     |
+| Login, setup, log out                               | "The end of a session"                                                                                                                                |
 
 The rollback comes from the list `families` of `lib/api/keys.ts`. Each family there is plain, a
 family of pages, a family that restarts, or kept. The families that restart are the revisions
@@ -663,7 +662,9 @@ gives the new path of each file.
       again with each read of the file before. `tests/lib/api/revisions.test.ts` holds the key and
       the read of `newestRevisionsQuery`. `tests/features/history/reads.test.ts` holds both moves:
       the History page opened from a form is pending with no data, and a form opened from the
-      History page with two pages sends one `GET /api/revisions?limit=200`.
+      History page with two pages sends one `GET /api/revisions?limit=200`. Note: the form reads
+      no revisions since 2026-11-06, so `newestRevisionsQuery`, its key and these tests went
+      (`04-server/01-forms.md`, decision 225).
 - [x] Move the read of the difference of a rollback, `readDifference` in
       `features/history/roll-back.tsx`, its first page and "more", onto an infinite query under
       `["revisions", "difference", revision]`, with the cursor of the difference as its page
@@ -734,17 +735,12 @@ gives the new path of each file.
 - `tests/features/zones/reads.test.ts`: `askRemoval` reads the zone under its key at each ask and
   asks with its tag, a zone that is gone reads the list again, a failure and an answer with no tag
   toast, and a page that closes or a cancel of the cache stops the read and gets nothing.
-- `tests/lib/api/revisions.test.ts`: the newest revisions read the first page under
-  `["revisions", "newest"]`, and a failed read throws. `tests/features/settings/reads.test.ts`: a
-  saved save reads the newest revisions of the header again.
 - `tests/features/history/reads.test.ts`: the preview reads its first page under the key of the
   revision and each next page after the last, keeps its files while a next page reads, keeps
   them with the problem of a failed next page, and gives `unknown` for a first page of 404. A
   next page of another running revision, or a 503 `unavailable`, reads the first page alone
   again. A question closed and asked again about the same revision reads its first page alone,
-  and a failed read again shows its failure, not the files before. The History page opened from
-  a settings form shows its own loading state, and a form opened from the History page reads
-  only the newest page.
+  and a failed read again shows its failure, not the files before.
 - `tests/lib/api/session.test.ts`: a login runs as a mutation, fills the store, and leaves the
   cache with its password. A refused login and a setup leave the cache too, and the setup leaves
   the store empty. A log out runs as a mutation and clears the store.

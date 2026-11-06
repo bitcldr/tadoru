@@ -6,16 +6,13 @@ import { useApi } from "@/contexts/api"
 import { useUnsaved } from "@/contexts/unsaved"
 import { nodeSaved } from "@/hooks/use-node-name"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { newestRevisionsQuery, type Revision } from "@/lib/api/revisions"
 import { type Settings, settingsQuery } from "@/lib/api/settings"
 import { notify, type ToastAction } from "@/lib/feedback/toast"
-import type { Phrase } from "@/lib/phrase"
 import { type Panel, panelOf } from "@/lib/polling/panel"
 import { type Choice, type Conflict, editConflict, pickValue, waiting } from "@/lib/drafts/conflicts"
 import { editInDraft, hiddenKeys, settleDraft } from "@/features/settings/blocking"
 import { changesOf, type Changes, type Draft, type Pending } from "@/lib/drafts/draft"
 import { type Field, fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
-import { headerPhrase } from "@/features/settings/header"
 import {
   afterCheck,
   afterReadRun,
@@ -40,9 +37,6 @@ export type SettingsForm = {
   panel: Panel<Settings<Answer>>
   reading: boolean
   readAgain: () => void
-  // The line of the running revision: "Running revision 43, by dana: set
-  // max_retries to 4 in server.toml". Null before the first read.
-  header: Phrase | null
   // The fields of the file, in the order of the page, each with the rules
   // of the schema of the server.
   fields: Field[]
@@ -86,9 +80,6 @@ export type SettingsForm = {
 }
 
 const NO_CHANGES: Changes = { changes: [], errors: {} }
-
-// The header before the first read of the revisions.
-const NO_REVISIONS: readonly Revision[] = []
 
 // The state of one settings form: the query of the file, the draft, and the
 // count of changes. Each new answer of the query runs takeRead, so "Read
@@ -170,16 +161,7 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   const query = useQuery(settingsQuery(file))
   const reading = query.isFetching
   const { refetch } = query
-  // The newest rows of GET /api/revisions, for the who and the summary of
-  // the header. They read on open, on "Read again", and after a save or a
-  // conflict (afterChange). A failed read keeps the rows before, and the
-  // header then gives the revision alone.
-  const { data: newest, refetch: listAgain } = useQuery(newestRevisionsQuery())
-  const revisions = newest ?? NO_REVISIONS
-  const readAgain = useCallback(() => {
-    void refetch()
-    void listAgain()
-  }, [refetch, listAgain])
+  const readAgain = useCallback(() => void refetch(), [refetch])
   const read: Settings<Answer> | undefined = query.data
   const panel = panelOf({ data: read, error: query.error })
   const updatedAt = query.dataUpdatedAt
@@ -223,8 +205,6 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
 
   const changes = useMemo(() => (draft ? changesOf(draft, rules) : NO_CHANGES), [draft, rules])
   const count = draft ? changeCount(draft) : 0
-  const revision = draft?.revision ?? null
-  const header = useMemo(() => (revision === null ? null : headerPhrase(revision, revisions)), [revision, revisions])
   const waitingKeys = useMemo(() => waiting(conflicts), [conflicts])
   useUnsaved(count)
 
@@ -340,7 +320,6 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
     panel,
     reading,
     readAgain,
-    header,
     fields,
     noRules: api.kind === "error",
     draft,

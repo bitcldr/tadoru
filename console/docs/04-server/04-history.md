@@ -159,8 +159,7 @@ The design stays small, so a change after the review is cheap.
 ### The pages
 
 - The list is the infinite query `revisionsQuery` of `features/history/reads.ts`. The page reads
-  the first page with `limit=200` (`FIRST_PAGE` of `lib/api/revisions.ts`, which the header of a
-  settings form reads too).
+  the first page with `limit=200` (`FIRST_PAGE` of `lib/api/revisions.ts`).
 - "Load older revisions" under the table reads the page below the smallest revision loaded, with
   `before` and `limit=200` (`pageBelow` of `lib/older-pages.ts`). `pagesLoaded` puts its rows
   under the rows loaded, and a row that is there already does not come twice.
@@ -341,7 +340,8 @@ The design stays small, so a change after the review is cheap.
 
 - [x] Write `readRevisions` and `rollBack`, with their tests (task 3).
 - [x] Write `revisionRows`, `runningRevision`, `canRollBack`, the words of the rollback and the
-      header line of a form, with their tests. Write ADR-026 (task 17).
+      header line of a form, with their tests. Write ADR-026 (task 17). Note: the header line of
+      a form went on 2026-11-06 (`04-server/01-forms.md`, decision 225).
 - [x] Build the page with "Read again", the table, the phone layout, the rollback, the row of
       `?revision=`, and the loading, empty and error states. Write the words test and
       `manual/history.md` (task 18).

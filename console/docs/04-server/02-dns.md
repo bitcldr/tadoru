@@ -14,12 +14,11 @@ size or of a forwarder needs a shell on the server. The user then edits the TOML
 
 ## Routes
 
-| Route                    | Role                  | What the page does with the answer                  |
-| ------------------------ | --------------------- | --------------------------------------------------- |
-| `GET /api/server`        | Any role              | Shows each setting, with the revision from `ETag`   |
-| `PATCH /api/server`      | `operator` or `admin` | Saves the changed settings                          |
-| `POST /api/server/check` | `operator` or `admin` | Checks the changes in the review, and saves nothing |
-| `GET /api/revisions`     | Any role              | Gives who made the running revision, for the header |
+| Route                    | Role                  | What the page does with the answer                           |
+| ------------------------ | --------------------- | ------------------------------------------------------------ |
+| `GET /api/server`        | Any role              | Shows each setting, and keeps the tag of `ETag` for the save |
+| `PATCH /api/server`      | `operator` or `admin` | Saves the changed settings                                   |
+| `POST /api/server/check` | `operator` or `admin` | Checks the changes in the review, and saves nothing          |
 
 - `readServerSettings`, `changeServerSettings` and `checkServerSettings` in `lib/api/settings.ts`
   call them.

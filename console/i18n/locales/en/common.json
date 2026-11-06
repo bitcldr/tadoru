@@ -136,16 +136,6 @@
   },
   "settings": {
     "readAgain": "Read again",
-    "header": {
-      "revision": "Running revision {{revision}}",
-      "byActor": "Running revision {{revision}}, by {{actor}}: {{summary}}",
-      "byFile": "Running revision {{revision}}, edited in the file on the server: {{summary}}",
-      "byCluster": "Running revision {{revision}}, from the cluster: {{summary}}",
-      "byUpdate": "Running revision {{revision}}, from a dynamic update: {{summary}}",
-      "byAcme": "Running revision {{revision}}, from a certificate order (ACME): {{summary}}",
-      "byWitness": "Running revision {{revision}}, by the serial witness: {{summary}}",
-      "byOther": "Running revision {{revision}}, {{origin}}: {{summary}}"
-    },
     "tabs": "Groups of settings",
     "tabMark": {
       "changed": "Has changes",

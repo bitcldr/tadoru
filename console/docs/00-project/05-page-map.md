@@ -231,8 +231,8 @@ problem document that names the setting.
 
 ```
 +----------------------------------------------------------------------------+
-| DNS                                  server.toml, shared by every node     |
-| Revision 41, saved by dana at 21:02                                        |
+| DNS                                                         [Read again]   |
+| File server.toml, shared by every node                                     |
 +----------------------------------------------------------------------------+
 | [Resolving] [Cache and DNSSEC *] [Safety] [Query log and privacy] [Zones]  |
 | Cache                                                                      |
@@ -247,8 +247,9 @@ problem document that names the setting.
 
 ### The page
 
-- The header names the file, says whether every node shares it, and gives the revision that the
-  form shows.
+- The header names the file and says whether every node shares it. The maintainer changed this
+  part on 2026-11-06 (decision 225). The header gives no revision, and the History page shows
+  each one.
 - The maintainer changed this part on 2026-10-18 (ADR-024). The sections are in tabs, and each
   tab groups related sections. Inside a tab, each section keeps its heading. A tab with a change,
   an error or a conflict shows a mark. The address keeps the active tab, such as `?tab=privacy`.

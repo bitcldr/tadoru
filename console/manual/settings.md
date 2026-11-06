@@ -19,17 +19,13 @@ read again by itself.
 
 ### The header
 
-The header gives the name of the page and the file that the page shows. The line under it gives
-the running revision, who made it and what changed, for example "Running revision 41, by dana:
-set max_retries to 4 in server.toml". If nobody made the change in the console or through the
-API, the line names where it came from: "edited in the file on the server", "from the cluster",
-"from a dynamic update", "from a certificate order (ACME)" or "by the serial witness". A revision
-is one saved version of all the settings files of the server. The number goes up by one at each
-change. The running revision is the one that the server uses now. A change of any settings file
-makes a new revision. So the number can change after a change of another file.
+The header gives the name of the page and the file that the page shows. On the right is "Read
+again". Click it to read the file again, for example after somebody changed it on the server.
 
-On the right is "Read again". Click it to read the file again, for example after somebody changed
-it on the server.
+A revision is one saved version of all the settings files of the server. The number goes up by one
+at each change. The running revision is the one that the server uses now. A change of any settings
+file makes a new revision. The header does not show the revision. To see who made each revision
+and what it changed, open the [History](history.md) page.
 
 ### The tabs
 
@@ -196,7 +192,7 @@ read does not come, click "Read again".
 When the save works, a message says "Changes saved as revision 42". Click "Show in History" in the
 message to open the row of that revision on the [History](history.md) page. If you made a new
 change after the save, the console asks first, as it does for a link in the sidebar. The form
-shows your saved values with the new revision at once, then reads the file again. The values of
+shows your saved values at once, then reads the file again. The values of
 the server then replace them. A new save waits for that read.
 
 If you turned off "Store the names" or "Store the clients", another message can say "The query
@@ -456,8 +452,9 @@ The review list marks these three settings with "Applies after a restart". When 
 server answers, the marks follow its list, so a change that applies at once loses its mark. The server saves the new
 value at once, but it uses the value only after the next restart.
 
-A save on this page makes a new revision of all the settings files. So after a save here, the DNS
-page shows the new revision number too.
+A save on this page makes a new revision of all the settings files, and the History page shows
+it. If the DNS page was open before the save, its next save meets the new revision. It then says
+"Another change came first" and keeps your changes on top of the new revision.
 
 ## The Blocking page
 

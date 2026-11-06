@@ -16,12 +16,11 @@ hand.
 
 ## Routes
 
-| Route                      | Role                  | What the page does with the answer                |
-| -------------------------- | --------------------- | ------------------------------------------------- |
-| `GET /api/blocking`        | Any role              | Shows each setting, with the revision from `ETag` |
-| `PATCH /api/blocking`      | `operator` or `admin` | Saves the changed settings                        |
-| `POST /api/blocking/check` | `operator` or `admin` | Checks the changes in the review                  |
-| `GET /api/revisions`       | Any role              | Gives who made the running revision, the header   |
+| Route                      | Role                  | What the page does with the answer                           |
+| -------------------------- | --------------------- | ------------------------------------------------------------ |
+| `GET /api/blocking`        | Any role              | Shows each setting, and keeps the tag of `ETag` for the save |
+| `PATCH /api/blocking`      | `operator` or `admin` | Saves the changed settings                                   |
+| `POST /api/blocking/check` | `operator` or `admin` | Checks the changes in the review                             |
 
 - `GET /api/blocking` answers every key. The two addresses and the six gates read `null` where the
   file leaves them out. A server with no `blocking.toml` answers every default.
@@ -45,7 +44,7 @@ hand.
 ## Design
 
 The page is `SettingsForm` with the file `blocking`, scoped to the single settings. Its header says
-"Blocking", "blocking.toml, shared by every node", and the revision.
+"Blocking" and "blocking.toml, shared by every node".
 
 | Tab     | Section          | Settings                                                    |
 | ------- | ---------------- | ----------------------------------------------------------- |
