@@ -234,3 +234,85 @@ async fn the_open_routes_answer_accounts_busy_while_the_store_is_held() {
     .await;
     assert_eq!(status, 200, "{detail}");
 }
+
+/// Each route of the accounts and of the tokens reads the store through the places, once in the
+/// handler. The proofs of the caller are not counted yet: they still read on the request thread.
+/// Break: a handler that reads `state.auth` itself, such as `state.auth.accounts()`. Its count is
+/// then 0.
+#[tokio::test]
+async fn each_account_route_reads_through_the_bound() {
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let router = crate::testing::router(state.clone(), crate::Door::Socket);
+    let bearer = format!("Bearer {}", crate::testing::TOKEN);
+    let with = |method: &str, uri: &str, body: Option<serde_json::Value>| {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", &bearer);
+        match body {
+            Some(body) => request
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string())),
+            None => request.body(Body::empty()),
+        }
+        .unwrap()
+    };
+    let cases = [
+        (with("GET", "/api/accounts", None), 200, 1),
+        (with("GET", "/api/accounts/history", None), 200, 1),
+        (with("GET", "/api/tokens", None), 200, 1),
+        (with("DELETE", "/api/tokens/nosuchtoken", None), 404, 1),
+        (
+            with(
+                "PATCH",
+                "/api/accounts/nosuchaccount",
+                Some(serde_json::json!({"display": "X"})),
+            ),
+            404,
+            1,
+        ),
+        (with("DELETE", "/api/accounts/nosuchaccount", None), 404, 1),
+        (
+            with(
+                "PUT",
+                "/api/accounts/nosuchaccount/password",
+                Some(serde_json::json!({"password": "a long enough passphrase"})),
+            ),
+            404,
+            1,
+        ),
+        (with("GET", "/api/setup", None), 200, 1),
+        (
+            json(
+                "POST",
+                "/api/setup",
+                &serde_json::json!({
+                    "token": crate::testing::TOKEN,
+                    "user": "alice",
+                    "password": "a long enough passphrase",
+                }),
+            ),
+            401,
+            1,
+        ),
+        (
+            json(
+                "POST",
+                "/api/session",
+                &serde_json::json!({"user": "tester", "password": "not the password at all"}),
+            ),
+            401,
+            1,
+        ),
+    ];
+    for (request, status, reads) in cases {
+        let what = format!("{} {}", request.method(), request.uri());
+        let before = started(&state);
+        let (answered, _, detail) = sent(&router, request).await;
+        assert_eq!(
+            (answered, started(&state) - before),
+            (status, reads),
+            "{what}: {detail}"
+        );
+    }
+}

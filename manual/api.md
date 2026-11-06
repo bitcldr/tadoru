@@ -2267,6 +2267,7 @@ This takes no parameters and no body.
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2360,6 +2361,7 @@ Role: `admin`.
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2413,7 +2415,7 @@ Role: `admin`.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X DELETE --unix-socket $S -H "$A" \
@@ -2447,7 +2449,7 @@ Role: `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name or a role the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -2499,7 +2501,7 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A password too short to be one |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -2525,6 +2527,7 @@ This takes no parameters and no body.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2602,7 +2605,7 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X DELETE --unix-socket $S -H "$A" \

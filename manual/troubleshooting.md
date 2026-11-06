@@ -2894,7 +2894,8 @@ of 35 seconds answers 503.
 ## The API answers accounts-busy
 
 A request that reads the accounts in `auth.sqlite` answers 503 `accounts-busy` when the read does
-not end within 3 seconds. The state of setup, a setup token and a login read them. Nothing changed,
+not end within 3 seconds. The lists of the accounts, of their history and of the tokens read them,
+and so do a change of an account, the state of setup, a setup token and a login. Nothing changed,
 so send the request again in a moment.
 
 The read waits on a thread of its own, so it holds none of the workers that answer DNS and the
