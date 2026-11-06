@@ -125,6 +125,9 @@ The design stays small, so a change after the review is cheap.
   keeps the old guess: the newest `activated` row. When any row carries the field, only the
   field counts.
 - A `failed` row shows its `problem` under it, in the words of the server.
+- `stateInfoKey(word)` gives the tip of a state word, and the table shows it in a `CodeTip`. Only
+  "Refused" has one, `revisions.stateInfo.refused`, because the word alone does not say that the
+  settings did not change, where the reason shows, or that a rollback cannot reach the revision.
 - The table uses TanStack Table. On a phone, each row stacks: the revision, the state and the
   time on the first line, then who, then what changed.
 
@@ -336,6 +339,13 @@ The design stays small, so a change after the review is cheap.
 | `revisions.preview.more`             | Show more files                                                                                                                                    |
 | `revisions.preview.note`             | This list does not show a change of a zone serial. The server can still refuse the rollback, for example for a frozen zone.                        |
 
+The tip of the table below says what its word means for a user who does not know DNS well, with
+an example (decision 241).
+
+| Key                           | Text                                                                                                                                                                                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revisions.stateInfo.refused` | The server checked this change and did not run it, so the settings did not change. The line under the row says why, and a rollback cannot go back to this revision. For example, a change that removes a list that a group of devices still names is refused. |
+
 ## Tasks
 
 - [x] Write `readRevisions` and `rollBack`, with their tests (task 3).
@@ -366,6 +376,9 @@ The design stays small, so a change after the review is cheap.
       changes in its question, and send the `tag` of the preview in `If-Match`, with the tests of
       `features/history/preview.ts`. Write ADR-039, update `manual/history.md`, and add the C8 row
       of the preview to `server-requests.md`, which stays until the server release.
+- [x] Give "Refused" a tip, `stateInfoKey` of `features/history/view.ts` in a `CodeTip`, that says
+      the settings did not change, where the reason shows, and that a rollback cannot reach the
+      revision (the maintainer, 2026-11-06, decision 241).
 
 ## Testing
 

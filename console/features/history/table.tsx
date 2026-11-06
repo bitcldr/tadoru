@@ -2,10 +2,11 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { type ReactNode, useId, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { CodeTip } from "@/components/feedback/code-tip"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { WhatCell } from "@/features/history/what"
 import { textOf } from "@/lib/phrase"
-import type { RevisionRow, StateWord } from "@/features/history/view"
+import { type RevisionRow, stateInfoKey, type StateWord } from "@/features/history/view"
 
 const STATE_CLASS: Readonly<Record<StateWord["color"], string>> = {
   pine: "text-pine",
@@ -99,7 +100,12 @@ export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
           header: t("revisions.state"),
           cell: ({ row }) => {
             const word = row.original.state
-            return <span className={STATE_CLASS[word.color]}>{t(word.key, word.values)}</span>
+            const info = stateInfoKey(word)
+            return (
+              <CodeTip info={info === null ? null : t(info)} className={STATE_CLASS[word.color]}>
+                {t(word.key, word.values)}
+              </CodeTip>
+            )
           },
         }),
       ]),

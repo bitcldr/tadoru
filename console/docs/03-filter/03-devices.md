@@ -356,119 +356,125 @@ draft in the order of the file. Each text is a `Phrase`.
 
 ### Words on the screen
 
-| Key                          | Text                                                                                                                          |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `devices.title`              | Devices                                                                                                                       |
-| `devices.intro`              | The devices that the server names, and the policy of each group.                                                              |
-| `devices.readAgain`          | Read again                                                                                                                    |
-| `devices.addDevice`          | Add a device                                                                                                                  |
-| `devices.addGroup`           | Add a group                                                                                                                   |
-| `devices.useBuiltIn`         | Use the built-in policy                                                                                                       |
-| `devices.editTitle`          | Edit {{name}}                                                                                                                 |
-| `devices.edit`               | Edit                                                                                                                          |
-| `devices.remove`             | Remove                                                                                                                        |
-| `devices.undo`               | Undo                                                                                                                          |
-| `devices.rowActions`         | Actions of {{name}}                                                                                                           |
-| `devices.searchLists`        | Search lists for this device                                                                                                  |
-| `devices.mark.new`           | new                                                                                                                           |
-| `devices.mark.changed`       | changed                                                                                                                       |
-| `devices.mark.removed`       | removed                                                                                                                       |
-| `devices.device`             | Device                                                                                                                        |
-| `devices.group`              | Group                                                                                                                         |
-| `devices.pickedBy`           | Picked by                                                                                                                     |
-| `devices.arrivedOn`          | Arrived on                                                                                                                    |
-| `devices.queriesOf`          | Show the queries of {{address}}                                                                                               |
-| `devices.everyOther`         | Every other device                                                                                                            |
-| `devices.unnamed`            | No devices are named yet.                                                                                                     |
-| `devices.unnamedViewer`      | An operator or an admin can name them on this page.                                                                           |
-| `devices.groupsTable`        | Groups                                                                                                                        |
-| `devices.groups.devices`     | Devices                                                                                                                       |
-| `devices.groups.blocking`    | Blocking                                                                                                                      |
-| `devices.groups.lists`       | Lists                                                                                                                         |
-| `devices.groups.rules`       | Own rules                                                                                                                     |
-| `devices.groups.answer`      | Answer                                                                                                                        |
-| `devices.blockingOn`         | On                                                                                                                            |
-| `devices.blockingOff`        | Off                                                                                                                           |
-| `devices.allLists`           | All lists                                                                                                                     |
-| `devices.noLists`            | No lists                                                                                                                      |
-| `devices.ownRules`           | {{blocks, number}} blocked, {{allows, number}} allowed                                                                        |
-| `devices.noRules`            | None                                                                                                                          |
-| `devices.mode.default`       | Default                                                                                                                       |
-| `devices.mode.zero`          | Zero address                                                                                                                  |
-| `devices.mode.nodata`        | No data                                                                                                                       |
-| `devices.mode.nxdomain`      | NXDOMAIN                                                                                                                      |
-| `devices.mode.address`       | Address                                                                                                                       |
-| `devices.mode.other`         | {{mode}}                                                                                                                      |
-| `devices.answer.zero`        | Zero address, the address 0.0.0.0 or ::                                                                                       |
-| `devices.answer.nodata`      | No data, the name has no address of that type                                                                                 |
-| `devices.answer.nxdomain`    | NXDOMAIN, the name does not exist                                                                                             |
-| `devices.answer.address`     | Address, the addresses below                                                                                                  |
-| `devices.also`               | Also:                                                                                                                         |
-| `devices.part.cnameOn`       | Tests the names inside an answer.                                                                                             |
-| `devices.part.cnameOff`      | Does not test the names inside an answer.                                                                                     |
-| `devices.part.canaryOn`      | Tells Firefox that this network filters DNS.                                                                                  |
-| `devices.part.canaryOff`     | Does not tell Firefox that this network filters DNS.                                                                          |
-| `devices.part.relayBlock`    | Blocks Private Relay.                                                                                                         |
-| `devices.part.relayAllow`    | Allows Private Relay.                                                                                                         |
-| `devices.part.relayOther`    | Private Relay: {{value}}                                                                                                      |
-| `devices.form.name`          | Name                                                                                                                          |
-| `devices.form.nameHelp`      | Lower case letters, digits and hyphens. The query log shows it.                                                               |
-| `devices.form.renameHelp`    | A new name shows on new queries only. The query log keeps the old name on the old ones.                                       |
-| `devices.form.addresses`     | Addresses                                                                                                                     |
-| `devices.form.addressesHelp` | One address on each line.                                                                                                     |
-| `devices.form.subnets`       | Subnets                                                                                                                       |
-| `devices.form.subnetsHelp`   | One subnet on each line, such as 192.168.20.0/24.                                                                             |
-| `devices.form.arrivedOn`     | Listening addresses of this server                                                                                            |
-| `devices.form.arrivedOnHelp` | A query that arrives on one of these addresses of this server is this device. Use it to name a network rather than a machine. |
-| `devices.form.notInFile`     | {{name}} (not in this file)                                                                                                   |
-| `devices.form.blocking`      | Block for this group                                                                                                          |
-| `devices.form.blockingOff`   | The server blocks nothing for the devices of this group, also not the names below.                                            |
-| `devices.form.lists`         | Lists                                                                                                                         |
-| `devices.form.allLists`      | Every list, also the ones added later                                                                                         |
-| `devices.form.namedLists`    | Only these lists                                                                                                              |
-| `devices.form.noLists`       | No lists. The server still blocks the names below and those of the Rules page.                                                |
-| `devices.form.listsFailed`   | The lists did not load.                                                                                                       |
-| `devices.form.blocked`       | Blocked names                                                                                                                 |
-| `devices.form.allowed`       | Allowed names                                                                                                                 |
-| `devices.form.namesHelp`     | One name on each line. A name covers the names under it.                                                                      |
-| `devices.form.answer`        | Answer to a blocked name                                                                                                      |
-| `devices.form.answerFile`    | The answer of blocking.toml                                                                                                   |
-| `devices.form.block_v4`      | IPv4 address                                                                                                                  |
-| `devices.form.block_v6`      | IPv6 address                                                                                                                  |
-| `devices.form.more`          | More of the answer                                                                                                            |
-| `devices.form.asFile`        | As blocking.toml says                                                                                                         |
-| `devices.form.cname`         | Test the names inside an answer                                                                                               |
-| `devices.form.canary`        | Tell Firefox that this network filters DNS                                                                                    |
-| `devices.form.relay`         | Private Relay of Apple                                                                                                        |
-| `devices.form.choice.yes`    | Yes                                                                                                                           |
-| `devices.form.choice.no`     | No                                                                                                                            |
-| `devices.form.choice.block`  | Block                                                                                                                         |
-| `devices.form.choice.allow`  | Allow                                                                                                                         |
-| `devices.form.nameRule`      | Use lower case letters, digits and hyphens, 40 characters at most.                                                            |
-| `devices.form.nameDefault`   | The name default is for every other device. Pick another name.                                                                |
-| `devices.form.nameTaken`     | Another device has this name. Pick another name.                                                                              |
-| `devices.form.noSelector`    | Give the device an address, a subnet or a listening address.                                                                  |
-| `devices.form.tooMany`       | A device takes {{most, number}} addresses, subnets and listening addresses at most. Remove some, or name a subnet.            |
-| `devices.form.groupDefault`  | The group default is always there. Edit its row instead.                                                                      |
-| `devices.form.groupTaken`    | Another group has this name. Pick another name.                                                                               |
-| `devices.form.tooManyNames`  | A field holds {{most, number}} names at most. Remove some names.                                                              |
-| `devices.form.addressNeeded` | Give the answer an IPv4 address, an IPv6 address or both.                                                                     |
-| `devices.removeDevice`       | Remove {{name}}?                                                                                                              |
-| `devices.removeDeviceLine`   | After the save, the queries of this device show as Every other device.                                                        |
-| `devices.removeGroup`        | Remove {{name}}?                                                                                                              |
-| `devices.removeGroupLine`    | After the save, the policy of this group is gone.                                                                             |
-| `devices.groupInUse`         | {{name}} still has {{count, number}} devices                                                                                  |
-| `devices.groupInUseLine`     | Move {{devices}} to another group first. The server refuses a device whose group is gone.                                     |
-| `devices.patternNames`       | A pattern of the Rules page names {{name}}. The server refuses the save until the pattern stops naming it.                    |
-| `devices.builtIn`            | Use the built-in policy for default?                                                                                          |
-| `devices.builtInLine`        | After the save, the group default uses every list and the answer of blocking.toml.                                            |
-| `devices.conflict`           | Another change of clients.toml came first, in revision {{revision}}.                                                          |
-| `devices.keepMine`           | Keep your list                                                                                                                |
-| `devices.takeTheirs`         | Take the list of revision {{revision}}                                                                                        |
-| `devices.pickFirst`          | Pick a list first above each table that shows a newer revision.                                                               |
-| `devices.reviewAbout`        | "Save changes" sends each list of clients.toml that changed to the server.                                                    |
-| `devices.comments`           | Comments of the file stay in place. A removal can leave one above another entry. Comments in an entry are lost.               |
-| `devices.toRules`            | Open the Rules page                                                                                                           |
+| Key                          | Text                                                                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `devices.title`              | Devices                                                                                                            |
+| `devices.intro`              | The devices that the server names, and the policy of each group.                                                   |
+| `devices.readAgain`          | Read again                                                                                                         |
+| `devices.addDevice`          | Add a device                                                                                                       |
+| `devices.addGroup`           | Add a group                                                                                                        |
+| `devices.useBuiltIn`         | Use the built-in policy                                                                                            |
+| `devices.editTitle`          | Edit {{name}}                                                                                                      |
+| `devices.edit`               | Edit                                                                                                               |
+| `devices.remove`             | Remove                                                                                                             |
+| `devices.undo`               | Undo                                                                                                               |
+| `devices.rowActions`         | Actions of {{name}}                                                                                                |
+| `devices.searchLists`        | Search lists for this device                                                                                       |
+| `devices.mark.new`           | new                                                                                                                |
+| `devices.mark.changed`       | changed                                                                                                            |
+| `devices.mark.removed`       | removed                                                                                                            |
+| `devices.device`             | Device                                                                                                             |
+| `devices.group`              | Group                                                                                                              |
+| `devices.pickedBy`           | Picked by                                                                                                          |
+| `devices.arrivedOn`          | Arrived on                                                                                                         |
+| `devices.queriesOf`          | Show the queries of {{address}}                                                                                    |
+| `devices.everyOther`         | Every other device                                                                                                 |
+| `devices.unnamed`            | No devices are named yet.                                                                                          |
+| `devices.unnamedViewer`      | An operator or an admin can name them on this page.                                                                |
+| `devices.groupsTable`        | Groups                                                                                                             |
+| `devices.groups.devices`     | Devices                                                                                                            |
+| `devices.groups.blocking`    | Blocking                                                                                                           |
+| `devices.groups.lists`       | Lists                                                                                                              |
+| `devices.groups.rules`       | Own rules                                                                                                          |
+| `devices.groups.answer`      | Answer                                                                                                             |
+| `devices.blockingOn`         | On                                                                                                                 |
+| `devices.blockingOff`        | Off                                                                                                                |
+| `devices.allLists`           | All lists                                                                                                          |
+| `devices.noLists`            | No lists                                                                                                           |
+| `devices.ownRules`           | {{blocks, number}} blocked, {{allows, number}} allowed                                                             |
+| `devices.noRules`            | None                                                                                                               |
+| `devices.mode.default`       | Default                                                                                                            |
+| `devices.mode.zero`          | Zero address                                                                                                       |
+| `devices.mode.nodata`        | No data                                                                                                            |
+| `devices.mode.nxdomain`      | NXDOMAIN                                                                                                           |
+| `devices.mode.address`       | Address                                                                                                            |
+| `devices.mode.other`         | {{mode}}                                                                                                           |
+| `devices.answer.zero`        | Zero address, the address 0.0.0.0 or ::                                                                            |
+| `devices.answer.nodata`      | No data, the name has no address of that type                                                                      |
+| `devices.answer.nxdomain`    | NXDOMAIN, the name does not exist                                                                                  |
+| `devices.answer.address`     | Address, the addresses below                                                                                       |
+| `devices.also`               | Also:                                                                                                              |
+| `devices.part.cnameOn`       | Tests the names inside an answer.                                                                                  |
+| `devices.part.cnameOff`      | Does not test the names inside an answer.                                                                          |
+| `devices.part.canaryOn`      | Tells Firefox that this network filters DNS.                                                                       |
+| `devices.part.canaryOff`     | Does not tell Firefox that this network filters DNS.                                                               |
+| `devices.part.relayBlock`    | Blocks Private Relay.                                                                                              |
+| `devices.part.relayAllow`    | Allows Private Relay.                                                                                              |
+| `devices.part.relayOther`    | Private Relay: {{value}}                                                                                           |
+| `devices.form.name`          | Name                                                                                                               |
+| `devices.form.nameHelp`      | Lower case letters, digits and hyphens. The query log shows it.                                                    |
+| `devices.form.renameHelp`    | A new name shows on new queries only. The query log keeps the old name on the old ones.                            |
+| `devices.form.addresses`     | Addresses                                                                                                          |
+| `devices.form.subnets`       | Subnets                                                                                                            |
+| `devices.form.subnetsHelp`   | One subnet on each line, such as 192.168.20.0/24.                                                                  |
+| `devices.form.arrivedOn`     | Listening addresses of this server                                                                                 |
+| `devices.form.notInFile`     | {{name}} (not in this file)                                                                                        |
+| `devices.form.blocking`      | Block for this group                                                                                               |
+| `devices.form.blockingOff`   | The server blocks nothing for the devices of this group, also not the names below.                                 |
+| `devices.form.lists`         | Lists                                                                                                              |
+| `devices.form.allLists`      | Every list, also the ones added later                                                                              |
+| `devices.form.namedLists`    | Only these lists                                                                                                   |
+| `devices.form.noLists`       | No lists. The server still blocks the names below and those of the Rules page.                                     |
+| `devices.form.listsFailed`   | The lists did not load.                                                                                            |
+| `devices.form.blocked`       | Blocked names                                                                                                      |
+| `devices.form.allowed`       | Allowed names                                                                                                      |
+| `devices.form.answer`        | Answer to a blocked name                                                                                           |
+| `devices.form.answerFile`    | The answer of blocking.toml                                                                                        |
+| `devices.form.block_v4`      | IPv4 address                                                                                                       |
+| `devices.form.block_v6`      | IPv6 address                                                                                                       |
+| `devices.form.more`          | More of the answer                                                                                                 |
+| `devices.form.asFile`        | As blocking.toml says                                                                                              |
+| `devices.form.cname`         | Test the names inside an answer                                                                                    |
+| `devices.form.canary`        | Tell Firefox that this network filters DNS                                                                         |
+| `devices.form.relay`         | Private Relay of Apple                                                                                             |
+| `devices.form.choice.yes`    | Yes                                                                                                                |
+| `devices.form.choice.no`     | No                                                                                                                 |
+| `devices.form.choice.block`  | Block                                                                                                              |
+| `devices.form.choice.allow`  | Allow                                                                                                              |
+| `devices.form.nameRule`      | Use lower case letters, digits and hyphens, 40 characters at most.                                                 |
+| `devices.form.nameDefault`   | The name default is for every other device. Pick another name.                                                     |
+| `devices.form.nameTaken`     | Another device has this name. Pick another name.                                                                   |
+| `devices.form.noSelector`    | Give the device an address, a subnet or a listening address.                                                       |
+| `devices.form.tooMany`       | A device takes {{most, number}} addresses, subnets and listening addresses at most. Remove some, or name a subnet. |
+| `devices.form.groupDefault`  | The group default is always there. Edit its row instead.                                                           |
+| `devices.form.groupTaken`    | Another group has this name. Pick another name.                                                                    |
+| `devices.form.tooManyNames`  | A field holds {{most, number}} names at most. Remove some names.                                                   |
+| `devices.form.addressNeeded` | Give the answer an IPv4 address, an IPv6 address or both.                                                          |
+| `devices.removeDevice`       | Remove {{name}}?                                                                                                   |
+| `devices.removeDeviceLine`   | After the save, the queries of this device show as Every other device.                                             |
+| `devices.removeGroup`        | Remove {{name}}?                                                                                                   |
+| `devices.removeGroupLine`    | After the save, the policy of this group is gone.                                                                  |
+| `devices.groupInUse`         | {{name}} still has {{count, number}} devices                                                                       |
+| `devices.groupInUseLine`     | Move {{devices}} to another group first. The server refuses a device whose group is gone.                          |
+| `devices.patternNames`       | A pattern of the Rules page names {{name}}. The server refuses the save until the pattern stops naming it.         |
+| `devices.builtIn`            | Use the built-in policy for default?                                                                               |
+| `devices.builtInLine`        | After the save, the group default uses every list and the answer of blocking.toml.                                 |
+| `devices.conflict`           | Another change of clients.toml came first, in revision {{revision}}.                                               |
+| `devices.keepMine`           | Keep your list                                                                                                     |
+| `devices.takeTheirs`         | Take the list of revision {{revision}}                                                                             |
+| `devices.pickFirst`          | Pick a list first above each table that shows a newer revision.                                                    |
+| `devices.reviewAbout`        | "Save changes" sends each list of clients.toml that changed to the server.                                         |
+| `devices.comments`           | Comments of the file stay in place. A removal can leave one above another entry. Comments in an entry are lost.    |
+| `devices.toRules`            | Open the Rules page                                                                                                |
+
+Each help of the table below says what its field means for a user who does not know DNS well, and
+ends with an example where that helps (decision 241).
+
+| Key                          | Text                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `devices.form.addressesHelp` | One address on each line, such as 192.168.1.42. A query from one of these addresses is this device. For a device that gets its address from the router, reserve that address on the router first, so that it does not change.                                                                                                                                                    |
+| `devices.form.arrivedOnHelp` | A query that arrives on one of these addresses of this server is this device. Use it to name a whole network rather than a machine. For example, give the guest network a DNS address of its own under "Listeners" on This node, such as 10.0.5.53, and write that address here. An address or a subnet of another device still wins for its machine.                            |
+| `devices.form.namesHelp`     | The names that this group blocks or allows for its devices alone, one on each line. A name covers the names under it, so example.com also covers www.example.com. An allowed name wins over every block of a list, of the Rules page and of this group. For example, write example.com under "Allowed names", and the devices of this group reach it also when a list blocks it. |
 
 ### Decisions
 
@@ -540,6 +546,10 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
       `manual/rules.md` where it says to edit `clients.toml` on the server. Remove the row "Reads
       and writes of `clients.toml`" of `docs/99-reference/server-requests.md`, and its paragraph.
       About 400 lines. Task 6 was one line of about 800 lines, so it is two steps.
+- [x] Give the helps of "Addresses", "Listening addresses of this server" and the names of a group
+      an example each: an address that the router reserves, a guest network with its own listening
+      address, and an allowed name that wins over a list (the maintainer, 2026-11-06, decision
+      241).
 
 ## Testing
 

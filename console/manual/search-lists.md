@@ -23,7 +23,8 @@ You can type a name with letters that are not ASCII, such as `bücher.example`. 
 form that DNS uses, such as `xn--bcher-kva.example`.
 
 An address picks the device as a query from that address does: the exact addresses of a device
-first, then its subnets. A device that only its listening address picks needs a pick by its name,
+first, then its subnets. A device that only its listening address picks, such as a guest network,
+needs a pick by its name,
 because a search comes to no listener. A pick by name does not test the bypass list, because it has
 no address.
 

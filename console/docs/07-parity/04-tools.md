@@ -349,7 +349,6 @@ The maintainer chose two links (decision 181):
 | `search.nameInvalid`          | This is not a DNS name. Type a name such as ads.example.com.                                                                                                    |
 | `search.device`               | Device                                                                                                                                                          |
 | `search.devicePlaceholder`    | An address, or a device by name                                                                                                                                 |
-| `search.deviceHelp`           | An address picks the device as a query from it does. Pick a device by its name where only its listening address picks it.                                       |
 | `search.deviceMissing`        | Type an address, or pick a device.                                                                                                                              |
 | `search.deviceInvalid`        | Type an IPv4 or IPv6 address, or pick a device from the list.                                                                                                   |
 | `search.devices.label`        | Devices of clients.toml                                                                                                                                         |
@@ -428,6 +427,13 @@ The maintainer chose two links (decision 181):
 | `search.unavailable`          | The server cannot search now.                                                                                                                                   |
 | `search.noClient`             | clients.toml has no device {{client}} now. Pick another device.                                                                                                 |
 
+Each help of the table below says what its field means for a user who does not know DNS well, and
+ends with an example where that helps (decision 241).
+
+| Key                 | Text                                                                                                                                                                                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `search.deviceHelp` | Type the address of a device, such as 192.168.1.20, to test the rules as for a query from that address. The address picks the device by its addresses, then by its subnets. A device that only its listening addresses pick, such as a guest network, needs a pick by its name. |
+
 The plain description of a type comes from the keys `queries.path.typeInfo` of the query log. The
 helper that gives the key moves to the core in the first task. The manual names each control by
 these words.
@@ -485,6 +491,9 @@ this section only, through its second parameter.
       feedback, 2026-11-05). With several rules in a tab, each card is one line until a click,
       Enter or Space opens it. A single rule opens at once. The button of the card has
       `aria-expanded`. Update `manual/search-lists.md`. About 250 lines.
+- [x] Rewrite the help of "Device" of Search lists in plain words, with an example address and the
+      case of a guest network that only its listening address picks (the maintainer, 2026-11-06,
+      decision 241).
 
 ## Testing
 

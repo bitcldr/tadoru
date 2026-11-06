@@ -284,7 +284,6 @@ word="close"`). After "Copied", "Close" closes at once, because the user has the
 | `accounts.name`                | Name                                                           |
 | `accounts.nameHelp`            | Lower case letters, digits, -, _ and ., at most 64 characters. |
 | `accounts.display`             | Shown as                                                       |
-| `accounts.displayHelp`         | At most 128 characters.                                        |
 | `accounts.role`                | Role                                                           |
 | `accounts.roleOther`           | {{role}}                                                       |
 | `accounts.password`            | Password                                                       |
@@ -364,6 +363,13 @@ word="close"`). After "Copied", "Close" closes at once, because the user has the
 | `yourAccount.copy`             | Copy                                                           |
 | `yourAccount.copied`           | Copied                                                         |
 
+Each help of the table below says what its field means for a user who does not know DNS well, and
+ends with an example where that helps (decision 241).
+
+| Key                    | Text                                                                                                                                                                                                               |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `accounts.displayHelp` | The name of the person, such as Dana Smith, that the table of this page shows beside the account name. At most 128 characters. Leave it empty for none. The person logs in with the name above, not with this one. |
+
 The armed "Close" under a shown token:
 
 | Key                         | Text                                                                                              |
@@ -397,6 +403,8 @@ The armed "Close" under a shown token:
 - [x] The "Set password" drawer names the account it changes. Its title is "Set password" and its
       description "Every session of this account ends.", so the user cannot see which account it is.
       Give it the title "Set the password of bob", and update `manual/accounts.md`.
+- [x] Say in the help of "Shown as" where the name shows, and that a person logs in with the
+      account name (the maintainer, 2026-11-06, decision 241).
 
 ## Testing
 

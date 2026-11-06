@@ -16,6 +16,7 @@ import {
   rollBackQuestion,
   rolledBackPhrase,
   stalePhrase,
+  stateInfoKey,
 } from "../../../features/history/view.ts"
 import { english, laterWord, wordsTable } from "../../helpers.ts"
 
@@ -124,6 +125,10 @@ test("each key that the helpers give has a text", () => {
   const question = rollBackQuestion(38)
   const phrases: Phrase[] = [
     ...rows.flatMap((row) => [row.state, ...(typeof row.who === "string" ? [] : [row.who])]),
+    ...rows.flatMap((row) => {
+      const info = stateInfoKey(row.state)
+      return info === null ? [] : [{ key: info, values: {} }]
+    }),
     question.title,
     question.description,
     question.action,
@@ -131,7 +136,7 @@ test("each key that the helpers give has a text", () => {
     stalePhrase(),
     notInListPhrase(42),
   ]
-  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 17)
+  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 18)
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }
