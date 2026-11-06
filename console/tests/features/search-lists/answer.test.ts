@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { matchRows, stopsOf } from "../../../features/search-lists/answer.ts"
+import { matchRows, matchTabs, shownTab, stopsOf } from "../../../features/search-lists/answer.ts"
 import type { SearchAnswer, SearchAsk, SearchMatch } from "../../../lib/api/search.ts"
 import { laterWord } from "../../helpers.ts"
 
@@ -225,4 +225,63 @@ test("an entry of blocking.toml with an unknown action, and a source with no lis
 
 test("no match gives no row", () => {
   assert.deepEqual(matchRows(answer()), [])
+})
+
+// The matches of the five places of the test: two rules of lists, a pattern, an own rule of the
+// group and a built-in name.
+const MIXED = [
+  match({ effect: "decides" }),
+  match({ origin: "regex", list: undefined, rule: "^ads\\." }),
+  match({ effect: "cancelled", rule: "*.example.com", list: "oisd" }),
+  match({ origin: "group", list: undefined }),
+  match({ origin: "private-relay", list: undefined, rule: undefined }),
+]
+
+test("matchTabs puts each rule of a blocklist in the tab lists, and every other rule in the tab rules", () => {
+  const tabs = matchTabs(answer({ matches: MIXED }))
+  const rows = matchRows(answer({ matches: MIXED }))
+  assert.deepEqual(tabs.lists, [rows[0], rows[2]])
+  assert.deepEqual(tabs.rules, [rows[1], rows[3], rows[4]])
+})
+
+test("matchTabs keeps the order of the test in each tab, and a later origin in the tab rules", () => {
+  const later = [match({ origin: "feed" }), match({ list: "b" }), match({ list: "a" })]
+  const tabs = matchTabs(answer({ matches: later }))
+  assert.deepEqual(
+    tabs.lists.map((row) => row.where.values),
+    [{ list: "b" }, { list: "a" }],
+  )
+  assert.deepEqual(
+    tabs.rules.map((row) => row.where.key),
+    ["search.where.other"],
+  )
+  assert.deepEqual(matchTabs(answer()), { rules: [], lists: [] })
+})
+
+// The page opens on the tab of the rule that decides (decision 214). Where no rule decides, it
+// opens on the first tab with a match, the rules first.
+test("shownTab opens the tab of the rule that decides", () => {
+  const onList = matchTabs(answer({ matches: MIXED }))
+  assert.equal(shownTab(undefined, onList), "lists")
+  const pattern = [match({}), match({ origin: "regex", list: undefined, effect: "decides" })]
+  assert.equal(shownTab(undefined, matchTabs(answer({ matches: pattern }))), "rules")
+})
+
+test("shownTab opens the rules first where no rule decides", () => {
+  const both = [match({}), match({ origin: "regex", list: undefined })]
+  assert.equal(shownTab(undefined, matchTabs(answer({ matches: both, decision: "unlisted" }))), "rules")
+  const rules = matchTabs(answer({ matches: [match({ origin: "regex", list: undefined })] }))
+  assert.equal(shownTab(undefined, rules), "rules")
+  assert.equal(shownTab(undefined, matchTabs(answer())), "rules")
+})
+
+test("shownTab opens the blocklists where no rule decides and only they have a match", () => {
+  assert.equal(shownTab(undefined, matchTabs(answer({ matches: [match({})] }))), "lists")
+})
+
+// A tab of the address wins, also where it has no match, so a link and Back show what they named.
+test("shownTab keeps the tab of the address", () => {
+  const rules = matchTabs(answer({ matches: [match({ origin: "regex", list: undefined })] }))
+  assert.equal(shownTab("lists", rules), "lists")
+  assert.equal(shownTab("rules", matchTabs(answer({ matches: [match({})] }))), "rules")
 })

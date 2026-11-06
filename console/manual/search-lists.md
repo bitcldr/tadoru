@@ -69,9 +69,20 @@ leads to can still be blocked. The query log shows such a block.
 
 ## Rules that cover the name
 
-Under the path, the table "Rules that cover the name" lists each rule that covers the name, in the
-order of the test. The search reads only the lists of the group of the device, and the line over
-the table names that group. Each row has these columns:
+Under the path, the section "Rules that cover the name" lists each rule that covers the name. The
+search reads only the lists of the group of the device, and the line under the title names that
+group. Two tabs split the rules, and each tab gives its count:
+
+- "Rules": the rules that you wrote, on the Rules page and in the own rules of a group, and the
+  built-in names.
+- "Blocklists": the rules of the blocklists of the group.
+
+The page opens on the tab of the rule that decides. If no rule decides, it opens on "Rules" if it
+has a rule, else on "Blocklists". The address of the page keeps the tab that you click, so a link
+or a reload shows the same tab. A new search, and "Search" again with the same fields, open the
+tab of the rule that decides again.
+
+Each tab holds a table of its rules, in the order of the test. Each row has these columns:
 
 - "Effect": "Decides", "Cancelled by an allow on its own list", "Cancels a block on its own list"
   or "Changes nothing". A dark mark at the left edge marks the row that decides.
@@ -84,8 +95,9 @@ the table names that group. Each row has these columns:
   because the answer does not say which setting turned it on.
 
 If no rule covers the name, the section says "No rule on the lists of group kids covers this
-name.". On a phone, each row shows the rule first, then the effect and the action, then the place,
-each with its label.
+name.", and shows no tab. A tab with no rule says "No rule outside the blocklists covers this
+name." or "No blocklist of group kids covers this name.". On a phone, each row shows the rule
+first, then the effect and the action, then the place, each with its label.
 
 ## When the search fails
 
