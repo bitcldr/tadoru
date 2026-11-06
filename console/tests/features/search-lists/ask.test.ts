@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { askOf, searchParams } from "../../../features/search-lists/ask.ts"
+import { askOf, searchMove, searchParams } from "../../../features/search-lists/ask.ts"
 
 const DEVICES = ["kids-tablet", "laptop"]
 
@@ -12,6 +12,44 @@ test("searchParams keeps the four keys of the page, and drops every other key", 
   )
   assert.deepEqual(searchParams({ name: 7, device: ["10.0.0.1"] }), {})
   assert.deepEqual(searchParams({}), {})
+})
+
+// The tab of the rules is a view key of the address too, so a link and Back keep it.
+test("searchParams keeps the tab of the rules, and drops a tab that the page does not have", () => {
+  assert.deepEqual(searchParams({ name: "a.example", device: "10.0.0.7", tab: "lists" }), {
+    name: "a.example",
+    device: "10.0.0.7",
+    tab: "lists",
+  })
+  assert.deepEqual(searchParams({ name: "a.example", tab: "rules" }), { name: "a.example", tab: "rules" })
+  assert.deepEqual(searchParams({ name: "a.example", tab: "regex" }), { name: "a.example" })
+  assert.deepEqual(searchParams({ name: "a.example", tab: ["lists"] }), { name: "a.example" })
+})
+
+// "Search" with the fields of the address searches again in place. It drops the tab, so the new
+// answer opens on the tab of its own rule (decision 214).
+test("searchMove searches the same fields again, and drops the tab of the address", () => {
+  const view = { name: "ads.example.com", device: "192.168.1.20", tab: "lists" as const }
+  assert.deepEqual(searchMove(view, { name: "ads.example.com", device: "192.168.1.20" }), {
+    kind: "again",
+    dropTab: true,
+  })
+  assert.deepEqual(
+    searchMove({ name: "ads.example.com", client: "laptop" }, { name: "ads.example.com", client: "laptop" }),
+    {
+      kind: "again",
+      dropTab: false,
+    },
+  )
+})
+
+test("searchMove goes to the address of other fields", () => {
+  const view = { name: "ads.example.com", device: "192.168.1.20", tab: "rules" as const }
+  assert.deepEqual(searchMove(view, { name: "ads.example.com", device: "192.168.1.21" }), { kind: "go" })
+  assert.deepEqual(searchMove(view, { name: "ads.example.com", device: "192.168.1.20", type: "AAAA" }), {
+    kind: "go",
+  })
+  assert.deepEqual(searchMove({}, { name: "a.example", client: "default" }), { kind: "go" })
 })
 
 // The console never sends both client and client_name, so an address with both keeps the address.

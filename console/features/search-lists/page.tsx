@@ -10,7 +10,8 @@ import type { Problem } from "@/lib/api/problem"
 import type { SearchAsk } from "@/lib/api/search"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { searchHref, type SearchTarget } from "@/lib/navigation"
-import { askOf, type FieldErrors } from "@/features/search-lists/ask"
+import type { MatchTab } from "@/features/search-lists/answer"
+import { askOf, type FieldErrors, searchMove } from "@/features/search-lists/ask"
 import { SearchForm } from "@/features/search-lists/form"
 import { Matches } from "@/features/search-lists/matches"
 import { SearchedPath } from "@/features/search-lists/path"
@@ -25,7 +26,8 @@ const NO_ASK: SearchAsk = { name: "", client: "" }
 // not poll, because the server runs one search at a time (ADR-009).
 export function SearchLists() {
   const { t } = useTranslation()
-  const fields = useSearch({ from: "/dashboard/tools/search-lists" })
+  // The tab is a view of the answer, so the form and the search do not read it.
+  const { tab, ...fields } = useSearch({ from: "/dashboard/tools/search-lists" })
   const names = useDeviceNames()
   const wanted = fields.name !== undefined && (fields.device !== undefined || fields.client !== undefined)
   const check = wanted ? askOf(fields, names) : null
@@ -33,6 +35,7 @@ export function SearchLists() {
   const query = useQuery({ ...searchQuery(ask ?? NO_ASK), enabled: ask !== null })
   const failure = ask === null || query.error === null ? null : searchFailure(query.error)
   const go = useGo()
+  const openTab = useOpenTab()
   const id = useId()
   const answer = useRef<HTMLElement>(null)
   // The time of a search that the user started. When its answer lands, the focus moves to it.
@@ -68,11 +71,14 @@ export function SearchLists() {
         : {}
 
   // "Search" with the same fields searches again, because a list can change between two searches.
+  // It drops the tab in place, so the new answer opens on the tab of its own rule.
   function onSearch(next: SearchAsk, typed: string) {
     asked.current = Date.now()
-    const same = JSON.stringify(searchHref(targetOf(next, typed)).search) === JSON.stringify(searchHref(fields).search)
-    if (same && ask !== null) void query.refetch()
-    else go(next, typed)
+    const move = searchMove({ ...fields, tab }, targetOf(next, typed))
+    if (move.kind === "again" && ask !== null) {
+      if (move.dropTab) go(next, typed, true)
+      void query.refetch()
+    } else go(next, typed)
   }
 
   // "Try again" gives its place to the answer, so the focus stays on the answer while it reads.
@@ -99,7 +105,7 @@ export function SearchLists() {
           aria-label={t("search.answer")}
           aria-live="polite"
           aria-busy={query.isFetching}
-          className="focus-visible:ring-ring/50 max-w-3xl rounded-lg border p-4 outline-none focus-visible:ring-3 md:p-6"
+          className="focus-visible:ring-ring/50 rounded-lg border p-4 outline-none focus-visible:ring-3 md:p-6"
         >
           {query.isFetching ? (
             <Loading rows={6} className="h-6" />
@@ -111,7 +117,7 @@ export function SearchLists() {
         </section>
       ) : null}
       {shown && !query.isFetching && query.error === null && query.data !== undefined ? (
-        <Matches answer={query.data} />
+        <Matches answer={query.data} tab={tab} onTab={openTab} />
       ) : null}
     </div>
   )
@@ -137,10 +143,25 @@ function targetOf(ask: SearchAsk, typed: string): SearchTarget {
   return { name: typed, ...device, type: ask.type }
 }
 
-// Writes the search into the address, so Back goes to the search before.
+// Writes the search into the address, so Back goes to the search before. `replace` writes it in
+// place of the address, for a search of the same fields.
 function useGo() {
   const navigate = useNavigate()
-  return (ask: SearchAsk, typed: string) => void navigate({ ...searchHref(targetOf(ask, typed)), resetScroll: false })
+  return (ask: SearchAsk, typed: string, replace = false) =>
+    void navigate({ ...searchHref(targetOf(ask, typed)), replace, resetScroll: false })
+}
+
+// Opens a tab of the rules. It replaces the address and keeps the search, so Back leaves the
+// search and does not walk through the tabs, as on the other pages with tabs.
+function useOpenTab() {
+  const navigate = useNavigate()
+  return (tab: MatchTab) =>
+    void navigate({
+      to: "/tools/search-lists/",
+      search: (search) => ({ ...search, tab }),
+      replace: true,
+      resetScroll: false,
+    })
 }
 
 // The names of the devices of GET /api/clients, which the check of a typed device reads, or null

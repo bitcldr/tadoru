@@ -147,3 +147,32 @@ function whereOf(match: SearchMatch, group: string): MatchRow["where"] {
   if (ORIGINS.has(match.origin)) return { ...originOf(match.origin), link: null }
   return at("search.where.other", null, { origin: match.origin })
 }
+
+// The two tabs of "Rules that cover the name". `lists` holds the rules of the blocklists, and
+// `rules` every other rule: an entry of blocking.toml, a pattern, an own rule of the group and a
+// built-in name. A later origin goes to `rules`, because the page cannot say that it is a list.
+export const MATCH_TABS = ["rules", "lists"] as const
+export type MatchTab = (typeof MATCH_TABS)[number]
+export type MatchTabs = Readonly<Record<MatchTab, MatchRow[]>>
+
+// The rows of each tab, in the order of the test.
+export function matchTabs(answer: SearchAnswer): MatchTabs {
+  const rows = matchRows(answer)
+  const onList = (index: number) => answer.matches[index]?.origin === "source"
+  return {
+    rules: rows.filter((_row, index) => !onList(index)),
+    lists: rows.filter((_row, index) => onList(index)),
+  }
+}
+
+// The tab that shows: the tab of the address, else the tab of the rule that decides (decision
+// 214). Where no rule decides, it is the first tab that has a match, the rules first. With no
+// match at all, the page shows no tab.
+export function shownTab(asked: MatchTab | undefined, tabs: MatchTabs): MatchTab {
+  if (asked !== undefined) return asked
+  return (
+    MATCH_TABS.find((tab) => tabs[tab].some((row) => row.decides)) ??
+    MATCH_TABS.find((tab) => tabs[tab].length > 0) ??
+    "rules"
+  )
+}

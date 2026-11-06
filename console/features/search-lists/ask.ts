@@ -5,12 +5,18 @@ import { addressForm, isAddress } from "../../lib/address-form.ts"
 import type { SearchAsk } from "../../lib/api/search.ts"
 import { toAsciiName } from "../../lib/dns-name.ts"
 import { textKeys } from "../../lib/nav-target.ts"
+import { searchHref, type SearchTarget } from "../../lib/navigation.ts"
 import type { Phrase } from "../../lib/phrase.ts"
+import { MATCH_TABS, type MatchTab } from "./answer.ts"
 
 // The keys of the address, and the fields of the form. `name` and `type` are as the user typed
 // them. `device` is a typed text, and `client` is a device that the user picked by its name, or
 // `default`.
 export type SearchFields = { name?: string; device?: string; client?: string; type?: string }
+
+// The keys of the address: the fields, and the tab of "Rules that cover the name". The tab is a
+// view key, so a new search leaves it out, and the page opens its first tab with a match.
+export type SearchView = SearchFields & { tab?: MatchTab }
 
 // The error of each field that the check refuses.
 export type FieldErrors = { name?: Phrase; device?: Phrase }
@@ -21,11 +27,23 @@ export type AskCheck = { ok: true; ask: SearchAsk } | { ok: false; errors: Field
 const DEFAULT = "default"
 
 // The keys of the page in the query string (ADR-045.4). With both `device` and `client`, the page
-// keeps `device`, so the console never sends both.
-export function searchParams(search: Record<string, unknown>): SearchFields {
+// keeps `device`, so the console never sends both. A tab that the page does not have goes.
+export function searchParams(search: Record<string, unknown>): SearchView {
   const fields = textKeys(search, ["name", "device", "client", "type"])
   if (fields.device !== undefined) delete fields.client
-  return fields
+  const tab = MATCH_TABS.find((each) => each === search.tab)
+  return tab === undefined ? fields : { ...fields, tab }
+}
+
+// What "Search" does with the address. Other fields go to their own address, so Back goes to
+// the search before. The fields of the address search again in place. That search drops the tab
+// of the address, so the new answer opens on the tab of its own rule (decision 214).
+export type SearchMove = { kind: "go" } | { kind: "again"; dropTab: boolean }
+
+export function searchMove(view: SearchView, next: SearchTarget): SearchMove {
+  const { tab, ...fields } = view
+  const same = JSON.stringify(searchHref(next).search) === JSON.stringify(searchHref(fields).search)
+  return same ? { kind: "again", dropTab: tab !== undefined } : { kind: "go" }
 }
 
 const phrase = (key: string): Phrase => ({ key, values: {} })

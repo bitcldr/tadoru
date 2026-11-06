@@ -12,8 +12,9 @@ map the row of Search lists.
 Search lists says what the blocking test does with one name for one device. The user types a name,
 picks a device by its address or by its name, and can give a record type. The page then shows the
 path of the test: the device, its group and policy, the rule that decides, and what a query gets
-now. Under the path, a table lists each rule that covers the name and what it did. Every role can
-search. The page writes nothing, and it does not poll.
+now. Under the path, two tabs list each rule that covers the name and what it did: the rules of
+the blocklists, and every other rule. Every role can search. The page writes nothing, and it does
+not poll.
 
 ## Why
 
@@ -101,16 +102,16 @@ or reads every list and `blocking.toml` by hand.
 +----------------------------------------------------------------------------+
 | Rules that cover the name                                                  |
 | Only the lists that group kids uses are searched.                          |
+| [ Rules 2 ] [ Blocklists 3 ]                                               |
 | Effect                         Action  Rule              Where             |
-| Decides                        Block   ads.example.com   List hagezi-pro   |
-| Cancelled by an allow on ...   Block   *.example.com     List oisd         |
-| Cancels a block on its own ... Allow   *.example.com     List oisd         |
 | Changes nothing                Block   ads\.             Patterns          |
+| Changes nothing                Block   ads.example.com   Own rules of ...  |
 +----------------------------------------------------------------------------+
 ```
 
-On a phone, the three fields stack, and "Search" takes the full width under them. Each row of the
-table becomes two lines, as on the query log:
+The answer and the rules take the full width of the content area, and both tabs have the same
+width. On a phone, the three fields stack, and "Search" takes the full width under them. Each row
+of the table becomes two lines, as on the query log:
 
 ```
 +------------------------------------+
@@ -131,9 +132,14 @@ The design stays small, so a change after the review is cheap.
     so a link from a row keeps it.
   - `?client=`: a device of `clients.toml` by its name, or `default`, which goes as `client_name`.
   - `?type=`: the record type as the user typed it, which goes as `qtype`. Absent means `A`.
+  - `?tab=`: the tab of the rules that shows, `rules` or `lists`. Absent means the tab of the rule
+    that decides. A change of the tab replaces the address, as on the Rules page, so Back leaves
+    the search and does not walk through the tabs. A new search leaves the key out. A search of
+    the same fields replaces the address without the key, so its answer opens on its own tab.
 - `searchParams(search)` of `features/search-lists/ask.ts` parses the query string, as ADR-045.4
   asks. It gives only these keys. Where the address holds both `device` and `client`, it keeps
-  `device` and drops `client`, so the console never sends both.
+  `device` and drops `client`, so the console never sends both. It drops a tab that the page does
+  not have. The form and the search do not read the tab, so a change of the tab searches nothing.
 - When the address holds a name and a device, the page searches at once. So a link from another
   page, or a reload, shows the answer. A change of only these keys asks nothing before it leaves
   (ADR-045.9), because the page holds no draft.
@@ -214,7 +220,19 @@ type]` (`keys.blockingSearch`). The word "address" or "name" keeps an address an
 
 - A section "Rules that cover the name", with the line "Only the lists that group kids uses are
   searched.".
-- A table of `matches`, in the order of the answer, which is the order of the test. Its columns:
+- Two tabs split `matches`, and each label gives its count, as on the Rules page:
+  - "Blocklists": each match with the origin `source`, which is a rule of a blocklist.
+  - "Rules": every other match. These are an entry of `blocking.toml`, a pattern, an own rule of
+    the group and a built-in name. An origin of a later server goes here too, because the page
+    cannot say that it is a list.
+- The tab of `?tab=` shows. Without it, the tab of the match whose effect is `decides` shows
+  (decision 214). So the page opens on the rule that decides the answer. Where no rule decides,
+  the first tab that has a match shows, and "Rules" comes first where both have one. A tab of the
+  address wins also where it has no match, so a link and Back show what they named.
+- A tab with no match says "No rule outside the blocklists covers this name." or "No blocklist of
+  group kids covers this name.".
+- Each tab holds a table of its matches, in the order of the answer, which is the order of the
+  test. Its columns:
   - "Effect": "Decides", "Cancelled by an allow on its own list", "Cancels a block on its own
     list" or "Changes nothing".
   - "Action": "Block" or "Allow".
@@ -229,7 +247,8 @@ type]` (`keys.blockingSearch`). The word "address" or "name" keeps an address an
     which of the two applied, so the page names no place.
 - The row that decides has a mark at its left edge, with the word "decides" for a screen reader.
   The table carries no state color, because the stop of the decision carries it.
-- With no match, the section says "No rule on the lists of group kids covers this name.".
+- With no match, the section says "No rule on the lists of group kids covers this name.", and
+  shows no tab.
 - On a narrow screen, each row is two lines, and each value has its label (`PhoneLabel`).
 
 ### The states of the page
@@ -274,11 +293,14 @@ The maintainer chose two links (decision 181):
   three fields and gives the `ask`, or the error of each field. `fields` has the keys of the
   address: the typed text of the device field is `device`, and a pick is `client`. A pick goes as
   it is, also where the list does not hold it, so the server can answer `no-client`.
+  `searchMove(view, target)` says whether "Search" goes to a new address or searches the same
+  fields again, and whether that search drops the tab.
 - `features/search-lists/reads.ts`: `searchQuery`, `isSearchBusy`, and `searchFailure`, which
   names the place of each refusal on the page.
 - `features/search-lists/answer.ts`: `stopsOf(answer, ask)` gives the two facts and the four stops as
   phrases. `matchRows(answer)` gives the rows of the table, with their words and their links. Each
-  string of the schema has a word for an unknown value.
+  string of the schema has a word for an unknown value. `matchTabs(answer)` splits the rows into
+  the two tabs, and `shownTab(tab, tabs)` gives the tab that shows.
 - `features/search-lists/page.tsx`: the page, its read and its states. `form.tsx`: the form and
   the device field. `path.tsx`: the facts and the stops. `matches.tsx`: the table.
 - `searchHref(target)` of `lib/navigation.ts` gives the address of a search. The form uses it, and
@@ -349,6 +371,11 @@ The maintainer chose two links (decision 181):
 | `search.matches.title`        | Rules that cover the name                                                                                                                                       |
 | `search.matches.intro`        | Only the lists that group {{group}} uses are searched.                                                                                                          |
 | `search.matches.empty`        | No rule on the lists of group {{group}} covers this name.                                                                                                       |
+| `search.matches.tabs`         | Where the rules are                                                                                                                                             |
+| `search.matches.rulesTab`     | Rules                                                                                                                                                           |
+| `search.matches.listsTab`     | Blocklists                                                                                                                                                      |
+| `search.matches.noRules`      | No rule outside the blocklists covers this name.                                                                                                                |
+| `search.matches.noLists`      | No blocklist of group {{group}} covers this name.                                                                                                               |
 | `search.matches.effect`       | Effect                                                                                                                                                          |
 | `search.matches.action`       | Action                                                                                                                                                          |
 | `search.matches.rule`         | Rule                                                                                                                                                            |
@@ -421,6 +448,15 @@ this section only, through its second parameter.
       helper of the core, builds each, so no feature imports this one. Update the words tables
       of `02-monitor/03-query-log.md` and `03-filter/03-devices.md`, and `manual/query-log.md`
       and `manual/devices.md`. About 150 lines. "The links into the page" above gives the design.
+- [x] 4a. Split "Rules that cover the name" into two tabs, "Rules" and "Blocklists", each with
+      its count, and keep the tab in `?tab=` (the maintainer's feedback, 2026-11-05). The page
+      opens on the tab of the rule that decides, else the rules first. The answer and the rules
+      take the full width of the content area. A search of the same fields drops the tab. Update
+      `manual/search-lists.md`. About 250 lines.
+- [ ] 4b. Show each rule of a tab as a card in place of a row of the table (the maintainer's
+      feedback, 2026-11-05). With several rules in a tab, each card is one line until a click,
+      Enter or Space opens it. A single rule opens at once. The button of the card has
+      `aria-expanded`. Update `manual/search-lists.md`. About 250 lines.
 
 ## Testing
 
@@ -431,16 +467,21 @@ this section only, through its second parameter.
 - `tests/features/search-lists/reads.test.ts`: the key holds "address" or "name". The first 429
   `search-busy` searches once more after one second, and a second one gives the problem. A 429 of
   the guard gives the problem with no second search.
-- `tests/features/search-lists/ask.test.ts`: `searchParams` keeps `device` over `client`, and drops
-  every other key. `askOf` gets these names: an empty name, a broken name, and a Unicode name that
-  becomes its A-label. It gets these devices: an empty field, an IPv4 address, an IPv6 address,
-  an IPv4 address written as IPv6 and in the compatible form, the name of a device of the list,
-  `default`, and a text that is neither.
+- `tests/features/search-lists/ask.test.ts`: `searchParams` keeps `device` over `client`, keeps a
+  tab of the page, and drops every other key and every other tab. `searchMove` searches the same
+  fields again and drops the tab, and goes to the address of other fields. `askOf` gets these
+  names: an empty name, a broken name, and a Unicode name that becomes its A-label. It gets these
+  devices: an empty field, an IPv4 address, an IPv6 address, an IPv4 address written as IPv6 and
+  in the compatible form, the name of a device of the list, `default`, and a text that is
+  neither.
 - `tests/features/search-lists/answer.test.ts`: the stops of each `policy` with each `decision`.
   The stop of the decision is red only for `applied` and `blocked`. It is green only for `applied`
   and `allowed`. It adds the line `notRun` for every other `policy`. The device line of a pick by
   address, by name and of `default`. The rows of `matches` for each `origin`, with their links. A
-  match with no rule. An unknown `policy`, `decision`, `effect`, `action` and `origin`.
+  match with no rule. An unknown `policy`, `decision`, `effect`, `action` and `origin`. The tab of
+  each origin, in the order of the test. The tab that shows with a tab in the address. Without
+  one: the tab of the rule that decides, on each tab. Where no rule decides: rules alone,
+  blocklists alone, both and none.
 - `tests/features/search-lists/words.test.ts`: holds `common.json` to the table above, with the
   checks of the other words tests.
 - `tests/lib/navigation.test.ts`: the group Tools and its page against the sidebar table.
@@ -451,7 +492,8 @@ this section only, through its second parameter.
   blocking switch off. Search by name, and for a device that only its listening address picks.
 - Then make each refusal: a removed device (404), two searches at once (429), and a server with
   no search task (503).
-- Look at the page as a viewer, with the keyboard, in both themes and at 360 px.
+- Look at the page as a viewer, with the keyboard, in both themes and at 360 px. Open each tab,
+  reload, and go Back.
 
 ## Decisions
 
@@ -467,3 +509,15 @@ The maintainer decided these on 2026-11-05, each with the option that this desig
 4. The page keeps the name "Search lists" (decision 183).
 5. The link of the query log searches a device that its own address does not pick by its name
    (decision 192).
+
+The maintainer gave feedback on the page on 2026-11-05, with tasks 4a and 4b. The maintainer
+asked for two tabs, for the full width, and for compact cards that open. Then the maintainer and
+Zeus, the main agent, chose these:
+
+6. The maintainer chose the split of the tabs (decision 213). "Blocklists" holds the matches of
+   the list files, and "Rules" holds every other match. No match shows twice.
+7. The maintainer chose the tab that opens (decision 214): the tab of the rule that decides, and
+   "Rules" first where no rule decides.
+8. Zeus chose that the label of each tab gives its count (decision 209).
+9. The answer, the tabs and their rules take the full width of the content area, as the
+   maintainer asked.
