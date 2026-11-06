@@ -931,7 +931,7 @@ commit on `main` accepts a key that does less than this file says (review AB-P-0
 needs reports, the reports land first and read a value that is fixed until the key comes (review
 AB-A-021).
 
-- [ ] 1. Docs: this feature file, as one file, with the size exception of decision 255.
+- [x] 1. Docs: this feature file, as one file, with the size exception of decision 255.
 - [ ] 2. Docs: the ADR of "The ADR this feature needs", in `docs/00-project/02-decisions.md`. In the
       same commit:
       - `00-project/05-storage-layout.md` (review AB-A-024): a row `blocklists/<id>.txt` in the
