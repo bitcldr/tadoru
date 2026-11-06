@@ -3,7 +3,6 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use rand::rngs::StdRng;
@@ -174,6 +173,8 @@ fn the_band_of_a_range_holds_its_exact_percentile() {
         assert_eq!(read.queries, u64::try_from(all_in).unwrap(), "{context}");
         assert_eq!(read.since, since, "{context}");
         assert_eq!(read.counting, counting, "{context}");
+        // Each clock hour is within the bound, and no read waits, so every one is counted.
+        assert!(!read.behind, "{context}");
         for (share, band) in [(50, read.p50), (95, read.p95), (99, read.p99)] {
             match exact(&covered, share) {
                 None => assert_eq!(band, None, "{context}"),
@@ -196,16 +197,23 @@ fn the_band_of_a_range_holds_its_exact_percentile() {
 }
 
 /// A range of the hour that holds now alone, with no fold, is counted from its rows: every field
-/// comes from the count, `since` is that hour, and the range is `counting`. Break: add the bands
-/// of a counted hour and not its questions, and `queries` reads 0.
+/// comes from the count, `since` is that hour, and the range is `counting`, not `behind`. Break:
+/// add the bands of a counted hour and not its questions, and `queries` reads 0. A second: mark a
+/// counted hour `behind`, and the read is `behind`.
 #[test]
 fn a_range_of_the_live_hour_alone_is_counted_from_its_rows() {
     let log = log();
     log.write(&[took(HOUR + 1, 50), took(HOUR + 2, 150), update(HOUR + 3)]);
     let read = log.reader.latency_at(HOUR, HOUR, NOW).unwrap();
     assert_eq!(
-        (read.answers, read.queries, read.since, read.counting),
-        (2, 2, Some(HOUR), true)
+        (
+            read.answers,
+            read.queries,
+            read.since,
+            read.counting,
+            read.behind
+        ),
+        (2, 2, Some(HOUR), true, false)
     );
     assert_eq!(read.p50, Band::at(0));
     assert_eq!(read.p99, Band::at(super::bands::band_of(150)));
@@ -248,7 +256,9 @@ fn a_folded_hour_and_a_live_hour_add_up() {
 }
 
 /// A live hour that the read does not count, past `LIVE_ROWS`, answers what was folded of it, and
-/// says that it is still counting. Break: give such an hour `counting: false`, as a folded hour.
+/// says that it is still counting and `behind`. A fold of every row ends `behind`, and a closed
+/// hour is neither. Break: give such an hour `counting: false`, as a folded hour. A second: leave
+/// `behind` out of an hour that the read did not count, and the first read is not `behind`.
 #[test]
 fn an_hour_past_the_bound_answers_its_bucket_and_counting() {
     let log = log_with(live::Live::bounded(2));
@@ -261,16 +271,42 @@ fn an_hour_past_the_bound_answers_its_bucket_and_counting() {
     ]);
     let read = log.reader.latency_at(BEFORE, BEFORE, NOW).unwrap();
     assert_eq!(
-        (read.answers, read.queries, read.since, read.counting),
-        (1, 1, Some(BEFORE), true)
+        (
+            read.answers,
+            read.queries,
+            read.since,
+            read.counting,
+            read.behind
+        ),
+        (1, 1, Some(BEFORE), true, true)
     );
     assert_eq!(read.p50, Band::at(super::bands::band_of(2_000)));
+
+    log.fold();
+    let read = log
+        .reader
+        .latency_at(BEFORE, BEFORE, NOW + super::live_tests::EVERY)
+        .unwrap();
+    assert_eq!(
+        (read.answers, read.counting, read.behind),
+        (4, false, false)
+    );
+    let read = log
+        .reader
+        .latency_at(BEFORE, BEFORE, HOUR + 2 * HOUR_MS)
+        .unwrap();
+    assert_eq!(
+        (read.answers, read.counting, read.behind),
+        (4, false, false)
+    );
 }
 
 /// A live hour that the read does not count, before its first fold, has no bucket: the answer
-/// counts none of its questions, and still says that the range is counting, past `LIVE_ROWS` and
-/// after a wait of `LIVE_WAIT` alike. An older covered hour keeps its figures beside it. Break:
-/// mark `counting` only where the hour has a bucket, and both answers read `false` (RP-002).
+/// counts none of its questions, and still says that the range is counting and `behind`, past
+/// `LIVE_ROWS` and after a wait of `LIVE_WAIT` alike. An older covered hour keeps its figures
+/// beside it. The read that counts the hour while the other waits is not `behind`. Break: mark
+/// `counting` only where the hour has a bucket, and both answers read `false` (RP-002). A second:
+/// mark `behind` only where the hour has a bucket, and the same.
 #[test]
 fn an_hour_with_no_bucket_that_the_read_does_not_count_is_counting() {
     let older = HOUR - 3 * HOUR_MS;
@@ -285,57 +321,42 @@ fn an_hour_with_no_bucket_that_the_read_does_not_count_is_counting() {
     ]);
     let read = log.reader.latency_at(older, BEFORE, NOW).unwrap();
     assert_eq!(
-        (read.answers, read.queries, read.since, read.counting),
-        (1, 1, Some(older), true)
+        (
+            read.answers,
+            read.queries,
+            read.since,
+            read.counting,
+            read.behind
+        ),
+        (1, 1, Some(older), true, true)
     );
     let read = log.reader.latency_at(BEFORE, BEFORE, NOW).unwrap();
-    assert_eq!((read.answers, read.queries, read.counting), (0, 0, true));
+    assert_eq!(
+        (read.answers, read.queries, read.counting, read.behind),
+        (0, 0, true, true)
+    );
 
     // After the wait: another read counts the clock hours, and this one waits past its deadline.
     let log = log_with(live::Live::default().waiting(Duration::from_millis(100)));
     log.write(&[took(BEFORE + 1, 3_000)]);
-    let second = log.second_reader();
-    let shared = Arc::clone(&log.live);
-    let answered = Arc::new(AtomicBool::new(false));
-    let (answer_tx, answer_rx) = std::sync::mpsc::channel();
-    let thread = std::sync::Mutex::new(Some((second, answer_tx, Arc::clone(&answered))));
-    live::while_counting::set(move || {
-        let Some((second, answer_tx, answered)) = thread.lock().unwrap().take() else {
-            return;
-        };
-        let done = Arc::clone(&answered);
-        std::thread::spawn(move || {
-            let read = second.latency_at(BEFORE, BEFORE, NOW + 1).unwrap();
-            answer_tx.send(read).unwrap();
-            done.store(true, Ordering::SeqCst);
-        });
-        let began = std::time::Instant::now();
-        while shared.waiters() != 1 {
-            assert!(began.elapsed() < Duration::from_secs(5), "no read waited");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        // Keep the count running, and wake the waiter, until it answered.
-        while !answered.load(Ordering::SeqCst) {
-            assert!(
-                began.elapsed() < Duration::from_secs(10),
-                "the wait never ended"
-            );
-            shared.wake();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    });
-    let first = log.reader.latency_at(BEFORE, BEFORE, NOW).unwrap();
-    live::while_counting::clear();
-    let waited = answer_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!((first.answers, first.counting), (1, true));
+    let (first, waited) = super::live_tests::past_the_wait(
+        &log,
+        |reader| reader.latency_at(BEFORE, BEFORE, NOW).unwrap(),
+        |reader| reader.latency_at(BEFORE, BEFORE, NOW + 1).unwrap(),
+    );
+    assert_eq!(
+        (first.answers, first.counting, first.behind),
+        (1, true, false)
+    );
     assert_eq!(
         (
             waited.answers,
             waited.queries,
             waited.since,
-            waited.counting
+            waited.counting,
+            waited.behind
         ),
-        (0, 0, None, true)
+        (0, 0, None, true, true)
     );
 }
 
@@ -355,8 +376,14 @@ fn covered_hours_can_have_gaps() {
     log.fold();
     let read = log.reader.latency_at(a, c, NOW).unwrap();
     assert_eq!(
-        (read.answers, read.queries, read.since, read.counting),
-        (3, 4, Some(a), false)
+        (
+            read.answers,
+            read.queries,
+            read.since,
+            read.counting,
+            read.behind
+        ),
+        (3, 4, Some(a), false, false)
     );
     // 9 s is in no figure: the hour that holds it has no bands.
     assert_eq!(read.p99, Band::at(super::bands::band_of(300)));
@@ -432,6 +459,7 @@ fn a_range_with_no_question_has_no_figure() {
             queries: 0,
             since: None,
             counting: false,
+            behind: false,
             p50: None,
             p95: None,
             p99: None,

@@ -2741,7 +2741,8 @@ From the buckets, which are kept for five years (1826 days) after the hour they 
 outlive the rows they were folded from. The hour that holds now, and the hour before it in
 the minutes after it ended, are counted from the query log where the buckets do not hold all of
 it yet, and `counting` marks them. One count of them answers every read of the statistics for
-10 seconds, so they can be that far behind the log. An older hour answers what was folded of
+10 seconds, so they can be that far behind the log. Such an hour that the read did not count
+answers what was folded of it, and `behind` marks it. An older hour answers what was folded of
 it, or is absent, until the folding reaches it.
 
 One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
@@ -2773,6 +2774,7 @@ curl -s --unix-socket $S -H "$A" \
 [
   {
     "authoritative": 40,
+    "behind": false,
     "blocked": 0,
     "cached": 1201,
     "counting": false,
@@ -2851,6 +2853,7 @@ curl -s --unix-socket $S -H "$A" \
 ```json
 {
   "answers": 51234,
+  "behind": false,
   "counting": true,
   "p50": {
     "from_us": 0,
@@ -4282,9 +4285,10 @@ One hour of the aggregates.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `authoritative` | integer | no | How many this server answered from a zone that it holds: a `local` answer with the AA bit. At most `local`. An alias of a zone that an upstream finished counts in `forwarded` or `recursed` alone. A question of an older build has no AA bit, so the count can be short in the hour of an upgrade. Absent for an hour that an older build counted. |
+| `behind` | boolean | yes | Whether the hour answers what was folded of it, though rows of it wait that the answer did not count: the hour holds more than 30 000 rows, or the read waited a second for another count. Such an hour can be minutes behind the query log, and `counting` is true too. It is `false` for an hour counted from the query log, which is 10 seconds behind it at most, and for every hour that the folding has reached. One exception: after a restart, until the first fold reaches the rows that the server wrote since, the read cannot tell which rows of an hour of more than 30 000 rows wait, so such an hour can read `true` though it is folded. |
 | `blocked` | integer | yes | How many of them a blocklist answered. |
 | `cached` | integer | yes | How many the cache answered without asking anybody. |
-| `counting` | boolean | yes | Whether the hour is still being counted. It is `true` for the hour that holds now, and for the hour before it where rows of it wait for a fold. Such an hour comes from the query log, up to 10 seconds behind it, or from what was folded of it where the hour holds more than 30 000 rows or the read waited a second for another count. An hour that reads `false` can still change: a later fold, or a row written late into it, can move its counts. |
+| `counting` | boolean | yes | Whether the hour is still being counted. It is `true` for the hour that holds now, and for the hour before it where rows of it wait for a fold. Such an hour comes from the query log, up to 10 seconds behind it, or from what was folded of it where the hour holds more than 30 000 rows or the read waited a second for another count. `behind` tells the two apart. An hour that reads `false` can still change: a later fold, or a row written late into it, can move its counts. |
 | `devices` | integer | no | How many distinct devices asked. A client that `clients.toml` names counts once, whatever addresses it used. A client with no name counts once for each address, so a phone with temporary IPv6 addresses can count more than once. Absent for an hour where no question names a client, for an hour first counted with `store_clients` off, and for an hour that an older build counted. |
 | `failed` | integer | yes | How many were answered with SERVFAIL, such as after a timeout or where no upstream answered. `failures` counts every code of a failure. |
 | `failures` | integer | no | How many failed: not blocked, with a code other than NOERROR and NXDOMAIN. These are the rows that `failure=true` of `GET /api/queries` finds. `failed` counts SERVFAIL alone. Absent for an hour that an older build counted. |
@@ -4375,7 +4379,8 @@ How long the answers of a range of hours took, at the middle and at the tail.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `answers` | integer | yes | How many answers the figures count: the questions of the hours of the range that keep their bands of time. |
-| `counting` | boolean | yes | Whether an hour of the range is still being counted, as `counting` of `GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding has not reached all of its rows. Such an hour is counted from the query log, up to 10 seconds behind it. Where the hour has more than 30,000 rows, or another read counts it for longer than 1 second, it answers what was folded of it, which can be minutes behind, and none of its questions before its first fold. It is true then too. |
+| `behind` | boolean | yes | Whether an hour of the range answers what was folded of it, though rows of it wait that the figures do not count: the hour holds more than 30,000 rows, or another read counted it for longer than 1 second. The figures can then be minutes behind the query log, and they hold none of the questions of such an hour before its first fold. `counting` is true too. |
+| `counting` | boolean | yes | Whether an hour of the range is still being counted, as `counting` of `GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding has not reached all of its rows. Such an hour is counted from the query log, up to 10 seconds behind it. Where the hour has more than 30,000 rows, or another read counts it for longer than 1 second, it answers what was folded of it, which can be minutes behind, and none of its questions before its first fold. It is true then too, and `behind` says so. |
 | `p50` | [`LatencyBand`](#schema-latencyband) | no | The band of time that holds the median: at least half of the answers took less than its `to_us`, and fewer than half took less than its `from_us`. Absent where `answers` is 0. |
 | `p95` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 95th percentile, the same way. |
 | `p99` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 99th percentile, the same way. |

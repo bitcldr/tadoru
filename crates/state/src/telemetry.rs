@@ -6654,6 +6654,14 @@ pub struct Hourly {
     /// wait of [`LIVE_WAIT`]. An hour that reads `false` can still change, where a later fold or a
     /// row written late into it moves its counts.
     pub counting: bool,
+    /// Whether the hour answers its bucket though rows of it wait that the read did not count:
+    /// past [`LIVE_ROWS`], or after a wait of [`LIVE_WAIT`]. Such an hour is `counting` too, and
+    /// can be minutes behind its rows, where an hour counted from its rows is [`LIVE_EVERY`]
+    /// behind them at most. `false` for every other hour, the hour that holds now included where
+    /// the folding has reached all of its rows. One exception: after a restart, until the fold
+    /// passes the first row that this process wrote, `Live` does not know which rows wait, so a
+    /// clock hour past [`LIVE_ROWS`] can read `true` though the folding has reached all of it.
+    pub behind: bool,
 }
 
 /// How the questions of one hour were answered, and the transports they came over.
@@ -6823,9 +6831,12 @@ impl Reader {
                 let held = hours.get(at).filter(|held| held.hour == live.hour);
                 let count = match &live.state {
                     live::HourState::Folded => continue,
+                    // Rows of the hour wait, and the read did not count them: the bucket
+                    // answers, and is behind them. An hour with no bucket stays absent.
                     live::HourState::Uncounted => {
                         if held.is_some() {
                             hours[at].counting = true;
+                            hours[at].behind = true;
                         }
                         continue;
                     }
@@ -6859,6 +6870,7 @@ impl Reader {
                     qtypes: Some(count.types.clone()),
                     rcodes: Some(count.codes.clone()),
                     counting: true,
+                    behind: false,
                 };
                 match held.is_some() {
                     true => hours[at] = counted,
@@ -6981,6 +6993,7 @@ impl Reader {
                     qtypes: None,
                     rcodes: None,
                     counting: false,
+                    behind: false,
                 })
             })
             .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;

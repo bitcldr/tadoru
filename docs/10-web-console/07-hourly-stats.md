@@ -274,6 +274,7 @@ keeps `kind` about one thing.
 | `qtypes`        | An object: a name of a type to a count | Old                           |
 | `rcodes`        | An object: a name of a code to a count | Old                           |
 | `counting`      | `true` or `false`                      | Never                         |
+| `behind`        | `true` or `false`                      | Never                         |
 
 "Old" is an hour that an older build folded and that no new row reaches. The folding does not fold
 old hours again on purpose. The oldest hour of the rows lost some of its rows to pruning. A new fold
@@ -391,6 +392,9 @@ The steps:
 3. For each of those hours that is in the range, compute the hour with `bucket_of` and `top_of`,
    and use that in place of its bucket.
 4. Mark `counting` on each hour that was counted from the rows, and on the hour that holds now.
+   Mark `counting` and `behind` on a clock hour whose rows wait and that the read did not count,
+   past `LIVE_ROWS` or after a wait of `LIVE_WAIT`. It answers its bucket, which can be minutes
+   behind its rows, where a counted hour is `LIVE_EVERY` behind them at most.
 
 The reads follow the privacy switches as the folding does. `top_of` builds no list of names where
 `store_names` is off, and no list of clients where `store_clients` is off. The read then uses the
@@ -402,9 +406,9 @@ list of the hour as the last fold left it, as the next fold leaves it too.
 not work, so these bounds hold:
 
 - **Rows.** A live hour with more than `LIVE_ROWS`, 30 000 rows, is not counted from the rows. The
-  read takes its bucket and marks it `counting`. Rows of dynamic updates count too, because they
-  cost the walk as much. One probe per clock hour finds both whether the hour is live and whether
-  it is too large:
+  read takes its bucket and marks it `counting` and `behind`. Rows of dynamic updates count too,
+  because they cost the walk as much. One probe per clock hour finds both whether the hour is live
+  and whether it is too large:
   1. `MAX(id)` of the log, one seek. Where it is not past the watermark, every clock hour is
      folded, and no probe runs. So a log that is folded to its newest row costs one seek, however
      busy its hours.
@@ -783,10 +787,19 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
         first fold, and `counting` either way. Hours with no bands, from before the migration or
         with a blob that does not read, count in `queries` alone, also after `since`. 200 random
         rounds hold the band of each share to the exact nearest-rank percentile of the same rows.
-- [ ] A flag of `GET /api/stats/hourly` and `GET /api/stats/latency` that tells a clock hour
+- [x] A flag of `GET /api/stats/hourly` and `GET /api/stats/latency` that tells a clock hour
       counted from its rows from one that answers what was folded of it, past `LIVE_ROWS` or after
       `LIVE_WAIT`. Today both carry `counting: true`, and the second can be minutes behind
       (plan pass RP-P-002, Zeus, 2026-11-05).
+      - What it built, beyond the line. The flag is `behind`, a boolean that is always in the
+        answer, beside `counting`, which keeps its meaning. `Hour` of `hourly` reads `true` where
+        its clock hour answers its bucket though rows of it wait, and `Latency` where any hour of
+        the range does, also one with no bucket before its first fold. A counted hour, the hour
+        that holds now once the folding reached all of it, and a closed hour read `false`. A
+        clock hour that `Live` cannot settle after a restart answers its bucket as one that waits,
+        so it reads `true` too. The field is additive, so `CONTRACT_VERSION` stays 3 (ADR-020).
+        The tests: a counted hour, an hour past `LIVE_ROWS`, a read past `LIVE_WAIT`, the hour of
+        now after a fold, and a closed hour, for both reads.
 - [ ] The exact percentiles of an hour from the rows of its band alone: the bands say which band
       holds the rank, so `ORDER BY elapsed_us` needs to sort only the rows of that band, where it
       sorts every row of the hour today. Tests that the figures stay equal to the sort of the whole

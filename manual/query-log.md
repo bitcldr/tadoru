@@ -378,6 +378,13 @@ Every other hour carries `false`, and can still change too, where a later fold o
 into it moves its counts. An older hour shows what was counted of it, or is absent, until the
 folding reaches it, which the passes after a start do first.
 
+An hour that took what was folded of it, in one of the two cases above, also carries
+`"behind": true`. Every other hour carries `"behind": false`, and so does an hour counted from the
+query log, which is at most 10 seconds behind it. So a chart can mark an hour that can be some
+minutes behind. After a restart, until the first fold reaches the rows that the server wrote since,
+the server cannot tell which rows of an hour of more than 30 000 rows wait. Such an hour can then
+carry `"behind": true` though it is folded.
+
 ### The response time of a range
 
 The 50th, 95th and 99th percentiles of each hour are exact, but the percentiles of two hours do not
@@ -392,7 +399,7 @@ It takes `from` and `to` as `/api/stats/top` does, with no limit on the number o
 role reads it. The answer:
 
 ```json
-{"answers": 51234, "queries": 51300, "since": 1789134000000, "counting": true,
+{"answers": 51234, "queries": 51300, "since": 1789134000000, "counting": true, "behind": false,
  "p50": {"from_us": 0, "to_us": 100}, "p95": {"from_us": 31600, "to_us": 42200},
  "p99": {"from_us": 10000000}}
 ```
@@ -411,7 +418,8 @@ differ where some hours are left out. `since` is the oldest hour with bands. An 
 still have none, where a late row made the server count an old hour again. After the upgrade, the
 figures of a range of 30 days cover all of it once the server has run for 30 days. The figures are
 absent where no answer is covered. `counting` is true where the range holds an hour that is still
-being counted, as on `/api/stats/hourly`, and it can be some minutes behind in the same two cases.
+being counted, as on `/api/stats/hourly`. `behind` is true where such an hour took what was folded
+of it in the same two cases, so the figures can be some minutes behind.
 
 ### The most blocked names
 
