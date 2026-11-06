@@ -1,0 +1,1269 @@
+# Allow and Block Lists
+
+## What
+
+This feature adds the list functions of the console of the reference server that Tadoru lacks.
+They extend the blocking routes of `10-web-console/05-blocking-and-clients.md`:
+
+- A list file uploads through the API. `PUT /api/blocking/sources/{id}/list` writes the file into
+  the config root as `blocklists/<id>.txt`, and adds a `[[source]]` that reads it, in one
+  revision. A file of up to 16 MiB fits. `GET` reads the file back, and `DELETE` removes the
+  source and its file in one revision.
+- A source can allow its names. `action = "allow"` on a `[[source]]` reads every rule of its body
+  as an allow rule, which cancels every block for the groups that use the source.
+- The console offers a catalog of known lists. `GET /api/blocking/catalog` gives each list of a
+  table that is built into the server: its address, its topic, its license, an estimate of its
+  size, and what it does.
+- Each row of `GET /api/blocking/sources` gives `next_at`, the time of the next read of the
+  source.
+- `enabled = false` in `blocking.toml` turns blocking off, as a revision that a restart keeps. The
+  switch in memory of `04-blocking-and-first-deploy/04-blocking-responses.md` stays as it is.
+  Each status, log line and metric names which of the two it reports.
+- Gap C10 of `99-reference/admin-portal-gaps.md` closes. `POST /api/blocking/import` reads a file
+  of names or of patterns into the operator's own entries, as `tadoru blocklist import` does.
+  `GET /api/blocking/export` writes the entries out. `tadoru blocklist import` then works against
+  a running server, through the socket.
+
+A list file is the file of a source with a `path`. An uploaded list is a list file at the place of
+an upload, `blocklists/<id>.txt`. An allow source is a source with `action = "allow"`. The
+operator's own entries are the `[[block]]` and `[[allow]]` names of `blocking.toml`. The setting is
+`enabled` of `blocking.toml`, and the switch is the switch in memory of `tadoru blocking disable`.
+
+## Why
+
+The Blocklists page of the console waits for these functions. One exit criterion of
+`tadoru-console/docs/07-parity/00-phase.md` asks for four of them: an upload of a list file, an
+allow list, a known list from a picker, and the time of the next refresh. Four rows of
+`tadoru-console/docs/99-reference/server-requests.md` name the needs:
+
+- "An upload of a list file (11.02)"
+- "A source that allows its names, and the time of the next refresh (11.02)"
+- "A catalog of known blocklists (11.02)"
+- "One switch in `blocking.toml` that turns blocking on and off (11.02)"
+
+Without them:
+
+- A list that is on no web server reaches the server only through a shell. The operator copies
+  the file into the config root and edits `blocking.toml` by hand.
+- A published list of names to allow can only be typed in as `[[allow]]` entries, 10,000 at most.
+  A source today blocks its names, and allows a name only through its own `@@` lines.
+- The operator looks up the address of each list somewhere else and pastes it.
+- The console cannot give the time of the next read of a list. `interval_minutes` says how
+  often, and not at what time.
+- Blocking stays off only until the next restart. The durable way is
+  `bypass = ["0.0.0.0/0", "::/0"]`, which reads as a rule for some clients, not as a switch.
+- `tadoru blocklist import` refuses while the server runs, and no route does what it does.
+
+## Spec
+
+No RFC. HTTP follows the rules of `03-config-store-and-api/09-http-api.md`. A change takes
+`If-Match` with the revision as the entity tag, `Idempotency-Key`, and `x-csrf-token` with a
+session cookie. A keyed repeat gets its first answer, whatever tag it sends (ADR-099 point 5). A
+failure is a problem document of [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457) as
+`application/problem+json`, with a stable rule token.
+
+The lines of a list file follow the reader of `04-blocking-and-first-deploy/01-blocklist-engine.md`
+and `03-abp-syntax.md`. This feature changes no rule of the reader. It changes what a rule of an
+allow source does.
+
+## Design
+
+Crates: `blocklist` for the compile of an allow source and its gates. `config` for the keys
+`action` and `enabled`, and for the bound and the digest of a list file. `config` also holds the
+catalog and the import of names and patterns. `blocklist-sources` for the pass over a list file,
+the load at a start, and the time of the next read. `pipeline` for `enabled` in each path of the
+blocking test. `api` for the routes. `tadoru` for the wiring of the snapshot, the metrics, the
+warnings and the command line.
+
+Names. `[[regex]]` has the key `action` already, with the words `block` and `allow`. So a source
+takes the same key and the same `blocklist::Action`. `zone.toml` says with `enabled` whether a zone
+is served, so `blocking.toml` takes the same word. In code: `config::blocking::Source::action`,
+`Source::list_digest`, `Source::scope`, `Blocking::enabled`, `config::MAX_LIST_FILE_BYTES`,
+`config::catalog::BLOCKLISTS` with `KnownList`, and `config::list_import` for the import that
+moves out of the binary. The routes say `list` for the file of a source. `source` is the
+`[[source]]` entry, and `body` is the bytes of one read of a source.
+
+### An allow source
+
+```toml
+[[source]]
+id = "fixes"
+url = "https://example.net/lists/allow-common-breakage.txt"
+action = "allow"
+```
+
+`action` is `block` by default, which is every source of today. With `allow`:
+
+- Every rule that the reader reads from the body allows its name. That is a plain name, a hosts
+  line, `||name^` and `@@||name^` alike. A list of names to allow is a list of plain names. The
+  reader reads a plain name as a block, so the action decides what a rule does, not the form of
+  the line.
+- A `$badfilter` line cancels the rule of its name inside the source, whichever side it names.
+- The compile puts every rule into the two allow sets of the source. The two block sets stay
+  empty.
+- The source answers in the first allow tier, as a source with `exceptions = "global"` does today
+  (decision 3). So a group that uses the source gets the normal answer for one of its names.
+  Another list, the baseline `[[block]]` entries and the group's own `block` names do not change
+  that. The built-in answers of `09-bypass-prevention.md` come earlier in the order. These are
+  the canary and the Private Relay names, and an allow source does not change them.
+- `blocklist::decide` and `blocklist::matches` need no change. `Source::scope()` gives
+  `Exceptions::Global` for an allow source and `exceptions` for a block source. Every place that
+  builds a `Compiled` takes the scope from it. Four callers read `source.exceptions()` for that
+  today, and each moves to `scope()`: `load` and two places of the pass in `refresh.rs`, and the
+  offline status in `cli.rs` (review AB-A-028). `exceptions()` keeps the value of the key, for the
+  writer of the file and the report.
+- `exceptions` on an allow source is refused (`422`). The refusal names the setting `exceptions`
+  and the source id in its detail, as each refusal of a source does today (review AB-A-010). The
+  key says whose blocks the allow rules of a source cancel, and an allow source cancels every
+  block.
+- A group uses an allow source the way it uses any source: `sources = "all"`, or its id in
+  `sources = [...]`.
+- The floor of `min_rules` counts the rules of the action: the unique allow rules of an allow
+  source. Today it counts block rules alone (`gate.rs`, `admissible`), which an allow source has
+  none of. The words of `TooFew` name the action. The gates of a stored set at a start
+  (`admissible_stored`) take the same floor.
+- The continuity gate does not change (review AB-A-003). It compares every rule of the four sets
+  with the set that serves (`current.len()` and `overlap`), so it already holds an allow source to
+  its allow rules. A block source with `@@` lines keeps the numbers of today.
+- `Source::inputs()` adds a part `action-allow` for an allow source alone. So the fingerprint of
+  every block source stays as it is, and no set on disk is compiled again at the upgrade. A set
+  compiled as block never serves as allow, or the other way.
+
+The count of rules. Six places count the block rules of a source today. Five count the rules of
+the action of the source after this feature, and one stays a count of block rules:
+
+| Place                                                       | Counts after this feature              |
+| ----------------------------------------------------------- | -------------------------------------- |
+| `serving.rules` of `GET /api/blocking/sources`              | The rules of the action                |
+| `blocking_health` in `crates/api/src/routes.rs`             | A source serves where it holds a rule of its action |
+| `dns_blocklist_rules`, sampled in `tadoru/src/main.rs`      | The rules of the action, with a label `action` |
+| `tadoru blocklist status`, offline, in `tadoru/src/cli.rs`  | The rules of the action, and the action |
+| The floor of the gates                                      | The rules of the action                |
+| `tests_nothing`, the fast path of `pipeline`                | Block rules, as today                  |
+
+So a working allow source is `ok` in the health, and its metric and its status are not zero.
+`tests_nothing` answers a group at once where nothing of it can block, and an allow source blocks
+nothing. So a group whose only source is an allow source takes the fast path, and answers as it
+does with no source (review AB-A-008).
+
+The exporter of the metrics never drops a series (`main.rs`). A change of the action of a source
+leaves the series of the other action. So the sampler writes 0 to the series of the other action of
+each source that it samples (review AB-A-020).
+`GET /api/blocking/sources` gives `action` on each row. `GET /api/blocking/search` names a rule of
+an allow source with the action `allow` and the origin `source`, as it names a global exception
+today. `dns_blocked_total` is unchanged: a query that an allow source answers is not a blocked
+answer.
+
+### The setting and the switch
+
+`enabled = false` in `blocking.toml` turns blocking off for every client, as a revision. Absent,
+it is `true`. Blocking is in force where the setting is `true` and the switch is on. Each place
+that reports blocking says which of the three it reports: the setting, the switch, or blocking in
+force (decision 4).
+
+**Where the setting acts.** `pipeline::Blocking` gains `enabled`. The binary fills it from the
+snapshot where it builds `pipeline::Blocking` today (`tadoru/src/main.rs`, the `blocking:` field of
+the policy). Every place that reads the switch reads the setting too, from the same policy snapshot
+as the query:
+
+- the question test of `DnsService::blocked`, step 1 of the order of `06-client-groups.md`
+- the test of the names in an answer (`08-cname-cloaking.md`)
+- the blocking test of the target of a designated resolver under `resolver.arpa`
+  (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`)
+- the standing of a query under `resolver.arpa`, which the query log writes
+- `DnsService::search`, whose `policy` reads `disabled`
+
+So while the setting is false, no rule is tested, the two built-in answers are off, and no answer is
+tested. That is what the switch does today. The switch is `DnsService::switch`, and `Policy` is
+private, so the function sits on the service (review AB-A-007). Two functions, and each path calls
+one of them, so no path can read one state alone:
+
+- `DnsService::blocking_off(&self, blocking: &Blocking) -> bool`: the setting is false, or
+  `switch_is_off()` says off. The four paths of a query call it. `switch_is_off` writes back a timed
+  disable that ended, and writes its log line, as today.
+- `DnsService::blocking_off_now(&self, blocking: &Blocking, now: Instant) -> bool`: the same with
+  `self.switch.load().is_off(now)`, which writes nothing. The search calls it, as it reads the
+  switch today (`search.rs`).
+
+**What each place says.**
+
+- The query log writes `policy = disabled` for such a query, the word of the switch. A new word
+  needs a migration of `telemetry.sqlite`. `manual/query-log.md` says that `disabled` means the
+  setting or the switch, and that the state route tells which.
+- `GET /api/blocking/state` keeps `state` and `remaining_seconds` for the switch, and the schema
+  text of `state` now says "the switch". It gains `enabled`, the setting of the running revision,
+  and `in_force`, `on` or `off`, the two together.
+- `PUT /api/blocking/state` changes the switch alone. While the setting is false, an enable answers
+  `200` with `enabled: false` and `in_force: off`.
+- `/api/health` gives `blocking_disabled`, a `BlockingState`, while blocking is not in force: the
+  switch is off, or the setting is false. Today it is there while the switch is off alone. A
+  monitor that alerts on the field then sees the setting too, and the field says which state is
+  off (review AB-A-006). It does not depend on `blocking`, which is absent where no task keeps the
+  lists current.
+- `dns_blocking_disabled` keeps its meaning, the switch, and its row in `manual/observability.md`
+  says "the switch in memory". A new gauge `dns_blocking_setting_disabled` is 1 while the setting is
+  false. The manual says to alert on both.
+- `tadoru blocking status` prints three lines: the switch, the setting, and blocking in force.
+  `tadoru blocking enable` while the setting is false turns the switch on, and then prints that the
+  setting of `blocking.toml` keeps blocking off.
+- A start with the setting false writes a warning that names the setting. So does each revision
+  that turns it off. The warnings of the switch name the switch.
+- The sources stay current while blocking is off. So `enabled = true` blocks at once with fresh
+  sets.
+- A cluster shares `blocking.toml`, so the setting turns blocking off on every node.
+
+The setting adds no power. `bypass = ["0.0.0.0/0", "::/0"]` does the same today, durably, as
+ADR-032 says. The setting gives it a plain name that the console shows as one field. The reason of
+`04-blocking-responses.md` for a switch in memory was that a server which comes up with blocking off
+is a server that nobody notices. The setting is a revision in the history, and the state route, the
+health, its gauge and the log say it.
+
+### The list file is configuration
+
+An uploaded list goes into the config root, as the file of a source with a `path` (decision 1).
+
+- A list file is already a file of the generation today. The walk of the config root takes every
+  regular file, and a hand-written `path = "blocklists/ours.txt"` names one. So the generation
+  holds it, a backup carries it, a rollback restores it, and a cluster converges on it. An uploaded
+  list follows the same rules.
+- ADR-022 gives the reason. The list and the source that names it must commit, restore and
+  replicate together. A body in the state root has no source to come back from: a restore onto a
+  new machine and a node that joins a cluster both lose it.
+- The compiled set and its stored body stay state, in `STATE_ROOT/blocklists/`, as today. They
+  compile again from the list file with no request to the network.
+- A file under `blocklists/` of the config root gets a bound of its own: 16 MiB,
+  `MAX_LIST_FILE_BYTES` (decision 2). That is the bound of a master file of a zone. A list file
+  holds about 25 octets a name, so 16 MiB is about 600,000 names. Some published lists are larger,
+  and they stay sources with a `url`. Every other configuration file keeps 4 MiB, a list file at
+  another place too. The whole set keeps its bound of 256 MiB.
+- The stage links an unchanged list file to the one of the generation before it, as it links an
+  unchanged master file of a zone (`links_between_generations` in `generation.rs`). So ten kept
+  generations hold one copy of a list that did not change. The stage makes a link only where the
+  bytes are equal, and the read-back of the stage checks every file. So an edit of the checkout
+  never reaches a linked file of a generation.
+
+### A list file serves the bytes of its revision
+
+Today the pass reads a list file from the config root, the checkout. The projection writes a new
+generation into the checkout late. First the snapshot is published and the refresher is woken
+(`live.rs`, the send of `changed` after the store). Then the projection runs (`command.rs`, the
+publish before `project`). So a pass that a revision wakes can read the file of the revision
+before. A hand edit that the watcher
+refuses is read too. And a start serves a stored set with no look at the file. An upload makes each
+of these common.
+
+**The read from the generation (review AB-A-001).** The pass reads a list file from the generation
+of its revision, not from the checkout. `ConfigManager::file_of(revision, path)`
+reads one file of a revision, and holds its bytes to the digest that the manifest records
+(ADR-013). So the bytes are always the bytes of the revision, whatever the projection did.
+
+- The binary hands the `ConfigManager` to `Refresher::new`, beside `Live`. `blocklist-sources`
+  already depends on `config`, so no new edge comes.
+- The revision is the revision of the snapshot that the pass read its source from: the snapshot of
+  the sweep for the timer, and the snapshot of `pass_once` for a refresh that a person asks for.
+- The read runs on a blocking thread, as the read of the checkout does today. It stops at the bound
+  of the file, 16 MiB under `blocklists/` and 4 MiB elsewhere, below `max_source_bytes`.
+- `file_of` answers `None` where the revision holds no file at the path. The pass records
+  `unreachable` with the problem "revision N holds no file at <path>". It tries again after the
+  half minute, as for a file that is missing today.
+- A stale generation (review AB-C-001, Zeus decision 259). The prune of the generations
+  (`Generations::prune`) deletes the directory of an old revision and keeps its record in
+  `control.sqlite`. So a long sweep can read a revision whose record `file_of` finds and whose
+  directory is gone. `file_of` then answers an error of the read, not `None`. After any error of
+  the read, the pass compares the revision of its snapshot with `live.revision()`:
+  - Where the revision moved, the generation is stale. The pass publishes nothing and writes no
+    record. It keeps no deadline of its own. It takes out the deadline of the source, so the source
+    is due at once. The sweep reads it again under the snapshot that runs. A refresh that a
+    person asks for answers `Superseded`, as after a change of its keys.
+  - Where the revision still runs, the error is real. The pass records `unreachable` with the
+    error, and tries again after the half minute.
+  The digest of the source can stay the same across the prune, so the guard of the publish alone
+  does not see this case. The rule above does.
+- The path that the read takes is `Source::list_path()`, the path of the source with each `./`
+  step taken out (review AB-A-014). `file_of` answers `None` for a path with a step that is not a
+  plain name, and `path_of` keeps `./` today. `origin()` keeps the path as the file writes it, so
+  the reports and the records of today do not change. The upload, the read route and the check of
+  a shared file compare `list_path()`.
+- The walk of the config root by `openat` of ADR-030 no longer serves a list file. The read of a
+  generation follows no link and waits on no pipe (`read_recorded`), so the guarantee stays. The
+  race of a directory swapped under the checkout goes with the read of the checkout.
+
+So the read never waits for the projection. An upload serves within the pass that its revision
+wakes. A hand edit serves only after the watcher takes it as a revision. A projection that fails
+changes nothing that serves.
+
+**The digest.** The check of a generation records the SHA-256 of the list file of each source. It
+takes the digest from the manifest of the set, at `list_path()`. `Source::list_digest()` gives it.
+A source whose path the set does not hold has none.
+
+**A path that the watcher skips (review AB-C-004, decision 258).** The walk of the config root
+skips some names (`watcher::skipped`). An editor's file is one. No revision holds such a file. Today
+the pass reads the checkout, so a source with such a path, such as `.local-list` or `names.tmp`, can
+serve rules. With the read from the generation it serves nothing. So the check of `blocking.toml`
+refuses a `path` that the watcher skips. The message names the file, and says to rename it and to
+change `path` to the new name:
+
+```
+blocking.toml, setting path: source home names .local-list, a name that the server skips as an
+editor's file, so no revision can hold it. Rename the file, and change path to the new name
+```
+
+This is a new refusal of a key of today. "An upgrade" says what it does to a config root of
+today.
+
+**The publish.** A pass can read file A under revision N, and revision N+1 can bring file B while A
+compiles (review AB-P-001). Both guards of a publish, in `pass_once` and in `keep_current`, compare
+the id, the inputs, the origin and the limits under `while_current` today. Each also compares
+`list_digest` now. A pass can read a file that is no longer the file of the running revision. Such
+a pass publishes nothing and writes no record, as a pass after a change of its keys does. The
+digest stays out of `inputs()`, so the set of the old file keeps serving until the new one is
+compiled.
+
+**The deadline.** A deadline stands for `list_digest` too. A revision with another file makes the
+source due at once, so an upload is read by the pass that its revision wakes.
+
+**The start (review AB-P-002).** `load` serves a stored set before the listeners bind. For a source
+with a URL, it keeps its rules. For a list file, it reads the file of the running revision with
+`file_of`. `artifact.record.body` is the blake3 checksum of the body of the stored set. `load`
+serves the set only where the file has that checksum (review AB-A-029).
+`store::held` already drops a stored body whose checksum is not that one. Otherwise `load` serves
+nothing for the source, and the first pass compiles the file at once, with no request to the
+network. So none of these serves:
+
+- the stored set of the old file, after a crash between an upload and its pass
+- a newer stored set, after a rollback to an older file
+- the stored set of a hand edit that the watcher refused
+
+The read costs one read of each list file at a start, 256 MiB at most in all.
+
+**The offline status (review AB-A-009).** With the server stopped, `tadoru blocklist status` reports
+a stored set as `ok` from its inputs and `admissible_stored` today (`cli.rs`). It takes the rule of
+`load` too: it opens the config manager, reads the list file of the running revision with
+`file_of`, and reports `ok` only where `load` serves the set.
+
+**Reuse (review AB-P-003).** Equal bytes do not mean an equal set: `action`, `format`, `subtree`
+and the limits change the compile or its judgment. So no shortcut by checksum comes with this
+feature. A stored set serves only with the inputs of the revision (`inputs()`). It also passes the
+gates of a stored set with the limits of the revision (`admissible_stored`), at a start as today.
+
+**The gates (decision 6).** The continuity gate and the drift gate stay on for a list file, as
+today. The digest proves which bytes a revision recorded. It does not prove that a person meant
+them: the watcher can take a file that an editor saved half way. The upload offers the accept of a
+smaller list in the same request (below).
+
+### The upload
+
+`PUT /api/blocking/sources/{id}/list` takes the text of a list as its body.
+
+**The request.**
+
+- The body is the text of the list, read as UTF-8 whatever its `Content-Type` says, as
+  `PUT /api/blocking` reads its file. So `curl --data-binary @list.txt` works. A body that is not
+  UTF-8 is `400 unreadable-body`. A list file that a person writes by hand into the config root
+  is not held to UTF-8.
+- The body is up to 16 MiB. The route takes the rules of a large body of ADR-150 points 7 and 8
+  (review AB-P-016):
+  - The guard checks the credential and the role before it reads a byte of the body. So a body
+    with no credential gets `401`.
+  - The route's row lets it take more than half of its budget, so each upload takes the one place
+    of the large bodies, whatever its own size. A second large body waits 1 second, then answers
+    `503 busy`. This includes a zone import.
+  - A declared length past 16 MiB is `413` before the guard reads the body. A body with no declared
+    length is read to one byte past the bound, then answers `413`.
+  - The whole body arrives within 10 seconds of the head. The guard reads it before the handler
+    runs.
+- The query `action` is `block` or `allow`. Absent, a new source takes `block`, and a source that
+  exists keeps its action.
+- The query `accept` names the checksum of a smaller list, as `list-shrinks` gives it (below).
+- `If-Match` takes the revision, and `Idempotency-Key` names the change, as on every change of a
+  file.
+- `{id}` is a source id: lower case letters, digits and hyphens, 40 octets at most. Another id is
+  `404 not-found`, as on the refresh and the accept of a source today (review AB-A-011).
+
+**The identity (review AB-P-004).** What the request asks for names the command of an upload, not
+the state that it meets. The zone import does the same (`identity_of` in `zone_import.rs`). The
+identity is a payload of four parts:
+
+- the source id
+- the SHA-256 of the body in place of the text (`sha256:<hex>`)
+- the word of `action`, or its absence
+- the checksum of `accept`, or its absence
+
+So a key sent again with another text, another action or another accept is `key-reused`. A creation
+and a replacement of the same text are one identity.
+
+**The work.** One deadline starts at the head of the request, the deadline of a change (review
+AB-P-006). Each step below runs by it:
+
+1. The repeat first. With an `Idempotency-Key`, `repeat_answer` reads the ledger for the command of
+   the identity. A command that settled answers its first answer, whatever `If-Match` says and
+   whatever the state is now (ADR-099 point 5).
+2. The cheap checks: the id, the query, and an `If-Match` that does not name the revision of the
+   snapshot, which is `409 stale-revision`. With a key, a refusal is recorded under it through
+   `refuse_keyed`, so a retry gets the same refusal.
+3. The check of the list (below), on a blocking thread.
+4. The `Batch`, built against the revision that the route read:
+   - `CreateFile` of `blocklists/<id>.txt` where that revision holds no such file, and
+     `ReplaceFile` where it holds one.
+   - Where `blocking.toml` names no source `{id}`, a `Set` of the `source` array with the new
+     entry at its end: `id`, `path = "blocklists/<id>.txt"`, and `action = "allow"` where the
+     action is `allow`. Where it names the source, a `Set` of the array where `action` changes,
+     and no `Set` where nothing in it changes.
+   - An upload that turns a source to `allow` also takes `exceptions` out of its entry, because an
+     allow source refuses the key (review AB-A-017). The `Set` names the whole array, so the
+     revision shows the change.
+5. The submit. The command takes the revision that the route read as its expected revision,
+   whether the caller sent `If-Match` or not. So a change that lands between the read and the
+   command is a `409`, and the route never writes over it. Every check of a revision applies, the
+   bound of 64 sources and the cross-file check of the groups included.
+6. The accept, where the request names one (below).
+
+The deadline. A step that does not finish by the deadline answers `503`. It is `out-of-time`
+where the route submitted nothing. It is `still-writing` where the command is submitted and has not
+answered. A keyed retry then gets the first answer. A `Charge` of the guard holds the body. Each
+blocking task that holds the body or the text keeps a clone of the `Charge`. That includes the
+check and the detached writer of the command. So the place of the large bodies stays taken until
+the last task that holds the body ends, even where the handler gave up.
+
+**Who owns the file (review AB-P-012).** Source ids are unique, and paths are not. Another source
+can read `blocklists/<id>.txt`. Each rule below compares `list_path()`, so `./blocklists/<id>.txt`
+is the same file (review AB-A-014).
+
+- A source `{id}` that reads a URL, or a path other than `blocklists/<id>.txt`, is
+  `409 source-not-uploaded`: the source reads its list from somewhere else.
+- Where another source reads `blocklists/<id>.txt`, the upload is `409 list-shared`, and the
+  problem names that source. An upload never changes the input of another source.
+- Where the revision holds a file at `blocklists/<id>.txt` that no source reads, the upload
+  replaces it. The revision names the file, and a rollback restores it.
+
+**The check of the list (review AB-P-007).** The route reads the body as the pass reads it. So the
+route refuses a list that the pass refuses, before a revision is spent on it.
+
+- `blocklist::Compiler` reads the body with the reading of the source as the revision will name it:
+  `format`, `subtree` and the action.
+- `blocklist::gate::admissible` judges it with the limits of the source as the revision will name
+  them (`limits_for`). Its inputs are these:
+  - `current`: the set that serves the source now, read once from the compiled sets that the
+    refresher publishes. The key is the key of the source as the new revision names it: its id and
+    its `inputs()` after the change of `action` (review AB-A-005). The pass reads `current` under
+    that key too. An upload can turn a block list into an allow list. It then has no `current`, so
+    the continuity gate does not compare it with the old block set. None for a new source.
+  - `declared`: the count that the header of the body declares, read by the same reader of the
+    header as the pass.
+  - `bytes`: the length of the body.
+- The check is advisory. The pass judges the file again after the revision. The two can differ in
+  two ways:
+  - The limits change in between. The expected revision turns that into a `409`.
+  - A pass publishes another set for the source between the check and the pass of the upload, such
+    as a refresh that a person asks for. The pass of the upload then judges against that set. Where
+    the gate refuses, the source is `refused`, with its numbers, as for any source.
+- There is no permit of its own. The place of the large bodies admits one upload at a time.
+
+**A smaller list (decision 6).** Where the continuity gate alone refuses the body, and the request
+names no `accept`, the route answers `409 list-shrinks`. The problem carries the numbers of the gate
+and `checksum`, the blake3 checksum of the body, in the form that `last_attempt.refused` uses. No
+revision is made. The client sends the same request again with `accept=<checksum>`:
+
+- A checksum that is not the checksum of the body is `422 accept-mismatch`.
+- With `accept`, the check skips the continuity gate. It still applies the floor, the share of
+  unreadable lines, the drift and the byte bounds to the same bytes.
+- After the revision applies, the route runs the pass of the source with the accept of that
+  checksum. A new function `Refresher::accept_after(id, revision, checksum, deadline)` waits for
+  the pass guard with `hold`, by the deadline, where `one` takes it with `try_hold`.
+- `pass_once` with an accept today needs a record of a refusal of that checksum, and answers
+  `NothingRefused` or `NotThatBody` otherwise (`refresh.rs`). The accept pass of an upload can take
+  the guard before any pass of the timer refuses the file (review AB-A-004). So `accept_after`
+  skips that look at the record: the check of the route was the refusal. It is pinned instead to
+  the revision of the upload and to the checksum. It publishes nothing and answers `Superseded`
+  where another revision runs, or where the file of the revision does not hash to the checksum.
+- Its pass publishes the body with `Limits::accepted`. That lifts four content gates: the share of
+  unreadable lines, the floor, the continuity gate and the drift (review AB-A-013). The check of
+  the route applied the three other than continuity to the same bytes. The two byte bounds stay.
+- Its record is the record of a pass that read and published, as an accept writes today. It
+  clears the `refused` checksum of the record.
+- Where the pass does not finish by the deadline, the answer is `202 pass-running` with the
+  revision, and `GET /api/blocking/sources` says what the pass did. The operator can still accept
+  the body with `POST /api/blocking/sources/{id}/accept`, as for any refused body.
+- A pass of the timer that reads the file first refuses it and records its checksum. The accept
+  pass that follows publishes it, as an accept after a refusal does today.
+
+**The answer (review AB-P-005).** `200` with `ListUploaded`:
+
+- `revision` and `command`, as `Applied` gives them
+- `source`, the id, from the identity
+- `created`, true where the route added the `[[source]]`
+- `counts`, the `SourceCounts` of the check
+- `accepted`, true where the request named `accept` and its pass published the body
+
+`created`, `counts` and `accepted` come from the run of the request, and the ledger keeps
+`Applied` alone. So the answer of a keyed repeat holds `revision`, `command` and `source`, and
+`repeat: true` in place of the three. The schema says so.
+
+The same text and the same source as they run (review AB-A-018):
+
+- Without a key, the route makes no revision. The answer is `200` with `revision`, the revision that
+  runs, `source`, `counts` and `unchanged: true`, and no `command`.
+- With a key, the route records the request as a revision of its own, as ADR-150 point 2 says of the
+  zone import. The answer is the full answer, with `unchanged` absent.
+
+**A malformed file.** An upload is a list, read as the pass reads a published list. So a line that
+the reader cannot use is counted, not refused. The file is refused whole where a gate refuses it:
+
+| Body                                                    | Answer                                             |
+| ------------------------------------------------------- | -------------------------------------------------- |
+| A declared length past 16 MiB, or a body past it        | `413 body-too-large`                               |
+| Not UTF-8                                               | `400 unreadable-body`                              |
+| No rule: empty, blank lines or comments alone           | `422 list-unusable`, with the counts               |
+| More unreadable lines than `max_invalid_percent` allows | `422 list-unusable`, with the share and the counts |
+| A compiled set past `max_compiled_bytes`                | `422 list-unusable`, with the bytes                |
+| Fewer lines than its header declares, past the drift    | `422 list-unusable`, with both counts              |
+| Fewer rules than the continuity gate allows             | `409 list-shrinks`, with the numbers and the checksum |
+| A line past 1,024 octets, a name past 253 octets, a NUL | Counted as `invalid`, as in a published list       |
+| Browser rules, regular expressions, URL rules           | Counted as `unsupported`, by their shape           |
+
+The detail of each refusal names the gate and its numbers, in the words that
+`last_attempt.problem` uses for the same refusal. The problem carries `counts` too, so the console
+shows what the reader made of the file.
+
+### The list file of a source: read and delete
+
+**`GET /api/blocking/sources/{id}/list`** gives the list file of a source with a `path`. It reads
+the file of the running revision through `ConfigManager::file_of` at `list_path()`, and gives the
+`ETag` of the revision. Any role.
+
+- The bytes are the bytes of the revision, never converted (review AB-P-017). The answer is
+  `text/plain; charset=utf-8` where the bytes are UTF-8, and `application/octet-stream` where they
+  are not. So a file that a person wrote by hand downloads as it is.
+- One status for each token (review AB-A-011). A source with a URL is `409 no-list-file`. Three
+  cases are each `404 not-found`, with the reason in the detail, as on the routes of a source
+  today: an id that is not a source id, an id that the revision does not name, and a path that the
+  revision does not hold.
+
+**`DELETE /api/blocking/sources/{id}/list`** removes an uploaded list. `operator` or `admin`.
+
+- One `Batch` of `DeleteFile` of `blocklists/<id>.txt` and a `Set` of the `source` array without
+  the source, against the revision that it read, with the identity of the source id.
+- A source with a URL or another path is `409 source-not-uploaded`.
+- Another source that reads the same file makes it `409 list-shared`, naming that source.
+- A group that names the source in `sources = [...]` makes the cross-file check refuse it, with
+  `422` naming the group.
+- A file at `blocklists/<id>.txt` that no source reads, where the revision names no source `{id}`,
+  is an orphan (review AB-A-016). The delete removes it alone, with one `DeleteFile`. So a list file
+  that a `PATCH` left behind has a way out.
+- An id with neither a source nor a file is `404 not-found`.
+- It answers `200` with `Applied`. A keyed repeat gets its first answer first, as the upload does.
+
+A source that `PATCH /api/blocking` removes leaves its list file in the generation. The file blocks
+nothing, and `GET /api/blocking/sources` no longer names it. A later upload of the same id replaces
+it, where no other source reads it, and a delete of the id removes it. `manual/blocking.md` says to
+remove an uploaded list with `DELETE`.
+
+**`uploaded` (review AB-A-002).** `SourceReport` gains `uploaded`, true where `list_path()` is
+`blocklists/<id>.txt`, the place of an upload. So it is true for a hand-written source at that
+place too. The rows of `GET /api/blocking/sources` and the `report` of `POST /api/blocking/refresh`
+both carry it, through `report_of`. The console offers "Upload a new version" and "Delete" on such
+a row alone.
+
+### The time of the next read
+
+Each `SourceReport` gains `next_at`, in seconds since 1970: when the timer reads the source next.
+
+- The timer keeps a deadline for each source on the monotonic clock, inside `keep_current`. At each
+  deadline that it sets, it also publishes a `NextRead` in a new `ArcSwap<NextReads>` of
+  `Refresher`, beside `reported` (review AB-P-014). A `NextRead` holds the wall time of the
+  deadline, its monotonic time, and what the deadline stands for: the inputs, the origin, the
+  limits and the `list_digest`. The map drops the ids that the revision no longer names, as `due`
+  does.
+- The route gives `next_at` only where the `NextRead` stands for the source as the snapshot of the
+  route names it, and its monotonic time is still ahead. A revision can change the URL, the file
+  or the limits of a source while the refresher still works on an earlier source. The old deadline
+  then hides at once.
+- `next_at` is absent before the first pass of a run over the source, and where the source is due
+  now. The interval is a tenth longer at most, by the jitter, and `next_at` holds the jitter.
+- A source that did not answer shows the half minute of its retry.
+- A refresh that a person asks for moves no deadline, so it leaves `next_at` as it was.
+- A step of the wall clock moves the real time of the read and not `next_at`, until the next
+  deadline. The schema says that the time is an estimate.
+- `RefreshAll` reads its `report` through `report_of`, so it gains `next_at` too.
+
+### The catalog
+
+`GET /api/blocking/catalog` gives the known lists that the console offers in "Add a known list".
+The table is built into the server, in `config::catalog::BLOCKLISTS`, so the route fetches nothing
+(decision 5). A release changes it.
+
+Each `KnownList` holds:
+
+| Field       | Holds                                                                         |
+| ----------- | ----------------------------------------------------------------------------- |
+| `id`        | The source id that the console proposes, unique in the table                  |
+| `title`     | The name of the list, as its publisher writes it                              |
+| `publisher` | Who keeps it                                                                  |
+| `url`       | The address of the list, `https`                                              |
+| `homepage`  | The page of the project, `https`                                              |
+| `license`   | The license of the list, as an SPDX identifier where it has one, or its name  |
+| `topic`     | One word: `ads`, `privacy`, `security`, `adult`, `gambling`, `social` or `fixes` |
+| `action`    | `block` or `allow`                                                            |
+| `format`    | `auto` or `abp`, as the source takes it                                       |
+| `subtree`   | Whether a plain name of it covers the names under it                          |
+| `names`     | An estimate of how many names it held, at `as_of`                             |
+| `as_of`     | The date of that estimate, `YYYY-MM-DD`                                       |
+| `source`    | The id of a source of the running revision that reads this `url`, where one does |
+
+`source` comes from the running snapshot, so the console marks a list that is in use. The table has
+no `id` that a source must take: the console proposes it, and the operator can change it. The
+schema says that `names` is an estimate of its date, not the size of the list today.
+
+The rules that a test holds:
+
+- Each entry becomes a valid `[[source]]` through `Blocking::validate`, with its `id`, `url`,
+  `action`, `format` and `subtree`.
+- The ids and the URLs are unique. Each address and each home page is `https`. Each entry has a
+  license, and `as_of` is a real date.
+- No text of the table holds the name of a rival product that the maintainer named (review
+  AB-A-025). The test reads every text field, `url`, `homepage` and `license` included, and the
+  comments of the evidence: it reads `catalog.rs` itself with `include_str!`. A list whose
+  publisher is such a product stays out of the table, so a title stays as its publisher writes it.
+- At most 40 entries.
+
+The rules that the evidence holds (review of question 5). A test cannot prove that a list is a DNS
+list, that its publisher keeps it, or that its license lets a server read it. So the task that
+writes the table records the evidence for each entry in a comment above it: the page of the license
+and the date it was read, and the date and the count of the read of the list. The review of that
+task reads the evidence.
+
+The addresses (review AB-A-026). `nightly-blocklists.yml` fetches addresses that it writes itself
+today. A new test `catalog_lists_answer` in `blocklist-sources` reads each address of
+`config::catalog::BLOCKLISTS` with the fetcher of the crate. It compiles each body with the reading
+and the limits of the entry. `#[ignore]` keeps it out of `cargo test`. The nightly job runs it
+with `cargo test -p blocklist-sources -- --ignored catalog_lists_answer`, and an operator of the
+project runs the same command by hand. So a list that moves or stops answering is seen before a
+release. It proves neither the license nor that the list still suits.
+
+### The import and the export of the entries (gap C10)
+
+`tadoru blocklist import` and `export` work on the config root today, and the import refuses
+while the server runs. Their code is in `tadoru/src/cli.rs`. It moves into `config::list_import`
+with no change of behavior, so the route and the offline command share it: `names_in`, `rules_in`,
+`with_names`, `with_rules`, `exported` and their helpers. Two signatures change as they move
+(review AB-A-019). `names_in` and `rules_in` answer a typed `list_import::Refused`, in place of a
+`String` that holds the line. It holds the reason, and the line where one line is at fault. The
+command line prints it as today. `exported` takes `&Blocking` and the list, in place of the roots.
+So the route gives the entries of the running snapshot, and the command line those of the config
+root.
+
+**`POST /api/blocking/import?into=allow|block|regex`**
+
+- The body is the file, read as UTF-8 whatever its `Content-Type`, up to 4 MiB, the bound of
+  `blocking.toml` that it goes into. One byte more is `413`.
+- The identity is the word of `into` and the SHA-256 of the body, so a keyed repeat gets its first
+  answer before any state is read, as for the upload.
+- The work is the work of the offline import. It reads every line, and refuses the whole file at
+  the first line that it cannot take, all or nothing. It adds each name or rule that the file does
+  not hold yet. It makes one `ReplaceFile` of `blocking.toml`, against the revision that it read,
+  as the upload does. So a change in between is a `409`. It runs on a blocking thread by the
+  deadline of the change, as the upload does.
+- `200` with `ListImported`: `revision`, `command`, `added`, `already`, and `address` where a
+  `;reply=IP` rule takes the address of the file. The ledger keeps `Applied` alone, so a keyed
+  repeat holds `revision`, `command` and `repeat: true`, and no counts.
+- An import that adds nothing (reviews AB-A-018 and AB-C-003, Zeus decision 261):
+  - Without a key, it submits nothing. The answer is `200` with the revision that runs,
+    `added: 0`, `already` and `unchanged: true`, and no `command`.
+  - With a key, it records its command, as a keyed upload of the same text does. It submits the
+    `ReplaceFile` of the text that runs, which makes a revision of its own (ADR-150 point 2). The
+    answer is the full answer, with `added: 0`. So a retry of the key gets that answer, also
+    after a removal of the entry or a restart. The key sent again with another body is
+    `key-reused`.
+- Refusals of one line: `422 invalid-import` with `line` and the reason of the offline command.
+- Refusals of the whole file, with no `line`: `422 invalid-import` for a file with no name or no
+  rule. `422 too-many-entries` past `MAX_ENTRIES` (10,000) for names, and past `MAX_PATTERNS` (200)
+  for patterns. The `422` of the check of `blocking.toml`. `409` for a stale revision. `400` for a
+  missing or unknown `into`.
+- `writer_or_socket`: `tadoru blocklist import` uses it, so the kernel's word on the socket proves
+  an operator for it (the ADR below).
+
+**`GET /api/blocking/export?list=allow|block`** gives the entries of the running revision as
+`tadoru blocklist export` writes them: one name a line, sorted, each note as `# ` lines above its
+name. `text/plain; charset=utf-8`, with the `ETag` of the revision. Any role. No command uses it,
+so it takes no socket. The offline `tadoru blocklist export` keeps reading the config root.
+
+**`tadoru blocklist import` against a running server** sends the file to the route through the
+socket. It follows ADR-150 point 9:
+
+- one random `Idempotency-Key` for each run
+- the same body and the same `If-Match` at each try
+- up to four tries, a second apart, and a wait of 40 seconds for an answer
+
+With no server, it keeps the offline path under the lock. A repeat answer has no counts, so the
+command then prints the revision and says that an earlier try landed.
+
+The import and the upload are two things. An import makes entries, at most 10,000 names or 200
+patterns, all or nothing. An upload makes a list, of any size up to 16 MiB, and counts the lines
+that it cannot use.
+
+### The routes of this feature
+
+| Method and path                            | Role                                   | What changes                                    | Console page                              |
+| ------------------------------------------ | -------------------------------------- | ----------------------------------------------- | ----------------------------------------- |
+| `PUT /api/blocking/sources/{id}/list`      | `operator` or `admin`                  | New: the upload of a list file, with its source | Blocklists, "Add list" from a file        |
+| `GET /api/blocking/sources/{id}/list`      | Any role                               | New: the list file of a source                  | Blocklists, the row of a list             |
+| `DELETE /api/blocking/sources/{id}/list`   | `operator` or `admin`                  | New: an uploaded list and its source go         | Blocklists, the row of a list             |
+| `GET /api/blocking/catalog`                | Any role                               | New: the known lists                            | Blocklists, "Add a known list"            |
+| `GET /api/blocking/sources`                | As today                               | `action`, `next_at`, `uploaded` on each row     | Blocklists, the table                     |
+| `POST /api/blocking/refresh`               | As today                               | `action`, `next_at`, `uploaded` in `report`     | Blocklists, "Refresh all"                 |
+| `GET`, `PATCH`, `PUT /api/blocking`, check | As today                               | `enabled`, and `action` of a source             | Blocklists, the field "Blocking", "Add list" |
+| `GET`, `PUT /api/blocking/state`           | As today                               | `enabled` and `in_force` in the answer          | The blocking switch of the top bar        |
+| `GET /api/health`                          | Open, as today                         | `blocking_disabled` while not in force          | The status of the top bar                 |
+| `POST /api/blocking/import`                | `operator` or `admin`, or the socket   | New: names or patterns into the entries         | Rules, "Import from a file"               |
+| `GET /api/blocking/export`                 | Any role                               | New: the entries as a file                      | Rules, "Export"                           |
+
+`uploaded` is in "The list file of a source: read and delete".
+
+Each change route takes the forgery token of a session, as every write route does. Only the import
+takes the kernel's word on the socket. No command of the command line uses the upload, the read or
+the delete of a list file. So they take none, by point 2 of ADR-093. An operator on the machine
+copies a file into the config root, and the watcher applies it. Each route is in `routes::router`,
+in `PATHS`, and in the OpenAPI document with a `#[utoipa::path]` that names every answer. A task
+that changes a type of the document leaves `info.version` alone. It moves once for the phase, at
+the last task of the phase that changes a type.
+
+### What an operator sees
+
+- "Add list" takes a file, with "Block these names" or "Allow these names". The list blocks or
+  allows its names after the pass that its revision wakes, a second or two later. A shorter version
+  of an uploaded list asks the operator to accept it, and the accept is one more request.
+- `GET /api/blocking/sources` gives the action of each list, whether it is an upload, and the
+  time of its next read.
+- The field "Blocking" of the console writes `enabled`. The top bar, the health, the state route,
+  `tadoru blocking status`, the gauges and the log each say whether they report the setting, the
+  switch, or blocking in force.
+- `tadoru blocklist import` works while the server runs.
+- A list file serves the bytes of the running revision only, read from the generation. A hand
+  edit of it in the config root serves after the watcher takes it as a revision. An edit that the
+  watcher refuses never serves, and the old set stays.
+- The check refuses a source whose `path` names a file that the watcher skips, such as an
+  editor's file. The message names the file and says to rename it. A config root of today with
+  such a source does not start after the upgrade ("An upgrade").
+- A list file can be 16 MiB, in place of 4 MiB.
+- A start reads each list file once, to tie its stored set to the revision.
+- `dns_blocklist_rules` gains the label `action`.
+- `/api/health` gives `blocking_disabled` while the setting is false too, not only while the switch
+  is off.
+- The new refusals have their rows in `manual/troubleshooting.md`: `list-unusable`, `list-shrinks`,
+  `accept-mismatch`, `list-shared`, `source-not-uploaded`, `no-list-file` and `too-many-entries`,
+  and the refusal of `exceptions` on an allow source. An id or a source that is not there is the
+  `404 not-found` of the routes of a source today.
+
+### The backup boundary
+
+The archive carries the generations (`manual/backup.md`). So it carries each list file, and each
+uploaded list. The compiled sets stay out, as today. After a restore, the first pass compiles each
+list file again, with no request to the network. A source with a URL still waits for its host.
+
+### An upgrade
+
+A config root of today needs one change before the upgrade, where a source names a file that the
+watcher skips (decision 258). The new build refuses such a `path` at the check. So at the start the
+running generation does not pass the check, and the server does not start. The log names
+`blocking.toml`, the source and the file. This is how a rule that a build adds meets a
+configuration that ran before, as for the rule of an ANAME behind a forward. The stored set of the
+source does not serve either.
+
+The way through: before the upgrade, rename the file to a name that the watcher reads, and change
+`path` to it, as one revision. After an upgrade that stopped, stop the service, make the same change
+with `tadoru config edit blocking.toml` and a rename of the file, and start the service again. The
+first pass reads the renamed file from the generation and compiles it, with no request to the
+network. `manual/troubleshooting.md` holds the row (task 10).
+
+### A downgrade
+
+An older build refuses `action` and `enabled`, because `blocking.toml` refuses a key that it does
+not know (`deny_unknown_fields`). It refuses a list file past 4 MiB, because its bound of a
+configuration file is 4 MiB. So it does not start on a config root that holds either (review
+AB-P-013). The way back, as one revision before the older binary starts:
+
+1. For each allow source: remove the whole `[[source]]`, and its id from each `sources = [...]`
+   of `clients.toml`. Do not remove `action` alone: the older build reads the source as a block
+   list, and its names to allow become names to block. The older build has no allow list. Its
+   nearest form is `[[allow]]` entries, 10,000 at most, or `exceptions = "global"` on a list in
+   the `@@` form.
+2. For each list file past 4 MiB: remove the file and the source that reads it, with its group
+   references. A source without its file serves nothing.
+3. Remove `enabled`. Where it is `false`, the older build blocks after the downgrade. Turn the
+   switch off after its start, or write `bypass = ["0.0.0.0/0", "::/0"]`.
+
+Or restore an older archive, as for each change of a format. `manual/backup.md` says so. Task 29
+tests the start and the answers of the older build after these steps.
+
+### Failure and crash points
+
+1. A crash after the flip of an upload, before its pass: `load` reads the file of the running
+   revision from the generation. A stored set of the old file does not serve, and the first pass
+   compiles the new file.
+2. A projection that fails, such as on a full disk: the checkout lags, and nothing that serves
+   changes, because the pass reads the generation. The next reconcile writes the checkout.
+   (Review AB-A-001 removed the failure that v1 named here.)
+3. A revision that changes a list file while its pass compiles: the guard of the publish sees the
+   new digest, and the old pass publishes nothing.
+   A prune of the generation of a long sweep is the stale generation of decision 259: no record,
+   and the source is read again under the snapshot that runs.
+4. A body that stops before its end, or past its 10 seconds: the guard answers, and nothing is
+   written.
+5. A client that goes away during the check or the write: the blocking tasks run to their end and
+   keep the place of the large bodies until then. A command that was submitted lands or not by the
+   pointer, and a keyed retry gets its answer.
+6. A check that passes, and a pass after the revision that refuses: the source is `refused`, with
+   its gate and its numbers, as for any source.
+7. An accept pass that outlasts the deadline: the answer is `202`, and the pass goes on in its own
+   task, as a refresh does.
+8. A crash during the command of an upload, an import or a delete: the pointer decides, as for
+   every command (ADR-022). The command row settles against it.
+9. A rollback to a revision before an upload: the file and the source go together, because they
+   were one revision. A newer stored set of the file does not serve.
+10. A hand edit of a list file past 16 MiB: the walk refuses the config root, the revision does
+    not change, and the source serves the file of the running revision.
+11. A pass that panics on a list file: the same as on any source
+    (`10-web-console/05-blocking-and-clients.md`). The reader is fuzzed so that none does.
+
+### The ADR this feature needs
+
+Task 2 writes it into the log, with the next free number (ADR-337 at `b4c74a51`). Its title:
+
+> A list file of a source is configuration and serves the bytes of its revision. An allow source
+> cancels every block of its groups. `blocking.toml` turns blocking off. (Supersedes part of
+> ADR-030, and adds to ADR-012, ADR-025, ADR-093 and ADR-150.)
+
+Its points:
+
+1. The list file of a source is configuration. It is a file of the generation, in `blocklists/` of
+   the config root, with a bound of 16 MiB, and the stage links it while it does not change. The
+   upload writes it through the command write path, with its `[[source]]`, in one revision. The
+   compiled set and its body stay state. This adds list files to rule 1 of ADR-012, by the rule of
+   ADR-022. It replaces the rule of `05-storage-layout.md` that the config holds the source URLs
+   alone.
+2. A pass reads a list file from the generation of its revision, with `ConfigManager::file_of`,
+   and not from the checkout. The publish and the load of a stored set at a start hold it to the
+   SHA-256 that the running revision records. A new digest makes its source due. The gates of a
+   list file stay as they are. This replaces the read of the checkout of
+   `02-atomic-list-compilation.md`. It also replaces the walk of a `path` source by `openat` of
+   ADR-030, and the read of a generation keeps its guarantee.
+3. `action = "allow"` on a source reads every rule of its body as an allow rule, in the first
+   allow tier, as `exceptions = "global"` does. It cancels every block of the groups that use it.
+   The floor and each report count the rules of the action. The continuity gate compares all four
+   sets, as today.
+4. `enabled = false` in `blocking.toml` turns blocking off, in each path of the blocking test,
+   beside the switch in memory of ADR-032, which stays memory. Blocking is in force where both say
+   on. Each report names the state that it gives: the setting, the switch, or blocking in force.
+   This amends the reason of `04-blocking-responses.md` that no durable switch exists.
+5. The kernel's word on the socket proves an operator for `POST /api/blocking/import`, through
+   `writer_or_socket`, for `tadoru blocklist import`, and for no other route of this feature. The
+   rest of ADR-025 and ADR-093 applies unchanged: two uids, the role `operator`, a credential that
+   arrives wins, the actor `uid:<n>`, and no such trust on a TCP door. The command line sends a
+   random `Idempotency-Key` for each run, as ADR-150 point 9 says.
+6. The upload takes the rules of a large body of ADR-150 points 7 and 8, at 16 MiB. Its command is
+   named by what the request asks for, with the digest of the text in place of the text. A smaller
+   list takes its accept by checksum in the same request.
+7. The catalog of known lists is a table built into the server, with the license of each list and
+   a dated estimate of its size. It fetches nothing.
+
+`AGENTS.md` says "Blocklist content, signed zones and cache snapshots are generated state". Task 2
+asks Zeus to change that wording, as `agents-notes.md` beside this file says.
+
+### Decisions
+
+The maintainer answered the seven questions of the plan on 2026-11-06, in Zeus decisions 246 to
+252. Decisions 255 and 256 came after the review r1. Decisions 258 to 261 came after the check
+r2.
+The design above follows them.
+
+1. Where an uploaded list lives. A list file in the config root, which a `[[source]]` with a
+   `path` reads, in one revision with it. Entries in `blocking.toml` were refused, because they
+   hold 10,000 names at most and lose the list that they came from. A body in the state root was
+   refused, because no backup and no other node carries it (decision 246).
+2. The bound of a list file. 16 MiB, the bound of a master file of a zone. 4 MiB was refused as too
+   small for a real list. 64 MiB was refused, because each command reads the whole configuration
+   (decision 247).
+3. What an allow source beats. Every block of the groups that use it, as a source with
+   `exceptions = "global"` does today. A place after the operator's own blocks was refused. It
+   changes the test of every query, and it gives two kinds of allow rule two orders (decision
+   248).
+4. The setting and the switch. An enable turns the switch on, and says that the setting keeps
+   blocking off. Every status, log line and label says which of the two states it shows. A refusal
+   of the enable was refused, because scripts run it after each change (decision 249).
+5. The catalog. A table built into the server, changed by a release. Its counts are dated
+   estimates, and the license of each list is recorded. A file downloaded from the project was
+   refused, because whoever controls it chooses the addresses that the console offers (decision
+   250).
+6. The gates of a list file. The continuity gate stays on by default, as Codex picked. The upload
+   says that a list shrinks, and offers the accept by its checksum in one more request. Gates off
+   for every list file were refused. A digest proves which bytes a revision holds, and not that a
+   person meant them (decision 251).
+7. Gap C10. It closes in this feature, with the import and the export routes and the socket rule,
+   and the work takes a high-risk review (decision 252).
+8. The size of this file. It lands as one file, with a size exception, as the file of feature 01
+   did (decision 255).
+9. Two names that an operator sees. The gauge `dns_blocking_setting_disabled`, and the label
+   `action` on `dns_blocklist_rules` (decision 256).
+10. A path that the watcher skips. The check refuses it, with a message that names the file and
+    says to rename it. The upgrade notes and `manual/troubleshooting.md` say so (decision 258,
+    review AB-C-004).
+11. A stale generation. A read error of `file_of` under a revision that no longer runs writes no
+    record, keeps no deadline of the failed pass, and reads the source again under the snapshot
+    that runs (Zeus decision 259, review AB-C-001).
+12. The order of the start and the read. The binding of a stored set at a start lands before the
+    read from the generation, so no commit serves from the generation while `load` serves without
+    the binding (Zeus decision 260, review AB-C-002).
+13. A keyed import that adds nothing records its command, as a keyed upload of the same text does.
+    The answer with no command is for a request with no key alone (Zeus decision 261, review
+    AB-C-003).
+
+## Tasks
+
+Each task that adds a route or a field writes `manual/api.md` again, in the same commit:
+`TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. A task that adds a key of
+`blocking.toml` gives it three things: a rule in `Blocking::RULES`, a row in
+`manual/configuration.md`, and fresh seeds of `blocking_read`
+(`TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds`). A task updates every manual page that its
+behavior changes, in its own commit. A task that adds a fuzz target adds it to the list of
+`AGENTS.md`, which Zeus edits. Each task is one commit of about 400 changed lines of code and docs,
+with its tests on top. A key or a route lands with its whole behavior and its reports. So no
+commit on `main` accepts a key that does less than this file says (review AB-P-010). Where a key
+needs reports, the reports land first and read a value that is fixed until the key comes (review
+AB-A-021).
+
+- [ ] 1. Docs: this feature file, as one file, with the size exception of decision 255.
+- [ ] 2. Docs: the ADR of "The ADR this feature needs", in `docs/00-project/02-decisions.md`. In the
+      same commit:
+      - `00-project/05-storage-layout.md` (review AB-A-024): a row `blocklists/<id>.txt` in the
+        table of the config root, same on every node, with what deleting it costs. The rule
+        "Blocklist content is state, not config" names downloaded content and list files. Four
+        places say that a compiled list comes back "from the source URL", and each names a list file
+        too:
+        - the content table
+        - the row of `blocking.toml`
+        - the row of `blocklists/<source-id>.body`
+        - the paragraph of the backup on the promise of a source URL
+      - `04-blocking-and-first-deploy/02-atomic-list-compilation.md`: a note that the read, the
+        publish and the load of a list file follow the ADR.
+      - `04-blocking-and-first-deploy/04-blocking-responses.md`: a note on the setting. Its line
+        "the durable alternative was a configuration setting, which does not exist" gets a note
+        that the setting now exists.
+      - `00-project/01-architecture.md`: `blocklist-sources` reads a list file through the config
+        manager.
+      - `11-console-parity/00-phase.md`: the feature line of `00-phase-notes.md` (review AB-A-023).
+      - `99-reference/glossary.md`: "List file", "Allow source".
+      Zeus makes the edits of `AGENTS.md` that `agents-notes.md` names.
+- [ ] 3. `blocklist`: the action of a compile, with no key that reaches it yet. `Reading` gains
+      `action`. In an allow compile every rule goes into the allow sets, and a `$badfilter` line
+      cancels its name on either side. The floor of `admissible` and `admissible_stored` counts the
+      rules of the action, through a new `Rules::rules_of(action)`, and `TooFew` names the action.
+      The continuity gate does not change. A new fuzz target `list_compile` reads any body with each
+      action and each reading. Its oracle (review AB-A-012) has three parts:
+      - An allow compile has empty block sets.
+      - Its allow sets, by shape, are a subset of the union of the four sets of the block compile
+        of the same body. They are equal where the body has no `$badfilter` line and no name on
+        both sides.
+      - The gates answer without a panic.
+
+      Tests, each against literal names and counts:
+      - a body of plain names, hosts lines, `||name^` and `@@||name^`, compiled as allow
+      - a `$badfilter` line in an allow source, on each side
+      - an allow compile of 0 rules refused by the floor, with the words of the action
+      - control: the block compile of a fixed body gives the literal sets of today, and a block
+        source with `@@` lines gets the numbers of `Shrank` of today
+      - mutations that the tests must catch: an allow compile that drops every rule, and one that
+        keeps the block sets
+- [ ] 4. `config`, `blocklist-sources`, `api` and `tadoru`: the counts by action, with no key yet.
+      `Source::action()`, `block` for every source until task 5, and `Source::scope()`. The four
+      callers of `exceptions()` that build a `Compiled` take `scope()`. Each count of the table "The
+      count of rules" reads the action: `serving.rules`, the health, `dns_blocklist_rules` with its
+      label `action` and the 0 of the other action, and `tadoru blocklist status`. `tests_nothing`
+      stays a count of block rules. `SourceReport` gains `action`. `manual/api.md`,
+      `manual/observability.md` and `manual/cli.md`. Tests:
+      - each count of today unchanged for a block source, with `action="block"` on the metric
+      - a group with no source that can block takes the fast path, as today
+- [ ] 5. `config` and `blocklist-sources`: the key `action`, with its whole behavior. The key, its
+      rule, its schema and the refusal of `exceptions` on an allow source, named as today.
+      `Source::inputs()` adds `action-allow` for an allow source alone. The pass and `load` compile
+      with the action and the scope. `manual/configuration.md` and `manual/blocking.md`, with the
+      sentence "in both directions" corrected. Tests:
+      - an allow source answers a name that a block source blocks, for a group that uses both, and
+        the same name stays blocked for a group that uses the block source alone
+      - a restart: the stored set of an allow source loads with the global scope
+      - a working allow source is `ok` in the health, with a non-zero metric and status
+      - a group whose only source is an allow source answers through the fast path
+      - a change of action writes 0 to the series of the old action
+      - the search names the allow rule as `decides`, with the origin `source`
+      - the fingerprint of a block source equals a literal of today, and its stored set loads across
+        the upgrade
+- [ ] 6. `pipeline`: `pipeline::Blocking` gains `enabled`. `DnsService::blocking_off` and
+      `blocking_off_now` replace each read of the switch alone: the question test, the test of an
+      answer, the target of a designated resolver, the standing under `resolver.arpa`, and the
+      search. The binary sets `true`, so nothing changes yet. Tests: with `enabled` false in a
+      policy built by hand, each of the five paths answers as with the switch off. The canary and
+      the Private Relay tests use an upstream answer that differs from the built-in answer. The
+      search writes back no timed disable that ended. Control: every test of the switch passes
+      unchanged.
+- [ ] 7. `config`, `api` and `tadoru`: the reports of the two states, with no key yet (review
+      AB-C-005). `config::blocking::Blocking` gains `enabled()`, which answers `true` until task 8
+      reads the key. The binary fills `pipeline::Blocking::enabled` from it. The reports read it
+      too. The state route gains `enabled` and
+      `in_force`, and the text of `state` names the switch. `/api/health` gives `blocking_disabled`
+      while blocking is not in force. `dns_blocking_setting_disabled`. `tadoru blocking status`
+      prints three lines, and `enable` says what keeps blocking off. `manual/api.md`,
+      `manual/observability.md` and `manual/cli.md`. Tests: each report with the switch on and off,
+      with and without the task of the lists.
+- [ ] 8. `config` and `tadoru`: the key `enabled`, with its whole behavior. The key and its rule,
+      read by `Blocking::enabled()`. The warnings at a start and at a revision that turns it
+      off. `manual/configuration.md`, `manual/blocking.md` and
+      `manual/query-log.md`. Tests:
+      - each pair of the setting and the switch: what a query gets, the state route, the health and
+        the two gauges
+      - a timed disable that ends while the setting is false: still off in force
+      - a reload that turns the setting on, and a restart that keeps it off
+      - an enable while the setting is false answers `200`, `enabled: false`, `in_force: off`
+      - the health with the setting false and no task of the lists
+- [ ] 9. `config`: the bound of a list file. `MAX_LIST_FILE_BYTES` (16 MiB) for a file under
+      `blocklists/`, through `max_bytes_of`, `kind_of_file` ("one list file") and
+      `set_within_bounds`, so the walk, a command and a restore apply it alike. The stage links an
+      unchanged list file. `manual/configuration.md` and `manual/blocking.md`. Tests:
+      - a list file of 16 MiB taken, and one byte more refused by the walk, a command and a restore
+      - a file of 5 MiB at another place still refused, and a set at the total of 256 MiB
+      - an unchanged list file linked across two generations, a changed one copied, and the copy
+        where the link fails
+      - an edit of the checkout leaves the files of each kept generation as they were
+- [ ] 10. `config`: `Source::list_path()` and `Source::list_digest()`. The check of a generation
+      records the SHA-256 of the file at `list_path()` from the set. The check refuses a `path`
+      that the watcher skips, with the message of "A path that the watcher skips".
+      `manual/troubleshooting.md` gains the row of that refusal and the way through of "An
+      upgrade". Tests:
+      - a set with the file gives its digest, and a set without it gives none
+      - `./blocklists/x.txt` and `blocklists/x.txt` give one `list_path()` and one digest, and
+        `origin()` keeps the text of the file
+      - a change of the file alone changes the snapshot
+      - a config of today with a source whose path the watcher skips: the check refuses it, and
+        the message names the file and the rename
+      - a start on such a config root does not start, and names the file. After the rename, the
+        start runs and the first pass serves the list
+- [ ] 11. `blocklist-sources` and `tadoru`: the start and the offline status, before the read of
+      the pass changes (review AB-C-002, Zeus decision 260). `load` takes the `ConfigManager`,
+      and reads the list file of the running revision with `file_of`. It serves the stored set of
+      a list file only where the blake3 of that file is `artifact.record.body`. `tadoru blocklist
+      status` with the server stopped follows the same rule. The pass still reads the checkout, so
+      this commit claims no read from the generation. `manual/blocking.md`. Tests:
+      - a restart after the flip of an upload, a rollback with a newer stored set, and a stored set
+        of a hand edit that the watcher refused: none serves, and the offline status agrees
+      - a stored set with the same bytes and another action, `subtree`, `format` or `min_rules`:
+        compiled or judged again
+- [ ] 12. `blocklist-sources` and `tadoru`: the pass reads a list file from the generation. This
+      commit claims the serving of the bytes of the revision, and the start of task 11 holds it.
+      `Refresher::new` takes the `ConfigManager`. The read by `file_of` at the revision of the
+      snapshot of the pass, on a blocking thread. A file that the revision does not hold, and the
+      stale generation of decision 259. Both guards of a publish compare `list_digest`, and a
+      deadline stands for it. `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
+      - an upload with the projection held back past the pass that it wakes: the pass serves the new
+        names, with no `unreachable` (review AB-A-001)
+      - a hand edit that the watcher refuses is not served
+      - a compile held in the middle while a revision changes the file alone: nothing publishes
+      - a prune of the generation of a long sweep while the digest of the source stays the same.
+        The pass writes no record and keeps no deadline. The sweep reads the source again under
+        the snapshot that runs (review AB-C-001).
+      - a restart after a revision that changed the file, with a stored set of the old file: the old
+        set does not serve, and the first pass serves the new file
+- [ ] 13. `blocklist-sources` and `api`: `next_at`. `Refresher` publishes `NextReads` with what each
+      deadline stands for, and the route filters it against its snapshot and the monotonic clock.
+      `manual/api.md` and `manual/blocking.md`. Tests:
+      - `next_at` after a pass, within the jitter of the interval
+      - absent before the first pass, and absent at once after a change of the URL or the file of a
+        source, while the refresher is held on an earlier source
+      - the half minute after a host that did not answer
+      - a refresh asked for leaves it as it was
+- [ ] 14. `config`: `config::catalog::BLOCKLISTS` and `KnownList`, with the evidence of each entry
+      in a comment and the tests of the rules that a test can hold, every text field and the
+      comments included. Tests: each rule, and a broken entry for each rule, refused by the test.
+      The review reads the evidence.
+- [ ] 15. `api`: `GET /api/blocking/catalog`, with `source` from the running snapshot.
+      `manual/api.md` and `manual/blocking.md`. Tests: the answer holds every entry, `source` names
+      a source with the same URL, and a viewer reads it.
+- [ ] 16. `api`: the check of a list for an upload, with no route. `Compiler` and
+      `gate::admissible`, with the reading and the limits of the source as the new revision will
+      name them. `current` is the serving set under the key of the new revision, and `declared` the
+      count of the header. It runs on a blocking thread by a deadline, and keeps a `Charge` until
+      its task ends. The schemas of `list-unusable` and `list-shrinks`. Tests:
+      - each row of the table of "A malformed file" that the check answers
+      - the check and the pass agree on the same body and the same serving set, for each action
+      - an explicit `min_share_percent` and `max_count_drift_percent`
+      - a change of action: no `current`, so no continuity (review AB-A-005)
+      - a check past its deadline: the task ends later, and its `Charge` goes with it
+- [ ] 17. `api`: the parts of the upload, with no route: the identity, the look for a repeat, the
+      check of a shared file and the build of the `Batch` against a revision, with the change of
+      `action` and the removal of `exceptions`. Tests of each part against a snapshot built by hand:
+      - a new source, a new version, a change of action, and a change to allow over `exceptions`
+      - a source with a URL, one with another path, a file that another source reads, an orphan
+        file, and the same file written with `./`
+      - one identity for a creation and a replacement of one text, and another one for another
+        action or another accept
+- [ ] 18. `api`: `PUT /api/blocking/sources/{id}/list`, with no `accept` yet: its row of the large
+      bodies, the deadline, the submit, `ListUploaded` and its two forms of `unchanged`, and
+      `uploaded` on `SourceReport`. In this commit the continuity gate refuses no upload. The
+      revision lands, the pass refuses the file, and the operator takes it with
+      `POST /api/blocking/sources/{id}/accept` and the checksum of `last_attempt.refused`. The
+      manual says so until task 19. `manual/api.md`, `manual/blocking.md` and
+      `manual/troubleshooting.md`. Tests:
+      - a new source: one revision with the file and the source, and the pass blocks its names
+      - `uploaded` on a URL source, a hand-written path, and the place of an upload
+      - a change between the read and the command: `409`
+      - a keyed retry after the change landed, after another change, after a delete of the source,
+        and after a change of its action: each gets the first answer
+      - a keyed retry after a restart and after the prune of the generations: the first `revision`
+        and `command`, with `repeat: true`
+      - the same text with no key, and with a key
+      - a body of 16 MiB and one more byte, with and without a declared length
+      - no credential (`401` before the body), and a viewer (`403`)
+      - a second upload during the first (`503 busy`)
+      - a client that goes away during the check and during the write
+- [ ] 19. `api` and `blocklist-sources`: the accept of a smaller list in the same request. The query
+      `accept`, `accept-mismatch`, and `Refresher::accept_after`, pinned to the revision and the
+      checksum. A shrink without `accept` is `409 list-shrinks` from this commit on.
+      `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
+      - a list half as long: `409 list-shrinks`, then the same request with `accept` serves it
+      - an accept pass before any pass of the timer, and one after the refusal of an older body
+        (review AB-A-004)
+      - a checksum of another body: `422`
+      - a revision that moves before the accept pass: it publishes nothing
+      - an accept pass past the deadline: `202`, and the pass publishes after it
+- [ ] 20. `api`: `GET` and `DELETE /api/blocking/sources/{id}/list`. `manual/api.md` and
+      `manual/blocking.md`. Tests:
+      - the read of an uploaded list, and of a hand-written file that is not UTF-8, byte for byte
+      - the read of a source with a URL, of a path that the revision does not hold, and of a path
+        with `./`
+      - a delete that takes the file and the source in one revision, and its keyed repeat
+      - a delete of an orphan file that a `PATCH` left
+      - a delete of a file that another source reads, and of a source that a group names: refused
+      - a rollback after a delete brings both back
+- [ ] 21. `config` and `tadoru`: the import of names and the export move into `config::list_import`:
+      `names_in` with the typed `Refused`, `with_names`, `exported(&Blocking, Which)`, `parsed`,
+      `normalized` and the counts. The command line prints what it prints today. Tests: every test
+      of the import of names and of the export passes unchanged, and each refusal of a line keeps
+      its line in `Refused`.
+- [ ] 22. `config` and `tadoru`: the read of patterns moves: `Pattern`, `rules_in` with the typed
+      `Refused`, and `types_in`. Tests: every test of the import of patterns passes unchanged.
+- [ ] 23. `config` and `tadoru`: the writer of patterns moves, 1 of 2: `fields`, `Same` and the
+      texts of a type and an address. Tests: as today.
+- [ ] 24. `config` and `tadoru`: the writer of patterns moves, 2 of 2: `with_rules`. Tests: as
+      today, and the bound of 200 patterns at 200 and 201.
+- [ ] 25. `config`: a new fuzz target `list_import`, which changes no code that runs. It reads any
+      file into each list. Its oracle: a refusal of one line names a line of the file. A refusal of
+      the whole file names none. A file that the import takes, imported again into its result, adds
+      nothing. The text of `blocking.toml` changes only where the import takes the file. Tests of
+      four refusals of the whole file: the empty file, the bound of the entries, the bound of the
+      patterns, and a `blocking.toml` that does not read.
+- [ ] 26. `api`: `POST /api/blocking/import` with `writer_or_socket`, and `GET
+      /api/blocking/export`. `admin-portal-gaps.md` C10 reads "Built" for the routes.
+      `manual/api.md`, `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
+      - an import of names, of patterns, and of a file with a bad line at line 5,000
+      - the bound of 10,000 names, 200 patterns and 4 MiB
+      - a file that adds nothing with no key: `unchanged`, and no command
+      - a file that adds nothing with a key: a command and a revision. A retry of the key after the
+        entry is removed, and after a restart, gets the first answer and imports nothing. The key
+        with another body is `key-reused` (review AB-C-003)
+      - a keyed retry after the change landed and after another change
+      - the socket: root and the uid of the server prove an operator, and another uid does not
+      - a token or a cookie on the socket wins over the kernel's word, and the actor is `uid:<n>`
+      - a TCP door takes no word of the kernel, and a session needs its forgery token
+      - an export with notes, and a viewer's export
+- [ ] 27. `tadoru`: `tadoru blocklist import` against a running server, through the socket, with a
+      random key for each run and the retries of ADR-150 point 9. The offline path stays.
+      `manual/cli.md`, and C10 reads "Built". Tests: an import against a running server, a retry
+      after a lost answer that gets the first answer, and the offline path with no server.
+- [ ] 28. `blocklist-sources` and `ci`: the test `catalog_lists_answer`, kept out of `cargo test` by
+      `#[ignore]`, and the run of it in `nightly-blocklists.yml`. The test reads each address of the
+      catalog and compiles its body. It changes no code that runs. Check: the command of "The
+      catalog", by hand, once.
+- [ ] 29. Tests and docs: the exit criteria of the phase through the routes, the backup boundary and
+      the way back. It changes no code that runs. `manual/backup.md`. Tests:
+      - an upload, then a query for one of its names: blocked after the pass of its revision
+      - an allow source over a block source: the name answers normally
+      - a backup with an uploaded list, and a restore onto a fresh root that serves it with no
+        network
+      - the way back of "A downgrade": the older build starts, an allow name is not blocked, and a
+        source of a removed file is gone. The test is `#[ignore]`, and takes the older binary from
+        `TADORU_OLD_BINARY`, as in feature 01.
+
+Notes for Zeus:
+
+- 29 tasks: 2 of docs, 27 of code, tests and CI. Of high risk: 2 to 6, 8 to 12, 16 to 24, 26 and 27.
+  Each touches one of these:
+  - an ADR, or the compile of untrusted bodies
+  - durable configuration and its bounds, or the pass that publishes the sets
+  - each path of the blocking test, or an authorization
+  - a body of 16 MiB, or a move of a parser that the API then reaches
+  Of medium risk: 1, 7, 13, 14, 15, 25, 28 and 29. Tasks 25, 28 and 29 change no code that runs, so
+  each gets one Athena review. Task 7 adds reports that read a fixed value.
+- Each task is near 400 changed lines of code and docs, with its tests on top. Task 1 is the size
+  exception of decision 255.
+- What the console needs, by task:
+  - 5, 13, 18 and 19: "Add list" with "Block these names" or "Allow these names", the accept of a
+    smaller list, and the column of the next read
+  - 15: "Add a known list"
+  - 7 and 8: the field "Blocking" and the top bar
+  - 20: the row of an upload
+  - 26: the Rules page, which has no console feature yet (`console-rows.md`)
+- Two new fuzz targets: `list_compile` in `blocklist` (task 3) and `list_import` in `config` (task
+  25). Each runs a smoke campaign of 60 seconds in its task.
+- The manual says "Your own entries beat every list, in both directions". A source with
+  `exceptions = "global"` already breaks it: its `@@` line beats a `[[block]]` entry. An allow
+  source breaks it in the same way. Task 5 corrects the sentence in `manual/blocking.md`.
+
+## Testing
+
+- **An upload blocks its names.** `PUT /api/blocking/sources/home/list` with three names answers
+  200 with one revision. The pass that the revision wakes serves the names, and a query for one is
+  blocked. `GET /api/blocking/sources` names `home` with `uploaded: true`.
+- **An allow source allows its names.** A block source holds `ads.example.com`, and an allow
+  source holds it too. A group that uses both gets the answer of the upstream. A group that uses
+  the block source alone gets the blocked answer. The health says that the allow source serves.
+- **A list file serves the bytes of its revision.** With the projection held back past the pass
+  that the revision wakes, the pass reads the new file from the generation and serves it, with no
+  `unreachable`. A pass that a
+  new file overtakes publishes nothing. A restart does not serve a stored set of another file.
+- **A block source keeps its set across the upgrade.** Its fingerprint equals a literal of the
+  build before, so no set compiles again.
+- **The setting and the switch stay two states.** Each pair of the two gives the answer of a query,
+  the state route, the health and the two gauges, and each names its state.
+- **A malformed upload is refused whole, before a revision.** Each row of the table of "A
+  malformed file". A smaller list asks for its accept, and the accept serves it.
+- **A keyed retry gets its first answer**, on the upload, the delete and the import, after another
+  change, a restart and a prune.
+- **A change between the read and the command is a 409**, on the upload, the delete and the
+  import. The file that landed is not written over.
+- **A shared file stays with its other source.** An upload and a delete each refuse it.
+- **The catalog holds its rules.** Each entry is a source that the check of `blocking.toml` takes.
+- **`next_at` follows the timer.** It moves with each deadline, hides at once after a change of
+  its source, and a refresh asked for does not move it.
+- **An import works against a running server**, through the socket, and is all or nothing.
+- **Fuzz.** `list_compile`, `list_import`, `read_line` and `blocking_read`, each with a smoke
+  campaign of 60 seconds in its task.
+
+## References
+
+- `04-blocking-and-first-deploy/01-blocklist-engine.md` - the reader, the sources, the entries and
+  the import.
+- `04-blocking-and-first-deploy/02-atomic-list-compilation.md` - the pass, the gates and the
+  deadlines.
+- `04-blocking-and-first-deploy/04-blocking-responses.md` - the switch in memory.
+- `04-blocking-and-first-deploy/06-client-groups.md` - the order of the blocking test.
+- `04-blocking-and-first-deploy/08-cname-cloaking.md` - the test of an answer.
+- `08-encrypted-transports/08-discovery-of-designated-resolvers.md` - the target of a designated
+  resolver.
+- `10-web-console/05-blocking-and-clients.md` - the routes of `blocking.toml`, the refresh of every
+  source and the search.
+- `09-authoritative-zones/04-zone-files.md` - the zone import, whose identity and large body this
+  feature follows.
+- `99-reference/admin-portal-gaps.md` - gap C10.
+- `00-project/05-storage-layout.md` - the config root and the state root.
+- ADR-012, ADR-013, ADR-022, ADR-025, ADR-029, ADR-030, ADR-031, ADR-032, ADR-092, ADR-093,
+  ADR-099 and ADR-150 in `00-project/02-decisions.md`.
+- `tadoru-console/docs/07-parity/00-phase.md` - where each function goes in the console.
+- `tadoru-console/docs/99-reference/server-requests.md` - the rows marked 11.02.
+- [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457) - problem details for HTTP APIs.
