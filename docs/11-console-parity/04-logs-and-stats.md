@@ -1,0 +1,1058 @@
+# Logs and Statistics
+
+## What
+
+This feature adds the log and statistics functions of the console of the reference server that
+Tadoru lacks.
+
+- The server keeps the recent lines of its own log in memory: 10,000 lines or 4 MiB, whichever
+  comes first. `GET /api/logs` reads them by level and by time, newest first, in pages, and a poll
+  reads the new lines alone.
+- The server can also write its log to a file: one file a day in `STATE_ROOT/logs/`, owner-only,
+  kept for `log_file_days` days and within `log_file_mib` in all. It is off by default, because the
+  journal or the container runtime keeps the log today.
+- `log_resolution_errors = false` drops the lines that report the failure of one resolution, such
+  as a name whose alias chain is too long.
+- `log_local_time = true` writes the time of each line in the time zone of the machine, with its
+  offset, in place of UTC.
+- The days to keep statistics are a setting already: `stats_retention_days` of `server.toml`
+  (ADR-320). This feature adds no setting for them, and the console uses that one.
+- `telemetry_storage = "memory"` keeps the query log and the statistics on a memory mount: the store
+  moves to the runtime root, where the server verifies a memory file system with room. Where it
+  finds none, DNS keeps running and telemetry is off, with the reason in the health and the log.
+
+A line is one event of the log, as the log writes it. The ring is the set of recent lines in
+memory. A sink is a place where the log writes its lines: standard output, the ring and the file.
+
+## Why
+
+The Server log page of the console waits for this feature. Its exit criterion in
+`tadoru-console/docs/07-parity/00-phase.md` reads "The Server log page reads the recent lines of
+the log by level and by time". Its rows in "Where each function goes" are:
+
+- "The recent lines of the server log", on Monitor, Server log
+- "The log file, its days, resolver errors, local time", on This node, Logging and clock tab
+- "The days to keep statistics, and statistics in memory only", on DNS, Privacy tab
+
+The row "The recent lines of the server log, by level and by time (11.04)" of
+`tadoru-console/docs/99-reference/server-requests.md` names the need. Gap D15 of
+`99-reference/admin-portal-gaps.md` says that no route serves the server's own log.
+
+Without it:
+
+- An operator who wants to know why the server refused a change, or why a list did not load, needs
+  a shell and `journalctl` or `docker logs`.
+- A server with no journal, such as one that a person starts by hand, keeps no log past its
+  terminal.
+- A busy network fills the log with lines about names that failed upstream, which hide the lines
+  about the server itself.
+- An operator in another time zone converts each time of the log by hand.
+- A server on a memory card writes the query log and the statistics to that card for every query.
+
+## Spec
+
+No RFC defines a server log. Two rules apply:
+
+- [RFC 3339](https://datatracker.ietf.org/doc/html/rfc3339) section 5.6: the form of a time with
+  its offset, such as `2026-11-06T17:02:03.123+01:00`. A time in UTC ends in `Z`.
+- [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457): each refusal of the route is a
+  problem with a stable rule token.
+
+## Design
+
+Crates: `tadoru` for the log itself, its sinks, the file, the local time and the start of the
+telemetry store. `api` for the ring, which the binary writes and the route reads, and for the
+route. `config` for the new settings of `node.toml` and their check across files. `state` for the
+place of `telemetry.sqlite`, its bound, the backup and the restore. `pipeline` and `resolver` for
+the target of the lines of a failed resolution. `packaging/` for the unit file.
+
+The log today (`01-wire-format-and-transports/09-observability-skeleton.md`, ADR-083 to ADR-085,
+ADR-326):
+
+- `tracing` with two forms, text and JSON, in one layer, behind a filter that a revision reloads.
+- Every form writes into one bounded queue, `logging::Pipe`, of 16,384 lines and 8 MiB. One thread,
+  `log`, writes the queue to standard output. A thread that logs never waits, and a full queue drops
+  the new line and counts it in `dns_log_dropped_total{reason}`.
+- The setup token of a first start on a terminal goes through the same queue, outside the log, by
+  `Pipe::print` (ADR-326 point 8). The queue also carries the `Flush` of a drain.
+- "There is no file appender: the journal or the container runtime keeps the log."
+
+This feature keeps the forms, the filter and the pipe. It changes what the thread `log` does with
+an item of the pipe, and that needs the ADR below.
+
+### The items of the pipe (review LG-P-001)
+
+The pipe carries three kinds of item today, and only one of them is a line of the log. Each kind
+gets its own variant, so the thread `log` can send each to its own place:
+
+| Item       | From                                         | Goes to                     |
+| ---------- | -------------------------------------------- | --------------------------- |
+| `Event`    | A form, through `make_writer_for(&Metadata)` | The ring, standard output and the file |
+| `Plain`    | `Pipe::print`: the setup token alone         | Standard output alone       |
+| `Barrier`  | A stop, and a test that waits for the queue  | Each sink, in order (below) |
+
+- The setup token is a credential. It goes to standard output alone, as ADR-326 point 8 says, and
+  never to the ring or the file. A `Plain` item carries no level, no time and no target, so it is no
+  line of the log. A test sends a token and holds that standard output has it, and that the ring and
+  the file never do.
+- An `Event` carries the time of the moment the writer took it, in milliseconds since 1970, its
+  level, its target and its octets. `make_writer_for` gives the writer the level and the target of
+  the event, so no line is formatted twice.
+
+### The sinks of a line
+
+The thread `log` writes standard output today, so a reader of standard output that stops reading
+stops the thread. A ring and a file fed by that thread then stop too, at the moment an operator
+needs them. So the thread `log` becomes a distributor, and each sink that can wait gets a thread and
+a queue of its own:
+
+```
+a thread that logs --try_send--> Pipe (16,384 items, 8 MiB) --> log (never waits)
+  log --> the ring (memory, a lock that log never waits for)
+  log --> queue of log-out (16,384 items, 8 MiB) ---> standard output
+  log --> queue of log-file (4,096 items, 4 MiB) --> the file, when it is on
+```
+
+- The thread `log` takes each item from the pipe. It puts an `Event` into the ring and hands it to
+  each sink queue with `try_send`. It hands a `Plain` to `log-out` alone. It never writes a
+  descriptor and never waits for a lock (review LG-P-003).
+- The thread `log-out` writes standard output, through the descriptor of its own of ADR-326 point
+  1, with the whole writes and the end of a cut line of `Out` (`pipe.rs`). Where its queue is full,
+  the line is dropped for standard output alone, and the ring and the file still get it.
+- The thread `log-file` writes the file (below). It never writes standard output or standard error.
+  Where its queue is full, the line is dropped for the file alone.
+- The reasons of `dns_log_dropped_total` gain `stdout_full`, `file_full`, `file_write_failed` and
+  `ring_busy`. `queue_full` and `too_large` stay the reasons of the pipe. `write_failed` stays the
+  failure of standard output. A new label was rejected, because it changes the series that a
+  dashboard reads.
+- The count of a stalled standard output moves (review LG-A-013). Today a reader of standard output
+  that stops reading fills the pipe, and its lines count as `queue_full`. After this feature they
+  count as `stdout_full`, and `queue_full` counts only a pipe that the distributor cannot drain. So
+  a rule of an alert on `reason="queue_full"` goes quiet for that case. ADR-339 says so.
+  `manual/observability.md` gives an alert for each reason, with `file_full` apart. A file at its
+  cap counts each line for the rest of its day.
+- The warning with the count of what was dropped (ADR-326 point 4) stays with `log-out`.
+- The threads `log` and `log-out` start at the start of the server. A start where either cannot
+  start fails before it serves, as ADR-326 point 7 says. The thread `log-file` starts with the first
+  revision that turns the file on. A failure to start it writes a warning and leaves the file off.
+
+**The bytes and their reservations (reviews LG-P-004 and LG-A-001).** The pipe admits one line of up
+to 8 MiB (`pipe.rs`). Each queue has a bound in items and a bound in bytes. Each bound in bytes is a
+budget of its own:
+
+1. A thread that logs reserves the bytes of its line in the budget of the pipe, as today (`Held`).
+2. The thread `log` moves the octets into one `Arc<Vec<u8>>`, with no copy. Before it hands the
+   line to a sink queue, it reserves the length of the line in the budget of that queue. A
+   reservation that fails drops the line for that sink, and counts it.
+3. Once each sink has its line or its refusal, the thread `log` releases the reservation of the
+   pipe. So the budget of the pipe never waits for a stalled sink.
+4. A sink releases its reservation after its write, after a refusal of the write, and on an unwind
+   of its thread, through `Drop`.
+5. A line of up to 64 KiB goes into the ring as the same `Arc`. A longer line goes into the ring as
+   a fresh allocation of its first 64 KiB, cut on a character, with the mark `[cut at 64 KiB]`. So
+   the ring never pins a long line that the sinks have written. The ring counts the octets of what
+   it holds, and its backlog too, in its own 4 MiB.
+
+The octets of a line of up to 64 KiB are shared, and each holder counts the whole line. A longer
+line is in the ring as its own 64 KiB. Each holder of the ring's own octets counts them too (review
+LG-C-005):
+
+| Holder                                   | Its bound of octets                         |
+| ---------------------------------------- | ------------------------------------------- |
+| The pipe                                 | 8 MiB                                       |
+| The queue of `log-out`                   | 8 MiB                                       |
+| The queue of `log-file`, and a replay    | 4 MiB                                       |
+| The ring and its backlog                 | 4 MiB                                       |
+| The snapshot of a read, two at most      | 1 MiB of lines and one line of 64 KiB, each |
+| The JSON of a read, two at most          | 1 MiB and the escapes of one line, each     |
+
+A read holds the handles of its snapshot while it writes its JSON. The ring can push out an entry
+that a read holds. The octets then stay pinned by the read, and the read counts them in its own
+bound, not the ring. So the ring can fill again while two reads hold old pages, and the total still
+holds. The octets are at most 24 MiB for the queues and the ring, and about 5 MiB for the two reads,
+29 MiB. Beside them, the slots of the queues and the entries of the ring hold about 100 octets each:
+16,384, 16,384, 4,096 and 10,256, about 5 MiB at most. The buffers in which `tracing-subscriber`
+formats an event stay outside the bound, as ADR-326 says. ADR-326 gave 9 MiB in all, so the log
+grows to about 34 MiB at most.
+
+**The stop (review LG-P-008).** A stop drains in order, under one absolute deadline: 2 seconds from
+the stop, or 500 milliseconds from a second signal, whichever comes first.
+
+1. The stop puts a `Barrier` into the pipe, in a slot that each queue keeps for control items, so a
+   full queue still takes it.
+2. The thread `log` passes a `Barrier` to each sink queue after the items before it.
+3. Each sink answers its `Barrier` after it wrote the items before it.
+4. The stop waits for each answer until the deadline, and then exits. It never joins a thread that
+   is blocked in a write. A distributor or a sink that is gone, by a panic, gives no answer, and the
+   stop does not wait for it.
+
+The lines that still wait at the exit are lost, as today.
+
+### The ring (review LG-P-002)
+
+`api::logs::Ring` holds the recent lines, a concrete type in `api` with a writer handle for the
+binary and a reader handle for the route. `api` is the crate of the route, and the binary depends
+on it already, so no edge is new. The formats and the threads of the sinks stay in the binary.
+
+- It holds 10,000 lines or 4 MiB, whichever comes first. A new line pushes out the oldest.
+- A line larger than 64 KiB is in the ring as a copy of its first 64 KiB, on a character, with the
+  mark `[cut at 64 KiB]` (above). So one line cannot take the ring, or pin a line of 8 MiB.
+- Each entry holds `seq`, `at_ms`, `level`, `target` and the `Arc` of its line.
+- `seq` grows by one with each line that the ring takes, from 1 at a start. `epoch` is a random
+  number of 64 bits, chosen at a start. A cursor is the two together, so a cursor of an earlier run
+  is never read as one of this run (review LG-P-015).
+- The thread `log` takes the lock of the ring with `try_lock`. Where a reader holds it, the thread
+  keeps the line in a backlog of 256 lines, inside the 4 MiB of the ring. A line past the backlog,
+  in lines or in bytes, is dropped for the ring and counted as `ring_busy`. So a reader that holds
+  the lock never stops the distributor.
+- While the backlog holds lines, the distributor waits for the next item of the pipe with a timeout
+  of 100 ms, and tries the ring again at the timeout (review LG-A-007). So a line that a reader held
+  back reaches the ring within a moment, on a quiet server too.
+- A lock that a reader poisoned by a panic is taken back with `into_inner`, and the ring goes on
+  (review LG-A-008).
+- A reader takes the lock, and filters the entries by their level, their time and their cursor,
+  which are fields of the entry and cost no text. It copies the handles of the matching entries
+  until they hold 1000 lines or 1 MiB of octets, and then one more line at most. It releases the
+  lock before it writes any JSON (reviews LG-P-016 and LG-C-005). So the snapshot of a read has a
+  bound of its own, apart from the ring.
+- The ring holds what the log writes: the lines that `log_level` and `TADORU_LOG` let through. It
+  keeps no quieter level than the log. A restart empties it.
+
+### `GET /api/logs`
+
+The route reads the ring alone (decision 3).
+
+| Parameter | Holds                                                                    | Default |
+| --------- | ------------------------------------------------------------------------ | ------- |
+| `level`   | The quietest level to give: `error` gives errors, `warn` gives errors and warnings, and on | `info` |
+| `since`   | The oldest time to give, in seconds since 1970                           | None    |
+| `until`   | The newest time to give, in seconds since 1970, and not that second      | None    |
+| `before`  | A cursor: older lines than it, newest first. A page of the past          | None    |
+| `after`   | A cursor: newer lines than it, oldest first. A poll                      | None    |
+| `limit`   | The most lines in the answer, 1 to 1000                                  | 200     |
+
+`before` and `after` together are a `400`. Without either, the answer is the newest lines, newest
+first.
+
+**The answer.** `200` with `LogPage` (review LG-P-015):
+
+- `lines`: each with `seq`, `at_ms`, `level`, `target` and `line`. `line` is the line as the log
+  wrote it, in the form of `log_format`, with no line end.
+- `older`: the cursor of the oldest line of the page, where older lines match, for the next page of
+  the past. Absent where none does.
+- `newer`: the cursor to send in `after` at the next poll. `more_newer` is true where more new lines
+  match than the page holds, and `newer` then names the newest line of the page. With `more_newer`
+  false, `newer` names the newest line that the read looked at, matched or not (review LG-A-002). So
+  a poll filtered by a level moves past the lines that it did not take, and never reports a false
+  `gap`.
+- `reset`: true where the cursor belongs to another epoch, after a restart of the server. The page
+  is then the newest lines, and the console starts again from `newer`.
+- `gap`: where `after` names a line that the ring no longer holds, the count of lines that left the
+  ring between that cursor and the oldest line still there. The console shows that lines are
+  missing.
+- `oldest_at_ms`: the time of the oldest line that the ring still holds, so the console can say that
+  a range reaches past the ring.
+- `lost`: the count of lines that never reached the ring since the start: `queue_full`, `too_large`,
+  `ring_busy`, and `writer_gone` of the distributor.
+- `stopped`: true where the thread `log` ended in a panic. The ring then takes no new line, and
+  the console says that the log stopped (review LG-A-008).
+
+The times are filters and the cursors are the order. Lines of one millisecond keep the order of
+`seq`.
+
+**The bounds of a read (review LG-P-016).**
+
+- At most two reads of the ring run at once, for the whole server. A third is `429 logs-busy`, with
+  `Retry-After: 1`.
+- A page stops at 1000 lines or 1 MiB of JSON, whichever comes first, measured after the escapes of
+  JSON. So a page of short lines and a page of long lines each stop, and `more_newer` or `older`
+  says that more match. The ring holds 4 MiB, so the bound of 1 MiB is reachable (review LG-P-020).
+- The permit of a read lives until the body of the answer is sent, so a slow reader holds its permit
+  and no other copy. A client that goes away frees the permit.
+
+**The rest.**
+
+- `400` for a parameter that does not read, a cursor that does not read, a `limit` out of range,
+  `since` past `until`, or `before` with `after`.
+- `401`, `403`, `429` and `503 accounts-busy`, as on every route.
+- The role is `operator` or `admin` (decision 1, Zeus decision 281). A viewer gets `403`. The log
+  holds the names of accounts, the addresses of clients and the paths of files. A line of an
+  alias chain names the query only where `store_names` is on, as the code holds today
+  (`pipeline/src/lib.rs`). `manual/accounts.md` names the power, and
+  `03-config-store-and-api/12-privacy-levels.md` names the route.
+- No command uses the route, so the kernel's word on the socket proves nobody for it (ADR-093
+  point 2). An operator on the machine reads `journalctl` or the file.
+- No entity tag, because the ring moves with each line and no revision.
+
+The console filters on the server and never in the browser (console ADR-015), and polls with
+`after` while its tab is visible (console ADR-009).
+
+**The characters of a line (reviews LG-P-020 and LG-A-023).** The text form is set with
+`with_ansi(false)`. So the formatter writes no colour codes of a terminal. Standard output shows
+colours today, because the feature `ansi` of `tracing-subscriber` is on by default. It shows none
+after this feature, and `manual/observability.md` says so. A field of an event can still hold a
+control character, such as a line end in an error from outside. The text form writes it as it is, as
+it does on standard output today. The JSON of the route escapes it. The file holds it as standard
+output does.
+
+### The log file (decision 2, Zeus decision 282)
+
+`node.toml` gains two settings:
+
+| Setting         | Default | Range            | What it does                                                    |
+| --------------- | ------- | ---------------- | --------------------------------------------------------------- |
+| `log_file_days` | `0`     | 0 to 365 days    | How many days of log files to keep. `0` writes no file          |
+| `log_file_mib`  | `256`   | 16 to 65536 MiB  | The most room that the log files take in all                    |
+
+A revision applies both, with no restart. A revision that lowers either applies the prune at once
+(review LG-P-005).
+
+**The lines of the start (review LG-A-015, decision 11).** The file starts at the first revision
+that turns it on. The lines of the start come before it. So when the file turns on, its thread first
+writes the lines that the ring holds since the start, oldest first. Then it goes on with new lines.
+A line that left the ring before is not written, and the file says how many in one line.
+
+The boundary of the replay (review LG-C-006). The distributor alone draws the line between the two,
+because it handles every line in order:
+
+1. A revision that turns the file on sends `ActivateFile` to the distributor.
+2. The distributor takes it between two lines. `S` is the `seq` of the last line that it put into
+   the ring.
+3. It hands the queue of `log-file` one `Replay` item: the handles of the lines of the ring up to
+   `S`, within the budget of that queue. Where the budget does not hold them all, the replay keeps
+   the newest, and the file says how many it left out.
+4. Each line after that point goes to the file queue as a live line, so each has a `seq` past `S`.
+
+So no line is in the file twice, and none falls between the replay and the live lines. A start
+that fails before its first revision writes no file. A panic message and the last error line of a
+start that fails go to standard error alone (ADR-327). So they are never in the file, and
+`manual/observability.md` says so.
+
+**The files (review LG-P-006).** The files are `STATE_ROOT/logs/tadoru-YYYY-MM-DD.log`, one for each
+day. The day is the day in UTC, or in the time zone of the machine where `log_local_time` is on.
+
+- The directory is made with mode 0700, and opened without following a link. It is held open, and
+  each file is opened relative to it (ADR-030).
+- Each file is opened with `O_NOFOLLOW`, `O_NONBLOCK`, `O_APPEND` and `O_CREAT`, with mode 0600, so
+  a link or a pipe at its name is never followed or waited on.
+- After the open, the descriptor must be a regular file, owned by the user of the server, with one
+  link. A file with group or other bits is set to 0600. A file that fails any other of these checks
+  is closed and left as it is. The file stays off until the next day or the next revision, with a
+  warning. A hard link to a file elsewhere has two links, so it is refused.
+- The files are owner-only, because a line can hold the names of accounts and of queries, and the
+  storage layout keeps those from the group of the service.
+- A restore never brings a file of `logs/` (below, "Backup, restore and rewrite").
+
+**The writes (review LG-P-007).**
+
+- A line goes in the form of `log_format`, with a line end, through `Out` of `pipe.rs`: each write
+  is whole, with the writes repeated after a short write and after `EINTR`.
+- A write that stops after a part of a line leaves a cut line. The next line starts with a line end,
+  so the cut line is one broken line and the next one is whole. The bytes that went in count against
+  the cap.
+- At each open, a file whose last octet is not a line end gets one first. The thread reads that
+  octet through a second descriptor opened for reading. So the tail of a crash of the process is one
+  broken line.
+- The thread syncs nothing. A log line is best effort (ADR-326 point 3). A crash of the process
+  keeps each line that was written. A loss of power can lose the lines of the last seconds. It can
+  also leave a tail of zeros that the file system wrote, and the file says nothing about it.
+- A write that fails, such as on a full disk, drops the line and counts it as `file_write_failed`.
+  The thread tries again with the next line.
+
+**The cap (review LG-P-005).** The thread keeps the total of the managed files: their sizes at the
+last prune, plus each byte it appended since.
+
+- Before each write, it checks that the total and the line, with its line end, fit `log_file_mib`.
+- Where they do not, it deletes the oldest file other than that of the day, and checks again.
+- Where only the file of the day is left, or a deletion fails, it takes no line for the rest of the
+  day, counted as `file_full`, with one warning.
+- A file of the day that is already past a lowered cap takes no line for the rest of the day.
+- The free room of the file system of the state root has a floor (review LG-A-019): 5% of the file
+  system or 256 MiB, whichever is smaller. Before each write, the room that `fstatvfs` of the held
+  directory gives must hold the floor plus the write (review LG-C-004). The write has up to four
+  parts: the line, its line end, the line end that ends a pending cut line, and the line end of a
+  tail repair at an open. Where the room does not hold them, the thread takes no line, counted as
+  `file_full`, with one warning. It looks again at each new day and
+  each minute. So the log never fills the disk that `control.sqlite` and the generations need.
+- The prune by days deletes the files older than `log_file_days`, at each new day, at a revision,
+  and at a start. It never deletes the file of the day, and never touches a name that does not match
+  `tadoru-YYYY-MM-DD.log`.
+- The days count from the newest managed file, not from the clock alone (review LG-A-022). A file
+  that this run wrote is never pruned by days during the run. A board with no clock of its own can
+  start at an old date and write `tadoru-1970-01-01.log`. It keeps that file after the time client
+  steps the clock.
+
+**Its warnings (review LG-P-003).** The thread `log-file` writes its warnings as events of the log,
+through the pipe, at most one a minute. So they reach standard output through `log-out`, and the
+thread never waits on standard output.
+
+`log_file_days = 0` after a time with files stops the file. The files stay as they are, until the
+prune of a later revision with a number of days.
+
+### Local time (decision 4, Zeus decision 284)
+
+`log_local_time` in `node.toml`, `false` by default, writes the time of each line in the time zone
+of the machine, with its offset: `2026-11-06T17:02:03.123456+01:00`. A revision applies it.
+
+- The forms take a timer of their own in place of the default timer of `tracing-subscriber`. It
+  formats the time with the offset that a cell holds, so a line does no lookup of a time zone.
+- A task of the binary finds the offset each 10 seconds, and at each revision that turns the setting
+  on. It uses the `time` crate that `Cargo.lock` holds already (0.3.55, through `x509-parser`), with
+  its feature `local-offset`: `UtcOffset::local_offset_at` reads the zone through `localtime_r` of
+  the C library, which reads `TZ` and `/etc/localtime`. That function holds no refusal for a process
+  with several threads in this version (review LG-P-017). The `LocalTime` of `tracing-subscriber`
+  warns of an older rule, and it looks the offset up for each line, so it is not used.
+- No zone (review LG-A-014). `localtime_r` gives the offset 0 with no error where the machine has no
+  zone, which looks the same as a real UTC zone. So the task finds "no zone" itself: `TZ` is unset
+  and `/etc/localtime` is missing, or `TZ` names a file that is not there. Then the lines carry UTC,
+  with one warning at the start and at the revision that turns the setting on.
+- A change of the zone of the machine shows after a restart. The C library reads the zone once, so
+  `localtime_r` sees a change of the clock for summer, and not a new zone. The manual says so.
+- The tests of the finder run in a child process with `TZ` set, because the edition of the crate
+  makes `std::env::set_var` unsafe, and `unsafe_code` is denied. The tests of the timer give it the
+  cell of the offset directly.
+- Across a change of the clock for summer, a line can carry the old offset for up to 10 seconds. Its
+  time and its offset still name the right moment, because the timer writes the time in the offset
+  that it writes.
+- The ring keeps `at_ms` in UTC whatever the setting. Only `line` shows the local time. So the
+  filters of the route never depend on a time zone.
+- `jiff` was the first plan. ADR-339 records that the `time` crate does the work with a dependency
+  that exists, and that `jiff` comes in only where a test shows that `time` cannot do it.
+
+### The errors of a resolution
+
+`log_resolution_errors` in `node.toml`, `true` by default. With `false`, the log drops four lines
+that report a fault of one answer: three about an alias chain, and one about a reply that changed
+the case of the question. A revision applies it (review LG-A-020).
+
+The lines (review LG-P-021). Each takes the target `resolution`, in place of the path of its module:
+
+| Event                                                                  | Where                   | Name in the line |
+| ---------------------------------------------------------------------- | ----------------------- | ---------------- |
+| An answer whose alias chain is longer than the server tests            | `pipeline/src/lib.rs`, `Cut::TooLong` | Only with `store_names` on |
+| An answer with two aliases of one name                                 | `pipeline/src/lib.rs`, `Cut::Ambiguous` | Only with `store_names` on |
+| An answer whose alias owns other data                                  | `pipeline/src/lib.rs`, `Cut::Crowded` | Only with `store_names` on |
+| A reply that changed the case of the question                          | `resolver/src/client.rs`, `noticed` | Only with `store_names` on, after task 3 |
+
+The lines about the server itself keep their targets. Examples are a route that strips the
+signatures of the root, and a source address that a query cannot take. A forwarder that stays down,
+and a root or anchors that cannot be fetched, are others.
+
+Some lines of one resolution keep their targets too, each for its reason (review LG-A-020):
+
+| Event                                              | Where                          | Why it stays |
+| -------------------------------------------------- | ------------------------------ | ------------ |
+| An answer that failed DNSSEC validation            | `pipeline/src/lib.rs`, at `debug` | A security event, at a level that is off by default, with its guard of `store_names` |
+| The two refusals of rebinding                      | `pipeline/src/lib.rs`, at `warn` | Security events, which say that an answer pointed inside the network, with their guards of `store_names` |
+| A name server that answered for a zone it does not hold | `resolver/src/iterate.rs`, at `info` | A fact about a server, written once for each interval of `lame_interval_minutes` |
+
+- The filter adds the directive `resolution=off` while the setting is false. So the lines are not
+  formatted at all.
+- A filter by module, such as `TADORU_LOG=pipeline=debug`, no longer reaches these four lines, which
+  then follow `resolution=...`. `manual/observability.md` says so.
+- `TADORU_LOG` wins over the file, as for `log_level` (ADR-084). Where it is set, the setting
+  changes nothing, and the log says so once, as it does for `log_level`.
+- The line of a reply in another case named the question whatever `store_names` said, because
+  `resolver` did not read the switch (review LG-A-005, Zeus decision 291). This feature writes the
+  log into a file and serves it, so it fixes that line. `resolver::Request` gains `store_names`,
+  which the pipeline sets from the policy of the query. `noticed` writes the name only where it is
+  true.
+- At `trace`, the event `routing` (`pipeline/src/lib.rs`) names every query, whatever `store_names`
+  says, as it does today. `manual/observability.md` and `manual/query-log.md` say that a log at
+  `trace`, its ring and its file name every query.
+
+### Statistics in memory (decisions 5 to 7, Zeus decisions 285 to 287)
+
+`telemetry_storage` in `node.toml` is `disk`, the default, or `memory`. With `memory`,
+`telemetry.sqlite` and its side files live in the runtime root, on a memory file system that the
+server verifies. The store is the same SQLite store, with the same code, the same snapshot of the
+fold (ADR-325) and the same rules of redaction (ADR-324). Only its place changes.
+
+**The directory of the store (review LG-A-018).** Two state roots can share one runtime root. The
+code calls that a known misconfiguration (`api/src/lib.rs`, `bind`). So in memory mode the store is
+in a directory of its own state root: `RUNTIME_ROOT/telemetry-<id>/`. `<id>` is a random number of
+128 bits that the state root holds in `telemetry.place`. Each server opens and deletes only in its
+own directory, and never touches a directory of another id.
+
+**The requested and the effective place (reviews LG-P-013 and LG-A-010).** The requested place is
+what `node.toml` of the running generation names. The effective place is where the store that runs
+is. A change of `telemetry_storage` waits for a restart, so the two can differ while it waits. The
+health names both.
+
+`STATE_ROOT/telemetry.place` records the effective place in three parts: the word `state` or
+`runtime`, the id, and the identity of the directory of the store. The identity is its device and
+inode at the time of the write. During a change of place it also records a pending cleanup: the old
+place, its id and the identity of its directory (review LG-C-001). The cleanup is cleared once the
+old copy is gone.
+
+- The start writes it as `aging.clock` is written: a `.new` file, a sync, a rename and a sync of the
+  directory. So a loss of power leaves the old file or the new one, never a torn one.
+- A missing file means the state root. That is every install of today at its upgrade, and the start
+  then writes the file with a new id.
+- A file that does not read means that the place is not known. The start deletes nothing, runs with
+  telemetry at its requested place where that place passes its checks, and the health gives
+  `old_copy` with the reason. A person deletes the file to reset it.
+- The identity serves one question: whether the directory of the store is still the one that the
+  file names. After a reboot, `/run/tadoru` is a new directory, so the identity differs. The store
+  of the run before went with the reboot, and there is nothing to delete. The start makes a new
+  store.
+- A command that runs with the server stopped, such as `tadoru backup` or `tadoru rewrite`, reads
+  the store at the effective place where its identity matches. Where it does not, the command says
+  that the store in memory went with a reboot, and works without it.
+
+Each reader of the store reads the effective place: the writer, `GET /api/queries`, the stats
+routes, `tadoru backup` and `tadoru rewrite`.
+
+**The memory mount.** A start in memory mode runs three checks before the store opens (decision 7).
+Reviews LG-P-011, LG-P-014, LG-A-003 and LG-A-009 shaped them. Each runs on the held directory of
+the runtime root:
+
+1. Its file system must be `tmpfs`, by `fstatfs`. `ramfs` is refused: `fstatvfs` gives it no free
+   room, and it has no size, so nothing bounds the store there.
+2. Its free room by `fstatvfs`, plus the octets of the files of this store that the mount holds
+   already, must hold `telemetry_memory_mib`. So a store that a restart kept counts as room that the
+   store has, and a start after a restart does not turn telemetry off.
+3. The runtime root and the state root must be two directories: two identities.
+
+Where any check fails, DNS keeps running and telemetry is off: no query log, no statistics, and no
+file on the disk in its place. The health gives `telemetry: off` with the reason, and the log writes
+it at the start. There is no fallback to the disk. A memory mode that writes to the disk breaks the
+reason for the setting.
+
+The words "memory" and "never on the disk" say what they can (review LG-P-014). The store is on a
+memory file system. The kernel can still write its pages to a swap device, which the server cannot
+stop, and the manual says so. In memory mode the store sets `temp_store = MEMORY`, so SQLite writes
+no temporary file elsewhere.
+
+The mount (Zeus decision 289). The shared `/run` of a machine holds the files of every service, and
+is often a small share of the memory. `manual/install.md` recommends a `tmpfs` of its own for the
+store, sized past `telemetry_memory_mib`, at `/run/tadoru` or below it, and says how to mount one.
+
+**The room (reviews LG-P-010, LG-P-011 and LG-A-004).** `telemetry_memory_mib` in `node.toml` is 16
+to 4096 MiB, and 64 by default. It is the room of the mount that the store can take: its file, its
+`-wal`, its `-shm` and its free pages. The data that the prune keeps takes three quarters of it: the
+bound of the data is the smaller of `retention_mib` and three quarters of `telemetry_memory_mib`.
+
+- The writer holds the allowance itself (review LG-C-003, Zeus decision 295). A mount larger than
+  the allowance, or the shared `/run`, gives `SQLITE_FULL` only at its own end, which is room that
+  other services need. So before each batch, the writer measures the files of the store: the main
+  file, `-wal` and `-shm`. It adds 4 MiB, the room of one batch of 256 rows with its pages.
+  Where the sum passes `telemetry_memory_mib`, the writer writes no row of telemetry. It counts each
+  row that it drops, and the health gives `full` with the reason. It runs a checkpoint, and writes
+  again once the files are back under the allowance. DNS is never held by it.
+- `journal_size_limit` truncates the WAL to an eighth of `telemetry_memory_mib` only after a
+  checkpoint. A reader with an open snapshot pins the WAL, so a checkpoint cannot truncate it while
+  the reader runs. The readers keep the time bounds that they have today, which bound how long a WAL
+  stays pinned. The fold holds its snapshot 10 minutes at most (`TIME_CAP`,
+  `state/src/telemetry/folding.rs`). A read of a route runs inside the 35 seconds of a request. A
+  statement that a request gave up on ends with its statement. While a reader pins the WAL, the
+  writer stops at the allowance, as above, so the files never pass it by more than one batch.
+- A copy migration of the store, such as migrations 10 and 18, needs about twice the table and 8 MiB
+  more (`state/src/telemetry/room.rs`). In memory mode, that room can pass
+  `telemetry_memory_mib` less what the store takes now. The start then drops the store, and starts
+  it empty at the new version. A log line and the health give the reason (decision 8). The store in
+  memory is volatile anyway, and a migration that never fits is a store that stays off for good.
+- `tadoru rewrite` in memory mode follows the same rule. A second copy that does not fit inside the
+  room drops the store and starts it empty, with a line and the reason, in place of the rewrite.
+- A redaction that lacks room is refused, as ADR-333 says today. The manual says so: in memory mode,
+  a redaction of a large store can need more room than the mount has. The way out is a store that a
+  smaller `retention_days` holds.
+- `SQLITE_FULL` in memory mode, on a mount that is smaller than the allowance after all, drops the
+  rows of that write, counted, and turns the health of telemetry to `full` until a prune frees room.
+  DNS is never held by it, as for any failure of the telemetry store today.
+
+**The rule of ADR-320, judged on the node.** Point 3 of ADR-320 holds on the bound of the data in
+memory (decision 9). Reviews LG-A-012 and LG-A-017 shaped this part. The counts of
+`stats_retention_days`, at 60 KiB a day, must fit a quarter of it (`Retention::counts_fit`). The
+default of 1826 days needs 428 MiB of data, so it does not fit 64 MiB. At 64 MiB, 204 days fit, and
+205 do not.
+
+- `server.toml` is the same on every node, and `node.toml` is not (`05-storage-layout.md`). So the
+  check never refuses the shared file for one node. It refuses only a change of `node.toml` whose
+  memory mode does not fit the `stats_retention_days` of the revision. The refusal names the days
+  that fit, and the room that the days need.
+- A change of `stats_retention_days` in `server.toml` that does not fit the memory of a node is
+  taken. That node then runs with telemetry off, from its next start or from the next prune where it
+  runs already. The health gives the reason with the days that fit.
+- The check of `node.toml` runs on the requested place, so a revision that waits for a restart is
+  judged as the next start will run it. The start checks again.
+
+**What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
+every start, and removes it at every stop. `packaging/tadoru.service` says
+`RuntimeDirectory=tadoru`. So this feature adds `RuntimeDirectoryPreserve=yes` to the unit. The
+directory then stays from a stop to the next start, and goes with a reboot. A stale socket in it is
+taken over at the start, as `api::bind` does today.
+
+- A restart or a stop and a start of the service keeps the store. A reboot of the machine empties
+  it, and the query log and the statistics start empty.
+- In a container, the runtime root is on the layer of the image (ADR-036). Memory mode needs a
+  `tmpfs` mount at `/run/tadoru` with a size, which `manual/install.md` gives. The mount of a
+  container goes with the container, so a new container starts empty. A restart of the same
+  container keeps it only where the runtime keeps the mount.
+- Five places say today that a stop takes the runtime root: the step "A stop takes the runtime
+  directory with it" of `.github/workflows/packaging.yml`, `tadoru/tests/packaging.rs`,
+  `packaging/install.sh`, the comment of `packaging/tadoru.service`, and
+  `03-config-store-and-api/05-file-watcher.md`. With `05-storage-layout.md`, task 19 changes each.
+  The step of the workflow becomes "A stop keeps `/run/tadoru`, and a start takes the stale socket".
+
+**A change of the place (review LG-P-012, decision 6).** A change of `telemetry_storage` moves no
+data. The start after it deletes the copy at the old place. The steps, in order:
+
+1. Take the lock of the state root, as every start does.
+2. Read the requested place from the active generation. A hand edit that the reconcile refused
+   changes nothing.
+3. Read `telemetry.place`, and the identities of both directories. Where the two places are one
+   directory, nothing is deleted. Where the file does not read, nothing is deleted.
+4. Check the new place, as "The memory mount" says, and open the store there. Where that fails,
+   telemetry is off and nothing is deleted.
+5. Write `telemetry.place` for the new place, atomically, with the pending cleanup of the old
+   place: its word, its id and the identity of its directory.
+6. Delete the store of the old place: `telemetry.sqlite`, `-wal`, `-shm`, `-journal` and the files
+   of a rewrite (`telemetry.sqlite.rewrite*`), in the directory of this state root alone. The step
+   opens the old directory and holds it. Where its identity is not the one that the cleanup
+   records, the files went with it, such as after a reboot, and nothing is deleted. The step removes
+   each file by name, relative to the held directory. It removes only a regular file that the user
+   of the server owns. The log names each file it deletes.
+7. Once every file is gone, write `telemetry.place` again, atomically, with no pending cleanup.
+8. A deletion that fails leaves the rest, and the cleanup stays pending. The health gives `old_copy`
+   with its place.
+
+A start that finds a pending cleanup runs steps 6 and 7 again, after the new store opens. The next
+start finishes each of these with the old identity that the file still holds: a crash right after
+step 5, a crash during step 6, and a deletion that failed. A crash before step 5 changes nothing:
+the next start begins again.
+
+**Backup, restore and rewrite (reviews LG-P-013 and LG-A-006).**
+
+- `backup::What` gains the directory of the store, the effective place. `tadoru backup` with
+  telemetry copies the store from there.
+- `telemetry.place` and `logs` join `NODE_NAMES` of `state/src/backup.rs`: no archive holds them, a
+  restore leaves them as they are, and an archive that names either one is refused. So an archive
+  can never plant the place of the store, or a file that the prune of the logs counts.
+- A restore installs the telemetry of an archive at the effective place of the restored
+  configuration. In memory mode it installs it only where the mount passes the checks and has room.
+  Otherwise it leaves telemetry out, and says so. Where it installs a store, it writes
+  `telemetry.place` for that place, atomically, as the start does. So the next start never deletes a
+  store that the restore just installed, and never judges a change of place from a stale file.
+- `tadoru rewrite` takes the store at the effective place, with the checks of ADR-330 on the
+  descriptor and the identity of that directory. A start cleans the leftovers of a rewrite at both
+  places.
+
+`retention_days`, `stats_retention_days` and the switches of privacy keep their meaning in both
+places.
+
+### The routes and settings of this feature
+
+| Method and path               | Role                  | What changes                                         | Console page                          |
+| ----------------------------- | --------------------- | ---------------------------------------------------- | ------------------------------------- |
+| `GET /api/logs`               | `operator` or `admin` | New: the recent lines of the log                     | Monitor, Server log                   |
+| `GET`, `PATCH /api/node`, schema | As today           | `log_file_days`, `log_file_mib`, `log_resolution_errors`, `log_local_time`, `telemetry_storage`, `telemetry_memory_mib` | This node, Logging and clock tab |
+| `GET /api/health`             | As today              | `telemetry`: the requested and the effective place, and `off`, `full` or `old_copy` with the reason, in the full report alone | The status of the top bar |
+| `GET`, `PATCH /api/server`    | As today              | Nothing: `stats_retention_days` exists               | DNS, Privacy tab                      |
+
+The health gives `telemetry` only in its full report, which needs a credential or the socket. Its
+answer of liveness on a TCP door stays as it is (review LG-P-021).
+
+Each setting has a row in `manual/configuration.md`, and a rule in `Node::RULES`. The rule gives
+its default, its limits and whether it waits for a restart. Only `telemetry_storage` waits for a
+restart. `telemetry_memory_mib` applies at the next prune, on the effective place.
+
+### What an operator sees
+
+- The console shows the recent lines of the log, by level and by time, and new lines as they come.
+- With `log_file_days` above 0, an owner-only file for each day in `STATE_ROOT/logs/`, which starts
+  with the lines of the start that the ring held. No panic message is in it.
+- With `log_resolution_errors = false`, none of the four lines about a fault of one answer.
+- With `store_names = false`, the line of a reply in another case no longer names the question. At
+  `trace`, the log names every query, and the manual says so.
+- With `log_local_time = true`, the time of each line in the zone of the machine, with its offset.
+- With `telemetry_storage = "memory"`, the query log on a memory mount, telemetry off where the
+  mount is missing or small, and an empty query log after a reboot.
+- `dns_log_dropped_total` gains four reasons, and a stalled standard output counts as `stdout_full`
+  in place of `queue_full`.
+- The text form of the log writes no colour codes, on standard output too.
+- The memory of the log grows from about 9 MiB to about 34 MiB at most.
+- The packaged unit keeps `/run/tadoru` from a stop to the next start.
+- The new warnings and refusals have their rows in `manual/troubleshooting.md`, the new behavior of
+  the commands is in `manual/cli.md`, and `manual/observability.md` says what the ring, the file and
+  the drops are.
+
+### Failure and crash points
+
+1. A reader of standard output that stops reading: its queue fills, its lines drop as
+   `stdout_full`, and the ring and the file go on.
+2. A reader of the route that holds the lock of the ring: the distributor keeps 256 lines aside,
+   then drops them for the ring as `ring_busy`. The other sinks go on.
+3. A full disk under the files: the lines of the file drop as `file_write_failed`, with a warning
+   once a minute, and the ring and standard output go on.
+4. A crash of the process: the ring is lost, the file holds each line written before it, with at
+   most one broken line at its tail, and the lines still in a queue are lost.
+5. A thread of a sink that panics: its lines count as `writer_gone`, and the other sinks go on. A
+   panic of `log-out` loses standard output until a restart, as a panic of `log` does today.
+6. A panic of the distributor `log` (review LG-A-008): the ring, standard output and the file all
+   stop until a restart. The route still answers from the ring as it was, with `stopped: true`, and
+   `lost` counts the lines as `writer_gone`.
+7. A reader of the route that panics under the lock of the ring: the lock is taken back with
+   `into_inner`, and the ring goes on.
+8. A start in memory mode with no memory mount, or one too small: DNS runs, telemetry is off, and
+   the health and the log say why.
+9. A full memory mount: the rows of the writes drop, the health says `full`, and DNS goes on.
+10. A migration or a rewrite that does not fit the memory mount: the store starts empty, with a line
+    and the reason in the health.
+11. A crash during a change of place: the steps of "A change of the place" start again at the next
+    start, and an old copy is deleted then.
+12. A reboot in memory mode: the query log and the statistics start empty, and the fold starts its
+    watermark again.
+13. A `telemetry.place` that does not read: nothing is deleted, and the health says why.
+
+### The ADRs this feature needs
+
+Two, as `00-phase.md` says. Task 2 writes both, with the next free numbers. ADR-339 and ADR-340 are
+the numbers at the time of this draft, after the ADR-338 that feature 03 holds.
+
+**ADR-339.** Its title: "The log writes to standard output, to a ring of recent lines and to a file,
+each through a queue of its own". It supersedes the rule of `09-observability-skeleton.md` that the
+log has no file. It amends points 1, 2, 4, 5, 6 and 7 of ADR-326 (review LG-A-016): point 2, because
+the ring cuts a line past 64 KiB, and point 7, because two threads must start and a third can. Its
+points:
+
+1. The pipe carries events, the plain text of the setup token, and barriers, as three kinds. The
+   setup token goes to standard output alone (ADR-326 point 8).
+2. The thread `log` distributes each event to the ring and to a queue for each sink, and never
+   waits. Each queue has a bound in items and a budget in bytes, and a full queue drops the line for
+   its sink alone. A read of the ring has a bound of its own. The log takes about 34 MiB at most.
+3. A stop drains through barriers, under one absolute deadline.
+4. The ring keeps 10,000 lines or 4 MiB, in `api`, and `GET /api/logs` reads it for an operator or
+   an admin, two reads at a time, with cursors of an epoch. No command uses it, so no socket.
+5. A file for each day in `STATE_ROOT/logs/`, owner-only, off by default, kept for `log_file_days`
+   and within `log_file_mib`, best effort.
+6. `log_resolution_errors` drops four events through the target `resolution`. `log_local_time`
+   writes the zone of the machine, through the `time` crate that exists. `jiff` is not added,
+   because `time` does the work.
+7. The reasons of `dns_log_dropped_total` gain `stdout_full`, `file_full`, `file_write_failed` and
+   `ring_busy`. A stalled standard output moves from `queue_full` to `stdout_full`.
+8. As it turns on, the file writes the lines of the start that the ring holds, up to a boundary
+   that the distributor draws, and then the live lines after it. A panic message is never in it
+   (ADR-327).
+9. The line of a reply in another case follows `store_names`.
+
+**ADR-340.** Its title: "The telemetry store can live on a verified memory mount". It supersedes
+part of rule 4 of ADR-012, which keeps the statistics in `telemetry.sqlite` of the state root. Its
+points:
+
+1. `telemetry_storage = "memory"` puts `telemetry.sqlite` in the runtime root, where the start
+   verifies a memory file system with room. Where it does not find one, telemetry is off, and DNS
+   runs. There is no fallback to the disk.
+2. The effective place is in `STATE_ROOT/telemetry.place`, and every reader of the store reads it.
+3. `telemetry_memory_mib` is the room of the mount. The data takes three quarters of it, and the
+   rule of ADR-320 point 3 holds on that bound. The writer measures the files of the store before
+   each batch, and writes no row past the allowance. The check refuses only a change of `node.toml`.
+   A change of `server.toml` that does not fit a node turns telemetry off on that node, with the
+   reason.
+4. In memory mode, a copy migration or a rewrite that does not fit the room drops the store and
+   starts it empty. A redaction that lacks room is refused, as ADR-333 says.
+5. The store is in a directory of its own state root, `telemetry-<id>`, so two installations never
+   share or delete one store. `ramfs` is refused, and the room counts the store that the mount
+   holds.
+6. The packaged unit keeps the runtime root from a stop to the next start, so a restart keeps the
+   store, and a reboot loses it.
+7. The start after a change opens the new place first, and only then deletes the copy at the old
+   place, by name, under checks of owner and identity. `telemetry.place` holds the pending cleanup,
+   with the old identity, until the old copy is gone. So the next start finishes a crash or a failed
+   deletion. `telemetry.place` is written atomically, and
+   a file that does not read deletes nothing.
+8. A backup, a restore and a rewrite follow the effective place. No archive holds `telemetry.place`
+   or `logs/`, and a restore writes the place of a store that it installs.
+
+### Decisions
+
+The maintainer is away. Zeus decided the seven questions of the plan on 2026-11-06 with the
+recommended options (Zeus decisions 281 to 287). They are logged for the review of the maintainer.
+
+1. Who reads the log: an operator or an admin (decision 281).
+2. The log file: off by default, in `logs/` of the state root, a file a day, with a number of days
+   and a total cap. The files are owner-only, 0600 (decision 282).
+3. The route reads the ring alone (decision 283).
+4. Local time: the time zone of the machine, through the `time` crate that exists, and `jiff` only
+   where `time` cannot do it, with the reason in the ADR (decision 284).
+5. Statistics in memory: the whole telemetry store on a verified memory mount. The restart, the room
+   and the rule of ADR-320 are fixed first (decision 285).
+6. A change of the place: the start deletes the old copy, through the defined steps, with the
+   checks of owner and identity and a state for each failure (decision 286).
+7. A runtime root that is not memory: DNS keeps running, telemetry is off, and the health and the
+   log say why. No fallback to the disk (decision 287).
+
+Zeus decided five more points after the reviews r1 and r2, logged for the review of the maintainer:
+
+8. A copy migration or a rewrite in memory mode that does not fit the room drops the store and
+   starts it empty, with a line and the reason in the health. A redaction that lacks room is refused
+   as today. The manual recommends a `tmpfs` of its own over the shared `/run` (decision 289).
+9. The rule of ADR-320 is judged on the node. The check refuses only the change of `node.toml`. A
+   valid change of `stats_retention_days` that does not fit the memory of a node turns telemetry off
+   on that node, with the reason in the health. The shared file is never refused for one node
+   (decision 290).
+10. The line of a reply in another case follows `store_names`, in this feature, and the manual says
+    that at `trace` the log names every query (decision 291).
+11. When the file turns on, it first writes the lines of the ring since the start. The manual states
+    that a panic message is never in the file (decision 292).
+12. The writer holds the allowance in memory mode. Before each batch it measures the main file,
+    `-wal` and `-shm`. Past the allowance it writes no row, counted, with the reason in the health,
+    until a checkpoint brings the files under it. DNS is never held. The readers keep their time
+    bounds, which bound how long a WAL stays pinned (decision 295).
+
+## Tasks
+
+Each task that adds a route or a field writes `manual/api.md` again, in the same commit:
+`TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. A task that adds a setting gives it
+three things: a rule in `Node::RULES`, a row in `manual/configuration.md`, and fresh seeds. The
+seeds are those of the fuzz targets `setting_write` (`config`) and `settings_body` (`api`). A
+setting lands with its whole behavior: the parts come before it, with no public setting (review
+LG-P-018). Each task is one commit of about 400 changed lines of code and docs, with its tests on
+top. The estimate of each is in brackets.
+
+- [x] 1. Docs: this feature file. It passes the size of one commit, and decision 288 takes the size
+      exception, as decisions 255 and 276 did for features 02 and 03 (review LG-P-019). In the same
+      commit: the row of phase 11 in `docs/README.md`, the row D15 of
+      `99-reference/admin-portal-gaps.md`, and item 4 of `00-phase.md`. [docs]
+- [ ] 2. Docs: ADR-339 and ADR-340 in `docs/00-project/02-decisions.md`. In the same commit:
+      - `01-wire-format-and-transports/09-observability-skeleton.md`: a note that ADR-339 adds a
+        file and a ring
+      - `00-project/05-storage-layout.md`, table by table (reviews LG-P-021 and LG-A-021):
+        - "Two roots": the runtime row holds the store of memory mode
+        - "What the data is": a row for the log files, of the node, in no backup
+        - the table of the state root, in its five columns: `logs/` and its files, and
+          `telemetry.place`
+        - a table or rows for `RUNTIME_ROOT/telemetry-<id>/`, with `telemetry.sqlite`, its side
+          files and the files of a rewrite
+        - "Ownership and permissions": `logs/` at 0700 and its files at 0600, `telemetry.place`, and
+          the directory of the store in the runtime root
+        - "Write ownership": the thread `log-file` for the files, and the start and a restore for
+          `telemetry.place`
+        - the line on the runtime root that goes at every stop, which task 19 changes
+      - `00-project/01-architecture.md`: the ring in `api`
+      - `03-config-store-and-api/12-privacy-levels.md`: the route of the log
+      - the terms "Ring" and "Sink" in `99-reference/glossary.md` [about 250]
+- [ ] 3. `pipeline` and `resolver`: the line of a reply in another case follows `store_names`,
+      before any sink serves the log (reviews LG-A-005 and LG-C-002, Zeus decision 291).
+      `resolver::Request` gains `store_names`, which the pipeline sets from the policy of the query,
+      and `noticed` writes the name only where it is true. `manual/query-log.md` and
+      `manual/observability.md`, with the line on `trace`. Tests:
+      - with `store_names` off, a reply in another case at `warn`: no question name in the log
+      - with it on, the line names the question, as today [about 150]
+- [ ] 4. `tadoru`: the three kinds of item of the pipe, the metadata of an event through
+      `make_writer_for`, and the text form with no colour codes. No new sink.
+      `manual/observability.md` (review LG-A-023). Tests (review LG-P-001):
+      - the setup token reaches standard output, and is not an `Event`
+      - the level, the target and the time of an event, in each form
+      - no line holds a colour code of the formatter
+      - control: every test of the pipe passes unchanged [about 250]
+- [ ] 5. `tadoru`: the distributor and `log-out`, with its queue, its budget, the handoff of the
+      reservations and the new reasons of `dns_log_dropped_total`. `manual/observability.md`, with
+      an alert for each reason, and `manual/troubleshooting.md` (review LG-A-013). Tests:
+      - a standard output that stops reading: its lines drop as `stdout_full`, the thread `log` does
+        not wait, and the pipe keeps taking lines
+      - the high marks of each budget with standard output stalled and a sink that panics
+      - the setup token, still to standard output alone [about 350]
+- [ ] 6. `tadoru`: the stop through barriers, under one absolute deadline, with the control slots.
+      Tests:
+      - a stop with full queues: each barrier passes, and the stop ends by its deadline
+      - a stop with standard output blocked: the process exits at the deadline, and no thread is
+        joined in a write
+      - a second signal, a dead distributor and a dead sink [about 300]
+- [ ] 7. `api` and `tadoru`: `api::logs::Ring`, its writer and its reader, the epoch and the
+      cursors, the cut of a long line, and the `try_lock` of the distributor with its backlog. A
+      property test holds the ring to a model, a `VecDeque` of the same bounds, through random
+      pushes and reads. Tests:
+      - the ring keeps 10,000 lines and drops the oldest, and a line of 70 KiB is cut with its mark
+      - lines of 1 MiB and 7 MiB under a held lock: the high marks of the real allocations stay in
+        the bounds, and the ring pins no long line (review LG-A-001)
+      - a reader that holds the lock: the backlog takes 256 lines or its bytes, then `ring_busy`
+      - a held line reaches the ring within 100 ms on a quiet log (review LG-A-007)
+      - a reader that panics under the lock: the ring goes on
+      - a standard output that stops reading: the ring still takes each line [about 400]
+- [ ] 8. `api`: `GET /api/logs`, its parameters, `LogPage`, its cursors, `reset` and `gap`, its two
+      reads at a time, and its page of 1 MiB of JSON. `manual/api.md`, `manual/observability.md` and
+      `manual/accounts.md`. Tests:
+      - a page by level and by time, the pages of `before`, and the polls of `after`
+      - a cursor of another epoch: `reset`. A cursor that the ring dropped: `gap`
+      - a poll with `level=warn` across 20,000 lines of `info`: no `gap` (review LG-A-002)
+      - a distributor that panicked: `stopped`, and `lost` with `writer_gone`
+      - a page of long lines that stops at 1 MiB, with strings that grow in their JSON escapes
+      - two reads that hold their snapshots while the ring turns over twice: the octets of the
+        snapshots stay in their bounds, and the ring takes each line (review LG-C-005)
+      - a third read at once: `429`. A slow reader keeps its permit, and one that goes away frees it
+      - a viewer: `403`, and the socket with no token: `401`
+      - `since` past `until`, `before` with `after`, and a `limit` of 0: `400` [about 400]
+- [ ] 9. `tadoru`: the file sink, with no setting: the thread `log-file`, the directory and the file
+      opened with their checks, the whole writes and the end of a cut line, and the line end added
+      at an open. Tests with a directory of the test:
+      - a link at the name of a file, a pipe there, a file of two links, and a file of mode 0644
+      - a short write and a write that fails after a part: one broken line, and the next whole
+      - a file whose tail has no line end, read through its second descriptor [about 350]
+- [ ] 10. `tadoru`: the cap and the prune of the files, with a clock of the test: the total before
+      each write, the deletion of the oldest, the day that stops, and the prune by days. Tests:
+      - the total never passes `log_file_mib`, with a file of the day that grows
+      - a lowered cap applied at once, and a file of the day already past it
+      - a deletion that fails: the day stops, with one warning
+      - a free room under the floor: the file stops, and starts again once room comes back (review
+        LG-A-019)
+      - a clock that steps from 1970 to today: the file of this run stays (review LG-A-022)
+      - a line larger than the room above the floor: not written, and counted as `file_full` (review
+        LG-C-004)
+      - a change of day, and a file of another name left alone [about 350]
+- [ ] 11. `config` and `tadoru`: `log_file_days` and `log_file_mib`, with their rules, the wiring of
+      the file sink to each revision, and its warnings through the pipe. `manual/configuration.md`,
+      `manual/observability.md`, `manual/install.md` and `manual/troubleshooting.md`. Tests:
+      - a revision that turns the file on: the file starts with the lines of the ring since the
+        start, and says how many left before (review LG-A-015)
+      - lines logged from several threads while the file turns on: each `seq` is in the file once.
+        The replay holds the lines up to `S`, and the live lines come after it (review LG-C-006).
+      - a revision that lowers the days, and one that turns the file off
+      - a failing file with standard output blocked: the warning goes through the pipe, and the
+        thread `log-file` does not wait [about 300]
+- [ ] 12. `config` and `tadoru`: `log_local_time` and the timer of the two forms. A task finds the
+      offset with the `time` crate. The day of the file follows the local zone. A machine with no
+      zone gives UTC with a warning. `manual/configuration.md` and `manual/observability.md` (review
+      LG-A-023). Tests (review LG-A-014):
+      - the offset found from several threads at once, in a child process with `TZ` set
+      - a line with an offset given to the timer, in each form
+      - a change of the clock for summer, in a child process: each line names the right moment
+      - no `TZ` and no `/etc/localtime`, and a `TZ` that names a missing file: UTC and one warning
+      - the ring keeps `at_ms` in UTC [about 350]
+- [ ] 13. `pipeline`, `resolver`, `config` and `tadoru`: the target `resolution` on the four events,
+      `log_resolution_errors`, and the directive of the filter. `manual/configuration.md` and
+      `manual/observability.md`. Tests:
+      - each of the four events has the target `resolution`, and each keeps its guard of
+        `store_names`
+      - with the setting false, none of them reaches a sink, and a line about the server itself
+        still does
+      - with `TADORU_LOG` set, the setting changes nothing, and one warning says so [about 250]
+- [ ] 14. `state` and `config`: the place of the store as a value, the requested and the effective
+      place, the bound of the data in memory and the check across files of ADR-320 point 3, with no
+      public setting yet. Tests:
+      - the bound is the smaller of `retention_mib` and three quarters of the room
+      - 1826 days refused at 64 MiB in a change of `node.toml`, with the days that fit. 204 days
+        taken, and 205 refused (review LG-A-012).
+      - a change of `stats_retention_days` in `server.toml` that does not fit a node in memory mode:
+        taken, and that node gives telemetry off with the reason (review LG-A-017).
+      - the check on the requested place of a revision that waits for a restart [about 300]
+- [ ] 15. `tadoru` and `state`: the start of the store at its place, 1 of 2. It checks the memory
+      mount on the held directory, counts the room with the store that the mount holds, and refuses
+      `ramfs`. It makes the directory `telemetry-<id>`, compares the identities of the two roots,
+      and turns telemetry off with its reason. No public setting yet. Tests:
+      - a start on a `tmpfs`, on a disk, on `ramfs`, on a mount too small, and with one directory
+        for both roots
+      - a start, a store that fills, and a restart on the same mount: telemetry stays on (review
+        LG-A-003)
+      - two state roots on one runtime root: two directories, and neither touches the other
+        (review LG-A-018) [about 350]
+- [ ] 16. `tadoru` and `state`: the start of the store at its place, 2 of 2: `telemetry.place`,
+      written atomically, missing, damaged, or of another identity after a reboot. `temp_store`, the
+      checkpoint, `journal_size_limit`, `SQLITE_FULL`, and a copy migration that does not fit, which
+      starts the store empty. Tests:
+      - a missing place file at an upgrade, a damaged one (nothing deleted), and one after a reboot
+        (review LG-A-010)
+      - `SQLITE_FULL` from an injected error: the rows drop, the health says `full`, DNS answers
+      - a mount larger than the allowance, with a reader that holds a snapshot. The writer stops at
+        the allowance, counts its rows and gives `full`. It writes again after the checkpoint, once
+        the reader ends (review LG-C-003)
+      - a copy migration that does not fit: the store starts empty, with a line and the reason
+        (review LG-A-004)
+      - an `#[ignore]` test on a `tmpfs` of 16 MiB, which needs root, for the check of a release
+        [about 350]
+- [ ] 17. `tadoru`: a change of the place, by the eight steps, with the pending cleanup of
+      `telemetry.place`, the checks of owner and identity, and the state of each failure. Tests:
+      - a change each way: the new store opens before the old copy goes, and the cleanup is cleared
+      - a new place that fails: nothing is deleted
+      - one directory for both places, and an alias of it: nothing is deleted
+      - a crash right after step 5: the next start finds the pending cleanup, and deletes the old
+        copy by its recorded identity (review LG-C-001)
+      - a deletion that fails, then a restart: `old_copy`, and the restart finishes it
+      - a change from memory to disk across a reboot: the old identity is gone, nothing is deleted,
+        and the cleanup is cleared [about 400]
+- [ ] 18. `state` and `tadoru`: backup, restore and rewrite at the effective place. `backup::What`
+      gains the directory of the store. `telemetry.place` and `logs` join `NODE_NAMES`. A restore
+      installs at the effective place of the restored configuration, and writes the place file. A
+      rewrite keeps the checks of ADR-330 at that place, and in memory mode starts the store empty
+      where its copy does not fit. A start cleans the leftovers of both places. Tests:
+      - a backup, a restore and a start in each mode, and across a change of mode
+      - an archive that names `telemetry.place`, and one with a file under `logs/`: refused (review
+        LG-A-006)
+      - a restore in memory mode with no mount: telemetry left out, and nothing deleted later
+      - a rewrite in memory mode with too little room: the store starts empty, with its reason
+        [about 400]
+- [ ] 19. `config`, `api`, `tadoru` and `packaging`: the public settings `telemetry_storage` and
+      `telemetry_memory_mib`, with their rules and the wait for a restart, the field `telemetry` of
+      the full health, and `RuntimeDirectoryPreserve=yes` in the unit. The five places that say a
+      stop takes the runtime root change, the step of `packaging.yml` among them (review LG-A-011).
+      `manual/configuration.md`, `manual/install.md` (with a `tmpfs` of its own, and that of a
+      container), `manual/backup.md`, `manual/cli.md`, `manual/query-log.md` and
+      `manual/troubleshooting.md`. Tests:
+      - a `PATCH` of `telemetry_storage` answers it in `waits_for_restart`
+      - the health on the socket names both places, and its answer of liveness on a TCP door does
+        not
+      - the unit file holds the line, which `tadoru/tests/packaging.rs` reads
+      - the step of the workflow: a stop keeps `/run/tadoru`, and a start takes the stale socket
+        [about 350]
+- [ ] 20. Tests and docs: the exit criterion of the phase, and the checks of a release. It changes
+      no code that runs. Tests:
+      - a server writes lines at each level, `GET /api/logs` gives them by level and by time, and a
+        poll by `after` reads the new lines alone
+      - an `#[ignore]` test of the packaged service: a restart and a stop and a start in memory mode
+        keep the query log, through systemd [about 250]
+
+Notes for Zeus:
+
+- 20 tasks: 2 of docs, 18 of code and tests. Of high risk: 2 (two ADRs) and 3 to 19. Tasks 12 and 13
+  are high, because each adds a durable setting and a rule across crates (review LG-P-019). Task 3
+  lands the guard of privacy before task 8 serves the ring and task 11 writes the file (review
+  LG-C-002). Of medium risk: 1 and 20. Task 20 changes no code that runs.
+- The console needs task 8 for the Server log page, tasks 11, 12, 13 and 19 for the Logging and
+  clock tab, and nothing of the server for `stats_retention_days`.
+- The console plan puts statistics in memory on DNS, Privacy tab. The setting is in `node.toml`, a
+  property of one machine, so its field goes to This node, by the rule of "Where each function
+  goes".
+- Fuzz and property checks: the property test of the ring (task 7), and fresh seeds and a smoke
+  campaign of 60 seconds of `setting_write` and `settings_body` in each task that adds a setting.
+- Gap D15 also names an export of the query log as CSV or NDJSON, and OTLP. Neither is in this
+  feature, so D15 stays in part.
+
+## Testing
+
+- **The setup token stays on standard output.** It never reaches the ring or the file.
+- **The ring holds the recent lines.** A server writes 12,000 lines, and the route gives the newest
+  10,000, by level and by time.
+- **A stalled sink stops nothing else.** With standard output blocked, the ring and the file still
+  take each line, and the queries go on. With a reader that holds the ring, standard output and the
+  file go on.
+- **A poll survives a restart.** A cursor of the run before gives `reset`, and a cursor that the
+  ring dropped gives `gap`.
+- **A file for each day, within its cap.** A clock of the test crosses midnight, and the next line
+  opens the next file. The total never passes `log_file_mib`.
+- **A file cannot be redirected.** A link, a pipe or a hard link at the name of a file is refused.
+- **Local time has its offset**, and the filters of the route read UTC.
+- **The errors of a resolution go**, and the lines about the server stay.
+- **Statistics in memory are in memory or off.** On a `tmpfs` with room, the store is there and not
+  in the state root. With no memory mount, telemetry is off, and nothing of it is on the disk.
+- **A change of place deletes the old copy only after the new one opens.**
+- **A long line pins no memory.** Lines of 1 MiB and 7 MiB under a held ring keep each allocation in
+  its bound.
+- **A filtered poll gives no false gap**, across 20,000 lines that it does not take.
+- **No name with `store_names` off**, in the ring or the file, at the default level.
+- **A restart keeps memory mode on**, on a mount sized for the store.
+- **An archive cannot plant the place of the store** or a file of `logs/`.
+- **A viewer cannot read the log.**
+
+## References
+
+- `01-wire-format-and-transports/09-observability-skeleton.md` - the log and its forms.
+- `03-config-store-and-api/11-query-log.md` and `13-stats.md` - the query log and the statistics.
+- `03-config-store-and-api/12-privacy-levels.md` - what the log holds where `store_names` is off.
+- `10-web-console/07-hourly-stats.md` - `stats_retention_days` and `retention_mib`.
+- `00-project/05-storage-layout.md` - the state root and the runtime root.
+- ADR-006, ADR-012, ADR-030, ADR-036, ADR-083, ADR-084, ADR-085, ADR-093, ADR-320, ADR-324,
+  ADR-325, ADR-326, ADR-327 and ADR-330 in `00-project/02-decisions.md`.
+- `packaging/tadoru.service` - the runtime directory of the unit.
+- `tadoru-console/docs/07-parity/00-phase.md` - the Server log page and the tabs of the settings.
+- [RFC 3339](https://datatracker.ietf.org/doc/html/rfc3339) - the form of a time.
+- [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457) - problem details for HTTP APIs.

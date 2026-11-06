@@ -65,13 +65,15 @@ engine of a later phase stays with that phase, and the list at the end of this f
    admin asks, one query at a time for the whole server and 60 in a minute, and the route refuses
    loopback, link-local, multicast and broadcast targets but the listeners of this server. Its
    ADR says what the route can reach. This was feature 07 of ops polish.
-4. `04-logs-and-stats.md` - the server keeps the recent lines of its log, and a route reads them
-   by level and by time. A log file with rotation and a number of days to keep it. Settings that
-   drop the errors of a resolution and that write local time. The days to keep statistics as a
-   setting, and statistics in memory only. The log file needs an ADR that supersedes the rule of
-   standard output alone. Statistics in memory only need an ADR that supersedes rule 4 of
-   ADR-012, which keeps the statistics in `telemetry.sqlite`. That ADR says what a restart
-   keeps.
+4. `04-logs-and-stats.md` - the server keeps the recent lines of its log in a ring in memory, and
+   a route reads them by level and by time, for an operator or an admin. One log file a day,
+   owner-only, in `logs/` of the state root, with a number of days and a total size to keep, off by
+   default. Settings that drop four lines of a fault of one answer and that write local time. The
+   days to keep statistics are the setting `stats_retention_days` that exists. Statistics in memory
+   only put the whole telemetry store on a verified memory mount, and telemetry is off where there
+   is none. The log file needs an ADR that supersedes the rule of standard output alone. Statistics
+   in memory only need an ADR that supersedes part of rule 4 of ADR-012, which keeps the
+   statistics in `telemetry.sqlite` of the state root. That ADR says what a restart keeps.
 5. `05-resolver-and-forwarders.md` - retries and a timeout for forwarders apart from those of
    recursion. A count of parallel queries for recursion. A TTL for a denial without an SOA.
    Concurrent forwarding, a `tcp://` forwarder and a DoH forwarder over HTTP/3. An ECS ([EDNS Client Subnet](https://datatracker.ietf.org/doc/html/rfc7871)) network
