@@ -2893,10 +2893,13 @@ of 35 seconds answers 503.
 
 ## The API answers accounts-busy
 
-A request that reads the accounts in `auth.sqlite` answers 503 `accounts-busy` when the read does
-not end within 3 seconds. The lists of the accounts, of their history and of the tokens read them,
-and so do a change of an account, the state of setup, a setup token and a login. Nothing changed,
-so send the request again in a moment.
+A request that reads the accounts in `auth.sqlite` answers 503 `accounts-busy` where its reads do
+not end within 3 seconds in all. Every request with a token or a session cookie reads them to know
+who is calling, and so do the lists of the accounts, of their history and of the tokens, a change
+of an account, the state of setup, a setup token and a login. A request with no credential to a
+route other than setup and login reads nothing. On the socket, a request that the uid of the server
+sends with no credential, to a route that takes that uid as its caller, reads nothing too. Nothing
+changed, so send the request again in a moment. A failed attempt is not counted.
 
 The read waits on a thread of its own, so it holds none of the workers that answer DNS and the
 other requests. DNS answers that need only a worker go on. Work that needs a thread of its own,
@@ -2912,6 +2915,12 @@ counts each late read, and its label `stage` says where the read was:
 
 The line `reads of auth.sqlite ran past their budget` comes at most once a minute, with the count
 of each stage since the last line.
+
+While the accounts do not answer, more than 30 requests at once with credentials from one address
+of `api_listen` answer 429 `too-many-in-flight` for the extra ones: each counts against its address
+while it waits. `GET /api/health` on `api_listen` with a credential answers 503 `accounts-busy` too,
+and keeps the cookie. With no credential it still answers `{"live": true}`,
+and the socket still gives the whole report.
 
 ## The query log answers query-log-starting
 

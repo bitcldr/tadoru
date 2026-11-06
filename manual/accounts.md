@@ -121,9 +121,10 @@ proxy names. On the socket, the
 server counts the first row and the fourth: a login counts under the uid of the caller and the
 name, and a setup token or a change of your own password under its token or its account. Past a
 limit, the answer is 429 and says
-how many seconds to wait. A good password or token clears the count of its name or token. The
-count of the address stays until its minute ends. So a stranger who guesses at your name from
-another address does not lock you out.
+how many seconds to wait. A try that answers 503 `accounts-busy`, because the accounts did not
+answer in time, counts no failure. A good password or token clears the count of its name or
+token. The count of the address stays until its minute ends. So a stranger who guesses at your
+name from another address does not lock you out.
 
 ## Names and passwords
 
@@ -197,9 +198,13 @@ reason. While a reader holds the file, the log grows only by the writes of the a
 login. At the next reset of the log after it, SQLite keeps at most 1 MiB of the log on the disk.
 
 The last step pauses the writes of the accounts. It copies the log into the file and syncs both,
-as SQLite does on its own every 1000 pages. A request that reads an account waits for it. The
-copy is what the log held since the last step, which is small unless a reader held the file for
-long.
+as SQLite does on its own every 1000 pages. A request that reads an account waits for it, on a
+thread of its own, so it holds none of the workers that answer DNS. DNS answers that need only a
+worker go on, and work that needs a thread of its own, such as a DNSSEC validation, can wait where
+every such thread is busy. At most 16 reads run or wait for a thread at once, and the rest wait for
+one of those places. The reads of one request wait 3 seconds in all. Past that, the request
+answers 503 `accounts-busy` and changes nothing. The copy is what the log held since the last step,
+which is small unless a reader held the file for long.
 
 Some copies stay, by design or because only a rewrite of the file clears them:
 
