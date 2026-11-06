@@ -498,7 +498,8 @@ said that the server does not send the notice yet.
       `features/zones/transfers.ts`, with their tests, the body of the transfers in `ZoneChange`,
       and the save of the drawer in `features/zones/use-transfers-save.ts`. No screen changes.
       Route: `PATCH /api/zones/{id}`, on `main`. (about 200 lines, the first part of the task of
-      the drawer)
+      the drawer) Note: the save is now `features/zones/use-zone-settings-save.ts`, which the
+      drawer of the NS records uses too (`01-zones.md`, "The NS records of a zone").
 - [x] Add "Edit" to the panel: the form drawer, the review and the save of "Servers to notify", in
       `features/zones/transfers-form.tsx`. Update `manual/zones.md`. Route:
       `PATCH /api/zones/{id}` with `notify`, on `main`. (about 450 lines, the second part)

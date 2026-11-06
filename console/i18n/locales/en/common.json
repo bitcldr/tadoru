@@ -2140,7 +2140,9 @@
       "inForceOwn_one": "In force: {{count}} second, from this zone",
       "inForceOwn": "In force: {{count}} seconds, from this zone",
       "inForceInherited_one": "In force: {{count}} second, from the DNS settings or the default time to live of the zone",
-      "inForceInherited": "In force: {{count}} seconds, from the DNS settings or the default time to live of the zone"
+      "inForceInherited": "In force: {{count}} seconds, from the DNS settings or the default time to live of the zone",
+      "range": "Enter a whole number from {{least}} to {{most}}.",
+      "saved": "Lifetime of the NS records of {{name}} saved as revision {{revision}}"
     },
     "transfers": {
       "title": "Transfers and NOTIFY",

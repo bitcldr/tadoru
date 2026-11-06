@@ -314,7 +314,7 @@ set of the zone: the NS records that an add puts at a name that has none, where 
 lifetime. An add to an NS set that the zone serves, the apex included, keeps the lifetime of that
 set. The NS records that the zone has keep their lifetimes. The maintainer asked for the field on
 2026-11-06 (decision 239), after `zones.ns_ttl` on the DNS page. The panel shows the value, and
-its "Edit" comes in a later task.
+its "Edit" comes in a later task. The rules of its drawer come first, as below.
 
 `GET /api/zones/{id}` of a primary zone carries `ns_ttl`, an `NsTtlRow`: `set` is the key of
 `zone.toml`, or `null` where the zone inherits it, and `in_force` is the lifetime that a new NS set
@@ -348,6 +348,31 @@ are.
 - The label has a tooltip with the help of the field, and the title a tooltip that says what an
   NS record is. The help follows decision 241: it gives enough context and a plain example, with
   the facts of the help of `zones.ns_ttl` on the DNS page.
+
+"Edit" opens the form drawer "Lifetime of the NS records of home.arpa" (ADR-049):
+
+- One field, "Lifetime of the NS records", a whole number of seconds. It opens with `set`, or
+  empty with the placeholder "Not set". The line of the value in force is under the input, then
+  the help and the range of `zones.ns_ttl` of `ServerPatch` (`nsTtlLimits`, ADR-031).
+- "Use the inherited value" empties the field. Where the read has a value, the line "The save
+  takes this setting out, so the zone inherits the value." shows, and the save sends
+  `"ns_ttl": null`.
+- `nsTtlError` checks before the review: a whole number, inside the range of the schema.
+  `nsTtlEdited` compares the value of the text with the read, so a value that the user takes back
+  is no change, also in another text such as `03600` over `3600`. A text that does not read is a
+  change, so the check can name it.
+- `nsTtlBody` sends `ns_ttl` only where the value changes. The review lists "Lifetime of the NS
+  records" with "Old value" and "New value" (`nsTtlReview`). After an unknown outcome, the body
+  that went can hold the value of the new read. The review then shows no line, and "Save changes"
+  stays on and sends the body again, as in the drawer of the transfers.
+- The save is `useZoneSettingsSave` of `features/zones/use-zone-settings-save.ts`, which the drawer
+  of the transfers uses too: `changeZone` with the tag of the read in `If-Match`, and the key rule
+  of `transfersPendingAfter`. `nsTtlStep` gives the steps of `transfersStep`, with the toast
+  "Lifetime of the NS records of home.arpa saved as revision 45". A refusal that names the setting
+  `ns_ttl` shows under the field, and any other refusal above it. A replay shows above it too.
+- After a 409, `nsTtlRebase` keeps a changed value over the new read, and a field that holds the
+  value of the old read takes the new value (ADR-051), so it never sends the old value back. After `unknown`, `nsTtlSaveBody` sends the same body
+  again.
 
 ### The pages of the records
 
@@ -844,8 +869,8 @@ the header of the records table and the fields of the record dialog.
 | `zones.form.nameDoubled`       | This name becomes {{name}}. End it with a dot to keep it as it is.                                                                                    |
 | `zones.form.ttlSet`            | Your changes give this name and type the TTL {{ttl}}. Leave TTL empty, or write {{ttl}}.                                                              |
 
-The panel "NS records" uses these words, and also `settings.notSet` and
-`zones.transfers.dnsSettings`.
+The panel "NS records" and its drawer use these words, and also `settings.notSet`,
+`settings.wholeNumber`, `settings.wholeTooLarge` and `zones.transfers.dnsSettings`.
 
 | Key                                | Text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -859,6 +884,8 @@ The panel "NS records" uses these words, and also `settings.notSet` and
 | `zones.nsTtl.inForceOwn`           | In force: {{count}} seconds, from this zone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `zones.nsTtl.inForceInherited_one` | In force: {{count}} second, from the DNS settings or the default time to live of the zone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `zones.nsTtl.inForceInherited`     | In force: {{count}} seconds, from the DNS settings or the default time to live of the zone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `zones.nsTtl.range`                | Enter a whole number from {{least}} to {{most}}.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `zones.nsTtl.saved`                | Lifetime of the NS records of {{name}} saved as revision {{revision}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## Tasks
 
@@ -919,7 +946,7 @@ The panel "NS records" uses these words, and also `settings.notSet` and
       `features/zones/ns-ttl.ts` with their tests. Remove the request from `server-requests.md`,
       and update `manual/zones.md`. Route: `GET /api/zones/{id}` with `ns_ttl`, on `main`. The
       maintainer asked for it on 2026-11-06 (decision 239).
-- [ ] Write `nsTtlError`, `nsTtlBody`, `nsTtlEdited`, `nsTtlReview`, `nsTtlRebase`,
+- [x] Write `nsTtlError`, `nsTtlBody`, `nsTtlEdited`, `nsTtlReview`, `nsTtlRebase`,
       `nsTtlSaveBody` and `nsTtlStep` in `features/zones/ns-ttl.ts`, with their tests, and make
       the save of the transfers a save of any setting of `zone.toml`. No screen changes. Route:
       `PATCH /api/zones/{id}` with `ns_ttl`, on `main`.
@@ -946,7 +973,12 @@ The panel "NS records" uses these words, and also `settings.notSet` and
 - `tests/features/zones/outcome.test.ts`: a 400 of an add shows above the fields.
 - `tests/features/zones/ns-ttl.test.ts`: `nsTtlRow` of a read with `set` and with `null`, and no
   row for a stub or for a schema without `ns_ttl`. `inForceLine` of a zone that sets the value and
-  of one that inherits it.
+  of one that inherits it. `nsTtlError` of a text, of a decimal, of a number past 2^53 and of each
+  end of the range. `nsTtlEdited` of `03600` over `3600` is no change. `nsTtlBody`: "Use the
+  inherited value" sends `null`, and a value that stays sends no key. `nsTtlReview` gives no line
+  for a body that the read holds. `nsTtlRebase` and `nsTtlSaveBody` after a 409 and after `unknown`. `nsTtlStep`: a
+  refusal with the setting `ns_ttl` shows under the field, a replay and any other refusal above
+  it, and the toast names the lifetime of the NS records.
 - `tests/features/zones/words.test.ts`: each choice of `SERIAL_CHOICES` has its word and its line,
   and the choices hold each `SerialScheme` of the generated types.
 - `tests/lib/drafts/save.test.ts`: the `saved` outcome of `sendKeyed` carries the answer, and a

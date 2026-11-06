@@ -34,10 +34,13 @@ export type NsTtlRow = Gen.NsTtlRow
 
 // The body of a change of zone.toml: `enabled` (06-serve/01-zones.md), or
 // the rules of zone transfers and the notify list of a primary zone
-// (06-serve/04-zone-replication.md). The schema types the body as any
-// object, so the console names the keys that it sends.
+// (06-serve/04-zone-replication.md), or the lifetime of its new NS sets,
+// where null takes the key out of the file. The schema types the body as
+// any object, so the console names the keys that it sends.
 export type ZoneChange =
-  { enabled: boolean } | { "transfer.allow"?: TransferRuleRow[] | null; notify?: string[] | null }
+  | { enabled: boolean }
+  | { "transfer.allow"?: TransferRuleRow[] | null; notify?: string[] | null }
+  | { ns_ttl?: number | null }
 
 // Where a page of records starts: nothing for the first page, and `next` and
 // `version` of the page before for the rest.
