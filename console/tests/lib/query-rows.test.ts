@@ -9,11 +9,13 @@ import {
   HIDDEN_KEY,
   present,
   rcodeName,
+  RESULT_WORDS,
+  resultInfoKey,
   resultOf,
   timeOf,
   typeName,
 } from "../../lib/query-rows.ts"
-import { laterWord, withZone } from "../helpers.ts"
+import { english, laterWord, withZone } from "../helpers.ts"
 
 function row(parts: Partial<Query> = {}): Query {
   return {
@@ -189,4 +191,35 @@ test("recordTypeInfoKey gives the key of the description of a type by its name, 
   assert.equal(recordTypeInfoKey("mx"), "queries.path.typeInfo.MX")
   assert.equal(recordTypeInfoKey("TYPE65280"), null)
   assert.equal(recordTypeInfoKey("OPT"), null)
+})
+
+// Decision 241: each result word has its plain description, which the path panel shows beside it
+// and the tip of the column lists. RESULT_WORDS holds every word that resultOf gives.
+test("each result word has its description, and the tip lists every word", () => {
+  // Every source of the generated union, so a source that a newer server adds fails the type check
+  // here until this list, and so the tip, has it.
+  const sources = {
+    blocked: true,
+    stale: true,
+    cache: true,
+    local: true,
+    synthesized: true,
+    forwarded: true,
+    recursed: true,
+  } satisfies Record<Query["source"], true>
+  const rows = [
+    row({ kind: "update" }),
+    row({ rcode: 2 }),
+    ...(Object.keys(sources) as Query["source"][]).map((source) => row({ source })),
+    row({ source: laterWord("something-new") }),
+  ]
+  const words = new Set(rows.map((each) => resultOf(each).key.replace("queries.result.", "")))
+  assert.deepEqual([...words].sort(), [...RESULT_WORDS].sort())
+  for (const word of RESULT_WORDS) {
+    const key = resultInfoKey({ key: `queries.result.${word}`, values: {}, color: null })
+    assert.equal(key, `queries.resultInfo.${word}`)
+    assert.equal(typeof english(key), "string", key)
+  }
+  assert.equal(typeof english("queries.resultTip"), "string")
+  assert.equal(typeof english("queries.resultTipFailed"), "string")
 })

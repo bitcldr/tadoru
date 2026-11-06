@@ -203,10 +203,28 @@ export function answerMeaning(row: Query): PathLine | null {
   return info === null ? null : { key: info, values: {} }
 }
 
+// The codes of a query whose description has an example of when it comes, in
+// common.json under `queries.path.rcodeExample` (decision 241).
+const RCODE_EXAMPLES = new Set(["FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED"])
+
+// The line under the description of a response code, with an example of when
+// it comes, or null. A code of a dynamic update other than NOERROR gets one
+// line that says what a dynamic update is, whatever the code. A line that
+// says what the answer means in place of the code, such as a block, has no
+// example.
+export function rcodeExample(row: Query): PathLine | null {
+  const name = rcodeName(row.rcode)
+  if (row.kind === "update") return name === "NOERROR" ? null : { key: "queries.path.rcodeExample.update", values: {} }
+  if (answerMeaning(row)?.key !== `queries.path.rcodeInfo.${name}`) return null
+  return RCODE_EXAMPLES.has(name) ? { key: `queries.path.rcodeExample.${name}`, values: {} } : null
+}
+
 // `count` is a number, so the text can take its plural form. The first line
-// under the answer says what its response code means.
+// under the answer says what its response code means, and the second gives
+// an example of when the code comes.
 function answerStop(row: Query, lang: string): PathStop {
   const meaning = answerMeaning(row)
+  const example = rcodeExample(row)
   const errors = (row.extended_errors ?? []).map((code): PathLine => {
     const name = extendedErrorName(code)
     return name === null
@@ -214,5 +232,6 @@ function answerStop(row: Query, lang: string): PathStop {
       : { key: "queries.path.extendedError", values: { code, name } }
   })
   const values = { code: rcodeName(row.rcode), count: row.answers, elapsed: formatDuration(row.elapsed_us, lang) }
-  return stop("queries.path.answer", values, meaning === null ? errors : [meaning, ...errors])
+  const lines = [meaning, example].filter((line): line is PathLine => line !== null)
+  return stop("queries.path.answer", values, [...lines, ...errors])
 }

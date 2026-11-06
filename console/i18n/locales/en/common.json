@@ -1360,8 +1360,8 @@
     "elapsed": "Time taken",
     "waiting": "Arrives with a later Tadoru release",
     "hidden": "Hidden by privacy settings",
-    "dropped": "The server dropped {{count}} queries in this time range.",
-    "dropped_one": "The server dropped {{count}} query in this time range.",
+    "dropped": "The log is missing {{count}} queries of this time range. A burst filled the queue of the log, so their rows were not written. The devices still got their answers.",
+    "dropped_one": "The log is missing {{count}} query of this time range. A burst filled the queue of the log, so its row was not written. The device still got its answer.",
     "empty": "No queries in this time range.",
     "offered": {
       "label": "Busiest devices in this range",
@@ -1408,6 +1408,17 @@
       "stale": "Stale",
       "update": "Update"
     },
+    "resultInfo": {
+      "answered": "Another server gave the answer: an upstream server that this server asks, or the name servers that it walks to from the root.",
+      "cached": "From the cache, the answers that this server got before, with no question to another server.",
+      "local": "This server answered from its own data: a zone of yours, its own names such as localhost, or signed proofs that it checked before, such as a proof that the name does not exist.",
+      "blocked": "A blocklist or a rule matched the name, so the device got the blocked answer.",
+      "failed": "The answer holds the code of an error, so the device got no records.",
+      "stale": "From the cache, past its time to live (TTL), because no new answer came in time. Many of them can show that your internet link was down.",
+      "update": "A dynamic update: a program asked to change a zone, such as a DHCP server, the program that gives each device its address that adds the name of a new device."
+    },
+    "resultTip": "What each result means",
+    "resultTipFailed": "Failed: SERVFAIL, REFUSED or another code",
     "path": {
       "title": "Path of this answer",
       "description": "The query for {{name}}, record type {{type}}",
@@ -1445,11 +1456,11 @@
       "decision": {
         "blocked": "Blocked",
         "cache": "Answered from the cache",
-        "stale": "Answered from the cache, past its time to live",
+        "stale": "Answered from the cache, past its time to live, because no new answer came in time",
         "forwarded": "Forwarded to an upstream server",
-        "recursed": "Resolved",
+        "recursed": "Resolved from the root servers down",
         "local": "Answered from a local zone",
-        "synthesized": "Made by this server",
+        "synthesized": "Made by this server from signed proofs that it checked before, with no question to another server",
         "update": "Dynamic update",
         "other": "Source {{source}}"
       },
@@ -1459,8 +1470,8 @@
         "baseline": "A rule of blocking.toml",
         "group": "A rule of the group",
         "regex": "A pattern rule",
-        "canary": "The Firefox canary name",
-        "private-relay": "A Private Relay name",
+        "canary": "The canary name, whose answer keeps Firefox on the DNS of this network",
+        "private-relay": "A name that Apple devices ask for to start Private Relay",
         "other": "Origin {{origin}}"
       },
       "rule": "Rule {{rule}}",
@@ -1478,14 +1489,14 @@
         "MX": "Mail server",
         "NS": "Name server",
         "PTR": "Name of an address",
-        "SOA": "Start of a zone",
+        "SOA": "Facts about a zone, such as its serial",
         "SRV": "Host and port of a service",
         "TXT": "Free text, such as a proof of who owns a name",
         "HTTPS": "How to reach an HTTPS service",
-        "SVCB": "How to reach a service",
-        "CAA": "Who can issue certificates",
-        "DS": "Fingerprint of a child zone's key",
-        "DNSKEY": "Key that signs a zone",
+        "SVCB": "How to reach a service, such as its port",
+        "CAA": "Which certificate authorities can issue a certificate for the name",
+        "DS": "Link from a parent zone to a signed child zone",
+        "DNSKEY": "Public key that checks the signatures of a zone",
         "ANY": "Every record of the name"
       },
       "rcodeInfo": {
@@ -1501,11 +1512,19 @@
         "NOTAUTH": "The server is not the authority for the zone.",
         "NOTZONE": "A name is outside the zone."
       },
+      "rcodeExample": {
+        "FORMERR": "For example, a program sent one query with two questions.",
+        "SERVFAIL": "For example, no server that this one asks replied in time, or the answer failed the DNSSEC check, the check of the signatures that prove that an answer is real.",
+        "NXDOMAIN": "For example, the name has a typo, such as exmaple.com.",
+        "NOTIMP": "For example, a program sent a kind of request that this server does not take.",
+        "REFUSED": "For example, a device outside \"Who can use the resolver\" in This node, or \"Who can use the encrypted resolver\" for DoT, DoH or DoQ, asked for a name on the internet.",
+        "update": "This code answers a dynamic update: a change of a zone that a program sends over DNS, such as a DHCP server, the program that gives each device its address."
+      },
       "meaning": {
         "blocked": "This server answered that the name does not exist, to block it.",
-        "filtered": "An upstream filter refused this name.",
+        "filtered": "The upstream server, the server that this one asks, blocks this name itself.",
         "noRecords": "The name exists, but has no record of this type.",
-        "nameTooLong": "An alias rewrite (DNAME) made a name that is too long."
+        "nameTooLong": "A DNAME record, which renames a whole branch of names, made a name that is too long."
       }
     },
     "rule": {

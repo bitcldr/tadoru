@@ -3,8 +3,14 @@ import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import type { Query } from "../../../lib/api/queries.ts"
-import { answerMeaning, extendedErrorName, pathOf, rcodeInfoKey } from "../../../features/query-log/path.ts"
-import { laterWord } from "../../helpers.ts"
+import {
+  answerMeaning,
+  extendedErrorName,
+  pathOf,
+  rcodeExample,
+  rcodeInfoKey,
+} from "../../../features/query-log/path.ts"
+import { english, laterWord } from "../../helpers.ts"
 
 function row(parts: Partial<Query> = {}): Query {
   return {
@@ -213,6 +219,7 @@ test("the answer gives the code, the records, the time taken, what the code mean
     values: { code: "SERVFAIL", count: 0, elapsed: "1.2 s" },
     details: [
       { key: "queries.path.rcodeInfo.SERVFAIL", values: {} },
+      { key: "queries.path.rcodeExample.SERVFAIL", values: {} },
       { key: "queries.path.extendedError", values: { code: 6, name: "DNSSEC Bogus" } },
       { key: "queries.path.extendedError", values: { code: 22, name: "No Reachable Authority" } },
       { key: "queries.path.extendedErrorUnknown", values: { code: 99 } },
@@ -305,4 +312,50 @@ test("extendedErrorName gives the name of the IANA registry, or null", () => {
   assert.equal(extendedErrorName(15), "Blocked")
   assert.equal(extendedErrorName(35), "Blocked by Upstream DNS Server")
   assert.equal(extendedErrorName(36), null)
+})
+
+// Decision 241: under the description of a code comes an example of when it comes. A query gets
+// the example of its code, where the console has one. An update gets one line that says what a
+// dynamic update is, whatever its code. A line that says what the answer means in place of the
+// code, such as a block, gets no example.
+test("the answer gives an example of when its code comes, where one fits", () => {
+  for (const [rcode, name] of [
+    [1, "FORMERR"],
+    [2, "SERVFAIL"],
+    [3, "NXDOMAIN"],
+    [4, "NOTIMP"],
+    [5, "REFUSED"],
+  ] as const) {
+    const example = rcodeExample(row({ rcode }))
+    assert.deepEqual(example, { key: `queries.path.rcodeExample.${name}`, values: {} }, name)
+    assert.match(english(example.key) as string, /^For example, /, name)
+    assert.deepEqual(pathOf(row({ rcode }), devices, "en").answer.details.slice(0, 2), [
+      { key: `queries.path.rcodeInfo.${name}`, values: {} },
+      example,
+    ])
+  }
+  assert.equal(rcodeExample(row()), null)
+  assert.equal(rcodeExample(row({ rcode: 23 })), null)
+  assert.equal(rcodeExample(row({ source: "blocked", rcode: 3 })), null)
+  assert.equal(rcodeExample(row({ rcode: 5, extended_errors: [15] })), null)
+  for (const rcode of [5, 6, 7, 8, 9, 10]) {
+    assert.deepEqual(rcodeExample(row({ kind: "update", rcode })), {
+      key: "queries.path.rcodeExample.update",
+      values: {},
+    })
+  }
+  assert.equal(rcodeExample(row({ kind: "update", rcode: 0 })), null)
+  assert.equal(typeof english("queries.path.rcodeExample.update"), "string")
+})
+
+// A synthesized answer can hold records, such as a wildcard answer that a signed proof allows, so
+// its decision says that this server made it from signed proofs, and not that the name does not
+// exist. Its answer says what NOERROR means, with no example.
+test("a synthesized row with records says that this server made it from signed proofs", () => {
+  const path = pathOf(row({ source: "synthesized", answers: 1 }), devices, "en")
+  assert.deepEqual(path.decision, { key: "queries.path.decision.synthesized", values: {}, details: [] })
+  const text = english("queries.path.decision.synthesized") as string
+  assert.doesNotMatch(text, /does not exist/)
+  assert.match(text, /signed proofs/)
+  assert.deepEqual(path.answer.details, [{ key: "queries.path.rcodeInfo.NOERROR", values: {} }])
 })
