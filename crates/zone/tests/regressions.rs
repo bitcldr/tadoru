@@ -301,6 +301,7 @@ fn a_record_deleted_and_added_back_keeps_its_place() {
                 how: Addition::New,
             })
             .collect(),
+        noted: Vec::new(),
     };
     let replayed = zone.replay(&transaction).expect("the change replays");
     let in_order = |zone: &Zone| {

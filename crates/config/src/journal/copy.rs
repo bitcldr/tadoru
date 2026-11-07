@@ -199,6 +199,7 @@ mod tests {
                     how: Addition::New,
                 })
                 .collect(),
+            noted: Vec::new(),
         }
     }
 

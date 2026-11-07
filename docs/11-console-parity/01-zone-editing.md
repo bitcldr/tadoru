@@ -205,13 +205,20 @@ file takes the change only at the checkpoint.
   the record, its comment and its expiry time. The comment is a length of a `u32` and its octets,
   and a length of 0 means no comment (review ZE-P-004). The frame bound of 512 MiB holds the length. The
   expiry time is seconds since 1970 as a `u64`, and 0 means none. Each note states the whole notes
-  of its record after the frame.
+  of its record after the frame, so a note with neither clears them. A comment is the text that the
+  reader of a file keeps as it stands: text, with no blank at either end and no line feed. Any other
+  comment, and a time past the range of a mark, is damage, because no comment and no time holds it
+  (task 7).
 - A frame with no note writes no section, so it is byte for byte the frame of today, and a build
   before this one reads it. A section with a count of 0 is damage, so each frame has one form, as
   the walk of the reader holds (ADR-171).
 - The replay applies the notes after the removals and the adds of the frame. A note of a record
   that the zone does not hold after the frame, served or off, is damage. So is a second note of one
-  identity in a frame.
+  identity in a frame. The reader reads that frame, and the replay refuses it, as it refuses a
+  frame that adds one record twice (task 7). This keeps the readers of frames at one record and no
+  index of each frame (ADR-171 point 4). An order of the notes by
+  identity was refused, because it ties the octets of a frame to the canonical form of each type
+  in `dns-proto`.
 - The notes follow the identity. A record that a frame removes and adds again keeps its notes,
   where no note of the frame names it, as a time of aging does (ADR-156 point 7). A new lifetime, a
   turn off and a turn on keep them. A record that leaves the zone loses them. The comment of the SOA
@@ -842,12 +849,29 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       EX-001). Nothing in `config` sets the key
       yet, so no running zone reads the mark before task 10. The oracle of `zone_read` reads the
       key from the first byte of an input, and holds each expiry time to the mark of its line.
-- [ ] 7. `zone`: the section of notes of a frame of the journal: the writer, the walk, the length of
+- [x] 7. `zone`: the section of notes of a frame of the journal: the writer, the walk, the length of
       a `u32`, the bounds and the one form. The fuzz target `journal_read` reads frames with notes.
       Tests:
       - a frame with no note equals a frame of today, octet by octet, against a literal
       - a note with a comment of 70,000 octets
       - damage: a section with a count of 0, and a second note of one identity
+
+      What it built: `journal::Noted` is a record and its `Notes`, or `None` for a note that
+      clears them, and `Transaction::noted` holds the notes of a frame. The writer writes the
+      section after the adds where the frame holds a note, and none where it holds none. A test
+      holds a frame with no note to the octets that the writer before this task wrote. The writer
+      holds the frame to its bound before it copies the octets of a comment. The walk reads the
+      section in each reader alike. A count of 0, a comment that `RecordComment::new` does not
+      take as it stands, and a time that `Expiry::new` does not take are damage of the fields. The
+      walk checks a comment in place, so the readers that keep no record copy none. Each comment
+      holds that form, since `RecordComment::read` refuses a line feed too, so the writer never
+      writes a frame that its readers refuse (reviews JN-A-001 and JN-A-002). A mark with a note is
+      damage too, and the writer refuses it. A second note of one identity
+      reads, and the replay refuses it as `ReplayError::NotedTwice`, as the Design says. Until
+      task 8 applies the notes, the replay refuses each frame with notes as `ReplayError::Noted`,
+      rather than lose them. No writer of this build writes one yet. The comment of `MAX_FRAME`
+      counts the notes of the zone after, about 450 MiB in a frame. The fuzz target
+      `journal_read` builds notes in its mode 2, and reads the section a second time.
 - [ ] 8. `zone`: the replay and the fold of notes, and the rule of the serial of "The notes
       in the journal". The carry of the notes through a change and the fold landed with task 5. The
       fuzz target `replay_fold` holds the notes to a model of its own. Tests:

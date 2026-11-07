@@ -26,6 +26,7 @@ fn a_file_reads_into_its_frames_and_its_end() {
         command: digest,
         removed: Vec::new(),
         added: Vec::new(),
+        noted: Vec::new(),
     };
     let mut sums = Vec::new();
     for (sequence, digest) in [(1, [5; 16]), (2, command_digest(&command()))] {

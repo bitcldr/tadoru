@@ -665,7 +665,14 @@ After the header, the file holds transactions, each written whole:
 | Command         | 16       | The first 16 octets of the `blake3` digest of the command id, which makes a retry safe |
 | Removed         | variable | A count, then each record in wire form without compression, and a flag: deleted, turned off, or deleted while off (`07-zone-types.md`) |
 | Added           | variable | A count, then each record with its refresh time, and a flag: new, turned on, or added as off (`07-zone-types.md`) |
+| Notes           | variable | Only in a frame with a note: a count that is not 0, then each record in wire form, the length of its comment in 4 octets and its octets, and its expiry time in 8 octets, seconds since 1970. A length of 0 is no comment and a time of 0 no expiry time (ADR-334 point 4) |
 | Checksum        | 32       | `blake3` of every field before it (ADR-037)               |
+
+A frame with no note has no section of notes, so it is the frame of a build before ADR-334, octet
+for octet. A section with a count of 0 is damage, and so is a comment that is not the text that the
+reader of a zone file keeps as it stands: text with no space, tab or CR at either end and no line
+feed. So is an expiry time past the range of a `;expires=` mark. The replay judges what the notes
+say (`11-console-parity/01-zone-editing.md`, "The notes in the journal").
 
 The format lives in `zone`, as a pure writer and reader of bytes. The file belongs to the command
 applier in `config`, which opens, appends and syncs it.
@@ -708,8 +715,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   check (ADR-168). It refuses a longer transaction as `TooLong` as soon as its encoding passes the
   bound, with nothing written, so an update that large gets SERVFAIL. The bound follows from the
   largest transaction that a writer of today makes: the records of the zone before and of the zone
-  after, about 335 MiB in wire form at the most (the comment of `MAX_FRAME` adds it up, and a test
-  holds its ratio of wire to text). The reader takes any length that four octets say, as every
+  after, and the notes of the zone after, about 450 MiB in wire form at the most (the comment of
+  `MAX_FRAME` adds it up, and a test holds its ratio of wire to text). The reader takes any length that four octets say, as every
   build did, so the frame of an older build reads as it did. The copy of a prune and the copy of a
   cut keep such a frame as the file holds it, because neither writes a frame again. No sequence follows `u64::MAX`, so
   behind a header base of `u64::MAX` every frame is damage of its sequence. A transaction reads

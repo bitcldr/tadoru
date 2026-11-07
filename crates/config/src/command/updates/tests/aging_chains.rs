@@ -123,6 +123,7 @@ fn alone(
             refreshed,
             how: Addition::New,
         }],
+        noted: Vec::new(),
     }
 }
 

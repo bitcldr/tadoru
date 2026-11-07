@@ -63,6 +63,7 @@ fn times_alone(zone: &Zone, added: Vec<Added>) -> Transaction {
         command: [0; 16],
         removed: Vec::new(),
         added,
+        noted: Vec::new(),
     }
 }
 

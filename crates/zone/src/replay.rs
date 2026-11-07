@@ -39,8 +39,8 @@ pub enum ReplayError {
     /// after it and never crosses it (`06-freeze-thaw.md`).
     #[error("transaction {sequence} is a {kind}, a base that no replay crosses")]
     Kind { sequence: u64, kind: Kind },
-    /// A freeze, a thaw or a base that holds a record. The reader never gives one, because the
-    /// writer refuses it.
+    /// A freeze, a thaw or a base that holds a record or a note. The reader never gives one,
+    /// because the writer refuses it.
     #[error("transaction {sequence} is a {kind}, which changes no record, and it holds one")]
     MarkHoldsRecords { sequence: u64, kind: Kind },
     /// A freeze whose serial before and after are not one. The reader never gives one, because the
@@ -121,6 +121,20 @@ pub enum ReplayError {
         before: u32,
         after: u32,
     },
+    /// A second note of one record in a transaction: its owner in any case, its type and its
+    /// canonical data. A note states the whole notes of its record, so two notes of one record say
+    /// two things (ADR-334 point 4). No writer of this build writes one.
+    #[error("transaction {sequence} notes the {rtype} record at {name} twice")]
+    NotedTwice {
+        sequence: u64,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// A transaction with notes. The journal reads them, and this build does not apply them yet,
+    /// so the replay stops rather than lose them. Task 8 of `11-console-parity/01-zone-editing.md`
+    /// applies them. No writer of this build writes one.
+    #[error("transaction {sequence} holds notes of records, which this build does not replay")]
+    Noted { sequence: u64 },
     /// The zone's serial is not the one the transaction starts from.
     #[error("transaction {sequence} starts from serial {transaction}, and the zone is at {zone}")]
     SerialBefore {
@@ -191,6 +205,8 @@ impl ReplayError {
             | Self::TimedSoa { sequence }
             | Self::Class { sequence, .. }
             | Self::NotZoneData { sequence, .. }
+            | Self::NotedTwice { sequence, .. }
+            | Self::Noted { sequence }
             | Self::SerialNotAhead { sequence, .. }
             | Self::SerialBefore { sequence, .. }
             | Self::NotHeld { sequence, .. }
@@ -365,9 +381,10 @@ impl Zone {
     /// changes none.
     pub(crate) fn alone(transaction: &Transaction, serial: u32) -> Result<bool, ReplayError> {
         let sequence = transaction.sequence;
-        if transaction.kind.is_mark()
-            && !(transaction.removed.is_empty() && transaction.added.is_empty())
-        {
+        let holds = !(transaction.removed.is_empty()
+            && transaction.added.is_empty()
+            && transaction.noted.is_empty());
+        if transaction.kind.is_mark() && holds {
             return Err(ReplayError::MarkHoldsRecords {
                 sequence,
                 kind: transaction.kind,
@@ -399,6 +416,24 @@ impl Zone {
                     kind: transaction.kind,
                 });
             }
+        }
+        // A frame notes each record once, by its owner in any case, its type and its canonical
+        // data (ADR-334 point 4). The reader leaves this to the replay, which holds the records of
+        // the frame, so the reader of frames holds one record at a time (ADR-171 point 4).
+        let mut keys = HashSet::new();
+        if let Some(twice) = transaction
+            .noted
+            .iter()
+            .find(|noted| !keys.insert(record_key(&noted.record)))
+        {
+            return Err(ReplayError::NotedTwice {
+                sequence,
+                name: twice.record.name.clone(),
+                rtype: twice.record.record_type(),
+            });
+        }
+        if !transaction.noted.is_empty() {
+            return Err(ReplayError::Noted { sequence });
         }
         // A time goes on a record that a change adds as new and nowhere else, and only within the
         // range of a mark (ADR-156 points 2 and 5).

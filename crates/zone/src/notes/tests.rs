@@ -572,3 +572,35 @@ fn the_fold_tracks_only_the_identities_with_notes() {
     left.extend(zone.left_by(&frame, &replaying, &mut off));
     assert_eq!(left.len(), 1);
 }
+
+/// A comment is taken as it stands where the reader of a file keeps the same text: not empty, with
+/// no space, tab or CR at either end, and no line feed, which would end the line of its record in
+/// the export. Blanks inside, a word `;refreshed=` and letters of several octets stay. Each comment
+/// that the reader keeps is taken again as it stands (ADR-334 point 4).
+#[test]
+fn a_comment_is_taken_as_it_stands_or_not_at_all() {
+    for text in [
+        "x",
+        "the NAS",
+        "a \t\r b",
+        "été ;refreshed=x ;expires=y",
+        "\u{7f}",
+    ] {
+        let comment = crate::RecordComment::new(text).unwrap_or_else(|| panic!("{text:?}"));
+        assert_eq!(comment.as_str(), text);
+        assert_eq!(comment, crate::RecordComment::read(text).unwrap());
+    }
+    for text in [
+        "", " ", " x", "x ", "\tx", "x\t", "\rx", "x\r", "x\ny", "\n", "x\n",
+    ] {
+        assert_eq!(crate::RecordComment::new(text), None, "{text:?}");
+    }
+    let file = with("a IN A 192.0.2.5 ;  the  NAS \t\nb IN A 192.0.2.6 ;\t été\r\n");
+    for owner in ["a", "b"] {
+        let kept = file.comment_of(held(&file, owner, RecordType::A)).unwrap();
+        assert_eq!(
+            crate::RecordComment::new(kept.as_str()).as_ref(),
+            Some(kept)
+        );
+    }
+}

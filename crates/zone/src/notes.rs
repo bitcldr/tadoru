@@ -16,10 +16,17 @@ use crate::{RecordKey, Zone, record_key};
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread made a comment, since a test set it to zero, so a test sees that
+    /// a reader of the journal that keeps no record copies no comment (review JN-A-002).
+    pub(crate) static COMMENTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The comment of one record: the text after the marks of the comment on the line where the
-/// record ends, with the blanks at both ends removed (ADR-334 point 1). Never empty, and never with
-/// a space, a tab or a CR at either end. The reader takes a comment of any length, so a file that
-/// loads today keeps loading.
+/// record ends, with the blanks at both ends removed (ADR-334 point 1). Never empty, never with a
+/// space, a tab or a CR at either end, and never with a line feed, which ends the line of its
+/// record. The reader takes a comment of any length, so a file that loads today keeps loading.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RecordComment {
     text: Box<str>,
@@ -32,12 +39,39 @@ pub struct RecordComment {
 }
 
 impl RecordComment {
-    /// The comment of the text `text` after the marks, or `None` where only blanks are left. The
-    /// blanks are those of a comment ([`crate::master::comment_blank`]).
+    /// The comment whose text is `text` as it stands, or `None` where the reader of a file would
+    /// keep other text: `text` is empty, starts or ends with a blank of a comment, or holds a line
+    /// feed. The journal reads a comment by it, so a comment that it reads writes again to its
+    /// octets (ADR-334 point 4).
+    pub fn new(text: &str) -> Option<Self> {
+        match Self::stands(text) {
+            true => Self::read(text),
+            false => None,
+        }
+    }
+
+    /// Whether [`RecordComment::new`] takes `text`, checked in place with nothing made, so a reader
+    /// of the journal that keeps no record checks a comment without a copy of it (ADR-171 point 4).
+    pub(crate) fn stands(text: &str) -> bool {
+        let blank = |byte: Option<&u8>| byte.is_none_or(crate::master::comment_blank);
+        let bytes = text.as_bytes();
+        !(blank(bytes.first()) || blank(bytes.last()) || bytes.contains(&b'\n'))
+    }
+
+    /// The comment of the text `text` after the marks, or `None` where only blanks are left or the
+    /// text holds a line feed. The blanks are those of a comment ([`crate::master::comment_blank`]).
+    /// The reader of a file never gives a line feed, because a comment ends at the end of its line.
+    /// Refused here too, every comment holds the form that [`RecordComment::new`] takes, so the
+    /// journal never writes a comment that its reader refuses (review JN-A-001).
     pub(crate) fn read(text: &str) -> Option<Self> {
+        #[cfg(test)]
+        COMMENTS_MADE.with(|made| made.set(made.get() + 1));
         let blank = |letter: char| {
             u8::try_from(letter).is_ok_and(|byte| crate::master::comment_blank(&byte))
         };
+        if text.contains('\n') {
+            return None;
+        }
         let text = text.trim_matches(blank);
         let words = |mark: &str| {
             text.as_bytes()
@@ -141,7 +175,7 @@ pub struct Notes {
 impl Notes {
     /// The notes of a record with the comment `comment` and the expiry time `expiry`, or `None`
     /// where it has neither.
-    pub(crate) fn new(comment: Option<RecordComment>, expiry: Option<Expiry>) -> Option<Self> {
+    pub fn new(comment: Option<RecordComment>, expiry: Option<Expiry>) -> Option<Self> {
         (comment.is_some() || expiry.is_some()).then_some(Self { comment, expiry })
     }
 

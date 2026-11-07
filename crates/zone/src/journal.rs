@@ -20,7 +20,7 @@ use std::num::NonZeroU64;
 
 use dns_proto::{Name, Record, RecordType};
 
-use crate::ZoneId;
+use crate::{Expiry, Notes, RecordComment, ZoneId};
 
 /// The layout of the bytes: the size of each part that has one.
 mod layout {
@@ -39,8 +39,11 @@ mod layout {
     /// The length of a frame and its check, before the transaction.
     pub(super) const LENGTH: usize = 4 + 4;
     /// The smallest transaction after the length and its check: the kind, the sequence, the two
-    /// serials, the time, the command, two counts of zero, and the checksum.
+    /// serials, the time, the command, two counts of zero, and the checksum. A frame with no note
+    /// has no section of notes, so it is the smallest.
     pub(super) const SMALLEST: usize = 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4 + CHECKSUM;
+    /// The fields of a note after its record: the length of its comment, and its expiry time.
+    pub(super) const NOTE: usize = 4 + 8;
 }
 
 /// The most octets of one frame that the writer writes, its length and check included: 512 MiB
@@ -55,9 +58,13 @@ mod layout {
 /// octets for each octet of its text, which a list of `::` in an `ipv6hint` gives (16 octets for
 /// `::,`), and 832 more: 256 for each of its three names at most, which its text can leave out or
 /// write relative, and its fixed fields. A test holds the ratio over the widest text of each type.
-/// So a frame holds about 16/3 x 16 MiB + 16/3 x 32 MiB + 100,000 x 832 octets, 335 MiB. A legal
-/// change past the bound, such as the shrink of a zone that an older build let grow past its room,
-/// is refused with nothing written.
+/// So a frame holds about 16/3 x 16 MiB + 16/3 x 32 MiB + 100,000 x 832 octets, 335 MiB. A note
+/// writes a record of the zone after again, with its comment, which the text bound of the zone
+/// after counts, and 12 octets (ADR-334 points 4 and 5). So the notes of every record of the zone
+/// after add about 16/3 x 16 MiB more, and 12 octets for each note, and a frame holds about
+/// 450 MiB. A comment says its length in four octets, and the bound holds it. A legal change past
+/// the bound, such as the shrink of a zone that an older build let grow past its room, is refused
+/// with nothing written.
 pub const MAX_FRAME: usize = 512 * 1024 * 1024;
 
 // A frame at the most says its length in four octets, on every target.
@@ -221,6 +228,14 @@ pub struct Added {
     pub how: Addition,
 }
 
+/// The notes of one record after a transaction: its comment and its expiry time, or `None` where
+/// the transaction clears them (ADR-334 point 4). A note states the whole notes of its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Noted {
+    pub record: Record<'static>,
+    pub notes: Option<Notes>,
+}
+
 /// One transaction of the journal, written whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transaction {
@@ -236,6 +251,10 @@ pub struct Transaction {
     pub command: [u8; 16],
     pub removed: Vec<Removed>,
     pub added: Vec<Added>,
+    /// The notes of the records that the transaction notes, which the replay applies after the
+    /// removals and the adds. A frame with none writes no section of notes, so it is the frame of
+    /// a build before ADR-334, octet for octet.
+    pub noted: Vec<Noted>,
 }
 
 /// Why a transaction could not be written.
@@ -255,7 +274,7 @@ pub enum JournalError {
     /// check, where the writer stopped.
     #[error("a transaction of {octets} octets or more is longer than the largest frame")]
     TooLong { octets: usize },
-    /// A freeze, a thaw or a base changes no record, so it holds none.
+    /// A freeze, a thaw or a base changes no record, so it holds none, and no note.
     #[error("a {kind} changes no record, and holds none")]
     MarkHoldsRecords { kind: Kind },
     /// A freeze records the serial of the zone, so its serial before and after are one.
@@ -285,6 +304,7 @@ impl Transaction {
             command,
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         }
     }
 
@@ -411,6 +431,7 @@ impl Transaction {
             command,
             removed: removals.collect(),
             added: additions.collect(),
+            noted: Vec::new(),
         })
     }
 
@@ -426,6 +447,7 @@ impl Transaction {
             command,
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         }
     }
 }
@@ -599,6 +621,7 @@ impl Counts {
         match entry {
             Entry::Removed(_, how) => self.note_removal(*how),
             Entry::Added(_, _, how) => self.note_addition(*how),
+            Entry::Noted(..) => {}
         }
     }
 
@@ -753,9 +776,16 @@ impl Transaction {
     /// four octets of the `blake3` digest of the length, the fields, and the `blake3` checksum of
     /// every octet before it, the length included.
     ///
-    /// A freeze, a thaw or a base that holds a record is refused, and so is a freeze that moves
-    /// the serial. The reader reads such a frame as damage, because it does not write again. A
-    /// frame past [`MAX_FRAME`] is refused too (ADR-168), as soon as its encoding passes the bound.
+    /// A freeze, a thaw or a base that holds a record or a note is refused, and so is a freeze that
+    /// moves the serial. The reader reads such a frame as damage, because it does not write again.
+    /// A frame past [`MAX_FRAME`] is refused too (ADR-168), as soon as its encoding passes the
+    /// bound, and before the octets of a comment that would pass it are copied.
+    ///
+    /// The notes come after the adds, where the transaction holds one: their count, then each
+    /// record, the length of its comment in four octets and its octets, and its expiry time in
+    /// seconds since 1970. A length of 0 is no comment and a time of 0 no expiry time. A
+    /// transaction with no note writes no section, so its frame is the frame of a build before
+    /// ADR-334.
     pub fn write(&self, out: &mut Vec<u8>) -> Result<[u8; 32], JournalError> {
         self.write_within(out, writer_bound())
     }
@@ -779,7 +809,8 @@ impl Transaction {
         start: usize,
         largest: usize,
     ) -> Result<[u8; 32], JournalError> {
-        if self.kind.is_mark() && !(self.removed.is_empty() && self.added.is_empty()) {
+        let holds = !(self.removed.is_empty() && self.added.is_empty() && self.noted.is_empty());
+        if self.kind.is_mark() && holds {
             return Err(JournalError::MarkHoldsRecords { kind: self.kind });
         }
         if self.kind == Kind::Freeze && self.serial_before != self.serial_after {
@@ -788,14 +819,17 @@ impl Transaction {
                 after: self.serial_after,
             });
         }
-        // The length of the frame so far, the checksum to come included, held to the bound.
-        let within = |out: &Vec<u8>| {
-            let octets = out.len() - start - layout::LENGTH + layout::CHECKSUM;
+        // The length of the frame so far and `more` octets to come, the checksum included, held to
+        // the bound.
+        let within_after = |out: &Vec<u8>, more: usize| {
+            let octets =
+                (out.len() - start - layout::LENGTH + layout::CHECKSUM).saturating_add(more);
             match octets > largest.saturating_sub(layout::LENGTH) {
                 true => Err(JournalError::TooLong { octets }),
                 false => Ok(octets),
             }
         };
+        let within = |out: &Vec<u8>| within_after(out, 0);
         out.extend_from_slice(&[0; layout::LENGTH]);
         out.push(match self.kind {
             Kind::Change => 0,
@@ -829,6 +863,23 @@ impl Transaction {
                 Addition::AddedOff => 2,
             });
             within(out)?;
+        }
+        if !self.noted.is_empty() {
+            out.extend_from_slice(&count(self.noted.len())?.to_be_bytes());
+        }
+        for noted in &self.noted {
+            write_record(&noted.record, out)?;
+            let notes = noted.notes.as_ref();
+            let comment = notes
+                .and_then(Notes::comment)
+                .map_or("", RecordComment::as_str);
+            let octets = within_after(out, layout::NOTE + comment.len())?;
+            let length =
+                u32::try_from(comment.len()).map_err(|_| JournalError::TooLong { octets })?;
+            out.extend_from_slice(&length.to_be_bytes());
+            out.extend_from_slice(comment.as_bytes());
+            let expiry = notes.and_then(Notes::expiry).map_or(0, Expiry::get);
+            out.extend_from_slice(&expiry.to_be_bytes());
         }
         let octets = within(out)?;
         let length = u32::try_from(octets).map_err(|_| JournalError::TooLong { octets })?;
@@ -985,7 +1036,10 @@ fn transaction_of(
     sequence: u64,
     scratch: &mut Vec<u8>,
 ) -> Result<(Transaction, [u8; 32]), Damage> {
-    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    let (mut removed, mut added, mut noted) = (Vec::new(), Vec::new(), Vec::new());
+    // A comment that the walk took and that no comment holds, which no walk gives. It is damage
+    // rather than a note lost.
+    let mut unheld = false;
     let read = frame_body(frame, sequence, scratch, |entry| match entry {
         Entry::Removed(record, how) => removed.push(Removed {
             record: record.into_owned(),
@@ -996,11 +1050,28 @@ fn transaction_of(
             refreshed,
             how,
         }),
+        Entry::Noted(record, text, expiry) => {
+            let comment = text.map(RecordComment::new);
+            unheld |= comment.as_ref().is_some_and(Option::is_none);
+            noted.push(Noted {
+                record: record.into_owned(),
+                notes: Notes::new(comment.flatten(), expiry),
+            });
+        }
     });
     #[cfg(test)]
-    LISTS_HELD.with(|held| held.set(held.get().max(removed.capacity().max(added.capacity()))));
+    LISTS_HELD.with(|held| {
+        let largest = removed
+            .capacity()
+            .max(added.capacity())
+            .max(noted.capacity());
+        held.set(held.get().max(largest));
+    });
     let (head, checksum) = read?;
-    Ok((head.into_transaction(removed, added), checksum))
+    if unheld {
+        return Err(Damage::Fields);
+    }
+    Ok((head.into_transaction(removed, added, noted), checksum))
 }
 
 /// The fields before the records of `frame`, the octets of one frame whose length
@@ -1076,7 +1147,8 @@ pub struct Frame<'a> {
 /// length and no further, and to no more than the source holds, and a smaller frame after it keeps
 /// it as it is. Each record of a frame is read, checked against its octets and dropped, so at its
 /// peak the reading of a frame holds the octets of the frame, one decoded record, and that record
-/// written again for the check of its form (ADR-171).
+/// written again for the check of its form (ADR-171). It checks the comment of a note in place, and
+/// makes no copy of it.
 ///
 /// A ceiling makes it read no octet at or past an offset, so a reader that measured a file reads
 /// what it measured and none of the frames that land after. A source that fails stops the reading:
@@ -1263,8 +1335,13 @@ impl Head {
         }
     }
 
-    /// The transaction of these fields and of `removed` and `added`.
-    fn into_transaction(self, removed: Vec<Removed>, added: Vec<Added>) -> Transaction {
+    /// The transaction of these fields and of `removed`, `added` and `noted`.
+    fn into_transaction(
+        self,
+        removed: Vec<Removed>,
+        added: Vec<Added>,
+        noted: Vec<Noted>,
+    ) -> Transaction {
         Transaction {
             kind: self.kind,
             sequence: self.sequence,
@@ -1274,14 +1351,17 @@ impl Head {
             command: self.command,
             removed,
             added,
+            noted,
         }
     }
 }
 
-/// One record of a frame as [`walk`] read it, borrowed from the frame, with its flags.
+/// One record of a frame as [`walk`] read it, borrowed from the frame, with its flags, or with its
+/// comment, which [`RecordComment::new`] takes, and its expiry time.
 enum Entry<'a> {
     Removed(Record<'a>, Removal),
     Added(Record<'a>, Option<NonZeroU64>, Addition),
+    Noted(Record<'a>, Option<&'a str>, Option<Expiry>),
 }
 
 /// Whether each record of a frame, written again on its own, gives the octets it was read from.
@@ -1296,7 +1376,7 @@ enum Form {
 /// The fields of a frame as [`walk`] read them.
 struct Walked {
     head: Head,
-    /// How many records the frame holds, removed and added.
+    /// How many records the frame holds, removed, added and noted.
     records: u64,
     form: Form,
 }
@@ -1305,6 +1385,13 @@ struct Walked {
 /// give each record to `take` as it is read. Each record is written again into `scratch` and held
 /// to its octets, and the reading goes on after one that differs, so a field that does not read
 /// further on is still a field that does not read. `None` where a field does not read.
+///
+/// Octets after the adds are a section of notes. Its count is not 0, so each set of notes has one
+/// form, and a frame with no note has no section. A comment reads where its octets are text that
+/// [`RecordComment::new`] takes as it stands, and an expiry time where [`Expiry::new`] takes it, so
+/// each note writes again to its octets. A comment is checked in place and given to `take` as a
+/// slice of the frame, so its length takes no memory, and a reader that keeps no record copies no
+/// comment (ADR-171 point 4, review JN-A-002).
 fn walk<'a>(
     bytes: &'a [u8],
     scratch: &mut Vec<u8>,
@@ -1355,6 +1442,28 @@ fn walk<'a>(
         };
         note(written);
         take(Entry::Added(record, refreshed, how));
+    }
+    let notes = match at.pos < bytes.len() {
+        true => at.u32().filter(|count| *count > 0)?,
+        false => 0,
+    };
+    for _ in 0..notes {
+        let (record, written) = at.record(scratch)?;
+        let length = usize::try_from(at.u32()?).ok()?;
+        let comment = match length {
+            0 => None,
+            _ => {
+                let text = core::str::from_utf8(at.take(length)?).ok()?;
+                Some(text).filter(|text| RecordComment::stands(text))?;
+                Some(text)
+            }
+        };
+        let expiry = match at.u64()? {
+            0 => None,
+            seconds => Some(Expiry::new(seconds)?),
+        };
+        note(written);
+        take(Entry::Noted(record, comment, expiry));
     }
     (at.pos == bytes.len()).then_some(Walked {
         head,
@@ -1594,6 +1703,7 @@ mod tests {
                     how: Addition::AddedOff,
                 },
             ],
+            noted: Vec::new(),
         }
     }
 
@@ -2063,6 +2173,399 @@ mod tests {
         "31fbefe6e0b23eb09e35453e",
     );
 
+    /// A transaction with no note writes no section of notes, so its frame is the frame of the
+    /// build before ADR-334, octet for octet: a change with a record of each list, and a freeze,
+    /// against the octets that the writer of that build wrote for them (ADR-334 point 4).
+    #[test]
+    fn a_frame_with_no_note_is_the_frame_of_today() {
+        let mut bytes = Vec::new();
+        transaction(42).write(&mut bytes).unwrap();
+        Transaction::freeze(43, 8, 1_791_374_500, [6; 16])
+            .write(&mut bytes)
+            .unwrap();
+        let hex: String = bytes.iter().map(|octet| format!("{octet:02x}")).collect();
+        assert_eq!(hex, TODAY);
+    }
+
+    /// The frames of [`a_frame_with_no_note_is_the_frame_of_today`], as the writer before ADR-334
+    /// wrote them: a change of length 194 and a freeze of length 81.
+    const TODAY: &str = concat!(
+        "000000c2939e49b000000000000000002a0000000700000008000000006ac6344005050505050505",
+        "05050505050505050500000001036f6c6404686f6d65046172706100000100010000012c0004c000",
+        "02010200000002066c6170746f7004686f6d65046172706100000100010000012c0004c000020500",
+        "0000006ac6344000077072696e74657204686f6d65046172706100000100010000012c0004c00002",
+        "060000000000000000020197fb8397be355584ba9445e4f4fd0070d94ae2a10e34917e78fc8d8ac0",
+        "5b510000005128f567e901000000000000002b0000000800000008000000006ac634a40606060606",
+        "060606060606060606060600000000000000001d1b40a2238d9e86ea66ec1e0ce2986547f3a87a1b",
+        "e1461fa58af504b6ff029e",
+    );
+
+    /// The note of `record` with the comment `comment` and the expiry time `expiry`, or one that
+    /// clears its notes where it has neither.
+    fn noted(record: Record<'static>, comment: Option<&str>, expiry: Option<u64>) -> Noted {
+        let comment = comment.map(|text| RecordComment::new(text).unwrap());
+        let expiry = expiry.map(|seconds| Expiry::new(seconds).unwrap());
+        Noted {
+            record,
+            notes: Notes::new(comment, expiry),
+        }
+    }
+
+    /// The fields of [`transaction`] at `sequence` as its frame holds them, before the section of
+    /// notes: the frame of today without its length, its check and its checksum.
+    fn fields_of_today(sequence: u64) -> Vec<u8> {
+        let mut frame = Vec::new();
+        transaction(sequence).write(&mut frame).unwrap();
+        frame[layout::LENGTH..frame.len() - layout::CHECKSUM].to_vec()
+    }
+
+    /// The section of notes after the adds, written out by hand: the count, then each record, the
+    /// length of its comment in four octets and its octets, and its expiry time in eight. A note
+    /// with no comment says a length of 0, and one with no expiry time a time of 0.
+    #[test]
+    fn the_notes_are_these_octets() {
+        let mut written = transaction(42);
+        written.noted = vec![
+            noted(
+                record("laptop.home.arpa", 5),
+                Some("the NAS"),
+                Some(1_800_000_000),
+            ),
+            noted(record("printer.home.arpa", 6), Some("été"), None),
+            noted(record("old.home.arpa", 1), None, None),
+        ];
+        let mut frame = Vec::new();
+        written.write(&mut frame).unwrap();
+        let mut body = fields_of_today(42);
+        body.extend_from_slice(&[0, 0, 0, 3]);
+        body.extend_from_slice(&wire(&record("laptop.home.arpa", 5)));
+        body.extend_from_slice(&[0, 0, 0, 7]);
+        body.extend_from_slice(b"the NAS");
+        body.extend_from_slice(&[0, 0, 0, 0, 0x6b, 0x49, 0xd2, 0x00]);
+        body.extend_from_slice(&wire(&record("printer.home.arpa", 6)));
+        body.extend_from_slice(&[0, 0, 0, 5, 0xc3, 0xa9, b't', 0xc3, 0xa9]);
+        body.extend_from_slice(&[0; 8]);
+        body.extend_from_slice(&wire(&record("old.home.arpa", 1)));
+        body.extend_from_slice(&[0; 12]);
+        assert_eq!(frame, sealed_frame(&body));
+        assert_eq!(verdict(&frame, 41).unwrap().0, written, "it reads back");
+        assert_eq!(written_again(&frame, 41).unwrap().0, written);
+    }
+
+    /// A comment of 70,000 octets, past what two octets can say, writes its length in four and
+    /// reads back whole in each reader. So does an expiry time at the last moment of a mark.
+    #[test]
+    fn a_note_with_a_comment_of_70_000_octets_reads_back() {
+        let text: String = (0..70_000)
+            .map(|at| if at % 10 == 5 { ' ' } else { 'x' })
+            .collect();
+        let mut written = transaction(42);
+        written.noted = vec![noted(
+            record("laptop.home.arpa", 5),
+            Some(&text),
+            Some(Expiry::MAX),
+        )];
+        let mut bytes = Vec::new();
+        header(false).write(&mut bytes);
+        let start = bytes.len();
+        written.write(&mut bytes).unwrap();
+        // The fields of today, the count of the notes and the record of the note.
+        let length = start + layout::LENGTH + fields_of_today(42).len() + 4 + 32;
+        assert_eq!(bytes[length..length + 4], [0x00, 0x01, 0x11, 0x70]);
+        let expiry = length + 4 + 70_000;
+        assert_eq!(
+            bytes[expiry..expiry + 8],
+            [0, 0, 0, 0x3a, 0xff, 0xf4, 0x41, 0x7f]
+        );
+        let reading = read(&bytes).unwrap();
+        assert_eq!(reading.end, End::Whole);
+        assert_eq!(reading.transactions[0].0, written);
+        assert!(held_to_reading(&bytes, "a long comment").is_some());
+        // The readers that keep no record check the comment in place, and copy none of it. The
+        // reading that keeps each record makes it once (review JN-A-002).
+        crate::notes::COMMENTS_MADE.with(|made| made.set(0));
+        outline(&bytes).unwrap();
+        extent(&bytes).unwrap();
+        let mut frames = Frames::new(&bytes[layout::HEADER..], layout::HEADER as u64, 41);
+        while frames.next_frame().unwrap().is_some() {}
+        assert_eq!(frames.stopped(), Some(Stop::Whole));
+        assert_eq!(crate::notes::COMMENTS_MADE.with(std::cell::Cell::get), 0);
+        read(&bytes).unwrap();
+        assert_eq!(crate::notes::COMMENTS_MADE.with(std::cell::Cell::get), 1);
+        let notes = reading.transactions[0].0.noted[0].notes.clone().unwrap();
+        assert_eq!(notes.comment().map(RecordComment::len), Some(70_000));
+    }
+
+    /// Behind a checksum that holds, a section of notes that does not read is damage of its
+    /// fields: a count of 0, so a frame has one form, octets after the adds that hold no count,
+    /// a count past the notes there, a comment that is not text, that starts or ends with a blank
+    /// or holds a line feed, a comment past the frame, and an expiry time past the last that a mark
+    /// holds. The controls read: a comment with blanks inside, a time at the last moment, and a
+    /// note with neither, which clears the notes of its record.
+    #[test]
+    fn a_section_of_notes_that_does_not_read_is_damage() {
+        let note = |comment: &[u8], expiry: u64| {
+            let mut octets = wire(&record("laptop.home.arpa", 5));
+            octets.extend_from_slice(&u32::try_from(comment.len()).unwrap().to_be_bytes());
+            octets.extend_from_slice(comment);
+            octets.extend_from_slice(&expiry.to_be_bytes());
+            octets
+        };
+        let section = |count: u32, notes: &[Vec<u8>]| {
+            let mut body = fields_of_today(42);
+            body.extend_from_slice(&count.to_be_bytes());
+            body.extend(notes.concat());
+            body
+        };
+        let last = 253_402_300_799;
+        // A length one past the octets after it, and the largest length.
+        let past = |length: Option<u32>| {
+            let mut body = section(1, &[note(b"the NAS", 0)]);
+            let at = body.len() - 8 - 7 - 4;
+            let rest = u32::try_from(body.len() - at - 4).unwrap();
+            body[at..at + 4].copy_from_slice(&length.unwrap_or(rest + 1).to_be_bytes());
+            body
+        };
+        let mut stray = fields_of_today(42);
+        stray.push(0);
+        let damaged = [
+            ("a count of 0", section(0, &[])),
+            ("an octet after the adds", stray),
+            ("a count past the notes", section(2, &[note(b"x", 0)])),
+            ("not text", section(1, &[note(&[0xff], 0)])),
+            ("a blank first", section(1, &[note(b" x", 0)])),
+            ("a tab last", section(1, &[note(b"x\t", 0)])),
+            ("a CR last", section(1, &[note(b"x\r", 0)])),
+            ("a line feed", section(1, &[note(b"x\ny", 0)])),
+            ("blanks alone", section(1, &[note(b" ", 0)])),
+            ("a comment one past the frame", past(None)),
+            ("a comment of the largest length", past(Some(u32::MAX))),
+            ("a time past the last", section(1, &[note(b"", last + 1)])),
+        ];
+        for (case, body) in damaged {
+            let frame = sealed_frame(&body);
+            assert_eq!(verdict(&frame, 41), Err(Damage::Fields), "{case}");
+            assert_eq!(written_again(&frame, 41), Err(Damage::Fields), "{case}");
+            // A field that does not read comes before a sequence that does not follow.
+            assert_eq!(verdict(&frame, 50), Err(Damage::Fields), "{case}");
+            // Each reader refuses it alike, those that keep no record included.
+            let mut journal = Vec::new();
+            header(false).write(&mut journal);
+            journal.extend_from_slice(&frame);
+            let outlined = held_to_reading(&journal, case).unwrap();
+            let damaged = End::Damaged {
+                offset: layout::HEADER,
+                why: Damage::Fields,
+            };
+            assert_eq!(outlined.end, damaged, "{case}");
+        }
+        let readable = [
+            ("blanks inside", section(1, &[note(b"a \t\r b", 1)])),
+            ("the last time", section(1, &[note(b"", last)])),
+            ("neither", section(1, &[note(b"", 0)])),
+        ];
+        for (case, body) in readable {
+            let frame = sealed_frame(&body);
+            let (read, _) = verdict(&frame, 41).unwrap();
+            assert_eq!(read.noted.len(), 1, "{case}");
+            assert_eq!(
+                written_again(&frame, 41).map(|(t, _)| t),
+                Ok(read),
+                "{case}"
+            );
+            assert_eq!(verdict(&frame, 50), Err(Damage::Sequence), "{case}");
+        }
+        let (cleared, _) = verdict(&sealed_frame(&section(1, &[note(b"", 0)])), 41).unwrap();
+        assert_eq!(cleared.noted[0].notes, None, "a note of neither clears");
+    }
+
+    /// Every comment holds the form that the reader of the journal takes, however it was made, so
+    /// the writer never writes a frame that each reader refuses (review JN-A-001). A text with a
+    /// line feed makes no comment, and each comment that the reader of a file keeps, blanks and
+    /// marks inside included, is taken again as it stands, written in a frame and read back.
+    #[test]
+    fn every_comment_writes_a_frame_that_reads() {
+        for text in ["a\nb", "\n", "x\n", "\nx", " a \n b "] {
+            assert_eq!(RecordComment::read(text), None, "{text:?}");
+            assert_eq!(RecordComment::new(text), None, "{text:?}");
+        }
+        let texts = [
+            " x ",
+            "\t the NAS\r",
+            "a \t\r b",
+            "été ;refreshed=x ;expires=y",
+            "\u{7f}",
+        ];
+        for text in texts {
+            let comment = RecordComment::read(text).unwrap();
+            assert_eq!(
+                RecordComment::new(comment.as_str()).as_ref(),
+                Some(&comment)
+            );
+            let mut written = transaction(42);
+            written.noted = vec![Noted {
+                record: record("laptop.home.arpa", 5),
+                notes: Notes::new(Some(comment), None),
+            }];
+            let mut frame = Vec::new();
+            written.write(&mut frame).unwrap();
+            assert_eq!(verdict(&frame, 41).unwrap().0, written, "{text:?}");
+        }
+    }
+
+    /// A second note of one record, by its owner in any case, its type and its canonical data,
+    /// reads, as two adds of one record read: the replay refuses it, where the frame holds every
+    /// record (ADR-171 point 4). This build reads notes and does not replay them yet, so the
+    /// replay refuses a frame with one note too, rather than lose it.
+    #[test]
+    fn a_second_note_of_one_record_reads_and_does_not_replay() {
+        let mut twice = transaction(42);
+        twice.noted = vec![
+            noted(record("Laptop.home.arpa", 5), Some("one"), None),
+            noted(record("printer.home.arpa", 6), None, Some(1_800_000_000)),
+            noted(record("laptop.HOME.arpa", 5), None, None),
+        ];
+        let mut frame = Vec::new();
+        twice.write(&mut frame).unwrap();
+        assert_eq!(verdict(&frame, 41).unwrap().0, twice, "it reads");
+        assert_eq!(
+            crate::Zone::alone(&twice, 7),
+            Err(crate::ReplayError::NotedTwice {
+                sequence: 42,
+                name: Name::from_text("laptop.HOME.arpa").unwrap(),
+                rtype: RecordType::A,
+            })
+        );
+        twice.noted.pop();
+        assert_eq!(
+            crate::Zone::alone(&twice, 7),
+            Err(crate::ReplayError::Noted { sequence: 42 })
+        );
+        twice.noted.clear();
+        assert_eq!(crate::Zone::alone(&twice, 7), Ok(true), "a frame of today");
+    }
+
+    /// A mark holds no note: the writer refuses a freeze, a thaw or a base with one, and the
+    /// reader reads a frame of notes alone, sealed as a freeze, as damage of its fields. Written as
+    /// a change, the same frame reads.
+    #[test]
+    fn a_mark_holds_no_note() {
+        let mut alone = transaction(42);
+        (alone.serial_after, alone.removed, alone.added) = (7, Vec::new(), Vec::new());
+        alone.noted = vec![noted(record("laptop.home.arpa", 5), Some("x"), None)];
+        for kind in [Kind::Freeze, Kind::Thaw, Kind::Base] {
+            let marked = Transaction {
+                kind,
+                ..alone.clone()
+            };
+            let mut out = vec![1];
+            assert_eq!(
+                marked.write(&mut out),
+                Err(JournalError::MarkHoldsRecords { kind })
+            );
+            assert_eq!(out, [1]);
+        }
+        let mut frame = Vec::new();
+        alone.write(&mut frame).unwrap();
+        assert_eq!(verdict(&frame, 41).unwrap().0, alone);
+        for kind in [1, 2, 3] {
+            frame[layout::LENGTH] = kind;
+            seal(&mut frame, 0, None);
+            assert_eq!(verdict(&frame, 41), Err(Damage::Fields), "kind {kind}");
+            assert_eq!(
+                written_again(&frame, 41),
+                Err(Damage::Fields),
+                "kind {kind}"
+            );
+        }
+    }
+
+    /// The writer holds a note to its bound before it copies the comment: a note of a comment of
+    /// 1 MiB under a bound of 1,000 octets is refused with the length that it would have, and
+    /// leaves `out` as it was and no larger than the frame before the comment. The fields before the
+    /// notes take 49 octets, the count of the notes 4, the record 32, the length and the time 12,
+    /// and the checksum 32. A frame of exactly that length writes, and one octet less does not.
+    #[test]
+    fn the_writer_holds_a_note_to_its_bound_before_its_comment() {
+        let comment = "x".repeat(1_048_576);
+        let mut long = transaction(42);
+        (long.removed, long.added) = (Vec::new(), Vec::new());
+        long.noted = vec![noted(record("laptop.home.arpa", 5), Some(&comment), None)];
+        let octets = 49 + 4 + 32 + 12 + 1_048_576 + 32;
+        let mut out = vec![1];
+        assert_eq!(
+            long.write_within(&mut out, 1_000),
+            Err(JournalError::TooLong { octets })
+        );
+        assert_eq!(out, [1]);
+        assert!(out.capacity() < 1_000, "{}", out.capacity());
+        let mut out = vec![1];
+        assert_eq!(
+            long.write_within(&mut out, layout::LENGTH + octets - 1),
+            Err(JournalError::TooLong { octets })
+        );
+        long.write_within(&mut out, layout::LENGTH + octets)
+            .unwrap();
+        assert_eq!(out.len(), 1 + layout::LENGTH + octets);
+    }
+
+    /// Each octet of the fields of a frame with notes, flipped by either of two masks and sealed
+    /// again, reads as the check that wrote the whole frame again read it, after the right sequence
+    /// and after a wrong one, and each reader reads it alike. The notes hold a comment and an
+    /// expiry time, a comment of several octets for one letter with a word `;refreshed=`, an
+    /// expiry time alone, and neither.
+    #[test]
+    fn every_octet_of_a_frame_with_notes_flipped_reads_as_before() {
+        let mut written = transaction(42);
+        written.noted = vec![
+            noted(
+                record("a.home.arpa", 1),
+                Some("the NAS"),
+                Some(1_800_000_000),
+            ),
+            noted(record("b.home.arpa", 2), Some("é ;refreshed=x"), None),
+            noted(record("c.home.arpa", 3), None, Some(Expiry::MAX)),
+            noted(record("d.home.arpa", 4), None, None),
+        ];
+        let mut frame = Vec::new();
+        written.write(&mut frame).unwrap();
+        assert_eq!(verdict(&frame, 41).unwrap().0, written);
+        let (mut whole, mut fields, mut sequence) = (0, 0, 0);
+        for at in layout::LENGTH..frame.len() - layout::CHECKSUM {
+            for mask in [0x01, 0xff] {
+                let mut flipped = frame.clone();
+                flipped[at] ^= mask;
+                seal(&mut flipped, 0, None);
+                for after in [41, 50] {
+                    let read = verdict(&flipped, after);
+                    assert_eq!(
+                        read,
+                        written_again(&flipped, after),
+                        "{at} {mask:#x} {after}"
+                    );
+                    let mut journal = Vec::new();
+                    Header {
+                        base: after,
+                        ..header(false)
+                    }
+                    .write(&mut journal);
+                    journal.extend_from_slice(&flipped);
+                    held_to_reading(&journal, &format!("{at} {mask:#x} {after}"));
+                    match read {
+                        Ok(_) => whole += 1,
+                        Err(Damage::Fields) => fields += 1,
+                        Err(Damage::Sequence) => sequence += 1,
+                        Err(why) => panic!("{at}: {why:?} behind a checksum that holds"),
+                    }
+                }
+            }
+        }
+        assert!(
+            whole > 0 && fields > 0 && sequence > 0,
+            "{whole} {fields} {sequence}"
+        );
+    }
+
     /// A journal cut at any octet after its header reads the whole frames before the cut and
     /// stops short, or whole where the cut falls between frames. A cut inside the header is a
     /// short header. The outline, the extent and the decoded reading stop at the same place.
@@ -2432,7 +2935,8 @@ mod tests {
         Ok((transaction, checksum))
     }
 
-    /// The fields of a transaction as the reader before ADR-171 read them, each record owned.
+    /// The fields of a transaction as the reader before ADR-171 read them, each record owned, with
+    /// the section of notes of ADR-334.
     fn fields_owned(bytes: &[u8]) -> Option<Transaction> {
         let mut at = Cursor { bytes, pos: 0 };
         let owned = |at: &mut Cursor<'_>| {
@@ -2471,6 +2975,35 @@ mod tests {
                 how,
             });
         }
+        // The section of notes, where octets are left: a count that is not 0, then each record,
+        // its comment and its expiry time. A comment holds what the reader of a file would keep
+        // of it, and no line feed, or it has no value to read as.
+        let mut noted = Vec::new();
+        let count = match at.pos < bytes.len() {
+            true => at.u32().filter(|count| *count > 0)?,
+            false => 0,
+        };
+        for _ in 0..count {
+            let record = owned(&mut at)?;
+            let length = usize::try_from(at.u32()?).unwrap();
+            let comment = match length {
+                0 => None,
+                _ => {
+                    let text = core::str::from_utf8(at.take(length)?).ok()?;
+                    let kept = RecordComment::read(text)?;
+                    (kept.as_str() == text && !text.contains('\n')).then_some(())?;
+                    Some(kept)
+                }
+            };
+            let expiry = match at.u64()? {
+                0 => None,
+                seconds => Some(Expiry::new(seconds)?),
+            };
+            noted.push(Noted {
+                record,
+                notes: Notes::new(comment, expiry),
+            });
+        }
         (at.pos == bytes.len()).then_some(Transaction {
             kind,
             sequence,
@@ -2480,6 +3013,7 @@ mod tests {
             command,
             removed,
             added,
+            noted,
         })
     }
 
@@ -2670,8 +3204,15 @@ mod tests {
     /// refusal of its header (`held_to_reading`). The seeds hold records of every flag.
     #[test]
     fn an_outline_reads_as_the_reading_of_every_seed() {
-        let mut seen = Counts::default();
+        let (mut seen, mut notes) = (Counts::default(), 0);
         for (path, journal) in seed_journals() {
+            if let Ok(reading) = read(&journal) {
+                notes += reading
+                    .transactions
+                    .iter()
+                    .map(|(t, _)| t.noted.len())
+                    .sum::<usize>();
+            }
             let Some(expected) = held_to_reading(&journal, &path.display().to_string()) else {
                 continue;
             };
@@ -2701,6 +3242,7 @@ mod tests {
             added_off,
         ];
         assert!(flags.iter().all(|seen| *seen > 0), "{seen:?}");
+        assert!(notes > 0, "a seed with notes");
     }
 
     /// Every seed of the target `journal_read` that is a journal, as it is or sealed as one frame,
@@ -3900,6 +4442,41 @@ mod tests {
             freeze_with_a_record,
             freeze_moving_serial,
         ] = two_faults().0.map(|(_, body, _, _)| behind_a_gap(&body));
+        // A change with notes, one a comment and an expiry time and one that clears, then a frame
+        // of notes alone at an equal serial, and a frame with two notes of one record, which
+        // reads (ADR-334 point 4).
+        let mut with_notes = transaction(42);
+        with_notes.noted = vec![
+            noted(
+                record("laptop.home.arpa", 5),
+                Some("the NAS ;refreshed=x"),
+                Some(1_800_000_000),
+            ),
+            noted(record("old.home.arpa", 1), None, None),
+        ];
+        let mut notes_alone = transaction(43);
+        (
+            notes_alone.serial_before,
+            notes_alone.removed,
+            notes_alone.added,
+        ) = (8, Vec::new(), Vec::new());
+        notes_alone.noted = vec![noted(
+            record("printer.home.arpa", 6),
+            Some("été"),
+            Some(Expiry::MAX),
+        )];
+        let noted_journal = marked(&[with_notes.clone(), notes_alone]);
+        let mut twice = with_notes.clone();
+        twice
+            .noted
+            .push(noted(record("LAPTOP.home.arpa", 5), Some("two"), None));
+        let noted_twice = marked(&[twice]);
+        let noted_fields = {
+            let mut frame = Vec::new();
+            with_notes.write(&mut frame).unwrap();
+            [&[1], &frame[layout::LENGTH..frame.len() - layout::CHECKSUM]].concat()
+        };
+        let empty_notes = [&[1], &fields_of_today(42)[..], &[0, 0, 0, 0]].concat();
         let seeds = [
             ("whole", raw(&whole)),
             ("torn", raw(&whole[..starts[2] - 5])),
@@ -3962,6 +4539,24 @@ mod tests {
             ("two-faults-compressed-then-cut", cut),
             ("two-faults-freeze-with-a-record", freeze_with_a_record),
             ("two-faults-freeze-moving", freeze_moving_serial),
+            ("noted", raw(&noted_journal)),
+            ("noted-twice", raw(&noted_twice)),
+            ("sealed-noted", noted_fields),
+            ("sealed-empty-notes", empty_notes),
+            // From the second frame, by reads of 8 and 1 octets.
+            (
+                "frames-noted-chunked",
+                [&[0x1c], &noted_journal[..]].concat(),
+            ),
+            // Built: one change of no removal and no add, with two notes: an address with the
+            // comment `a é\tz` and a time, and an AAAA record with no comment and the last time.
+            (
+                "built-noted",
+                vec![
+                    2, 0, 41, 7, 9, 0, 0, 0, 0, 7, 8, 1, 2, 2, 0, 5, 1, 1, 5, 0, 1, 6, 2, 7, 9, 1,
+                    2, 3, 4, 0, 255,
+                ],
+            ),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
         for (label, bytes) in seeds {
