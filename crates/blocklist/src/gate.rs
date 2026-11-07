@@ -12,6 +12,7 @@
 //! A refused source keeps the content it had. That is the point of gating after the compile and
 //! before the swap: what is refused is a new version, never the source.
 
+use crate::Action;
 use crate::compile::{Compiled, Counts, Rules};
 
 /// What a source is allowed to be.
@@ -25,7 +26,8 @@ pub struct Limits {
     pub bytes: u64,
     /// The most of a body's candidate lines that may be unreadable, as a percentage.
     pub invalid_percent: u32,
-    /// The fewest unique block rules a body may compile to.
+    /// The fewest unique rules of the action of the source a body may compile to: block rules for
+    /// a block source, allow rules for an allow source.
     pub rules: u32,
     /// The fewest of the rules it had before that a new body must still hold, as a percentage.
     pub share_percent: u32,
@@ -193,9 +195,20 @@ pub enum Refusal {
         limit: u32,
     },
 
-    /// It holds fewer block rules than a list of this kind may.
-    #[error("it holds {rules} block rules, and the fewest this source is allowed is {floor}")]
-    TooFew { rules: u32, floor: u32 },
+    /// It holds fewer rules of its action than a list of this kind may.
+    ///
+    /// `action` is absent from a record of a block source, so a record of today reads back as one,
+    /// and a block source writes the bytes it wrote before a source could allow.
+    #[error(
+        "it holds {rules} {} rules, and the fewest this source is allowed is {floor}",
+        .action.word()
+    )]
+    TooFew {
+        rules: u32,
+        floor: u32,
+        #[serde(default = "block", skip_serializing_if = "blocks")]
+        action: Action,
+    },
 
     /// It lost too many of the rules it had before.
     #[error(
@@ -287,15 +300,18 @@ pub fn readable(counts: &Counts, bytes: u64, limits: &Limits) -> Result<(), Refu
 ///
 /// The decoded size of the body is not checked, because the artifact does not record it. The read
 /// that loads the artifact is bounded on its own (`crate::artifact::MAX_BYTES`).
+///
+/// `action` is the action of the source as the configuration names it, as for `admissible`.
 pub fn admissible_stored(
     counts: &Counts,
     compiled: &Compiled,
+    action: Action,
     declared: Option<u32>,
     limits: &Limits,
 ) -> Result<(), Refusal> {
     // Zero bytes rather than the body's size, which nothing here knows. The size gate compares
     // greater-than, so zero passes it and every other gate runs.
-    admissible(counts, compiled, None, declared, 0, limits)
+    admissible(counts, compiled, action, None, declared, 0, limits)
 }
 
 /// Every gate, over what a read produced and what is current.
@@ -304,9 +320,14 @@ pub fn admissible_stored(
 /// root. Without that the continuity gate would refuse every first fetch.
 ///
 /// `declared` is the count the publisher wrote in the body's own header, where it wrote one.
+///
+/// `action` is the action of the source, which the floor counts the rules of. It comes from the
+/// configuration, as the scope does, because the compiled set does not carry it: the fingerprint
+/// is what says the set was compiled under the action that a revision names.
 pub fn admissible(
     counts: &Counts,
     compiled: &Compiled,
+    action: Action,
     current: Option<&Rules>,
     declared: Option<u32>,
     bytes: u64,
@@ -314,13 +335,16 @@ pub fn admissible(
 ) -> Result<(), Refusal> {
     readable(counts, bytes, limits)?;
 
-    // The floor counts unique **block** rules. A source of nothing but allow rules blocks nothing,
-    // and counting every rule let one pass. Found by review.
-    let rules = u32::try_from(compiled.rules.block_rules()).unwrap_or(u32::MAX);
+    // The floor counts the unique rules of the action. For a block source that is its **block**
+    // rules: a block source of nothing but allow rules blocks nothing, and counting every rule let
+    // one pass. Found by review. An allow source has no block rule, so it counts its allow rules
+    // (`11-console-parity/02-allow-and-block-lists.md`).
+    let rules = u32::try_from(compiled.rules.rules_of(action)).unwrap_or(u32::MAX);
     if rules < limits.rules {
         return Err(Refusal::TooFew {
             rules,
             floor: limits.rules,
+            action,
         });
     }
 
@@ -387,6 +411,16 @@ pub fn admissible(
     }
 
     Ok(())
+}
+
+/// The action of a refusal whose record names none, which is a record of a block source.
+fn block() -> Action {
+    Action::Block
+}
+
+/// Whether a refusal is of a block source, whose record names no action.
+fn blocks(action: &Action) -> bool {
+    *action == Action::Block
 }
 
 /// `part` as a percentage of `whole`, rounded down, without dividing by nothing.
@@ -456,6 +490,7 @@ mod tests {
             admissible(
                 &counts,
                 &set,
+                Action::Block,
                 None,
                 Some(200),
                 40 * 1024 * 1024,
@@ -505,6 +540,7 @@ mod tests {
         let refused = admissible(
             &counts(500, 0, 0, 0),
             &set,
+            Action::Block,
             None,
             None,
             5000,
@@ -515,7 +551,8 @@ mod tests {
             refused,
             Refusal::TooFew {
                 rules: 0,
-                floor: Limits::RULES
+                floor: Limits::RULES,
+                action: Action::Block,
             }
         );
     }
@@ -528,6 +565,7 @@ mod tests {
             admissible(
                 &counts(1, 1, 1, 0),
                 &one,
+                Action::Block,
                 None,
                 None,
                 20,
@@ -541,6 +579,7 @@ mod tests {
             admissible(
                 &counts(0, 0, 0, 0),
                 &none,
+                Action::Block,
                 None,
                 None,
                 0,
@@ -554,6 +593,7 @@ mod tests {
             admissible(
                 &counts(1, 1, 1, 0),
                 &one,
+                Action::Block,
                 None,
                 None,
                 20,
@@ -579,6 +619,7 @@ mod tests {
         let refused = admissible(
             &counts(100, 100, 100, 0),
             &after,
+            Action::Block,
             Some(&before.rules),
             None,
             5000,
@@ -605,6 +646,7 @@ mod tests {
             admissible(
                 &counts(100, 100, 100, 0),
                 &after,
+                Action::Block,
                 Some(&before.rules),
                 None,
                 5000,
@@ -625,6 +667,7 @@ mod tests {
         let refused = admissible(
             &counts(200, 200, 200, 0),
             &after,
+            Action::Block,
             Some(&before.rules),
             None,
             5000,
@@ -674,6 +717,7 @@ mod tests {
         let refused = admissible(
             &counts(200, 200, 200, 0),
             &after,
+            Action::Block,
             Some(&before.rules),
             None,
             5000,
@@ -694,6 +738,7 @@ mod tests {
             admissible(
                 &counts(200, 200, 200, 0),
                 &set,
+                Action::Block,
                 None,
                 None,
                 5000,
@@ -707,6 +752,7 @@ mod tests {
             admissible(
                 &counts(200, 200, 200, 0),
                 &set,
+                Action::Block,
                 Some(&empty.rules),
                 None,
                 5000,
@@ -755,6 +801,7 @@ mod tests {
             admissible(
                 &counts(200, 200, 200, 0),
                 &set,
+                Action::Block,
                 None,
                 Some(200),
                 5000,
@@ -777,6 +824,7 @@ mod tests {
         let refused = admissible(
             &counts(900, 900, 900, 0),
             &cut,
+            Action::Block,
             None,
             Some(1000),
             5000,
@@ -800,6 +848,7 @@ mod tests {
             admissible(
                 &counts(970, 970, 970, 0),
                 &most,
+                Action::Block,
                 None,
                 Some(1000),
                 5000,
@@ -814,6 +863,7 @@ mod tests {
             admissible(
                 &counts(1100, 1100, 1100, 0),
                 &more,
+                Action::Block,
                 None,
                 Some(1000),
                 5000,
@@ -824,7 +874,15 @@ mod tests {
 
         // A header that declared nothing skips the gate.
         assert_eq!(
-            admissible(&counts(900, 900, 900, 0), &cut, None, None, 5000, &limits),
+            admissible(
+                &counts(900, 900, 900, 0),
+                &cut,
+                Action::Block,
+                None,
+                None,
+                5000,
+                &limits
+            ),
             Ok(())
         );
 
@@ -837,6 +895,7 @@ mod tests {
                 admissible(
                     &counts(950, 950, 950, 0),
                     &almost,
+                    Action::Block,
                     None,
                     Some(1010),
                     5000,
@@ -851,6 +910,7 @@ mod tests {
             admissible(
                 &counts(950, 950, 950, 0),
                 &almost,
+                Action::Block,
                 None,
                 Some(1000),
                 5000,
@@ -873,6 +933,7 @@ mod tests {
             admissible(
                 &counts(1000, 1000, 940, 0),
                 &set,
+                Action::Block,
                 None,
                 Some(1000),
                 5000,
@@ -891,12 +952,162 @@ mod tests {
             compiled_bytes: 10,
             ..Limits::published()
         };
-        let refused = admissible(&counts(200, 200, 200, 0), &set, None, None, 5000, &limits)
-            .expect_err("past the compiled limit");
+        let refused = admissible(
+            &counts(200, 200, 200, 0),
+            &set,
+            Action::Block,
+            None,
+            None,
+            5000,
+            &limits,
+        )
+        .expect_err("past the compiled limit");
         assert!(
             matches!(refused, Refusal::TooBig { limit: 10, .. }),
             "{refused:?}"
         );
+    }
+
+    /// A set of these blocks and these allows, compiled with the action given.
+    fn compiled_as(action: Action, block: &[String], allow: &[String]) -> Compiled {
+        let mut compiler = Compiler::new(Reading {
+            action,
+            ..Reading::default()
+        });
+        for (names, line) in [(block, false), (allow, true)] {
+            for name in names {
+                let name = Name::new(name.as_bytes()).unwrap();
+                let read = match line {
+                    true => Line::Allow {
+                        name,
+                        subtree: true,
+                    },
+                    false => Line::Block {
+                        name,
+                        subtree: true,
+                    },
+                };
+                compiler.add(read).unwrap();
+            }
+        }
+        let (rules, counts) = compiler.finish();
+        Compiled {
+            id: SourceId::new("ours").unwrap(),
+            rules,
+            scope: Exceptions::Global,
+            counts,
+            inputs: Checksum::default(),
+        }
+    }
+
+    /// An allow source is held to its allow rules, and the refusal says so in its words. Break: a
+    /// floor that counts the block rules of every source, or a `TooFew` that says "block".
+    #[test]
+    fn the_floor_of_an_allow_source_counts_its_allow_rules() {
+        let limits = Limits::from_a_file();
+        let none = compiled_as(Action::Allow, &[], &[]);
+        let refused = admissible(
+            &counts(1, 0, 0, 0),
+            &none,
+            Action::Allow,
+            None,
+            None,
+            10,
+            &limits,
+        )
+        .expect_err("no rules at all");
+        assert_eq!(
+            refused,
+            Refusal::TooFew {
+                rules: 0,
+                floor: 1,
+                action: Action::Allow,
+            }
+        );
+        assert_eq!(
+            refused.to_string(),
+            "it holds 0 allow rules, and the fewest this source is allowed is 1"
+        );
+        // A stored set takes the same floor.
+        assert_eq!(
+            admissible_stored(&counts(1, 0, 0, 0), &none, Action::Allow, None, &limits),
+            Err(refused)
+        );
+
+        // Three names to allow pass a floor of one, at a start too. A floor of block rules
+        // refused them, because an allow source holds none.
+        let three = compiled_as(Action::Allow, &names(0, 2), &names(10, 1));
+        let held = counts(3, 3, 3, 0);
+        assert_eq!(
+            admissible(&held, &three, Action::Allow, None, None, 60, &limits),
+            Ok(())
+        );
+        assert_eq!(
+            admissible_stored(&held, &three, Action::Allow, None, &limits),
+            Ok(())
+        );
+    }
+
+    /// Control: a block source of nothing but `@@` lines is held to its block rules, as before, in
+    /// the words of before. Break: a floor that counts every rule.
+    #[test]
+    fn the_floor_of_a_block_source_counts_its_block_rules() {
+        let only_allows = compiled_as(Action::Block, &[], &names(0, 3));
+        let refused = admissible_stored(
+            &counts(3, 3, 3, 0),
+            &only_allows,
+            Action::Block,
+            None,
+            &Limits::from_a_file(),
+        )
+        .expect_err("it blocks nothing");
+        assert_eq!(
+            refused,
+            Refusal::TooFew {
+                rules: 0,
+                floor: 1,
+                action: Action::Block,
+            }
+        );
+        assert_eq!(
+            refused.to_string(),
+            "it holds 0 block rules, and the fewest this source is allowed is 1"
+        );
+    }
+
+    /// Control: a block source with `@@` lines gets the numbers of `Shrank` of before. `rules` is
+    /// its block rules, and `before` and `retained` are over all four sets. An allow source of the
+    /// same names is held to all of them as allow rules. Break: a `Shrank` whose `rules` counts
+    /// every rule.
+    #[test]
+    fn the_continuity_gate_keeps_its_numbers_for_each_action() {
+        // The floor of a file, so that 60 block rules pass it and the share answers.
+        let limits = Limits::from_a_file();
+        for (action, rules) in [(Action::Block, 60), (Action::Allow, 80)] {
+            let before = compiled_as(action, &names(0, 100), &names(1000, 100));
+            let after = compiled_as(action, &names(0, 60), &names(1000, 20));
+            let refused = admissible(
+                &counts(80, 80, 80, 0),
+                &after,
+                action,
+                Some(&before.rules),
+                None,
+                5000,
+                &limits,
+            )
+            .expect_err("it kept 40 percent");
+            assert_eq!(
+                refused,
+                Refusal::Shrank {
+                    rules,
+                    before: 200,
+                    retained: 80,
+                    kept: 40,
+                    share: 50,
+                },
+                "{action:?}"
+            );
+        }
     }
 
     /// The gates run in the order the design sets, so the cheapest refusal is the one reported.
@@ -908,6 +1119,7 @@ mod tests {
         let refused = admissible(
             &counts(1000, 1000, 0, 900),
             &set,
+            Action::Block,
             None,
             None,
             limits.bytes + 1,

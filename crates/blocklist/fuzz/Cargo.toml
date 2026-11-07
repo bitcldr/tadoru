@@ -33,3 +33,10 @@ path = "fuzz_targets/artifact_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "list_compile"
+path = "fuzz_targets/list_compile.rs"
+test = false
+doc = false
+bench = false

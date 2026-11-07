@@ -8410,6 +8410,7 @@ mod tests {
             Refusal::TooFew {
                 rules: 3,
                 floor: 100,
+                action: blocklist::Action::Block,
             },
             None,
         );
@@ -8549,6 +8550,7 @@ mod tests {
             Refusal::TooFew {
                 rules: 3,
                 floor: 100,
+                action: blocklist::Action::Block,
             },
             Some(blocklist::Checksum::new([9u8; 32])),
         );

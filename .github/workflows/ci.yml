@@ -128,6 +128,7 @@ jobs:
           - { crate: server, target: proxy_header }
           - { crate: blocklist, target: read_line }
           - { crate: blocklist, target: artifact_decode }
+          - { crate: blocklist, target: list_compile }
           - { crate: cache, target: snapshot_decode }
           - { crate: state, target: bands_decode }
           - { crate: zone, target: zone_read }

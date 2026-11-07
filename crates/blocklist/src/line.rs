@@ -155,16 +155,26 @@ pub struct Reading {
     pub format: Format,
     /// Whether a plain name means that name and every name under it.
     pub subtree: bool,
+    /// What every rule of the body does. `Block` keeps the side that each line wrote, and
+    /// `Allow` makes every rule an allow rule.
+    ///
+    /// The compile applies it, not the line reader. A line still answers with the side it
+    /// wrote, so a plain name reads as a block here too, and `Compiler` moves it. A list of
+    /// names to allow is a list of plain names, so the action decides what a rule does, not the
+    /// form of the line (`11-console-parity/02-allow-and-block-lists.md`).
+    pub action: crate::Action,
 }
 
 impl Default for Reading {
     /// Subtree, because that is what both publishers mean by their plain-domain files. An
     /// entry for `example.com` blocks `subdomain.example.com` and does not block
-    /// `thiseexample.com`.
+    /// `thiseexample.com`. And block, which is what every source did before a source could
+    /// allow.
     fn default() -> Self {
         Self {
             format: Format::Auto,
             subtree: true,
+            action: crate::Action::Block,
         }
     }
 }
@@ -580,6 +590,7 @@ mod tests {
             Reading {
                 format: Format::Auto,
                 subtree: false,
+                ..Reading::default()
             },
         )
     }
@@ -760,6 +771,7 @@ mod tests {
                 Reading {
                     format: Format::Auto,
                     subtree: false,
+                    ..Reading::default()
                 },
             ),
             Line::Block {
@@ -859,7 +871,7 @@ mod tests {
     fn a_source_read_as_adblock_reads_nothing_else() {
         let abp = Reading {
             format: Format::Abp,
-            subtree: true,
+            ..Reading::default()
         };
         assert_eq!(
             read_line(b"||ads.example.com^", abp),

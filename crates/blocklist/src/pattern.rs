@@ -72,7 +72,11 @@ pub const REVISION_BYTES: usize = 32 * 1024 * 1024;
 ///
 /// The two stages of the order in `06-client-groups.md` run separately, so this decides
 /// which rule list a rule lands in rather than what happens after a match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A refusal of the floor gate names it too, in the record of a source (`gate::Refusal`), with the
+/// word of `word`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Action {
     /// The name is blocked, unless the allow half already answered.
     Block,

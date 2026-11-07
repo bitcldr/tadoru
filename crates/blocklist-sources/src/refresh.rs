@@ -225,9 +225,13 @@ pub async fn load(
         // a revision that is over, both leave an artifact this configuration would refuse. Serving it
         // because it is on disk is how a limit stops meaning anything. The continuity share is not in
         // it: nothing is serving yet to compare with. Found by review.
-        if let Err(why) =
-            gate::admissible_stored(&counts, &compiled, declared, &blocking.limits_for(source))
-        {
+        if let Err(why) = gate::admissible_stored(
+            &counts,
+            &compiled,
+            blocklist::Action::Block,
+            declared,
+            &blocking.limits_for(source),
+        ) {
             tracing::info!(
                 source = source.id().as_str(),
                 reason = %why,
@@ -1540,8 +1544,13 @@ pub async fn pass_over(
                     // operator lowered would never reach a source whose origin keeps saying "your
                     // copy is current". Found by review.
                     if let (Some(counts), Some(compiled)) = (counts, compiled.as_ref())
-                        && let Err(why) =
-                            gate::admissible_stored(&counts, compiled, declared, &limits)
+                        && let Err(why) = gate::admissible_stored(
+                            &counts,
+                            compiled,
+                            blocklist::Action::Block,
+                            declared,
+                            &limits,
+                        )
                     {
                         return (Outcome::Refused { why, body, expires }, None);
                     }
@@ -1777,6 +1786,7 @@ async fn read_and_publish(
     if let Err(why) = gate::admissible(
         &counts,
         &compiled,
+        blocklist::Action::Block,
         current.as_ref(),
         record.declared,
         size,

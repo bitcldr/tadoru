@@ -131,6 +131,8 @@ impl Source {
         Reading {
             format: self.format,
             subtree: self.subtree,
+            // Every source blocks until the key `action` comes (`02-allow-and-block-lists.md`).
+            action: blocklist::Action::Block,
         }
     }
 

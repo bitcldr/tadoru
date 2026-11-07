@@ -1,0 +1,6 @@
+# names to allow
+plain.example.com
+0.0.0.0 hosts.example.com other.example.com
+||abp.example.com^
+@@||exception.example.com^
+plain.example.com

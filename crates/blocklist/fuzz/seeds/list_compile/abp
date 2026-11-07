@@ -1,0 +1,7 @@
+[Adblock Plus 2.0]
+! Title: a list
+||ads.example.com^
+||ads.example.com^$important
+/^ads[0-9]+\.example\.com/
+example.com##.ad
+@@||good.example.com^$badfilter

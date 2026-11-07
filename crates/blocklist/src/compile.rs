@@ -12,7 +12,7 @@
 use crate::line::{Line, Reading};
 use crate::name::{Key, text_of};
 use crate::set::{Building, Names};
-use crate::{BlocklistError, Name};
+use crate::{Action, BlocklistError, Name};
 
 /// Why some text is not a source id.
 ///
@@ -398,6 +398,18 @@ impl Rules {
     /// How many allow rules there are.
     pub fn allow_rules(&self) -> usize {
         self.allow_exact.len() + self.allow_subtree.len()
+    }
+
+    /// How many rules of this action there are: `block_rules` or `allow_rules`.
+    ///
+    /// What the floor gate counts, with the action of the source. A block source is held to its
+    /// block rules, as before. An allow source has no block rule, so it is held to its allow
+    /// rules (`11-console-parity/02-allow-and-block-lists.md`).
+    pub fn rules_of(&self, action: Action) -> usize {
+        match action {
+            Action::Block => self.block_rules(),
+            Action::Allow => self.allow_rules(),
+        }
     }
 
     /// How many rules there are, over the four sets.
@@ -813,14 +825,16 @@ impl Compiler {
     /// This is how an operator's own entries and another dialect's reader
     /// (`03-abp-syntax.md`) reach the sets. It counts the answer and not the line, because
     /// an entry in a configuration file is not a line of a body.
+    ///
+    /// The action of the reading decides the side of each rule, as for a line of a body.
     pub fn add(&mut self, line: Line) -> Result<(), BlocklistError> {
         // Anything that is not ignored was meant to be a rule, whether it became one or not.
         if !matches!(line, Line::Ignored) {
             self.counts.candidates = self.counts.candidates.saturating_add(1);
         }
         match line {
-            Line::Block { name, subtree } => self.push(&name, subtree, true),
-            Line::Allow { name, subtree } => self.push(&name, subtree, false),
+            Line::Block { name, subtree } => self.push(&name, subtree, self.side(Action::Block)),
+            Line::Allow { name, subtree } => self.push(&name, subtree, self.side(Action::Allow)),
             Line::Ignored => {
                 self.counts.ignored = self.counts.ignored.saturating_add(1);
                 Ok(())
@@ -833,13 +847,19 @@ impl Compiler {
                 Ok(())
             }
             // A `$badfilter` rule, which is not a rule. It is kept until the sets are built, and
-            // then it takes the matching block out of this source.
+            // then it takes the matching block out of this source. In an allow compile every rule
+            // is an allow rule, so a cancellation of either side takes out the allow rule of its
+            // name.
             Line::Cancel {
                 name,
                 subtree,
                 allow,
             } => {
-                self.cancels.push((name, subtree, allow));
+                let side = self.side(match allow {
+                    true => Action::Allow,
+                    false => Action::Block,
+                });
+                self.cancels.push((name, subtree, side == Action::Allow));
                 Ok(())
             }
             Line::Invalid(_) => {
@@ -905,13 +925,26 @@ impl Compiler {
         (rules, counts)
     }
 
+    /// The side a rule lands on, from the side its line wrote.
+    ///
+    /// A block compile keeps the side of the line, as every compile did before a source could
+    /// allow. An allow compile puts every rule on the allow side: a plain name, a hosts line,
+    /// `||name^` and `@@||name^` alike, so its two block sets stay empty
+    /// (`11-console-parity/02-allow-and-block-lists.md`).
+    fn side(&self, written: Action) -> Action {
+        match self.reading.action {
+            Action::Block => written,
+            Action::Allow => Action::Allow,
+        }
+    }
+
     /// One accepted name into the set it belongs to.
-    fn push(&mut self, name: &Name, subtree: bool, block: bool) -> Result<(), BlocklistError> {
-        let set = match (block, subtree) {
-            (true, false) => &mut self.block_exact,
-            (true, true) => &mut self.block_subtree,
-            (false, false) => &mut self.allow_exact,
-            (false, true) => &mut self.allow_subtree,
+    fn push(&mut self, name: &Name, subtree: bool, side: Action) -> Result<(), BlocklistError> {
+        let set = match (side, subtree) {
+            (Action::Block, false) => &mut self.block_exact,
+            (Action::Block, true) => &mut self.block_subtree,
+            (Action::Allow, false) => &mut self.allow_exact,
+            (Action::Allow, true) => &mut self.allow_subtree,
         };
         set.add(name.encoded())
     }
@@ -1319,6 +1352,182 @@ not a rule at all
         assert_eq!(rules.len(), 2);
         assert!(rules.bytes() > 0);
         assert!(Rules::empty().is_empty());
+    }
+
+    /// A reading of plain names as exact rules, with the action given.
+    fn exact(action: Action) -> Reading {
+        Reading {
+            subtree: false,
+            action,
+            ..Reading::default()
+        }
+    }
+
+    /// The names of one set as text, sorted, to compare with a literal.
+    fn texts(names: &Names) -> Vec<String> {
+        let mut texts: Vec<String> = names.iter().map(text_of).collect();
+        texts.sort();
+        texts
+    }
+
+    /// The four sets as text, in the order block exact, block subtree, allow exact, allow subtree.
+    fn four(rules: &Rules) -> [Vec<String>; 4] {
+        rules.sets().map(texts)
+    }
+
+    fn names(texts: &[&str]) -> Vec<String> {
+        texts.iter().map(|text| String::from(*text)).collect()
+    }
+
+    /// Every form of rule that the reader reads, in one body, for the two tests below.
+    const FORMS: &str = "\
+# names to allow
+plain.example.com
+0.0.0.0 hosts.example.com other.example.com
+||abp.example.com^
+@@||exception.example.com^
+plain.example.com
+";
+
+    /// An allow compile puts every rule into the allow sets: a plain name, a hosts line,
+    /// `||name^` and `@@||name^` alike. Each keeps its shape, and the block sets stay empty.
+    /// Breaks: an allow compile that drops every rule, and one that keeps the block sets.
+    #[test]
+    fn an_allow_compile_puts_every_rule_into_the_allow_sets() {
+        let (rules, counts) = compiled(FORMS, exact(Action::Allow));
+        assert_eq!(
+            four(&rules),
+            [
+                Vec::<String>::new(),
+                Vec::new(),
+                names(&[
+                    "hosts.example.com",
+                    "other.example.com",
+                    "plain.example.com"
+                ]),
+                names(&["abp.example.com", "exception.example.com"]),
+            ]
+        );
+        assert_eq!(counts.rules, 5);
+        assert_eq!(counts.duplicates, 1, "the plain name twice");
+        assert_eq!((counts.lines, counts.candidates, counts.ignored), (6, 6, 1));
+        assert_eq!((rules.block_rules(), rules.allow_rules()), (0, 5));
+        assert_eq!(
+            (rules.rules_of(Action::Block), rules.rules_of(Action::Allow)),
+            (0, 5)
+        );
+        assert!(matches!(
+            rules.decide(Origin::Baseline, &key("plain.example.com")),
+            Decision::Allowed(_)
+        ));
+        assert!(matches!(
+            rules.decide(Origin::Baseline, &key("img.abp.example.com")),
+            Decision::Allowed(_)
+        ));
+    }
+
+    /// Control: the block compile of the same body gives the sets it gave before a source could
+    /// allow. Each line keeps the side it wrote. The reading names no action, so this is the
+    /// compile of every caller of today. Break: a default of `Allow`.
+    #[test]
+    fn a_block_compile_keeps_the_side_of_each_line() {
+        let reading = Reading {
+            subtree: false,
+            ..Reading::default()
+        };
+        let (rules, counts) = compiled(FORMS, reading);
+        assert_eq!(
+            four(&rules),
+            [
+                names(&[
+                    "hosts.example.com",
+                    "other.example.com",
+                    "plain.example.com"
+                ]),
+                names(&["abp.example.com"]),
+                Vec::new(),
+                names(&["exception.example.com"]),
+            ]
+        );
+        assert_eq!((counts.rules, counts.duplicates), (5, 1));
+        assert_eq!(
+            (rules.rules_of(Action::Block), rules.rules_of(Action::Allow)),
+            (4, 1)
+        );
+    }
+
+    /// Two cancellations that cross sides, a rule beside them, and one that matches nothing. And
+    /// an exact rule with a cancellation of the subtree of its name, which is another rule. Read
+    /// with plain names as exact rules.
+    const CANCELS: &str = "\
+||one.example.com^
+||two.example.com^
+@@||three.example.com^
+||four.example.com^
+exact.example.com
+@@||one.example.com^$badfilter
+||three.example.com^$badfilter
+||exact.example.com^$badfilter
+||nothing.example.com^$badfilter
+";
+
+    /// In an allow source a `$badfilter` line cancels the rule of its name, whichever side it
+    /// names, and only in its own shape. Breaks: a cancellation that keeps the side its line
+    /// wrote, and one that takes out the other shape too.
+    #[test]
+    fn a_cancellation_in_an_allow_compile_takes_out_either_side() {
+        let (rules, counts) = compiled(CANCELS, exact(Action::Allow));
+        assert_eq!(
+            four(&rules),
+            [
+                Vec::<String>::new(),
+                Vec::new(),
+                names(&["exact.example.com"]),
+                names(&["four.example.com", "two.example.com"]),
+            ]
+        );
+        assert_eq!(counts.rules, 3);
+        assert_eq!((counts.cancelled, counts.cancels_unmatched), (2, 2));
+    }
+
+    /// Control: in a block source the same lines cancel only the side and the shape they name, as
+    /// before. So both cancellations that cross sides match nothing.
+    #[test]
+    fn a_cancellation_in_a_block_compile_takes_out_its_own_side() {
+        let (rules, counts) = compiled(CANCELS, exact(Action::Block));
+        assert_eq!(
+            four(&rules),
+            [
+                names(&["exact.example.com"]),
+                names(&["four.example.com", "one.example.com", "two.example.com"]),
+                Vec::new(),
+                names(&["three.example.com"]),
+            ]
+        );
+        assert_eq!((counts.cancelled, counts.cancels_unmatched), (0, 4));
+    }
+
+    /// An entry that somebody else read takes the action of the compile too, so an operator's own
+    /// entries, which compile as block, keep the side they name. Break: `add` that ignores the
+    /// action.
+    #[test]
+    fn an_added_line_takes_the_action_of_the_compile() {
+        let line = || Line::Block {
+            name: Name::new(b"ads.example.com").unwrap(),
+            subtree: true,
+        };
+        let mut allow = Compiler::new(Reading {
+            action: Action::Allow,
+            ..Reading::default()
+        });
+        allow.add(line()).expect("room for it");
+        let (rules, _) = allow.finish();
+        assert_eq!((rules.block_rules(), rules.allow_rules()), (0, 1));
+
+        let mut block = Compiler::new(Reading::default());
+        block.add(line()).expect("room for it");
+        let (rules, _) = block.finish();
+        assert_eq!((rules.block_rules(), rules.allow_rules()), (1, 0));
     }
 
     /// The four words of the effect table of the search, one each. Break: swap two words.
