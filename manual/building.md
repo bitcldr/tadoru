@@ -16,7 +16,7 @@ Fuzzing needs a nightly toolchain and the `cargo-fuzz` tool. Nothing else needs 
 ## Build
 
 ```bash
-git clone https://github.com/bitcldr/tadoru.git
+git clone https://github.com/TadoruDNS/tadoru.git
 cd tadoru
 cargo build --release
 ```
