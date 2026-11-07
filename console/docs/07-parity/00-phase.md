@@ -34,8 +34,8 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
 
 1. `01-new-settings.md` - the settings of server features 11.01 and 11.04 to 11.09, as fields in the
    tabs that exist (ADR-024). The table of `lib/drafts/fields.ts` gets an entry for each. A deny
-   entry of `allow_recursion`, `api_trust` or `http_trust` is a row with the choice "Allow" or
-   "Deny", not a `!` that the user types. The review list already sends the dry run of server
+   entry of `allow_recursion`, `encrypted_allow_recursion`, `api_trust` or `http_trust` is a row
+   with the choice "Allow" or "Deny", not a `!` that the user types. The review list already sends the dry run of server
    feature 10.03 as it opens (ADR-036). A secret setting, such as the password of a PKCS #12 file (a
    certificate file with its key), goes through its own write route, never through `PATCH` (server
    ADR-012).
@@ -71,36 +71,37 @@ A number such as 11.02 names a server phase and its feature. The tab of a settin
 topic. If the server puts a setting in the other file, its field goes to the tab of that topic on
 the other page.
 
-| Function of the server                                                                             | Page in the console                          | Waits for    |
-| -------------------------------------------------------------------------------------------------- | -------------------------------------------- | ------------ |
-| A comment and an expiry time on a record, and "Replace the records"                                | Zones, the record dialog (phase 06)          | 11.01        |
-| A new zone from a zone file, with its serial scheme                                                | Zones, "Add zone" (phase 06)                 | 11.01        |
-| An import into a zone that exists                                                                  | Zones, the zone page (phase 06)              | 11.01        |
-| A default TTL of NS records                                                                        | DNS, Zones tab (done, decision 239)          | 11.01        |
-| A default TTL of NS records of one zone                                                            | Zones, the zone page, its form (phase 06)    | 11.01        |
-| The switch of the expiry times of a zone, `record_expiry`                                          | Zones, the zone page, its form (phase 06)    | 11.01        |
-| The state of the expiry sweep of a zone, and the resume of the zone clock                          | Zones, the zone page, its header (phase 06)  | 11.01        |
-| An upload of a list file, and a source that allows its names                                       | Blocklists, "Add list"                       | 11.02, 10.05 |
-| The catalog of known lists                                                                         | Blocklists, "Add a known list"               | 11.02        |
-| The import and the export of your own allow and block entries                                      | Rules, Import from a file and Export         | 11.02        |
-| The time of the next refresh                                                                       | Blocklists, a column                         | 11.02        |
-| One switch that turns blocking on and off                                                          | Blocklists, the field "Blocking"             | 11.02        |
-| The DNS client, and an answer into a zone                                                          | Tools, DNS client                            | 11.03, 09.07 |
-| The recent lines of the server log                                                                 | Monitor, Server log                          | 11.04        |
-| The log file, its days, resolver errors, local time                                                | This node, Logging and clock tab             | 11.04        |
-| The days to keep statistics, and statistics in memory only                                         | DNS, Privacy tab, section "Statistics"       | 11.04        |
-| Retries and a timeout of forwarders, concurrent forwarding                                         | DNS, Resolving tab                           | 11.05        |
-| Parallel queries of recursion, and the EDNS (the extension of DNS for larger answers) payload size | DNS, Resolving tab                           | 11.05, 11.06 |
-| A TTL for a denial without an SOA, and a fixed ECS (EDNS Client Subnet) network                    | DNS, Cache and DNSSEC tab                    | 11.05        |
-| `tcp://` forwarders, DoH forwarders over HTTP/3, public forwarders                                 | DNS, the forwarders field                    | 11.05        |
-| Query limits by UDP and TCP, with a prefix length and a window                                     | DNS, Safety tab                              | 11.06        |
-| TCP timeouts and backlog, UDP buffers, an interface or a VRF (a virtual routing table)             | This node, Listening tab                     | 11.06        |
-| Deny entries in `allow_recursion`, `api_trust` and `http_trust`                                    | This node, Listening and Disk and API tabs   | 11.06        |
-| One domain name, a certificate reload, PKCS #12, self-signed certificates                          | This node, Encryption tab                    | 11.07        |
-| One port for plain DoH and HTTP-01, and the help page of DoH                                       | This node, Encryption and Listening tabs     | 11.07        |
-| HTTP/3 for the console                                                                             | This node, Disk and API tab                  | 11.07        |
-| The outbound proxy and its bypass list, Tor, the hidden resolver                                   | This node, Listening tab, "Outbound proxy"   | 11.08        |
-| The update check                                                                                   | This node, Disk and API tab, the status icon | 11.09        |
+| Function of the server                                                                             | Page in the console                                    | Waits for    |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------------ |
+| A comment and an expiry time on a record, and "Replace the records"                                | Zones, the record dialog (phase 06)                    | 11.01        |
+| A new zone from a zone file, with its serial scheme                                                | Zones, "Add zone" (phase 06)                           | 11.01        |
+| An import into a zone that exists                                                                  | Zones, the zone page (phase 06)                        | 11.01        |
+| A default TTL of NS records                                                                        | DNS, Zones tab (done, decision 239)                    | 11.01        |
+| A default TTL of NS records of one zone                                                            | Zones, the zone page, its form (phase 06)              | 11.01        |
+| The switch of the expiry times of a zone, `record_expiry`                                          | Zones, the zone page, its form (phase 06)              | 11.01        |
+| The state of the expiry sweep of a zone, and the resume of the zone clock                          | Zones, the zone page, its header (phase 06)            | 11.01        |
+| An upload of a list file, and a source that allows its names                                       | Blocklists, "Add list"                                 | 11.02, 10.05 |
+| The catalog of known lists                                                                         | Blocklists, "Add a known list"                         | 11.02        |
+| The import and the export of your own allow and block entries                                      | Rules, Import from a file and Export                   | 11.02        |
+| The time of the next refresh                                                                       | Blocklists, a column                                   | 11.02        |
+| One switch that turns blocking on and off                                                          | Blocklists, the field "Blocking"                       | 11.02        |
+| The DNS client, and an answer into a zone                                                          | Tools, DNS client                                      | 11.03, 09.07 |
+| The recent lines of the server log                                                                 | Monitor, Server log                                    | 11.04        |
+| The log file, its days, resolver errors, local time                                                | This node, Logging and clock tab                       | 11.04        |
+| The days to keep statistics                                                                        | DNS, Query log and privacy tab                         | 11.04        |
+| Statistics in memory only                                                                          | This node, Disk and API tab, section "Query log store" | 11.04        |
+| Retries and a timeout of forwarders, concurrent forwarding                                         | DNS, Resolving tab                                     | 11.05        |
+| Parallel queries of recursion, and the EDNS (the extension of DNS for larger answers) payload size | DNS, Resolving tab                                     | 11.05, 11.06 |
+| A TTL for a denial without an SOA, and a fixed ECS (EDNS Client Subnet) network                    | DNS, Cache and DNSSEC tab                              | 11.05        |
+| `tcp://` forwarders, DoH forwarders over HTTP/3, public forwarders                                 | DNS, the forwarders field                              | 11.05        |
+| Query limits by UDP and TCP, with a prefix length and a window                                     | DNS, Safety tab                                        | 11.06        |
+| TCP timeouts and backlog, UDP buffers, an interface or a VRF (a virtual routing table)             | This node, Listening tab                               | 11.06        |
+| Deny entries in `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust`       | This node, Listening and Disk and API tabs             | 11.06        |
+| One domain name, a certificate reload, PKCS #12, self-signed certificates                          | This node, Encryption tab                              | 11.07        |
+| One port for plain DoH and HTTP-01, and the help page of DoH                                       | This node, Encryption and Listening tabs               | 11.07        |
+| HTTP/3 for the console                                                                             | This node, Disk and API tab                            | 11.07        |
+| The outbound proxy and its bypass list, Tor, the hidden resolver                                   | This node, Listening tab, "Outbound proxy"             | 11.08        |
+| The update check                                                                                   | This node, Disk and API tab, the status icon           | 11.09        |
 
 The server refuses some functions of the reference server on purpose, so they have no page. They are a pool of
 UDP sockets and a share of limited queries answered with TC. A plain HTTP port for the console and

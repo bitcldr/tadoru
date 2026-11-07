@@ -14,15 +14,15 @@ One row per phase. The status values are `not started`, `docs written`, `in prog
 When a phase changes state, update this table. "Docs written" means that the feature files exist.
 "Done" means that the exit criteria in the `00-phase.md` of the phase are met.
 
-| Phase         | Status      | Notes                                                                                              |
-| ------------- | ----------- | -------------------------------------------------------------------------------------------------- |
-| 01 foundation | in progress | The release workflow waits for a git remote, and the screenshots of 01-shell.md wait for a browser |
-| 02 monitor    | done        | Exit criteria met. The cache design waits                                                          |
-| 03 filter     | done        | Exit criteria met. The edits of `blocking.toml` and `clients.toml` are done, ADR-040 and ADR-062   |
-| 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer                        |
-| 05 cluster    | not started | Waits for clustering in the server (its phase 14)                                                  |
-| 06 serve      | in progress | Zones and records done. Transfers and NOTIFY designed. DHCP and the rest wait                      |
-| 07 parity     | in progress | Search lists done ahead of the rest (decision 175). The rest waits for phase 11 of the server      |
+| Phase         | Status      | Notes                                                                                                                      |
+| ------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
+| 01 foundation | in progress | The release workflow waits for a git remote, and the screenshots of 01-shell.md wait for a browser                         |
+| 02 monitor    | done        | Exit criteria met. The cache design waits                                                                                  |
+| 03 filter     | done        | Exit criteria met. The edits of `blocking.toml` and `clients.toml` are done, ADR-040 and ADR-062                           |
+| 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer                                                |
+| 05 cluster    | not started | Waits for clustering in the server (its phase 14)                                                                          |
+| 06 serve      | in progress | Zones and records done. Transfers and NOTIFY designed. DHCP and the rest wait                                              |
+| 07 parity     | in progress | Search lists done ahead of the rest (decision 175). Features 01 and 02 designed. The rest waits for phase 11 of the server |
 
 ## Map
 
