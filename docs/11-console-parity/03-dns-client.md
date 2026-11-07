@@ -79,8 +79,9 @@ The DNS client sends one query and reads one reply. The rules of each transport:
 - [RFC 3056](https://datatracker.ietf.org/doc/html/rfc3056) section 2: 6to4, `2002::/16`, with an
   IPv4 address in bits 16 to 47. [RFC 4291](https://datatracker.ietf.org/doc/html/rfc4291) section
   2.5.5: the compatible form `::a.b.c.d` and the mapped form `::ffff:a.b.c.d`.
-  [RFC 7915](https://datatracker.ietf.org/doc/html/rfc7915): the translated form
-  `::ffff:0:a.b.c.d`.
+  [RFC 2765](https://datatracker.ietf.org/doc/html/rfc2765) section 2.1: the translated form
+  `::ffff:0:a.b.c.d`. RFC 6145 replaced RFC 2765, and it and RFC 7915 after it no longer define
+  the form (review A338-006).
 - [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457): each refusal is a problem with a
   stable rule token.
 
@@ -89,11 +90,11 @@ No RFC defines a DNS client of a management API.
 ## Design
 
 Crates: `core` for the form of a target, which `config` and this feature share. `core` also holds
-the rule of the target, which `resolver`, `api` and the binary can all read
-(`tadoru_core::destination`). `resolver` for the query, over each transport. `zone` for the line of
-a record that a zone reads. `api` for the route, its checks, its admission and the shape of its
-answer. `tadoru` for the task that answers
-the route, the resolution of a host name, the log line, the metric and `tadoru dig`.
+the rule of the target, which `resolver` and the binary run (`tadoru_core::destination`). `api`
+reads `ClientTarget` alone (review A338-007). `resolver` for the query, over each transport. `zone`
+for the line of a record that a zone reads. `api` for the route, its checks, its admission and the
+shape of its answer. `tadoru` for the task that answers the route, the resolution of a host name,
+the log line, the metric and `tadoru dig`.
 
 `api` does not depend on `resolver` or on `pipeline` (`00-project/01-architecture.md`). So the
 route sends its query over a channel to a task of the binary. The cache routes and the search of
@@ -638,10 +639,11 @@ The rules above bound the route. They do not make it harmless, and the manual sa
 - An operator can scan the DNS ports, and any other port over UDP and TCP, of the private network:
   60 targets a minute, one at a time. A `timeout` and an `unreachable` tell a closed port from a
   silent one. The limits make a scan slow and logged, not impossible.
-- The rule reads the address that the route sends to. A network can translate or route that
-  address to another one: a NAT64 gateway with a prefix of its own, a port forward of a router, or
-  a host that relays. The rule knows the well-known prefixes and the prefixes of `rebind_nat64`
-  alone. The firewall of the network is what protects a service behind such a path.
+- The rule reads the address that the route sends to. A network can translate or route that address
+  to another one: a NAT64 gateway with a prefix of its own, a port forward of a router, or a host
+  that relays. The rule knows the well-known prefix of RFC 6052, the local-use prefix of RFC 8215
+  and the prefixes of `rebind_nat64` alone. The firewall of the network is what protects a service
+  behind such a path.
 - Some metadata services of clouds sit at addresses that the rule takes (Zeus decision 279). The
   IPv6 service of one cloud is at `fd00:ec2::254`, a unique local address. Another cloud answers at
   `100.100.100.200`, in the shared address space. The rule refuses neither, because each range also
@@ -723,23 +725,29 @@ type.
 
 ### The ADR this feature needs
 
-No ADR is contradicted. But with this route, for the first time, a caller makes this server send
-packets to an address that the caller chooses. So the decision gets an ADR of its own. Task 2
-writes it with the next free number: ADR-338, after the ADR-337 that feature 02 holds (review
-DC-A-018). Its title: "The DNS client asks one server one question for an operator, within limits,
-and `tadoru dig` asks from its own process". Its points:
+With this route, for the first time, a caller makes this server send packets to an address that
+the caller chooses. So the decision gets an ADR of its own. Task 2 writes it with the next free
+number: ADR-338, after the ADR-337 that feature 02 holds (review DC-A-018). Its title: "The DNS
+client asks one server one question for an operator, within limits, and `tadoru dig` asks from its
+own process (supersedes part of ADR-043)".
+
+The ADR supersedes part of ADR-043 (Zeus decision 341, review A338-002). ADR-043 says that, with
+validation on, every query that the server sends carries DO and CD. The DNS client sends the bits
+that the person asks for, because a reply of the DNS client never goes into the cache. ADR-043
+still holds for every query of a resolution. Its points:
 
 1. `POST /api/dns-client` takes `operator` or `admin`. The kernel's word on the socket does not
    prove a caller for it, by point 2 of ADR-093. It is a new power of a diagnostic tool, not the
    power of `forwarders`.
 2. The target follows `dns_proto::ip_net::sendable` for each attempt, through a pure rule in
-   `tadoru_core::destination`. The IPv4 address inside a form of translation meets the IPv4 rule:
-   the well-known prefixes, and the prefixes of `rebind_nat64`, read by RFC 6052. Inside
+   `tadoru_core::destination`. The IPv4 address inside a form of translation meets the IPv4 rule.
+   The forms are the well-known prefix of RFC 6052, the local-use prefix of RFC 8215 and the
+   prefixes of `rebind_nat64`. RFC 6052 reads each of them. The forms are also 6to4, the compatible
+   form and the translated form. The compatible form leaves out `::` and `::1`. Inside
    `64:ff9b:1::/48`, the four layouts that fit in a /48 must each pass, unless a prefix of
-   `rebind_nat64` names the layout. Private addresses
-   pass. The bound DNS listeners of this server on loopback pass for their own transport. The binary
-   runs the rule before any packet, and `ask` runs it before each socket. `sendable` does not
-   change.
+   `rebind_nat64` names the layout. Private addresses pass. The bound DNS listeners of this server
+   on loopback pass for their own transport. The binary runs the rule before any packet, and `ask`
+   runs it before each socket. `sendable` does not change.
 3. One query at a time and 60 in any minute, for the whole server, across every account, token and
    listener, with the burst taken. The task charges the window as it accepts a query. A target
    that the rule refuses charges nothing. Each query has one deadline, 15 seconds after it is
@@ -754,6 +762,9 @@ and `tadoru dig` asks from its own process". Its points:
    certificate.
 7. The limits do not protect against a translated or routed destination, or a slow scan within the
    rate. The manual says so.
+8. The query carries the DO and CD bits that the person asks for, and an OPT record only where
+   `edns` is true. This supersedes ADR-043 for the DNS client alone. ADR-043 still holds for every
+   query of a resolution, whose reply feeds the cache.
 
 ### Decisions
 
@@ -792,6 +803,9 @@ review of the maintainer:
     bits. It refuses where any of them gives a refused IPv4 address (Zeus decision 280, review
     DC-C-001). A `rebind_nat64` prefix that covers the address decides its layout, so an operator
     whose network uses the /48 can name it there.
+13. ADR-338 supersedes part of ADR-043 (Zeus decision 341, review A338-002). The DNS client sends
+    the DO and CD bits that the person asks for. Its reply never goes into the cache, so the reason
+    of ADR-043 does not hold for it.
 
 ## Tasks
 
@@ -805,12 +819,12 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - the row of phase 11 in `docs/README.md` says that the doc of feature 03 is written
       - the row E12 of `99-reference/admin-portal-gaps.md` no longer says that the file does not
         exist
-- [ ] 2. Docs: the ADR of "The ADR this feature needs", in `docs/00-project/02-decisions.md`. In the
+- [x] 2. Docs: the ADR of "The ADR this feature needs", in `docs/00-project/02-decisions.md`. In the
       same commit:
       - `00-project/01-architecture.md`: the route asks the binary over a channel, `resolver` holds
         the DNS client, and `core` holds the form and the rule of a target
       - the row E12 of `99-reference/admin-portal-gaps.md`, as designed
-      - `00-project/03-rfc-index.md`: rows for RFC 3056, RFC 7915, RFC 8215 and RFC 8310 where they
+      - `00-project/03-rfc-index.md`: rows for RFC 3056, RFC 2765, RFC 8215 and RFC 8310 where they
         have none, as cited
       - the term "DNS client" in `99-reference/glossary.md`
 - [ ] 3. `core` and `config`: `tadoru_core::Forwarder::parse`, the reader of an entry of

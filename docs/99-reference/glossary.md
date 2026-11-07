@@ -44,6 +44,7 @@ abbreviations on first use; this is the quick lookup.
 | Difference list                       | The difference sequences that one zone can send, oldest first. The server keeps them in memory beside the zone, and each start begins with none (`12-zone-replication/03-ixfr.md`) |
 | Difference sequence                   | One change of a zone in an IXFR answer: the old SOA, the deleted records, the new SOA, the added records ([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995) section 4) |
 | DNAME                                 | Delegation Name record ([RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672)): maps every name below its owner to the same labels below its target |
+| DNS client                            | In this project, the route `POST /api/dns-client` and the command `tadoru dig`: one question to one server that a person names, over UDP, TCP, DoT, DoH or DoQ (`11-console-parity/03-dns-client.md`, ADR-338) |
 | Door                                  | One way into the management API: the socket `api.sock`, an address of `api_listen`, or an address of `console_listen` (`10-web-console/01-console-listener.md`) |
 | DNSKEY                                | A zone's public key record (RFC 4034 section 2). A DS record in the parent names one of them |
 | DNSSEC                                | DNS Security Extensions: cryptographic signing of DNS data                                                                                                                                              |

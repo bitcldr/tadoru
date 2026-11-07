@@ -1313,6 +1313,9 @@ Decided 2026-09-27, with the design of `07-dnssec-validation/01-chain-of-trust.m
 
 ## ADR-043: Every query the server sends asks for signatures and for unvalidated data (supersedes part of `02-forwarder-and-cache/01-upstream-client.md`)
 
+**Superseded in part by ADR-338**: the DNS client sends the DO and CD bits that the person
+asks for. This ADR still holds for every query of a resolution, whose reply feeds the cache.
+
 Decided 2026-09-27, with the design of `07-dnssec-validation/01-chain-of-trust.md`.
 
 - **Context:** Phase 02 copied the client's DO and CD bits upstream, and a query with either bit
@@ -10191,3 +10194,82 @@ AB-A-029, AB-P-001 to AB-P-017 and AB-C-001 to AB-C-005). The number is to confi
   - `manual/blocking.md`, `manual/configuration.md`, `manual/api.md`, `manual/cli.md`,
     `manual/observability.md`, `manual/query-log.md`, `manual/backup.md` and
     `manual/troubleshooting.md` change with the tasks of the feature file.
+
+## ADR-338: The DNS client asks one server one question for an operator, within limits, and `tadoru dig` asks from its own process (supersedes part of ADR-043)
+
+Decided 2026-11-06 by the maintainer (decisions 270 to 273) and by Zeus (decisions 278 to 280 and
+341), for `11-console-parity/03-dns-client.md`. Zeus listed its decisions for the maintainer's
+review. The reviews are DC-P-001 to DC-P-016, DC-A-001 to DC-A-021, DC-C-001 to DC-C-005 and
+A338-001 to A338-011. The landing fixes the number.
+
+- **Context:**
+  - The console of the reference server has a DNS client: a person names a server and a question,
+    and reads the answer. Gap E12 of `99-reference/admin-portal-gaps.md` asks for diagnostics.
+  - With this route, for the first time, a caller makes this server send packets to an address that
+    the caller chooses. `forwarders` names upstreams in a revision, which a person writes and a
+    check reads. The route takes an address in each request.
+  - `api` does not depend on `resolver` or on `pipeline` (`00-project/01-architecture.md`).
+  - `dns_proto::ip_net::sendable` is the rule of the addresses that a query can go to. It refuses
+    loopback, so on its own it refuses each listener of this server. It reads the IPv4-mapped form
+    as the IPv4 address, and no other form of translation.
+  - A network can translate an address to another one. NAT64 uses the well-known prefix of
+    RFC 6052, the local-use prefix of RFC 8215, or a prefix of `rebind_nat64`. The 6to4 form of
+    RFC 3056 holds an IPv4 address too. So do the compatible form of RFC 4291 and the translated
+    form of RFC 2765 section 2.1, which RFC 6145 replaced.
+  - ADR-043 says that, with validation on, every query that the server sends carries DO and CD. A
+    person who tests a server asks for the bits that they choose. A reply of the DNS client never
+    goes into the cache.
+- **Decision:**
+  1. `POST /api/dns-client` takes `operator` or `admin`, and a viewer gets `403`. The kernel's word
+     on the socket does not prove a caller for it, by point 2 of ADR-093. It is a new power of a
+     diagnostic tool, not the power of `forwarders`.
+  2. The target follows `dns_proto::ip_net::sendable` for each attempt, through a pure rule in
+     `tadoru_core::destination`. The IPv4 address inside a form of translation meets the IPv4
+     rule. The forms are the well-known prefix of RFC 6052, the local-use prefix of RFC 8215 and
+     the prefixes of `rebind_nat64`. RFC 6052 reads each of them. The forms are also 6to4, the
+     compatible form and the translated form. The compatible form leaves out `::` and `::1`. Inside
+     `64:ff9b:1::/48`, the four layouts that fit in a /48 must each pass, unless a prefix of
+     `rebind_nat64` names the layout. Private addresses pass. The bound DNS listeners of this
+     server on loopback pass for their own transport. The binary runs the rule before any packet,
+     and `ask` runs it before each socket. `sendable` does not change.
+  3. One query at a time and 60 in any minute, for the whole server, across every account, token
+     and listener, with the burst taken. The task charges the window as it accepts a query. A
+     target that the rule refuses charges nothing. Each query has one deadline, 15 seconds after it
+     is accepted.
+  4. The request holds the question and the target alone, never the octets of a message. A host
+     name is looked up once, and the address is pinned. DoH sends `POST`, follows no redirect, and
+     shows the status and the type of a reply that is not DNS, never its body. No field turns off
+     the check of a certificate, which follows the strict profile of RFC 8310.
+  5. The task writes one log line for each query, with no name where `store_names` is off, and no
+     audit row.
+  6. `tadoru dig` asks in its own process, with no rule of the route, and with every check of a
+     certificate.
+  7. The limits do not protect against a translated or routed destination, or a slow scan within
+     the rate. The manual says so.
+  8. The query carries the DO and CD bits that the person asks for, and an OPT record only where
+     `edns` is true. This supersedes ADR-043 for the DNS client alone. ADR-043 still holds for
+     every query of a resolution, whose reply feeds the cache.
+- **Rejected:**
+  - Any role for the route: a read-only account then makes the server send packets inside the
+    network.
+  - `tadoru dig` through the socket: it then fails while the server is broken.
+  - A copy of the listeners in `ApiState` for the rule: a second copy of a set that the binary owns
+    can lag it. The task of the binary runs the rule (decision 278).
+  - A refusal of the addresses of the metadata services of clouds, such as `fd00:ec2::254` and
+    `100.100.100.200`: each range also holds real DNS servers of networks (decision 279).
+  - The layouts of 32 and 40 bits inside `64:ff9b:1::/48`: they put the `1` of the prefix into the
+    IPv4 address, so they read `0.1.x.x` for every address (decision 280).
+  - DO and CD on every query of the DNS client, as ADR-043 says: a person then cannot see what a
+    server answers without them (decision 341).
+- **Consequences:**
+  - The route sends its query over a channel to a task of the binary, as the cache routes do.
+    `resolver` holds the DNS client, and `core` holds the form and the rule of a target.
+    `00-project/01-architecture.md` says so.
+  - An operator can scan the private network at 60 targets a minute, one at a time, and every
+    query is logged. A translation, a port forward or a relay that the rule cannot see is the
+    firewall's to guard.
+  - Inside `64:ff9b:1::/48`, the rule refuses some addresses that reach a public server, until the
+    operator names the prefix of the network in `rebind_nat64` (decision 280).
+  - `manual/dns-client.md`, `manual/api.md`, `manual/cli.md`, `manual/accounts.md`,
+    `manual/observability.md` and `manual/troubleshooting.md` change with the tasks of the feature
+    file.

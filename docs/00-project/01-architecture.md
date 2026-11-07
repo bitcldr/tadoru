@@ -67,6 +67,12 @@ Dependency rules that prevent cycles (from external review):
 - `api` depends on `dns-proto`, the pure leaf, for the cache routes: a name read from a request and
   a record written as text (`06-advanced-cache/04-cache-api.md`). It still never depends on
   `pipeline`. A request for the query path travels over a channel the binary answers.
+- The DNS client route, `POST /api/dns-client`, asks a task of the binary over a channel too, so
+  `api` depends on neither `resolver` nor `pipeline`. `resolver` holds the DNS client
+  (`resolver::dns_client`), which asks one server one question over each transport. `core` holds the
+  form of a target, `tadoru_core::ClientTarget`. It also holds its rule,
+  `tadoru_core::destination::client_allowed`, which `resolver` and the binary run. `api` reads
+  `ClientTarget` alone (`11-console-parity/03-dns-client.md`, ADR-338).
 - `api` depends on `zone` for the zone routes: the id of a zone read from a path, the records,
   the state and the freeze of each zone of the running revision, and each line of a change of
   records, which `zone::read_line` reads (`09-authoritative-zones/07-zone-types.md`).
