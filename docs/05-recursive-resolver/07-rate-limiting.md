@@ -293,6 +293,15 @@ Zero on any one of them turns that limit off, which an operator with one client 
 operator meets: a client that stopped being answered, with no refusal to see, and the counter
 that says why.
 
+`11-console-parity/06-transport-settings.md` adds three settings that shape these limits:
+
+- `rate_window_minutes`: a window of that many minutes holds each limit of a minute times the
+  minutes, 1 by default
+- `rate_prefix`: two lengths, `"24/56"` by default, in place of the fixed `/24` and `/56`
+- `rate_udp_queries_per_minute`: a second bar on the one count of queries, for a query over plain
+  UDP. So a query over TCP spends the shared count too. It takes the value of
+  `rate_queries_per_minute` by default
+
 ### What was built
 
 Four slices built this file: the table and the query limit, the two resolution limits, the

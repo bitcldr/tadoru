@@ -10522,3 +10522,67 @@ FW-C-001 to FW-C-004 and A341-001 to A341-012. The landing fixes the number.
   - `manual/configuration.md`, `manual/api.md`, `manual/observability.md`,
     `manual/troubleshooting.md`, `manual/encrypted-dns.md`, `manual/cli.md` and
     `manual/dns-client.md` change with the tasks of the feature file.
+
+## ADR-342: An access list takes deny entries, the longest prefix decides, and a refusal of a whole family reads the allow entries (extends ADR-060 and ADR-089, and supersedes part of `08-encrypted-transports/02-doh.md`)
+
+Decided 2026-11-06 by Zeus (decisions 309 and 310) and by the maintainer (decision 321), for
+`11-console-parity/06-transport-settings.md`. The maintainer was away for decisions 309 and 310, and
+Zeus listed them for the maintainer's review. The reviews are TS-P-001 to TS-P-014, TS-A-001 to
+TS-A-017, TS-C-001 to TS-C-002 and A342-001 to A342-008. The landing fixes the number.
+
+- **Context:**
+  - The console of the reference server takes a deny entry in a list of addresses. An operator who
+    allows `10.0.0.0/8` today cannot leave out one subnet of it without writing every other subnet
+    by hand.
+  - Today `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` hold allow
+    entries alone, and an address is in a list where an entry holds it. ADR-060 gives
+    `encrypted_allow_recursion` the rules of `allow_recursion`.
+  - ADR-089 point 1 refuses an `api_trust` whose entries together hold every address of a family,
+    the rule of `proxy_protocol_from`. `trusted_proxies` in `config/src/node.rs` applies it through
+    `holds_every_address`. With a deny entry, `["0.0.0.0/0", "!192.168.0.0/16"]` trusts every
+    machine of the internet but one range, in two entries.
+  - `http_trust` has no such refusal (`08-encrypted-transports/02-doh.md`). A proxy in it names the
+    client of a DoH query, so a list that trusts a whole family lets any machine on a public DoH
+    listener name a LAN address. That gets past `encrypted_allow_recursion`, the client rules, the
+    bypass list of blocking, and the limits of each client.
+  - Two checks keep an ANAME owner from serving the data of a private route to a wider audience. One
+    is `no_private_aname_route_serves_a_wider_owner` in `config/src/cross_file.rs`, and its twin is
+    in `pipeline`. Each asks whether a recursion list covers the `query_from` of the zone, through
+    `IpNet::union_covers` on the allowed ranges.
+- **Decision:**
+  1. `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` take entries that
+     start with `!`.
+  2. For an address, the entry with the longest prefix that holds it decides, on its canonical form.
+     The order does not count.
+  3. An allow and a deny of one range, a deny that does not change the allowed set, and a list of
+     deny entries alone are refused.
+  4. The refusal of ADR-089 for `api_trust` reads the allow entries, with no deny applied. So a deny
+     entry cannot open the API to every proxy but a hole. A list with no deny entry gets the answer
+     of today.
+  5. `http_trust` gains the same refusal (decision 321). A list that trusts a whole family stops
+     loading.
+  6. The two checks of an ANAME read the allowed set, deny entries applied. A written deny entry
+     survives each write of a generation.
+  7. Every other list of client rules keeps its form. Among them are `rate_bypass`, `ecs_trust`,
+     `proxy_protocol_from`, `query_from` and the lists of a zone transfer.
+- **Rejected:**
+  - The first entry in the order of the file decides: a person who moves a row in the console then
+    changes what the list means.
+  - A refusal of a whole family that reads the allowed set: a deny of one small range then lets a
+    list trust the rest of the internet.
+  - Deny entries in the three lists that the item names, with `encrypted_allow_recursion` left out:
+    it is the same type as `allow_recursion` (ADR-060), and a list that takes `!` where its twin
+    refuses it is a trap.
+  - `http_trust` with no refusal of a whole family, as today: any machine on a public DoH listener
+    can then name a client of the LAN.
+- **Consequences:**
+  - ADR-060 holds: both recursion lists take the same entries and the same rules.
+  - ADR-089 holds, with its refusal read on the allow entries. The bound of 16 entries of
+    `api_trust` counts both kinds.
+  - `08-encrypted-transports/02-doh.md` says that `http_trust` takes the entries of every list of
+    client rules. A `node.toml` with `http_trust = ["0.0.0.0/0"]`, or two `/1` entries, loads today
+    and stops loading after the upgrade. The refusal names the setting, and
+    `manual/troubleshooting.md` gives its row, with the upgrade that causes it.
+  - `tadoru_core::AccessList` is one concrete type for the four lists (ADR-006).
+  - `manual/configuration.md`, `manual/api.md`, `manual/zones.md`, `manual/encrypted-dns.md` and
+    `manual/troubleshooting.md` change with the tasks of the feature file.

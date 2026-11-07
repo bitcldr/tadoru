@@ -140,6 +140,12 @@ refused.
 `http_trust` takes addresses and subnets, up to 64, through `check::not_a_mapped_range`, as
 every list of client rules does. `http_client_header` must be a valid header name.
 
+**Superseded in part by ADR-342:** the clause "as every list of client rules does". `http_trust`
+also takes deny entries, which start with `!`, and the entry with the longest prefix decides. A list
+whose allow entries hold every address of a family is refused, as `api_trust` and
+`proxy_protocol_from` are. So a list such as `["0.0.0.0/0"]`, which loads today, stops loading
+after the upgrade (`11-console-parity/06-transport-settings.md`, "Deny entries").
+
 No entry says whether a peer on `doh.sock` is trusted. The file mode of the socket decides who
 can connect, so whoever connects is the proxy.
 

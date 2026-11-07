@@ -502,9 +502,9 @@ entry gets the same answer as today, so no list that loads today stops loading.
 
 **`http_trust` gains the same refusal (decision 321).** A header from a trusted proxy names the
 client of a DoH query. A list that trusts a whole family lets any machine on a public DoH listener
-name a LAN address. That gets past `allow_recursion` and the limits of each client. So `http_trust`
-refuses, as `api_trust` and `proxy_protocol_from` do, a list whose allow entries hold every address
-of a family.
+name a LAN address. That gets past `encrypted_allow_recursion`, the client rules, the bypass list of
+blocking, and the limits of each client (review A342-001). So `http_trust` refuses, as `api_trust`
+and `proxy_protocol_from` do, a list whose allow entries hold every address of a family.
 
 - This is a change for a list that loads today. A `node.toml` with `http_trust = ["0.0.0.0/0"]`, or
   two `/1` entries, stops loading after the upgrade. The refusal names the setting and says to name
@@ -545,8 +545,11 @@ entry leaves out a proxy.
 
 **Why four lists.** The item names three. `encrypted_allow_recursion` is the same type as
 `allow_recursion` (ADR-060), so it reads the same entries. A list that takes `!` where its twin
-refuses it is a trap. `rate_bypass`, `ecs_trust` and `proxy_protocol_from` keep their form. Each is
-a short list of named hosts, and nobody asked for a deny entry there.
+refuses it is a trap. Every other list of client rules keeps its form. Among them are `rate_bypass`,
+`ecs_trust`, `proxy_protocol_from`, `query_from` and the lists of a zone transfer (review A342-003).
+Each of the first three is a short list of named hosts, and nobody asked for a deny entry there.
+`query_from` is the inner side of the checks of an ANAME. A `!` there needs the allowed set on both
+sides of those checks.
 
 **The schema and the console.** The schema of each list says that an entry can start with `!`. The
 console shows a row with the choice "Allow" or "Deny", and writes the `!` itself
@@ -607,8 +610,9 @@ The health answer shows each entry of `listen` as it is written, with its device
 ### The ADR this feature needs
 
 Task 2 writes ADR-342, after ADR-341 of feature 05. Its title: "An access list takes deny entries,
-the longest prefix decides, and a refusal of a whole family reads the allow entries". It extends
-ADR-060 and ADR-089. Its points:
+the longest prefix decides, and a refusal of a whole family reads the allow entries (extends ADR-060
+and ADR-089, and supersedes part of `08-encrypted-transports/02-doh.md`)". That file takes a list
+that holds every address of a family in `http_trust` today. Point 5 refuses such a list. Its points:
 
 1. `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` take entries that
    start with `!`.
@@ -621,7 +625,8 @@ ADR-060 and ADR-089. Its points:
 5. `http_trust` gains the same refusal. A list that trusts a whole family stops loading.
 6. The two checks of an ANAME read the allowed set, deny entries applied. A written deny entry
    survives each write of a generation.
-7. `rate_bypass`, `ecs_trust` and `proxy_protocol_from` keep their form.
+7. Every other list of client rules keeps its form. Among them are `rate_bypass`, `ecs_trust`,
+   `proxy_protocol_from`, `query_from` and the lists of a zone transfer.
 
 The rest needs no ADR. The payload sizes, the waits, the socket options and the limits are settings.
 The buffers and the backlog apply to the sockets that run. Linux takes a buffer on a bound socket,
@@ -663,7 +668,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
 400 changed lines of code and docs, with its tests on top. The estimate of each is in brackets.
 
 - [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
-- [ ] 2. Docs: ADR-342 in `docs/00-project/02-decisions.md`. In the same commit, the open task of
+- [x] 2. Docs: ADR-342 in `docs/00-project/02-decisions.md`. In the same commit, the open task of
       `01-wire-format-and-transports/05-udp-transport.md` names this file, and its old line of a
       default of 2 MB says that the kernel default stays.
       `05-recursive-resolver/07-rate-limiting.md` names the three settings of its limits. [about
@@ -685,7 +690,8 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       and `encrypted_allow_recursion` take `!`. `allowed()` becomes `entries()`. The writer of
       `node.toml` writes each entry with its sign. Both checks of an ANAME call `covers`.
       `manual/configuration.md`, `manual/zones.md`, and the refusals in `manual/troubleshooting.md`.
-      Tests:
+      `09-authoritative-zones/03-aname.md`, "Design": the rule of coverage reads the allowed set,
+      deny entries applied (review A342-008). Tests:
       - a write and a read of a generation keep every deny entry
       - a denied subnet inside the `query_from` of an owner: both checks refuse the private route
       - an allow inside that denied subnet: the checks still refuse where a hole stays, and pass

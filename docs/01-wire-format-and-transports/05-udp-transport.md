@@ -139,9 +139,10 @@ on itself.
 
 - Listen addresses come from the config snapshot; the listener manager reconciles
   actual sockets against desired state on config change (hot reload, phase 03 doc).
-- Socket receive/send buffer sizes (`SO_RCVBUF`/`SO_SNDBUF`) configurable; defaults
-  2 MB - drops under burst show up as `dns_udp_kernel_drops_total` in metrics (read
-  from /proc/net/udp on Linux, see "Metrics of a worker").
+- Socket receive/send buffer sizes (`SO_RCVBUF`/`SO_SNDBUF`) become settings with
+  `11-console-parity/06-transport-settings.md`. Absent, the kernel default stays. A revision applies
+  them to the sockets that run. Drops under burst show up as `dns_udp_kernel_drops_total` in metrics
+  (read from /proc/net/udp on Linux, see "Metrics of a worker").
 - Port 53 needs privilege: bind before dropping privileges, or
   `CAP_NET_BIND_SERVICE` on Linux (packaging, phase 04).
 
@@ -235,8 +236,9 @@ which runs no more code, so the read would need a guard that blocks in `Drop`.
 - [x] Metrics per worker: datagrams received and dropped, and the kernel's own
       drop counter. Tracked in `09-observability-skeleton.md`, which owns the
       whole metric set. See "Metrics of a worker" above. The kernel counter is Linux only.
-- [ ] Socket buffer sizes (`SO_RCVBUF` and `SO_SNDBUF`) from configuration. Phase 03 built the
-      configuration, so this waits on nothing but a reason to set them.
+- [ ] Socket buffer sizes (`SO_RCVBUF` and `SO_SNDBUF`) from configuration.
+      `11-console-parity/06-transport-settings.md` builds it, as `udp_receive_buffer_kib` and
+      `udp_send_buffer_kib`.
 
 ## Testing
 
