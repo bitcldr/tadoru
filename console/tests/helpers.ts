@@ -285,3 +285,26 @@ export function english(key: string): unknown {
   const messages: unknown = JSON.parse(readFileSync(join(ROOT, "i18n/locales/en/common.json"), "utf8"))
   return key.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], messages)
 }
+
+// The rows of the tables "Words on the screen" of a feature file whose last
+// column, "Task", names the task that adds or changes each key, as triples of
+// a key, its English text and its task. A table of changed keys has a column
+// "Old file" before "Task", so the task is the last cell of each row, the
+// third or the fourth.
+export function taskWordsTable(
+  docPath: string,
+  text = readFileSync(join(ROOT, docPath), "utf8"),
+): [string, string, string][] {
+  const section = text.split("### Words on the screen")[1]?.split("\n## ")[0] ?? ""
+  return section
+    .split("\n")
+    .filter((line) => line.startsWith("|"))
+    .map((line): [string, string, string] => {
+      const cells = line
+        .split(/(?<!\\)\|/)
+        .slice(1, -1)
+        .map((cell) => cell.trim().replaceAll("`", "").replaceAll("\\|", "|"))
+      return [cells[0] ?? "", cells[1] ?? "", cells.at(-1) ?? ""]
+    })
+    .filter(([key]) => key !== "Key" && !/^-+$/.test(key))
+}

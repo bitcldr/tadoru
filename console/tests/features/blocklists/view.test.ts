@@ -13,7 +13,9 @@ import {
   isNotRunning,
   lastReadTime,
   passPhrase,
+  rowLabels,
   rowLines,
+  ruleParts,
   stateInfoKey,
   stateOf,
   totalsOf,
@@ -92,13 +94,36 @@ test("attemptOf gives the word of each state of the last pass", () => {
 // "Refused" does not say what was refused, or whether the list still
 // blocks, so it alone has a tip, in the State column and under "Last read".
 test("stateInfoKey gives a tip to Refused alone", () => {
-  assert.equal(stateInfoKey(stateOf(source({ state: "refused" }))), "blocklists.stateInfo.refused")
-  assert.equal(stateInfoKey(attemptOf({ state: "refused", at: AT })), "blocklists.attemptInfo.refused")
-  for (const state of ["ok", "empty"] as const) assert.equal(stateInfoKey(stateOf(source({ state }))), null)
-  for (const state of ["read", "unchanged", "recompiled", "unreachable", "failed"] as const) {
-    assert.equal(stateInfoKey(attemptOf({ state, at: AT })), null)
+  assert.equal(stateInfoKey(stateOf(source({ state: "refused" })), "block"), "blocklists.stateInfo.refused")
+  assert.equal(stateInfoKey(attemptOf({ state: "refused", at: AT }), "block"), "blocklists.attemptInfo.refused")
+  for (const action of ["block", "allow"] as const) {
+    for (const state of ["ok", "empty"] as const) assert.equal(stateInfoKey(stateOf(source({ state })), action), null)
+    for (const state of ["read", "unchanged", "recompiled", "unreachable", "failed"] as const) {
+      assert.equal(stateInfoKey(attemptOf({ state, at: AT }), action), null)
+    }
+    assert.equal(stateInfoKey(attemptOf(undefined), action), null)
   }
-  assert.equal(stateInfoKey(attemptOf(undefined)), null)
+})
+
+// A list that allows blocks nothing, so the tip of its "Refused" in the
+// State column says that its names can be blocked. "Refused" of the last
+// read keeps its tip.
+test("stateInfoKey gives the tip of an allow list to its Refused state", () => {
+  assert.equal(stateInfoKey(stateOf(source({ state: "refused" })), "allow"), "blocklists.stateInfo.refusedAllow")
+  assert.equal(stateInfoKey(attemptOf({ state: "refused", at: AT }), "allow"), "blocklists.attemptInfo.refused")
+})
+
+test("rowLabels gives Allows names to an allow entry alone", () => {
+  assert.deepEqual(rowLabels({ id: "fixes", action: "allow" }), [{ key: "blocklists.label.allows", values: {} }])
+  assert.deepEqual(rowLabels({ id: "ads", action: "block" }), [])
+  assert.deepEqual(rowLabels({ id: "ads", action: null }), [])
+  assert.deepEqual(rowLabels({ id: "ads" }), [])
+})
+
+test("rowLabels names an action that the console does not know", () => {
+  assert.deepEqual(rowLabels({ id: "later", action: "redirect" }), [
+    { key: "blocklists.label.actionOther", values: { action: "redirect" } },
+  ])
 })
 
 test("attemptOf gives the word of the server for a state that it does not know", () => {
@@ -149,15 +174,56 @@ test("totalsOf sums the lists, the rules and the bytes", () => {
     source({ id: "light", serving: serving(572, 200_000) }),
     source({ id: "far-away", state: "empty" }),
   ]
-  assert.deepEqual(totalsOf(sources), { lists: 3, rules: 224_572, bytes: 5_200_000 })
+  const totals = totalsOf(sources)
+  assert.deepEqual(totals, { lists: 3, rules: 224_572, bytes: 5_200_000, byAction: null })
+  assert.deepEqual(ruleParts(totals), [{ key: "blocklists.totalRules", values: { count: 224_572 } }])
+})
+
+test("totalsOf sums the rules by action where a list allows", () => {
+  const sources = [
+    source({ serving: serving(224_572, 5_200_000) }),
+    source({ id: "fixes", action: "allow", serving: serving(1_240, 40_000) }),
+    source({ id: "far-away", state: "empty" }),
+  ]
+  const totals = totalsOf(sources)
+  assert.deepEqual(totals, {
+    lists: 3,
+    rules: 225_812,
+    bytes: 5_240_000,
+    byAction: { block: 224_572, allow: 1_240 },
+  })
+  assert.deepEqual(ruleParts(totals), [
+    { key: "blocklists.totalBlockRules", values: { count: 224_572 } },
+    { key: "blocklists.totalAllowRules", values: { count: 1_240 } },
+  ])
+})
+
+// The rules of an action that a newer server sends count in the sum, and in
+// neither part of the header. A report with no action blocks.
+test("totalsOf splits the rules where a list has another action, and counts its rules in neither part", () => {
+  const later = source({ id: "later", action: laterWord("redirect"), serving: serving(5, 50) })
+  const old = { ...source({ id: "old", serving: serving(7, 70) }), action: undefined } as unknown as SourceReport
+  const totals = totalsOf([source({ serving: serving(10, 100) }), later, old])
+  assert.deepEqual(totals, { lists: 3, rules: 22, bytes: 220, byAction: { block: 17, allow: 0 } })
+  assert.equal(totalsOf([old]).byAction, null)
+})
+
+test("an allow list that serves nothing still splits the rules by action", () => {
+  const totals = totalsOf([source({ serving: serving(10, 100) }), source({ id: "fixes", action: "allow" })])
+  assert.deepEqual(totals.byAction, { block: 10, allow: 0 })
 })
 
 test("totalsOf counts a source that serves nothing as a list with no rules", () => {
-  assert.deepEqual(totalsOf([source({ state: "empty", serving: null })]), { lists: 1, rules: 0, bytes: 0 })
+  assert.deepEqual(totalsOf([source({ state: "empty", serving: null })]), {
+    lists: 1,
+    rules: 0,
+    bytes: 0,
+    byAction: null,
+  })
 })
 
 test("totalsOf gives zeros with no source", () => {
-  assert.deepEqual(totalsOf([]), { lists: 0, rules: 0, bytes: 0 })
+  assert.deepEqual(totalsOf([]), { lists: 0, rules: 0, bytes: 0, byAction: null })
 })
 
 test("rowLines gives the problem, the same list, the unsaved list and the interval, in order", () => {

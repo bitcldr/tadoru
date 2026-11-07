@@ -1,7 +1,8 @@
 // The rules of the blocklists page: the word and the color of each state, the
 // totals of the header, the lines under a row, the counts of "Details", the
 // question of "Accept this copy" and the toast after a pass. The design is in
-// docs/03-filter/02-blocklists.md. The component calls `t`, so this file
+// docs/03-filter/02-blocklists.md, and what a list that allows changes is in
+// docs/07-parity/03-blocklists.md, under "What the list does". The component calls `t`, so this file
 // gives keys of common.json and no English. The server gives each time in
 // seconds since the Unix epoch.
 import type { PassAnswer, SourceReport } from "../../lib/api/blocklists.ts"
@@ -9,6 +10,7 @@ import type { Result } from "../../lib/api/client.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import { formatDayClock } from "../../lib/format.ts"
 import { hoursOrMinutes, SECOND_MS } from "../../lib/hours.ts"
+import type { Entry } from "../../lib/drafts/list-changes.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 
 type Serving = NonNullable<SourceReport["serving"]>
@@ -18,7 +20,15 @@ type Unread = Counts["unread"]
 
 export type StateWord = Phrase & { color: "pine" | "crimson" | "ochre" }
 
-export type Totals = { lists: number; rules: number; bytes: number }
+// `byAction` sums the rules of the lists that block and of the lists that
+// allow. It is null where every list blocks, so the header says "rules" as
+// before. `rules` sums the rules of every list.
+export type Totals = {
+  lists: number
+  rules: number
+  bytes: number
+  byAction: { block: number; allow: number } | null
+}
 
 // One line under a row. A `server` line holds the words of the server as
 // they come. A `phrase` line is a text of common.json.
@@ -57,13 +67,38 @@ export function stateOf(source: SourceReport): StateWord {
 // The tip of a word of the State column or of the last read, as a key of
 // common.json, or null for a word that needs none. "Refused" alone has a tip,
 // because it does not say what was refused, and whether the list still blocks.
+// The tip of "Refused" in the State column follows the action of the list,
+// because a list that allows blocks nothing.
 const STATE_INFO: Readonly<Record<string, string>> = {
   "blocklists.stateOf.refused": "blocklists.stateInfo.refused",
   "blocklists.attempt.refused": "blocklists.attemptInfo.refused",
 }
 
-export function stateInfoKey(word: Phrase): string | null {
+export function stateInfoKey(word: Phrase, action: SourceReport["action"]): string | null {
+  if (word.key === "blocklists.stateOf.refused" && action === "allow") return "blocklists.stateInfo.refusedAllow"
   return STATE_INFO[word.key] ?? null
+}
+
+// The labels beside the id of a row, from the entry of the draft. A list
+// that allows says so. A list that blocks has no label, because a list
+// blocks by default. An action that a newer server writes shows as it comes.
+export function rowLabels(entry: Entry): Phrase[] {
+  const { action } = entry
+  if (action === "allow") return [{ key: "blocklists.label.allows", values: {} }]
+  if (typeof action === "string" && action !== "block") {
+    return [{ key: "blocklists.label.actionOther", values: { action } }]
+  }
+  return []
+}
+
+// The rules of the header line: "224,572 rules" where every list blocks,
+// else "224,572 block rules" and "1,240 allow rules".
+export function ruleParts(totals: Totals): Phrase[] {
+  if (totals.byAction === null) return [{ key: "blocklists.totalRules", values: { count: totals.rules } }]
+  return [
+    { key: "blocklists.totalBlockRules", values: { count: totals.byAction.block } },
+    { key: "blocklists.totalAllowRules", values: { count: totals.byAction.allow } },
+  ]
 }
 
 const ATTEMPT_STATES = new Set(["read", "unchanged", "recompiled", "refused", "unreachable", "failed"])
@@ -90,14 +125,26 @@ export function fetchedPhrase(serving: Serving | null | undefined): Phrase | nul
 
 // The totals of the header. A rule in two lists counts twice, as on the
 // overview card. A source that serves nothing adds no rules and no bytes.
+// The rules of each action add up apart, and `byAction` shows where a list
+// does not block. A report with no action comes from a server before the
+// action, so it blocks. The rules of an action that a newer server sends
+// count in `rules` and in neither part, as the rules of a row with no report
+// count in neither. Its row names the action.
 export function totalsOf(sources: readonly SourceReport[]): Totals {
   let rules = 0
   let bytes = 0
+  const byAction = { block: 0, allow: 0 }
+  let split = false
   for (const source of sources) {
-    rules += source.serving?.rules ?? 0
+    const count = source.serving?.rules ?? 0
+    const sent: string | undefined = source.action
+    const action = sent ?? "block"
+    rules += count
     bytes += source.serving?.bytes ?? 0
+    if (action === "block" || action === "allow") byAction[action] += count
+    if (action !== "block") split = true
   }
-  return { lists: sources.length, rules, bytes }
+  return { lists: sources.length, rules, bytes, byAction: split ? byAction : null }
 }
 
 // The lines under a row, only those that apply, in this order: the problem

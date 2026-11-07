@@ -1809,6 +1809,10 @@
     "totalRules": "{{count, number}} rules",
     "totalSize": "{{size}} in memory",
     "totalRules_one": "{{count, number}} rule",
+    "totalBlockRules": "{{count, number}} block rules",
+    "totalBlockRules_one": "{{count, number}} block rule",
+    "totalAllowRules": "{{count, number}} allow rules",
+    "totalAllowRules_one": "{{count, number}} allow rule",
     "readAgain": "Read again",
     "list": "List",
     "state": "State",
@@ -1832,7 +1836,8 @@
       "none": "Not read yet"
     },
     "stateInfo": {
-      "refused": "The list blocks nothing now. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails \"Fewest rules\", which asks for 100 by default."
+      "refused": "The list blocks nothing now. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails \"Fewest rules\", which asks for 100 by default.",
+      "refusedAllow": "The list allows nothing now, so other lists can block its names. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails \"Fewest rules\", which asks for 100 by default."
     },
     "attemptInfo": {
       "refused": "A check of the server refused the copy of the last read. The list keeps the copy that it served before, if it has one. The line under the row says which check. For example, an error page of a proxy in place of the list holds too many lines that are not names."
@@ -1927,6 +1932,7 @@
     "reviewAbout": "\"Save changes\" sends the new list of blocklists to the server.",
     "askRemove": "Remove {{id}}?",
     "askRemoveDetail": "After the save, the server stops blocking the names of this list.",
+    "askRemoveDetailAllow": "After the save, the server stops allowing the names of this list, so other lists can block them.",
     "askRemoveGroups_one": "The group {{groups}} names this list. The server refuses the save until it stops naming it.",
     "askRemoveGroups": "The groups {{groups}} name this list. The server refuses the save until they stop naming it.",
     "mark": {
@@ -1935,16 +1941,26 @@
       "moved": "moved",
       "removed": "removed"
     },
+    "label": {
+      "allows": "Allows names",
+      "actionOther": "Action {{action}}"
+    },
     "dialog": {
       "newTitle": "Add a list",
       "editTitle": "Change {{id}}",
-      "about": "A list that the server reads and blocks from. Nothing goes to the server before \"Save changes\".",
+      "about": "A list that the server reads and blocks from.",
+      "aboutAllow": "A list that the server reads. It answers each name of the list as usual, whatever another list blocks.",
       "id": "Name",
       "where": "Where the list is",
       "url": "A web address",
       "path": "A file in the configuration folder",
       "urlLabel": "Web address",
       "pathLabel": "File",
+      "action": "What the list does",
+      "actionOf": {
+        "block": "Block these names",
+        "allow": "Allow these names"
+      },
       "format": "Read as",
       "formatOf": {
         "auto": "Find the format of each line",
@@ -1956,6 +1972,7 @@
         "global": "Blocks of every list"
       },
       "subtree": "Block the names under each name",
+      "subtreeAllow": "Allow the names under each name",
       "refresh": "Read every",
       "checks": "Checks of a new copy",
       "idTaken": "Another list has this name.",
@@ -1971,17 +1988,19 @@
         "id": "Lower case letters, digits and hyphens, 40 at most. The query log names each block by it.",
         "url": "The address of the list. It must start with https://, so that nobody on the way can change the list. For example, https://example.com/lists/ads.txt.",
         "path": "A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already.",
+        "action": "\"Block these names\" blocks each name of the list. \"Allow these names\" answers each name of the list as usual, for each group that uses the list. Another list and your own blocked names do not change that. For example, a list of the names of shops that ads lists break.",
         "format": "How the server reads the lines of the list. \"Find the format of each line\" reads plain names, hosts lines such as 0.0.0.0 ads.example.com, and Adblock Plus rules such as ||ads.example.com^. \"Adblock Plus\" reads only Adblock Plus rules and counts the other lines, so a list that changed its format shows in the counts of \"Details\". Most lists work with the first choice.",
         "exceptions": "An allow rule of a list is a line such as @@||good.example.com^. With \"Blocks of this list only\", it cancels only the blocks of this list. With \"Blocks of every list\", it cancels the blocks of all lists, so pick it only for a list that you trust. For example, an ads list can then allow a name that a malware list blocks.",
         "subtree": "A rule for example.com also blocks ads.example.com.",
+        "subtreeAllow": "A rule for example.com also allows ads.example.com and every other name under it. For example, a fix for a shop allows its image servers too.",
         "refresh_hours": "Hours between two reads of this list, from 1 to 8760. A number here wins over the time that the list names itself. Empty takes \"Read the lists every\" of the Blocking settings, 24 hours by default, and then a list that names a shorter time of its own is read more often. For example, 6 reads the list four times a day.",
         "max_source_bytes": "The most bytes that one copy of this list can hold. The server refuses a larger copy, and the list keeps its old copy. Empty takes \"Largest copy\" of the Blocking settings, 64 MiB by default. For example, 134217728 is 128 MiB, the highest value.",
         "max_invalid_percent": "How much of a copy can be lines that are not names. Empty takes \"Most unreadable lines\" of the Blocking settings, 20 percent by default, and 100 turns the check off. For example, an error page of a proxy in place of the list is many such lines, so the server refuses it.",
-        "min_rules": "The fewest block rules that a copy of this list must give. Empty takes \"Fewest rules\" of the Blocking settings, 100 by default. For example, a small list of 40 names needs 40 or less here.",
+        "min_rules": "The fewest rules of its action that a copy of this list must give: block rules for a list that blocks, and allow rules for a list that allows. Empty takes \"Fewest rules\" of the Blocking settings, 100 by default. For example, a small list of 40 names needs 40 or less here.",
         "min_share_percent": "How much of the rules of the old copy a new copy must still hold. Empty takes \"Least share of the old copy\" of the Blocking settings, 50 percent by default, and 0 turns the check off. For example, with 50, a copy that lost more than half of its names overnight is refused.",
         "max_compiled_bytes": "The most memory that the rules of this list can take, after the server builds them from the copy. Empty takes \"Largest compiled set\" of the Blocking settings, 256 MiB by default, which is also the highest value. For example, a list of 2.4 million names takes about 50 MiB.",
         "max_count_drift_percent": "How far a copy can fall short of the count of rules that its own header gives. Empty takes \"Most rules short of the count\" of the Blocking settings, 5 percent by default, and 100 turns the check off. For example, a download that stopped half way falls short, so the server refuses it.",
-        "min_rules_path": "The fewest block rules a copy must hold. Empty means 1 for a file."
+        "min_rules_path": "The fewest rules of its action that a copy must hold. Empty means 1 for a file."
       }
     }
   },

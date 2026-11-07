@@ -8,6 +8,7 @@ import { test } from "node:test"
 
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
 import { refreshAllSummary, type RunOutcome } from "../../../features/blocklists/refresh-run.ts"
+import { actionWords } from "../../../features/blocklists/sources.ts"
 import {
   acceptQuestion,
   attemptOf,
@@ -15,7 +16,9 @@ import {
   fetchedPhrase,
   intervalPhrase,
   passPhrase,
+  rowLabels,
   rowLines,
+  ruleParts,
   stateInfoKey,
   stateOf,
   unreadParts,
@@ -134,7 +137,19 @@ test("each key that the helpers give has a text", () => {
       attemptOf({ state: state as never, at: 1 }),
     ),
     attemptOf(undefined),
-    ...[stateOf(source), attemptOf(source.last_attempt)].map((word) => ({ key: stateInfoKey(word) ?? "", values: {} })),
+    ...(["block", "allow"] as const).flatMap((action) =>
+      [stateOf(source), attemptOf(source.last_attempt)].map((word) => ({
+        key: stateInfoKey(word, action) ?? "",
+        values: {},
+      })),
+    ),
+    ...rowLabels({ id: "tiny", action: "allow" }),
+    ...rowLabels({ id: "tiny", action: "redirect" }),
+    ...ruleParts({ lists: 2, rules: 3, bytes: 40, byAction: null }),
+    ...ruleParts({ lists: 2, rules: 3, bytes: 40, byAction: { block: 3, allow: 0 } }),
+    ...(["block", "allow"] as const).flatMap((action) =>
+      Object.values(actionWords(action)).map((key) => ({ key, values: {} })),
+    ),
     ...lines,
     intervalPhrase(480),
     fetchedPhrase(source.serving),

@@ -2,11 +2,19 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
-import { aboutDevices, initialSources, joinRows, takenIds } from "../../../features/blocklists/edits.ts"
+import {
+  aboutDevices,
+  initialSources,
+  joinRows,
+  readEntry,
+  removalAction,
+  takenIds,
+} from "../../../features/blocklists/edits.ts"
 import { keyMaker } from "../../../lib/drafts/list-changes.ts"
 import {
   addEntry,
   draftOf,
+  editEntry,
   type ListsState,
   removeEntry,
   rowsOf,
@@ -63,4 +71,37 @@ test("a refusal about clients.toml links to the Devices page", () => {
   assert.equal(aboutDevices({ problem: { ...problem, file: "/srv/config/clients.toml" }, key: null }), true)
   assert.equal(aboutDevices({ problem: { ...problem, file: "/srv/config/blocking.toml" }, key: null }), false)
   assert.equal(aboutDevices(null), false)
+})
+
+test("readEntry gives the entry of the read, and none for a source that the draft added", () => {
+  let state = read()
+  const [a] = draftOf(state, "source").list
+  assert.ok(a)
+  state = editEntry(state, "source", a.key, { ...A, action: "allow" })
+  assert.deepEqual(readEntry(state, a.key), A)
+  state = addEntry(state, "source", { id: "d", url: "https://d.example/l" }, keyMaker("new"))
+  const added = draftOf(state, "source").added[0]
+  assert.ok(added)
+  assert.equal(readEntry(state, added), undefined)
+  assert.equal(readEntry(state, "gone"), undefined)
+})
+
+// The question of "Remove" says what the list does now, and an edit in the
+// draft does not serve before the save.
+test("removalAction takes the read, else the report, and the draft only for an added source", () => {
+  const allowA = { ...A, action: "allow" }
+  let state = read([allowA, B])
+  const [a, b] = draftOf(state, "source").list
+  assert.ok(a && b)
+  state = editEntry(state, "source", a.key, { ...allowA, action: null })
+  state = editEntry(state, "source", b.key, { ...B, action: "allow" })
+  assert.equal(removalAction(state, a.key, null), "allow")
+  assert.equal(removalAction(state, b.key, null), "block")
+  const report = { id: "x", action: "allow" } as SourceReport
+  assert.equal(removalAction(state, "gone", report), "allow")
+  assert.equal(removalAction(state, "gone", null), "block")
+  state = addEntry(state, "source", { id: "d", url: "https://d.example/l", action: "allow" }, keyMaker("new"))
+  const added = draftOf(state, "source").added[0]
+  assert.ok(added)
+  assert.equal(removalAction(state, added, { id: "d", action: "block" } as SourceReport), "allow")
 })

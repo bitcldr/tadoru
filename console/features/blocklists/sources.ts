@@ -1,9 +1,13 @@
 // The members of one [[source]] of blocking.toml, the inputs of its dialog,
 // and the entry that the dialog gives back. A test holds the members to the
 // schema BlockingSource of tests/fixtures/openapi.json. The design is in
-// docs/03-filter/02-blocklists.md, under "Change the sources" (ADR-040).
+// docs/03-filter/02-blocklists.md, under "Change the sources" (ADR-040), and
+// the action of a source in docs/07-parity/03-blocklists.md, under "What the
+// list does".
 
+import { hasField } from "../../lib/api/capabilities.ts"
 import type { DevicePolicy } from "../../lib/api/devices.ts"
+import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
 
@@ -33,6 +37,7 @@ export const SOURCE_MEMBERS: readonly SourceMember[] = [
   { key: "id", kind: "text", required: true },
   { key: "url", kind: "text" },
   { key: "path", kind: "text" },
+  { key: "action", kind: "choice", choices: ["block", "allow"], fallback: "block" },
   { key: "subtree", kind: "switch", fallback: true },
   { key: "exceptions", kind: "choice", choices: ["source", "global"], fallback: "source" },
   { key: "format", kind: "choice", choices: ["auto", "abp"], fallback: "auto" },
@@ -43,6 +48,42 @@ export const SOURCE_MEMBERS: readonly SourceMember[] = [
 // Where the list is: a web address or a file in the configuration folder.
 export type Where = "url" | "path"
 
+// What the list does: it blocks its names, or it allows them.
+export type Action = "block" | "allow"
+
+// The form offers "What the list does" only where the server knows the key.
+// An older server refuses a key that it does not know (ADR-007).
+export function offersAction(spec: OpenApiDocument): boolean {
+  return hasField(spec, "BlockingSource", "action")
+}
+
+// The action of an entry, or of the inputs of the form. A source with no
+// action, or with a word that the console does not know, blocks.
+export function actionOf(value: unknown): Action {
+  return value === "allow" ? "allow" : "block"
+}
+
+// The keys of the words of the form and of the question of "Remove" that
+// follow the action, because an allow list blocks nothing.
+export type ActionWords = { about: string; subtree: string; subtreeHelp: string; askRemoveDetail: string }
+
+export function actionWords(action: Action): ActionWords {
+  if (action === "allow") {
+    return {
+      about: "blocklists.dialog.aboutAllow",
+      subtree: "blocklists.dialog.subtreeAllow",
+      subtreeHelp: "blocklists.dialog.help.subtreeAllow",
+      askRemoveDetail: "blocklists.askRemoveDetailAllow",
+    }
+  }
+  return {
+    about: "blocklists.dialog.about",
+    subtree: "blocklists.dialog.subtree",
+    subtreeHelp: "blocklists.dialog.help.subtree",
+    askRemoveDetail: "blocklists.askRemoveDetail",
+  }
+}
+
 // The inputs of the dialog: `where` and `origin` for the url or the path,
 // a boolean for a switch, and text for every other member.
 export type SourceInputs = Record<string, string | boolean>
@@ -51,8 +92,15 @@ export type Built = { ok: true; entry: Entry } | { ok: false; errors: Record<str
 
 const SETTABLE = SOURCE_MEMBERS.filter((member) => member.key !== "id" && member.key !== "url" && member.key !== "path")
 
-// The inputs of a source, or of a new one with no entry.
-export function sourceInputs(entry: Entry = {}): SourceInputs {
+// The members that take back the value of the read where the inputs equal
+// it, so a list turned to allow and back to block equals the read.
+const RESTORED = new Set(["action", "exceptions"])
+
+// The inputs of a source, or of a new one with no entry. `base` is the entry
+// of the read for the same source, or none for a source that the draft
+// added. An allow entry holds no `exceptions`, so its inputs take the pick of
+// the read, and a switch back to block shows it.
+export function sourceInputs(entry: Entry = {}, base?: Entry): SourceInputs {
   const path = typeof entry.path === "string" ? entry.path : null
   const url = typeof entry.url === "string" ? entry.url : ""
   const inputs: SourceInputs = {
@@ -65,6 +113,10 @@ export function sourceInputs(entry: Entry = {}): SourceInputs {
     if (member.kind === "switch") inputs[member.key] = typeof value === "boolean" ? value : member.fallback === true
     else if (member.kind === "choice") inputs[member.key] = typeof value === "string" ? value : String(member.fallback)
     else inputs[member.key] = typeof value === "number" ? String(value) : ""
+  }
+  const kept = base?.exceptions
+  if (actionOf(entry.action) === "allow" && (entry.exceptions ?? null) === null && typeof kept === "string") {
+    inputs.exceptions = kept
   }
   return inputs
 }
@@ -79,8 +131,20 @@ export function sourceInputs(entry: Entry = {}): SourceInputs {
 // not change it, and a new entry leaves it out at the default of the schema.
 // A source that the draft added (`added`) has no read to equal: on each edit
 // it leaves out a switch or a choice at its default, and the origin that the
-// user did not pick. The server checks the rest.
-export function sourceOf(inputs: SourceInputs, taken: readonly string[], before?: Entry, added = false): Built {
+// user did not pick. An allow source takes no `exceptions`: null where the
+// entry held the key, and no key for a new entry. The inputs keep the pick,
+// so a switch back to block loses nothing. `base` is the entry of the read,
+// as for sourceInputs: where the inputs of `action` or `exceptions` equal
+// the read, the entry takes the value of the read back, also null or no
+// key. So an edit in a second open that goes back to the read equals the
+// read. The server checks the rest.
+export function sourceOf(
+  inputs: SourceInputs,
+  taken: readonly string[],
+  before?: Entry,
+  added = false,
+  base?: Entry,
+): Built {
   const entry: Record<string, unknown> = { ...before }
   const errors: Record<string, Phrase> = {}
   if (before === undefined) {
@@ -96,8 +160,14 @@ export function sourceOf(inputs: SourceInputs, taken: readonly string[], before?
   else entry[where] = origin
   if (added) delete entry[other]
   else if (Object.hasOwn(entry, other)) entry[other] = null
+  const allow = actionOf(inputs.action) === "allow"
   for (const member of SETTABLE) {
     const old = before?.[member.key]
+    if (member.key === "exceptions" && allow) {
+      if (!added && Object.hasOwn(entry, member.key)) entry[member.key] = null
+      else delete entry[member.key]
+      continue
+    }
     if (member.kind === "whole") {
       const raw = text(inputs[member.key])
       if (raw === "") {
@@ -113,6 +183,11 @@ export function sourceOf(inputs: SourceInputs, taken: readonly string[], before?
     const value = member.kind === "switch" ? inputs[member.key] === true : text(inputs[member.key])
     if (added && value === member.fallback) {
       delete entry[member.key]
+      continue
+    }
+    if (base !== undefined && RESTORED.has(member.key) && value === shownValue(member, base[member.key])) {
+      if (Object.hasOwn(base, member.key)) entry[member.key] = base[member.key]
+      else delete entry[member.key]
       continue
     }
     if (value === old) continue
@@ -151,6 +226,12 @@ export type DevicesRead = { data: DevicePolicy | undefined; isSuccess: boolean; 
 export function shownGroups(id: string | null, read: DevicesRead): string[] {
   if (id === null || !read.isSuccess || read.isFetching || read.data === undefined) return []
   return groupsNaming(read.data, id)
+}
+
+// The value of a choice as the form shows it: the word of the entry, or the
+// default where the entry has none.
+function shownValue(member: SourceMember, value: unknown): string | boolean | undefined {
+  return typeof value === "string" ? value : member.fallback
 }
 
 function text(value: string | boolean | undefined): string {
