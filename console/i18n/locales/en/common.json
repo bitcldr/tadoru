@@ -150,6 +150,7 @@
     "defaultValue": "The default",
     "noRules": "The console cannot read the rules of the server. Limits, defaults and restart marks are missing.",
     "changed": "Changed",
+    "about": "About {{label}}",
     "on": "On",
     "off": "Off",
     "otherSettings": "Other settings",
@@ -620,7 +621,7 @@
         },
         "ns_ttl": {
           "label": "Lifetime of the NS records",
-          "short": "How long other servers keep the NS records of a zone that the console makes.",
+          "short": "The lifetime of the NS records that the server writes, where nothing else sets one.",
           "help": "An NS record names a name server of a zone: a server that answers for the names of the zone. The lifetime, or time to live, is how long other servers keep a copy of a record before they ask again. This setting gives the lifetime of the NS records of a zone that the console makes from its fields. It also gives the lifetime of NS records that you add without a lifetime at a name that has none yet, such as a delegation to a child zone. A new NS record beside the NS records of its name takes their lifetime, and the NS records that a zone already has keep their lifetime. A zone that sets its own lifetime of the NS records uses that. Name servers seldom change, so a long lifetime is usual, such as 86400 seconds (one day). Other servers then ask less often, but a change of a name server takes up to that long to reach them. If this setting is not set, NS records take the default time to live: the one of the zone, or else \"Default time to live\"."
         },
         "notify": {

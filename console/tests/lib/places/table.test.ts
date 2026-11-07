@@ -35,13 +35,16 @@ test("each setting of the table has one place, on the page and the tab that show
     const label = TABS[field.file].find((each) => each.id === tab)?.label
     assert.equal(entry?.trail[1], label, field.key)
     assert.equal(entry?.label, `settingsFields.${field.file}.${field.key}.label`)
-    assert.equal(entry?.help, `settingsFields.${field.file}.${field.key}.help`)
+    assert.deepEqual(entry?.help, [
+      `settingsFields.${field.file}.${field.key}.short`,
+      `settingsFields.${field.file}.${field.key}.help`,
+    ])
   }
 })
 
 test("each key of a label, a trail and a help has a text", () => {
   for (const entry of placeEntries()) {
-    for (const key of [entry.label, ...entry.trail, ...(entry.help ? [entry.help] : [])]) {
+    for (const key of [entry.label, ...entry.trail, ...(entry.help ?? [])]) {
       assert.equal(typeof text(key), "string", `${entry.id}: ${key}`)
     }
   }
@@ -114,7 +117,12 @@ test("the trail names the places above each place", () => {
 test("a place takes its words from the keys of the page", () => {
   const place = placesFor("viewer", t).find((each) => each.id === "setting:server:zones.ns_ttl")
   assert.equal(place?.label, text("settingsFields.server.zones.ns_ttl.label"))
-  assert.equal(place?.help, text("settingsFields.server.zones.ns_ttl.help"))
+  // The box matches the short text under the label and the whole help of
+  // the popup (decision 318).
+  assert.equal(
+    place?.help,
+    `${text("settingsFields.server.zones.ns_ttl.short")} ${text("settingsFields.server.zones.ns_ttl.help")}`,
+  )
   assert.equal(place?.key, "zones.ns_ttl")
   const page = placesFor("viewer", t).find((each) => each.id === "page:/zones/")
   assert.equal(page?.label, text("nav.zones"))

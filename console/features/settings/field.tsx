@@ -1,3 +1,4 @@
+import { RiInformationLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 
 import { ConflictChoice, conflictId } from "@/features/settings/conflict"
@@ -8,8 +9,10 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Popover, PopoverContent, PopoverDescription, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { useIsMobile } from "@/hooks/use-mobile"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"
@@ -36,13 +39,14 @@ type SettingProps = {
   onPick?: (key: string, pick: Choice) => void
 }
 
-// One setting of a form. It shows its label, its input, its help, the line
-// of its limits and its error, in that order (03-design-system.md). When the
-// form is 56rem wide or more, the row is a grid (ADR-025, ADR-065): the label
-// on the left and the input on the right, and under both the help, the
-// limits and the error across the row. A grid puts each part in its place,
-// so the order of the page stays the same. A changed field has a mark at the
-// left edge of the row in the color primary, and "Changed" for screen
+// One setting of a form. It shows its label with the button of its help,
+// its input, its short text, the line of its limits and its error, in that
+// order (03-design-system.md). When the form is 56rem wide or more, the row
+// has two columns (ADR-025, ADR-067): the label, the short text, the limits
+// and the error on the left, and the input on the right. A grid puts each
+// part in its column, so the order of the page stays the same. The whole
+// help opens from the button beside the label. A changed field has a mark at
+// the left edge of the row in the color primary, and "Changed" for screen
 // readers. A field in conflict shows both values above its input, and its
 // mark is ochre until the user picks one.
 export function Setting(props: SettingProps) {
@@ -50,6 +54,9 @@ export function Setting(props: SettingProps) {
   const { t } = useTranslation()
   const id = settingId(field)
   const names = `settingsFields.${field.file}.${field.key}`
+  const label = t(`${names}.label`)
+  const short = t(`${names}.short`)
+  const help = t(`${names}.help`)
   const limits = limitsText(field, t)
   const editable = writer && !field.readOnly
   const describedBy = `${id}-help`
@@ -59,15 +66,17 @@ export function Setting(props: SettingProps) {
     // The row takes the focus where the search box opens a setting with no
     // input (features/settings/use-find.ts), and its mark. Its label names it.
     <Field id={settingRowId(field)} aria-labelledby={`${id}-label`} className={cn(ROW, mark)}>
-      <FieldLabel
-        id={`${id}-label`}
-        htmlFor={editable && field.kind !== "table" ? id : undefined}
-        className={cn(LABEL, editable && field.kind !== "switch" && LABEL_BESIDE_INPUT)}
-      >
-        {t(`${names}.label`)}
-        {changed ? <span className="sr-only">{`, ${t("settings.changed")}`}</span> : null}
-      </FieldLabel>
-      <div className={CONTROL}>
+      {/* The button stays out of the label, so a click on the label still
+          focuses the input. Where the help is the short text alone, the row
+          has no button. */}
+      <div className={cn(LABEL, editable && field.kind !== "switch" && LABEL_BESIDE_INPUT)}>
+        <FieldLabel id={`${id}-label`} htmlFor={editable && field.kind !== "table" ? id : undefined}>
+          {label}
+          {changed ? <span className="sr-only">{`, ${t("settings.changed")}`}</span> : null}
+        </FieldLabel>
+        {help !== short ? <HelpTip label={label} help={help} /> : null}
+      </div>
+      <div className={cn(CONTROL, editable && field.kind === "switch" && SWITCH_BESIDE_LABEL)}>
         {editable && conflict !== undefined && onPick !== undefined ? (
           <ConflictChoice id={conflictId(id)} field={field} conflict={conflict} theirs={value} onPick={onPick} />
         ) : null}
@@ -102,7 +111,7 @@ export function Setting(props: SettingProps) {
       </div>
       <div className={TEXT}>
         <div id={describedBy} className="flex flex-col gap-0.5">
-          <FieldDescription>{t(`${names}.help`)}</FieldDescription>
+          <FieldDescription>{short}</FieldDescription>
           {limits ? <FieldDescription>{limits}</FieldDescription> : null}
         </div>
         {error ? (
@@ -150,21 +159,61 @@ function UseDefault({ field, value, input, onInput }: Pick<SettingProps, "field"
   )
 }
 
+// The button beside the label that opens the whole help of a setting, with
+// its context and its example (ADR-067). A tap, a click, Enter or Space opens
+// it, as the popup of a donut legend opens, and a pointer that only passes
+// over the form opens nothing. Escape closes it, and the focus goes back to
+// the button. Its name is "About" and the label, and the popup takes the
+// label as its title. The popup is 24rem wide, as the popup of a donut legend
+// is, and never wider than the screen. On a phone, it opens above the button
+// where it has room, so it does not cover the input under the label. A popup
+// taller than the screen scrolls inside.
+function HelpTip({ label, help }: { label: string; help: string }) {
+  const { t } = useTranslation()
+  const phone = useIsMobile()
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="text-muted-foreground"
+            aria-label={t("settings.about", { label })}
+          />
+        }
+      >
+        <RiInformationLine aria-hidden="true" className="size-4" />
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        side={phone ? "top" : "bottom"}
+        className="max-h-(--available-height) w-96 max-w-(--available-width) gap-2 overflow-y-auto p-3 text-sm"
+      >
+        <PopoverTitle className="font-semibold">{label}</PopoverTitle>
+        <PopoverDescription className="text-popover-foreground">{help}</PopoverDescription>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 // The classes of the row. Under 56rem of form (@4xl), the row is one
-// column, as wide as a line of text. From 56rem, the first line holds the
-// label in a column of 26rem and the input in the rest. The help, the limits
-// and the error go under both, across the row. They stop at 64rem, about 160
-// characters, so that a line of a very wide screen stays easy to follow back
-// to its start (ADR-065).
-// A thin line under each row leads the eye from the label to its input.
+// column, as wide as a line of text. From 56rem, the left column is about 60
+// characters of the short text, and the input fills the rest (ADR-025,
+// ADR-067). A thin line under each row leads the eye from the label to its
+// input.
 const ROW =
-  "max-w-3xl border-l-2 pl-3 @4xl:grid @4xl:max-w-none @4xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] @4xl:gap-x-8 @4xl:gap-y-2 @4xl:border-b @4xl:pb-6 @4xl:last:border-b-0 @4xl:last:pb-0"
-// A label beside an input starts lower, so that its line meets the middle
-// of the input. Beside a tall input, the label stays at the top.
-const LABEL = "@4xl:col-start-1 @4xl:row-start-1 @4xl:self-start"
-const LABEL_BESIDE_INPUT = "@4xl:pt-1.5"
-const CONTROL = "flex min-w-0 flex-col items-start gap-2 @4xl:col-start-2 @4xl:row-start-1"
-const TEXT = "flex flex-col gap-2 @4xl:col-span-2 @4xl:col-start-1 @4xl:row-start-2 @4xl:max-w-5xl"
+  "max-w-3xl border-l-2 pl-3 @4xl:grid @4xl:max-w-none @4xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] @4xl:grid-rows-[auto_1fr] @4xl:gap-x-8 @4xl:gap-y-1 @4xl:border-b @4xl:pb-6 @4xl:last:border-b-0 @4xl:last:pb-0"
+// The label and its button share a line as high as the button. Beside an
+// input, the line starts lower, so that it meets the middle of the input.
+// Beside a tall input, the label stays at the top.
+const LABEL = "flex min-h-6 items-center gap-1 @4xl:col-start-1 @4xl:row-start-1 @4xl:self-start"
+const LABEL_BESIDE_INPUT = "@4xl:pt-1"
+const CONTROL = "flex min-w-0 flex-col items-start gap-2 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1"
+// A switch is 18 px high, and the line of the label 24 px. The switch starts
+// 3 px lower, so the middles of the two meet.
+const SWITCH_BESIDE_LABEL = "@4xl:pt-0.75"
+const TEXT = "flex flex-col gap-2 @4xl:col-start-1 @4xl:row-start-2"
 
 type SettingInputProps = {
   id: string

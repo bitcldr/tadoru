@@ -10,7 +10,8 @@ export function settingId(field: Pick<Field, "file" | "key">): string {
   return `setting-${field.file}-${field.key.replace(".", "-")}`
 }
 
-// The id of the row of a setting: its label, its input and its help.
+// The id of the row of a setting: its label, its input, its short text and
+// its limits.
 export function settingRowId(field: Pick<Field, "file" | "key">): string {
   return `${settingId(field)}-row`
 }
