@@ -1025,7 +1025,7 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
   - Tests of `tests/features/blocklists/view.test.ts`: the totals with and without an allow list,
     and the labels of a row. `stateInfoKey` of "Refused" for a block list and for an allow list. The
     rows of task 1 in `parity-words.test.ts`.
-- [ ] 2. Move to the core what the upload and the import share with the zones page (ADR-048.3). A
+- [x] 2. Move to the core what the upload and the import share with the zones page (ADR-048.3). A
       `refactor` commit of about 200 lines.
   - The file field goes from `features/zones/zone-file-field.tsx` to
     `components/forms/file-field.tsx`. The caller gives its label, its help and its errors.
@@ -1033,6 +1033,19 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     The bound becomes an argument.
   - The save through a `Blob` goes from `features/zones/zone-page.tsx` to `lib/download.ts`.
   - The tests move with them, and the zones page does not change.
+  - As built: `FileField` takes the label, the help, the bound (`maxBytes`) and the error, a
+    `Phrase` or the words of the server. `zoneText` became `fileText(file, maxBytes)`, which also
+    runs the order of `importText`: no file, too large, then the read.
+    `fileValues(file, lang, maxBytes)` gives the name and the size, rounded up over the bound. So
+    the line of a chosen file over the bound now rounds up also where no error shows. Before, it
+    rounded up only with the error "too large". `errorKey` of `lib/phrase.ts` keys the move of the
+    focus, so a new `Phrase` at each render does not move it again.
+    `downloadText(text, fileName)` takes the page and `URL` as an argument with a default, so a
+    test runs it. The words
+    "Choose a file" and the line of the chosen file move from `zones.file.choose` and
+    `zones.file.chosen` to `forms.file.choose` and `forms.file.chosen`, in the table of
+    `01-foundation/04-feedback.md`. `fileProblem(error, file, lang)` of `features/zones/import.ts`
+    gives the words of a zone file.
 - [ ] 3. The column "Next read" (11.02 task 13). About 150 lines.
   - `nextReadOf`, `showsNextRead(spec)`, the column, its tip, and its line at 360 px.
   - Update `manual/blocklists.md`. Remove the rest of the row of the next refresh.

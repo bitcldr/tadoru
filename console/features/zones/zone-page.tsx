@@ -29,6 +29,7 @@ import { useZoneChange } from "@/features/zones/use-zone-change"
 import { exportChange, loadNextRecords, recordsQuery, recordsView, zoneQuery } from "@/features/zones/reads"
 import { keys as cacheKeys } from "@/lib/api/keys"
 import type { RecordLine } from "@/lib/api/zones"
+import { downloadText } from "@/lib/download"
 import { failed } from "@/lib/feedback/toast"
 import { type Phrase, textOf } from "@/lib/phrase"
 import type { ZonePending } from "@/features/zones/add"
@@ -419,9 +420,7 @@ function Records({ id, apex, editing, size, onSize, onTag, onRead, notice, onNot
   )
 }
 
-// Reads the zone file, then saves its text under `<name>.zone` through a Blob
-// and an object URL. The browser downloads the link by itself, so the policy
-// of the server (default-src 'self') does not meet it.
+// Reads the zone file, then saves its text under `<name>.zone`.
 function Download({ id, name, variant = "default" }: { id: string; name: string; variant?: "default" | "outline" }) {
   const { t } = useTranslation()
   const { mutateAsync, isPending: busy, reset } = useMutation(exportChange(id))
@@ -430,12 +429,7 @@ function Download({ id, name, variant = "default" }: { id: string; name: string;
     // The text goes to the file alone, not the cache.
     reset()
     if (!result.ok) return failed(result.problem, t)
-    const url = URL.createObjectURL(new Blob([result.data], { type: "text/plain" }))
-    const link = document.createElement("a")
-    link.href = url
-    link.download = zoneFileName(name)
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 0)
+    downloadText(result.data, zoneFileName(name))
   }
   return (
     <Button size="sm" variant={variant} disabled={busy} onClick={() => void save()}>

@@ -2,6 +2,7 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { FileField } from "@/components/forms/file-field"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
@@ -13,10 +14,10 @@ import { RecordsChoice } from "@/features/zones/records-choice"
 import { SchemeChoice } from "@/features/zones/scheme-choice"
 import { addressesIdOf } from "@/features/zones/stub-servers"
 import { StubSource } from "@/features/zones/stub-source"
-import { ZoneFileField } from "@/features/zones/zone-file-field"
 import type { Problem } from "@/lib/api/problem"
 import { addZone, importZone } from "@/lib/api/zones"
 import { sendKeyed } from "@/lib/drafts/save"
+import { type FileError, fileTooLarge } from "@/lib/file-text"
 import {
   type AddDraft,
   addBody,
@@ -34,7 +35,7 @@ import {
   withName,
   type ZonePending,
 } from "@/features/zones/add"
-import { type FileError, fileTooLarge, importProblem, importText } from "@/features/zones/import"
+import { fileProblem, IMPORT_LIMIT, importProblem, importText } from "@/features/zones/import"
 import { zoneOutcome } from "@/features/zones/outcome"
 import { changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 import { needsAddresses } from "@/features/zones/view"
@@ -107,7 +108,7 @@ type FormProps = Omit<AddZoneProps, "open" | "onOpenChange"> & {
 }
 
 function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const busy = flight.sending
   const { mutateAsync, reset } = useMutation(zoneChange())
   const [draft, setDraftState] = useState(EMPTY_ADD)
@@ -264,12 +265,15 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
                 }}
               />
               {fromFile ? (
-                <ZoneFileField
+                <FileField
+                  label="zones.file.label"
+                  help="zones.file.help"
                   file={draft.file}
-                  error={fileError}
+                  maxBytes={IMPORT_LIMIT}
+                  error={fileError === null ? null : fileProblem(fileError, draft.file, i18n.language)}
                   attempt={fileAttempt}
                   onChange={(file) => {
-                    setFileError(fileTooLarge(file.size) ? "tooLarge" : null)
+                    setFileError(fileTooLarge(file.size, IMPORT_LIMIT) ? "tooLarge" : null)
                     setDraft(withFile(draft, file))
                   }}
                 />

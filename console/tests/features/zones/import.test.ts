@@ -13,50 +13,20 @@ import {
   withId,
   withName,
 } from "../../../features/zones/add.ts"
-import {
-  fileSize,
-  fileTooLarge,
-  IMPORT_LIMIT,
-  importText,
-  importProblem,
-  nameFromFile,
-  zoneText,
-} from "../../../features/zones/import.ts"
+import { fileProblem, IMPORT_LIMIT, importText, importProblem, nameFromFile } from "../../../features/zones/import.ts"
+import { fileTooLarge } from "../../../lib/file-text.ts"
+import { errorKey } from "../../../lib/phrase.ts"
 
 test("fileTooLarge stops at 16 MiB and one byte over it", () => {
   assert.equal(IMPORT_LIMIT, 16_777_216)
-  assert.equal(fileTooLarge(IMPORT_LIMIT), false)
-  assert.equal(fileTooLarge(IMPORT_LIMIT + 1), true)
-})
-
-test("zoneText reads UTF-8, drops a byte order mark and refuses other bytes", async () => {
-  const text = 'home.arpa. 3600 IN SOA ns. host. 1 2 3 4 5\nnom 1 IN TXT "é"\n'
-  assert.deepEqual(await zoneText(new File([text], "a.zone")), { ok: true, text })
-  const marked = new File([new Uint8Array([0xef, 0xbb, 0xbf]), "a"], "a.zone")
-  assert.deepEqual(await zoneText(marked), { ok: true, text: "a" })
-  const utf16 = new File([new Uint8Array([0xff, 0xfe, 0x61, 0x00, 0xe9, 0xd8])], "a.zone")
-  assert.deepEqual(await zoneText(utf16), { ok: false, error: "notText" })
-})
-
-test("zoneText gives unread where the browser cannot read the file", async () => {
-  const moved = { arrayBuffer: () => Promise.reject(new Error("NotReadableError")) }
-  assert.deepEqual(await zoneText(moved), { ok: false, error: "unread" })
+  assert.equal(fileTooLarge(IMPORT_LIMIT, IMPORT_LIMIT), false)
+  assert.equal(fileTooLarge(IMPORT_LIMIT + 1, IMPORT_LIMIT), true)
 })
 
 test("nameFromFile takes the name of a .zone file", () => {
   assert.equal(nameFromFile("home.arpa.zone"), "home.arpa")
   assert.equal(nameFromFile("db.home"), null)
   assert.equal(nameFromFile(".zone"), null)
-})
-
-test("fileSize gives KiB under 1 MiB and MiB over it", () => {
-  assert.equal(fileSize(12 * 1024, "en"), "12 KiB")
-  assert.equal(fileSize(1536, "en"), "1.5 KiB")
-  assert.equal(fileSize(0, "en"), "0 B")
-  assert.equal(fileSize(6, "en"), "6 B")
-  assert.equal(fileSize(1023, "en"), "1,023 B")
-  assert.equal(fileSize(1024 * 1024 - 1, "en"), "1 MiB")
-  assert.equal(fileSize(Math.round(20.3 * 1024 * 1024), "en"), "20.3 MiB")
 })
 
 test("importProblem puts the file name before the detail of an invalid import", () => {
@@ -97,10 +67,29 @@ test("an import carries the serial scheme that the user chose, and a new scheme 
   assert.deepEqual(importQuery(importBody(draft, "a")), { name: "home.arpa" })
 })
 
-test("fileSize rounds up for the line of a file over the limit", () => {
-  assert.equal(fileSize(IMPORT_LIMIT + 1, "en"), "16 MiB")
-  assert.equal(fileSize(IMPORT_LIMIT + 1, "en", "up"), "16.1 MiB")
-  assert.equal(fileSize(IMPORT_LIMIT, "en", "up"), "16 MiB")
+test("fileProblem gives the words of a refusal, with the size rounded up over 16 MiB", () => {
+  const big = { name: "home.arpa.zone", size: IMPORT_LIMIT + 1 }
+  assert.deepEqual(fileProblem("tooLarge", big, "en"), {
+    key: "zones.file.tooLarge",
+    values: { file: "home.arpa.zone", size: "16.1 MiB" },
+  })
+  const small = { name: "home.arpa.zone", size: 1536 }
+  assert.deepEqual(fileProblem("notText", small, "en"), {
+    key: "zones.file.notText",
+    values: { file: "home.arpa.zone", size: "1.5 KiB" },
+  })
+  assert.deepEqual(fileProblem("needed", null, "en"), { key: "zones.file.needed", values: {} })
+})
+
+// Each render of a dialog gives a new Phrase, and the file field keys its
+// move of the focus on errorKey. So two equal results must give one key.
+test("two equal fileProblem results give the same errorKey", () => {
+  const file = { name: "home.arpa.zone", size: IMPORT_LIMIT + 1 }
+  const first = fileProblem("tooLarge", file, "en")
+  const second = fileProblem("tooLarge", file, "en")
+  assert.notEqual(first, second)
+  assert.equal(errorKey(first), errorKey(second))
+  assert.notEqual(errorKey(first), errorKey(fileProblem("needed", null, "en")))
 })
 
 test("importText refuses in order: no file, too large, then the read", async () => {

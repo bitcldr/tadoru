@@ -259,6 +259,10 @@ key. `importQuery(body)` gives the query `{ name, serial? }` of `importZone`.
 |           16 MiB at most.                        |
 ```
 
+- The field is `FileField` of `components/forms/file-field.tsx`, in the core since 07.03 task 2
+  (ADR-048.3), because the upload and the import of the blocking lists use it too. The dialog
+  gives its label, its help, its bound and its error. `fileProblem(error, file, lang)` of
+  `features/zones/import.ts` gives the words of the error, with the name and the size of the file.
 - The field is a `Button`, "Choose a file", that opens an `<input type="file">`. The input is
   visually hidden, so the button carries the focus ring of the console. The input has no `accept`
   filter, because zone files have many names, such as `db.home` and `home.arpa.zone`.
@@ -269,19 +273,18 @@ key. `importQuery(body)` gives the query `{ name, serial? }` of `importZone`.
   error, the focus goes to the button.
 - The dialog has no text area to paste into. A text area of a large zone is slow in the browser. It
   can also change the tabs and the line ends of the file.
-- Before it reads the file, the dialog tests its size with `File.size`. `fileTooLarge(size)` in
-  `features/zones/import.ts` gives true over `IMPORT_LIMIT` (16 MiB, 16,777,216 bytes). Then the field
-  says "home.arpa.zone is 20.3 MiB. The server takes a zone file of 16 MiB at most." The dialog
-  sends nothing.
-- The dialog reads the file with `File.arrayBuffer()` at the click of "Add zone". `zoneText(file)`
-  decodes it with `TextDecoder("utf-8", { fatal: true })`, which also drops a byte order mark. It
-  gives `{ ok: true, text }` or `{ ok: false, error }`, where `error` is `notText` or `unread`.
-  `importText(file)` runs the three tests in order: no file, too large, then the read. The dialog
-  sets its busy state before the read, so Cancel and a second click do nothing while it runs. A
-  file that is not UTF-8 gives `notText`, and the field says "home.arpa.zone is not UTF-8 text.
-  Save it
-  as UTF-8, then choose it again." A file that moved gives "The browser cannot read home.arpa.zone.
-  Choose it again."
+- Before it reads the file, the dialog tests its size with `File.size`.
+  `fileTooLarge(size, maxBytes)` of `lib/file-text.ts` gives true over the bound, here
+  `IMPORT_LIMIT` of `features/zones/import.ts` (16 MiB, 16,777,216 bytes). Then the field says "home.arpa.zone is
+  20.3 MiB. The server takes a zone file of 16 MiB at most." The dialog sends nothing.
+- The dialog reads the file with `File.arrayBuffer()` at the click of "Add zone".
+  `fileText(file, maxBytes)` of `lib/file-text.ts` runs the three tests in order: no file, too
+  large, then the read. It decodes the file with `TextDecoder("utf-8", { fatal: true })`, which
+  also drops a byte order mark. It gives `{ ok: true, text }` or `{ ok: false, error }`.
+  `importText(file)` gives it the bound of a zone file. The dialog sets its busy state before the
+  read, so Cancel and a second click do nothing while it runs. A file that is not UTF-8 gives
+  `notText`, and the field says "home.arpa.zone is not UTF-8 text. Save it as UTF-8, then choose it
+  again." A file that moved gives "The browser cannot read home.arpa.zone. Choose it again."
 - A click of "Add zone" with no file shows "Choose a zone file." under the field.
 - The browser reads the file, and the component gives the string to `importZone`. No other code
   sends it. The console sends the bytes of the file to its own server alone, as the page sends every
@@ -296,10 +299,11 @@ key. `importQuery(body)` gives the query `{ name, serial? }` of `importZone`.
   scheme of the DNS settings". The server writes it into the `zone.toml` of the new zone, and the
   SOA of the file keeps its serial until the first change. `01-zones.md`, "Add a zone", has the
   field. A `PATCH` of `serial` after the add is a later feature, because no route reads the key.
-- `fileSize(bytes, lang)` gives the size in KiB or MiB, with one decimal at any size, by
-  `Intl.NumberFormat`. A file under 1 KiB shows its bytes, such as "6 B", and never "0 KiB". The
-  units match the limit of the server. The line "too large" asks for
-  rounding up, so a file one byte over 16 MiB reads "16.1 MiB" and never "16 MiB".
+- `fileSize(bytes, lang)` of `lib/file-text.ts` gives the size in KiB or MiB, with one decimal at
+  any size, by `Intl.NumberFormat`. A file under 1 KiB shows its bytes, such as "6 B", and never
+  "0 KiB". The units match the limit of the server. `fileValues(file, lang, maxBytes)` gives the
+  name and the size to the line of the field and to its errors. It rounds up the size of a file
+  over the bound, so a file one byte over 16 MiB reads "16.1 MiB" and never "16 MiB".
 - The key of the add holds the text of the file, so a resend of the same file keeps its key. The
   dialog drops the slot `add:` at its close. So the text does not stay in memory.
 
@@ -365,8 +369,8 @@ the whole body, so a change of kind, of a field or of the file gives a new key.
   it: the replace runs to its outcome, a saved replace shows its toast, and the page keeps no
   pending key. The armed Cancel keeps the outline with red text, because the action of the form is
   destructive (ADR-049). It names what goes, as the design system asks
-  of a destructive question. It holds `features/zones/zone-file-field.tsx`, the file field that
-  task 4 builds for the Add dialog, with the same tests of size and text. The action is "Replace
+  of a destructive question. It holds `FileField` of `components/forms/file-field.tsx`, the file
+  field of the Add dialog, with the same tests of size and text. The action is "Replace
   records", with the `destructive` variant of the button. The menu item "Replace records from a
   file" has the `destructive` variant too, as "Remove zone" has. Both lead to a question that
   removes records.
@@ -444,8 +448,6 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 | `zones.stub.addServer`       | Add a server                                                                                                                                                                                                     |
 | `zones.stub.removeServer`    | Remove server {{number}}                                                                                                                                                                                         |
 | `zones.file.label`           | Zone file                                                                                                                                                                                                        |
-| `zones.file.choose`          | Choose a file                                                                                                                                                                                                    |
-| `zones.file.chosen`          | {{file}}, {{size}}                                                                                                                                                                                               |
 | `zones.file.needed`          | Choose a zone file.                                                                                                                                                                                              |
 | `zones.file.tooLarge`        | {{file}} is {{size}}. The server takes a zone file of 16 MiB at most.                                                                                                                                            |
 | `zones.file.notText`         | {{file}} is not UTF-8 text. Save it as UTF-8, then choose it again.                                                                                                                                              |
@@ -459,6 +461,9 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 | `zones.replaced`             | Records of {{name}} replaced                                                                                                                                                                                     |
 | `zones.replaceStale`         | {{name}} changed after the page read it. Look at its records, then click "Replace records" again.                                                                                                                |
 | `zones.replaceUnknown`       | The server did not say whether it replaced the records. Click "Replace records" to ask again. The same request cannot apply twice.                                                                               |
+
+The button "Choose a file" and the line of the chosen file are the words of `FileField`:
+`forms.file.choose` and `forms.file.chosen`, in the table of `01-foundation/04-feedback.md`.
 
 Each help of the table below says what its field means for a user who does not know DNS well, and
 ends with an example where that helps (decision 241).
@@ -516,11 +521,13 @@ ends with an example where that helps (decision 241).
   addresses of a server inside the zone. `missingAddress` gives the row of a server inside the zone
   with no address, also beside a reachable server. It gives `null` where each such server has one,
   for a blank row and for a row of spaces. A change of kind gives a new key.
-- `tests/features/zones/import.test.ts`: `fileTooLarge` at 16 MiB and one byte over it. `zoneText` of
-  UTF-8 text, of text with a byte order mark, and of bytes that are not UTF-8. `nameFromFile` of
-  `home.arpa.zone`, of `db.home` and of `.zone`. `fileSize` in KiB, in MiB and rounded up over the
-  limit.
-  `importProblem` of an `invalid-import`, and of a 408 that keeps its words.
+- `tests/features/zones/import.test.ts`: `fileTooLarge` at 16 MiB and one byte over it.
+  `nameFromFile` of `home.arpa.zone`, of `db.home` and of `.zone`. `importText` in its order.
+  `fileProblem` with the size rounded up over 16 MiB. `importProblem` of an `invalid-import`, and of
+  a 408 that keeps its words.
+- `tests/lib/file-text.test.ts`, since 07.03 task 2: `fileText` of UTF-8 text, of text with a byte
+  order mark, of bytes that are not UTF-8 and of a file that the browser cannot read. `fileSize` in
+  B, in KiB, in MiB and rounded up over the bound. `fileValues` below, at and over the bound.
 - `tests/features/zones/change.test.ts`: `pageStep("replace")` of each row of the table of a replace.
   `pageStep("thaw")` keeps its results, with `line` in place of `unknown`.
 - `tests/features/zones/outcome.test.ts`: a 422 of a `replace` gives `form`, and a 409 `zone-frozen` of a

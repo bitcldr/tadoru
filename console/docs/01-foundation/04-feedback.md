@@ -117,6 +117,17 @@ place of a narrower drawer over a dimmed strip of the panel.
 "Done" or the action of a form runs only while its drawer is open (`takesDone`). While the drawer
 slides out, its popup still takes a click, and that click adds nothing and sends nothing.
 
+### A file and a download
+
+`FileField` of `components/forms/file-field.tsx` is the field of a text file that a form sends,
+such as a zone file. It is a button, "Choose a file", that opens a hidden file input, and a line
+with the name and the size of the chosen file. The form gives the label, the help, the bound of the
+server and the error. The error is a line with `role="alert"`, and the focus moves to the button.
+`fileText`, `fileTooLarge`, `fileSize` and `fileValues` of `lib/file-text.ts` hold its rules.
+`downloadText(text, fileName)` of `lib/download.ts` saves a text that the server gave as a file,
+through a `Blob` and an object URL. The zones use both, and the blocking lists will too
+(ADR-048.3).
+
 ### The states
 
 `components/feedback/states.tsx` has three states for a page or a panel:
@@ -136,6 +147,8 @@ slides out, its popup still takes a click, and that click adds nothing and sends
 | `feedback.close`          | Close                                                                        |
 | `feedback.discardChanges` | Discard changes                                                              |
 | `feedback.discardAgain`   | Click again to close without your changes.                                   |
+| `forms.file.choose`       | Choose a file                                                                |
+| `forms.file.chosen`       | {{file}}, {{size}}                                                           |
 | `problem.status.400`      | The server cannot read this request.                                         |
 | `problem.status.401`      | Your session ended. Log in again.                                            |
 | `problem.status.403`      | Your role cannot do this.                                                    |

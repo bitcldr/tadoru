@@ -48,6 +48,12 @@
     "discardChanges": "Discard changes",
     "discardAgain": "Click again to close without your changes."
   },
+  "forms": {
+    "file": {
+      "choose": "Choose a file",
+      "chosen": "{{file}}, {{size}}"
+    }
+  },
   "problem": {
     "status": {
       "400": "The server cannot read this request.",
@@ -2344,8 +2350,6 @@
     "fromFile": "From a zone file",
     "file": {
       "label": "Zone file",
-      "choose": "Choose a file",
-      "chosen": "{{file}}, {{size}}",
       "help": "A zone file: a text file with every record of the zone, the SOA and NS records too, such as the line nas 300 IN A 192.168.1.10. 16 MiB at most.",
       "needed": "Choose a zone file.",
       "tooLarge": "{{file}} is {{size}}. The server takes a zone file of 16 MiB at most.",
