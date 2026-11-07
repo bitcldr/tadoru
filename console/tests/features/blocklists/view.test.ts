@@ -42,7 +42,7 @@ const NO_COUNTS: Counts = {
 const AT = 1_792_374_012
 
 function source(parts: Partial<SourceReport> = {}): SourceReport {
-  return { id: "hagezi-pro", origin: "https://cdn.example/pro.txt", state: "ok", ...parts }
+  return { id: "hagezi-pro", action: "block", origin: "https://cdn.example/pro.txt", state: "ok", ...parts }
 }
 
 function serving(rules: number, bytes: number): NonNullable<SourceReport["serving"]> {

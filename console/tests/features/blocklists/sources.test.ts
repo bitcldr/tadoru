@@ -33,9 +33,15 @@ function typeOf(property: Property): string {
   return types.find((name) => name !== "null") ?? ""
 }
 
+// The properties of BlockingSource that the form does not have yet. Task 1 of
+// the 07.03 design (to come) adds `action` to SOURCE_MEMBERS and takes it out
+// of this list.
+const NOT_YET_MEMBERS = ["action"]
+
 test("each member of a source is a property of BlockingSource, of the same type, and each property a member", () => {
   const properties = schema.properties
-  assert.deepEqual(SOURCE_MEMBERS.map((member) => member.key).sort(), Object.keys(properties).sort())
+  const keys = Object.keys(properties).filter((key) => !NOT_YET_MEMBERS.includes(key))
+  assert.deepEqual(SOURCE_MEMBERS.map((member) => member.key).sort(), keys.sort())
   for (const member of SOURCE_MEMBERS) {
     assert.equal(TYPE_OF_KIND[member.kind], typeOf(properties[member.key] ?? {}), member.key)
   }
@@ -67,6 +73,7 @@ test("the gates are the six gates of a source", () => {
 // leaves it out.
 const READ = {
   id: "ours",
+  action: null,
   url: "https://lists.example/ours.txt",
   path: null,
   subtree: true,
@@ -160,6 +167,15 @@ test("a member that the console does not know stays", () => {
   const built = sourceOf(sourceInputs(before), [], before)
   assert.ok(built.ok)
   assert.equal(built.entry.later, "kept")
+})
+
+test("an edit of an allow source of the read keeps its action and its null exceptions", () => {
+  const before = { ...READ, action: "allow", exceptions: null }
+  const built = sourceOf({ ...sourceInputs(before), min_rules: "50" }, [], before)
+  assert.ok(built.ok)
+  assert.equal(built.entry.action, "allow")
+  assert.equal(built.entry.exceptions, null)
+  assert.equal(built.entry.min_rules, 50)
 })
 
 test("an empty name or origin, a name that the draft holds and a gate that is not a whole number are errors", () => {

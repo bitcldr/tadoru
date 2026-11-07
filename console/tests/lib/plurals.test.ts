@@ -52,6 +52,7 @@ test("the actions of the blocklists page use the form for one with a count of on
   const say = ({ key, values }: { key: string; values: Record<string, unknown> }) => i18n.t(key, values)
   const report = (rules: number): SourceReport => ({
     id: "tiny",
+    action: "block",
     origin: "lists/tiny.txt",
     state: "ok",
     serving: {

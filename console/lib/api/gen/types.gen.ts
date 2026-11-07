@@ -281,7 +281,8 @@ export type Blocking = {
      */
     answer_ttl_seconds?: number | null;
     /**
-     * Names this operator blocks whatever the lists say.
+     * Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a
+     * source with `exceptions = "global"`, still allow them.
      */
     block?: Array<BlockingEntry> | null;
     /**
@@ -338,8 +339,9 @@ export type Blocking = {
      */
     min_refresh_minutes?: number | null;
     /**
-     * The fewest block rules a published list may compile to. 100 by default. A source with a
-     * `path` keeps its own floor of 1, because a file in the config root is what you typed.
+     * The fewest rules of its action a published list may compile to: block rules for a block
+     * source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
+     * its own floor of 1, because a file in the config root is what you typed.
      */
     min_rules?: number | null;
     /**
@@ -431,7 +433,8 @@ export type BlockingPatch = {
      */
     answer_ttl_seconds?: number | null;
     /**
-     * Names this operator blocks whatever the lists say.
+     * Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a
+     * source with `exceptions = "global"`, still allow them.
      */
     block?: Array<BlockingEntry> | null;
     /**
@@ -488,8 +491,9 @@ export type BlockingPatch = {
      */
     min_refresh_minutes?: number | null;
     /**
-     * The fewest block rules a published list may compile to. 100 by default. A source with a
-     * `path` keeps its own floor of 1, because a file in the config root is what you typed.
+     * The fewest rules of its action a published list may compile to: block rules for a block
+     * source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
+     * its own floor of 1, because a file in the config root is what you typed.
      */
     min_rules?: number | null;
     /**
@@ -585,8 +589,14 @@ export type BlockingRegex = {
  */
 export type BlockingSource = {
     /**
+     * What the rules of this list do: `block`, which is the default, or `allow`. An allow
+     * source reads every rule of its body as a name to allow, a plain name and a `||name^` line
+     * alike, and cancels every block of the groups that use it. It takes no `exceptions`.
+     */
+    action?: 'block' | 'allow' | null;
+    /**
      * Whose blocks this source's own allow rules cancel: `source` for its own, which is the
-     * default, or `global` for every source.
+     * default, or `global` for every source. A block source alone takes it.
      */
     exceptions?: 'source' | 'global' | null;
     /**
@@ -618,7 +628,8 @@ export type BlockingSource = {
      */
     max_source_bytes?: number | null;
     /**
-     * The fewest block rules this one source may compile to.
+     * The fewest rules of its action this one source may compile to: block rules for a block
+     * source, and allow rules for an allow source.
      */
     min_rules?: number | null;
     /**
@@ -926,7 +937,8 @@ export type Checkpointed = {
     revision: number;
     /**
      * `kept`, where the new `records.zone` kept the comments and the layout of the file, or
-     * `export`, where it is the export of the zone, which has no comments. Absent where nothing
+     * `export`, where it is the export of the zone, which keeps the comment of each record and
+     * drops the other comments and the layout. Absent where nothing
      * was made, or where a repeat of a key answers from the ledger, which does not keep it.
      */
     text?: CheckpointText;
@@ -4482,7 +4494,8 @@ export type Serving = {
      */
     fetched_at?: number | null;
     /**
-     * Block rules in it.
+     * Rules of the action of the source in it: block rules for a block source, and allow rules
+     * for an allow source.
      */
     rules: number;
 };
@@ -4588,6 +4601,12 @@ export type SetupState = {
 };
 
 /**
+ * What the rules of one blocklist source do: `block` or `allow`, the words of `action` on a
+ * pattern rule.
+ */
+export type SourceAction = 'block' | 'allow';
+
+/**
  * What the reader made of one body.
  *
  * The same six numbers the log line for that source carries, so a report and a log line say the
@@ -4641,6 +4660,11 @@ export type SourceCounts = {
  * them said "224,572 rules" beside "the publisher declares 480 minutes" for two different bodies.
  */
 export type SourceReport = {
+    /**
+     * What its rules do: `block` blocks their names, and `allow` answers them normally whatever
+     * a block rule says. `serving.rules` counts the rules of this action.
+     */
+    action: SourceAction;
     /**
      * The id the configuration gave it, which is the `block_list` column of a blocked query's row.
      */
@@ -5727,7 +5751,7 @@ export type ReadBlockingError = ReadBlockingErrors[keyof ReadBlockingErrors];
 
 export type ReadBlockingResponses = {
     /**
-     * The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`
+     * The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`
      */
     200: Blocking;
 };
