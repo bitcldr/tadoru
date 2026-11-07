@@ -326,7 +326,7 @@ function PartPopup({ children }: { children: React.ReactNode }) {
       >
         <PopoverPrimitive.Popup
           data-slot="popover-content"
-          className="bg-popover text-popover-foreground ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 z-50 flex max-h-(--available-height) w-72 max-w-(--available-width) origin-(--transform-origin) flex-col gap-3 overflow-y-auto rounded-lg p-3 text-sm shadow-md ring-1 outline-hidden duration-100"
+          className="bg-popover text-popover-foreground ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 z-50 flex max-h-(--available-height) w-96 max-w-(--available-width) origin-(--transform-origin) flex-col gap-3 overflow-y-auto rounded-lg p-3 text-sm shadow-md ring-1 outline-hidden duration-100"
         >
           {children}
         </PopoverPrimitive.Popup>
