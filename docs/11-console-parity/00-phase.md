@@ -74,13 +74,17 @@ engine of a later phase stays with that phase, and the list at the end of this f
    is none. The log file needs an ADR that supersedes the rule of standard output alone. Statistics
    in memory only need an ADR that supersedes part of rule 4 of ADR-012, which keeps the
    statistics in `telemetry.sqlite` of the state root. That ADR says what a restart keeps.
-5. `05-resolver-and-forwarders.md` - retries and a timeout for forwarders apart from those of
-   recursion. A count of parallel queries for recursion. A TTL for a denial without an SOA.
-   Concurrent forwarding, a `tcp://` forwarder and a DoH forwarder over HTTP/3. An ECS ([EDNS Client Subnet](https://datatracker.ietf.org/doc/html/rfc7871)) network
-   that replaces the network of the client. A catalog of public forwarders that the console
-   offers.
-   Concurrent forwarding is the open task of `02-forwarder-and-cache/05-latency-based-selection.md`,
-   and this feature does it.
+5. `05-resolver-and-forwarders.md` - a timeout and retries for forwarders apart from those of
+   recursion. Concurrent forwarding to two upstreams, where a reply wins only after it passes
+   validation and rebinding protection. A count of parallel queries for the first exchange of the
+   walk with a zone, beside `hedge`. Background work keeps one query at a time. A TTL for a denial
+   without an SOA, off by default, capped by `maximum_ttl`, never stale and never in a snapshot. A
+   `tcp://` forwarder that reuses its connection, and an `h3://` forwarder of DoH over HTTP/3. An
+   ECS ([EDNS Client Subnet](https://datatracker.ietf.org/doc/html/rfc7871)) network that an
+   operator declares, which the walk sends where the client sends no option. A catalog of public
+   forwarders that the console offers, at `GET /api/forwarders/catalog`. Concurrent forwarding is
+   the open task of `02-forwarder-and-cache/05-latency-based-selection.md`, and this feature does
+   it. Its ADR is ADR-341.
 6. `06-transport-settings.md` - the EDNS UDP payload size. The TCP send and receive timeouts, and
    a backlog for TCP listeners. The UDP socket buffers. A listener bound to an interface or a
    VRF (a virtual routing and forwarding table). Query limits by UDP and by TCP, with a prefix length and a time window. Deny entries

@@ -1,0 +1,1028 @@
+# Resolver and Forwarders
+
+## What
+
+This feature adds the settings of resolution and of forwarders of the console of the reference
+server that Tadoru lacks.
+
+- `forwarder_timeout_ms` and `forwarder_retries` set the wait and the retries of forwarders apart
+  from those of recursion. Absent, forwarders keep `upstream_timeout_ms` and `max_retries`, as
+  today.
+- `forwarder_concurrency = 2` asks two forwarders at once and takes the first answer that passes
+  every check. It is 1 by default, as today. This is the open task of
+  `02-forwarder-and-cache/05-latency-based-selection.md`.
+- `recursion_parallel`, 1 to 3, asks that many name servers of a zone at once in the recursive mode.
+  It is 1 by default, and `hedge` keeps its meaning beside it.
+- `denial_without_soa_ttl`, 0 to 300 seconds, keeps a denial that carries no SOA record in the cache
+  for that long. It is 0 by default, which keeps none, as today.
+- Two new forms of a forwarder: `tcp://` for plain DNS over TCP alone, and `h3://` for DNS over
+  HTTPS over HTTP/3.
+- `ecs_network` names a network that the operator declares. The recursive mode sends it in the EDNS
+  Client Subnet option in place of the network of the client.
+- The console offers a catalog of public forwarders. `GET /api/forwarders/catalog` gives each
+  service of a table that is built into the server: what it filters, its transports and its privacy
+  policy.
+
+A forwarder is an entry of `forwarders` or of the `to` of a `[[forward]]`. An upstream is one
+address of a forwarder (`02-forwarder-and-cache/05-latency-based-selection.md`). A denial is an
+answer of NXDOMAIN, or of NOERROR with no record of the type asked (NODATA). A bare denial is a
+denial with no SOA record in its authority section.
+
+## Why
+
+The forwarders field and the Resolving tab of the console wait for this feature. The rows of
+`tadoru-console/docs/07-parity/00-phase.md`, "Where each function goes", are:
+
+- "Retries and a timeout of forwarders, concurrent forwarding", on DNS, Resolving tab
+- "Parallel queries of recursion", on DNS, Resolving tab
+- "A TTL for a denial without an SOA, and a fixed ECS network", on DNS, Cache and DNSSEC tab
+- "`tcp://` forwarders, DoH forwarders over HTTP/3, public forwarders", on DNS, the forwarders field
+
+The row "A catalog of public forwarders (11.05)" of
+`tadoru-console/docs/99-reference/server-requests.md` names the catalog.
+
+Without it:
+
+- A forwarder far away and a name server near by share one timeout. A timeout long enough for one is
+  too long or too short for the other.
+- A forwarder that answers slowly now and then costs a client the whole wait. A second forwarder
+  asked at the same time can answer first.
+- A slow name server costs the walk three times its own average before the hedge asks another.
+- A network that blocks UDP to a forwarder has no plain way to reach it over TCP.
+- A forwarder that speaks HTTP/3 alone is out of reach.
+- A server whose walk leaves through a tunnel or a hosted network gets answers placed for that
+  network, not for the network of its clients.
+- An operator types the address of a public resolver by hand, with the name of its certificate.
+
+## Spec
+
+- [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) sections 6.2.1 and 8: a client over TCP
+  reuses its connection, can send several queries on it at once, and puts a length of two octets in
+  front of each message.
+- [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 5: a resolver does not cache a
+  negative answer with no SOA, as a strong advice. The section warns that two resolvers can pass
+  such a denial back and forth, so that it lives on with no end. This feature lets an operator keep
+  a bare denial for a short time that the operator sets, off by default. ADR-341 records the
+  departure and its risk.
+- [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114): HTTP/3 over QUIC, with the ALPN
+  (Application-Layer Protocol Negotiation) `h3`. Section 6.2 asks each side to let its peer open at
+  least three unidirectional streams, for the control stream and the two QPACK streams.
+- [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484) section 5.2: DoH can use any version of
+  HTTP, and HTTP/2 or later is recommended.
+- [RFC 7871](https://datatracker.ietf.org/doc/html/rfc7871) sections 10, 11.1 and 11.3: the option
+  is off by default. An IPv4 address is cut to 24 bits and an IPv6 one to 56. An authoritative
+  server ignores a network that is not routable. Section 10 tells a resolver behind NAT (network
+  address translation) not to send its own external address. ADR-341 records how `ecs_network`
+  departs from it.
+- [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457): each refusal of a route is a problem
+  with a stable rule token.
+
+## Design
+
+Crates: `core` for the forms of a forwarder and the bare denial. `config` for the settings, their
+checks and the catalog. `resolver` for the TCP and the HTTP/3 transports, the exchanges of a race
+and the parallel queries of the walk. `pipeline` for the judgement of a race, the bare denial and
+the fixed network. `cache` for the bare denial. `api` for the catalog route. `tadoru` for the
+wiring.
+
+### The wait and the retries of forwarders
+
+`server.toml` gains two settings:
+
+| Setting                | Default                            | Range           | What it does                                       |
+| ---------------------- | ---------------------------------- | --------------- | -------------------------------------------------- |
+| `forwarder_timeout_ms` | The value of `upstream_timeout_ms` | 100 to 10000 ms | How long to wait for one forwarder before the next |
+| `forwarder_retries`    | The value of `max_retries`         | 0 to 10         | Attempts after the first failure, for a forwarder  |
+
+- Absent, a forwarder keeps `upstream_timeout_ms` and `max_retries`, so a file of today runs as it
+  does. The schema gives the default as the text "the value of `upstream_timeout_ms`", as feature 01
+  did for `ns_ttl`.
+- `upstream_timeout_ms` and `max_retries` keep their meaning for the walk of the recursive mode, and
+  for forwarders where the new keys are absent. Their rows in `manual/configuration.md` say so.
+- The check refuses a `forwarder_timeout_ms` past `resolution_deadline_ms`, as it refuses
+  `upstream_timeout_ms` there today.
+- The keys apply to the ordinary list and to each `[[forward]]`. A `[[forward]]` takes no key of its
+  own: one wait for every forwarder keeps the file plain.
+- `Resolution::attempts` keeps its rule: at least one attempt for each upstream, whatever the count
+  of retries.
+- In code, `build_forwarding` in `tadoru/src/main.rs` builds the `Resolution` of each forwarder from
+  the new keys, and the walk keeps the keys of today.
+
+### Concurrent forwarding
+
+`forwarder_concurrency` in `server.toml`, 1 or 2, 1 by default. With 2, a question that a client
+waits for, and that goes to a forwarder, goes to two upstreams at once. The parked plan of
+`02-forwarder-and-cache/05-latency-based-selection.md` named two points that decide the design: a
+fast answer must not win before it is judged, and a loser must not outlive its resolution. Both are
+below.
+
+#### Who does what
+
+`resolver` sends and receives. `pipeline` judges. The two meet at one type.
+
+- `resolver::Resolution::race` holds the exchanges of one forwarded question, in the task of the
+  resolution. It gives each reply as a candidate, in the order of arrival, through `Race::next`. A
+  candidate passed the checks of one upstream's reply: the ID, the question, the case where the case
+  was randomised, and the scrub of what nobody asked about.
+- The loop of judgement lives in `DnsService::fetch`. It must live there, because rebinding
+  protection is `DnsService::rebound`. That check reads the flattened store of `DnsService`, and the
+  answer after the exit trim of ADR-179.
+- `Forwarder::forward_traced` splits in two. `Forwarder::race` starts the race. `Forwarder::judge`
+  takes one candidate through validation and the exit trim, as `forward_traced` does for one reply
+  today. Then `fetch` calls `rebound` on the result.
+- While a judgement runs, `fetch` keeps polling `Race::next`, in one `select!` with the judgement.
+  So the other exchange goes on, and its time is measured. A candidate that arrives during a
+  judgement waits for its turn.
+- The first candidate that passes judgement wins. `fetch` calls `Race::settle`, which drops every
+  other exchange. Then `fetch` goes on as it does today for one reply: the scrub of volunteered
+  records, and the write to the cache.
+
+#### Judgement (decision 299)
+
+The order is the order of today: validation first, then rebinding protection. Rebinding protection
+reads the answer that validation and the exit trim leave. A Bogus answer fails whatever addresses it
+holds. A candidate wins only where it passes these steps:
+
+1. Its response code is not SERVFAIL, REFUSED, NOTIMP or FORMERR.
+2. With `dnssec_validation` on for the route, its verdict is not Bogus.
+3. `rebound` gives `Ordinary` or `Allowed`. An `Allowed` candidate passes. As today, its answer goes
+   to the client that asked and not to the cache. A `Refused` candidate fails.
+
+Where no candidate passes, the race keeps the rules of today for the reply that goes out:
+
+- The best failure reply wins, by the rule of `rejected` in `Resolution`. A Bogus candidate beats a
+  failure code, so a client with CD still gets the Bogus data (`fail_bogus`), as it does today.
+- Where every candidate that replied was refused by rebinding protection, the refusal of today goes
+  out, with its source, its upstream and its verdict.
+- Where no candidate replied, the timeout goes out, as today.
+
+No candidate writes its answer to the cache before it wins. Validation fetches DNSKEY and DS answers
+on the route of the answer, as today, and those go to the cache as today. They are true whichever
+candidate wins. A candidate that fails a step leaves nothing of its own answer in the cache.
+
+Blocking and the other rules of the pipeline judge the winner after the race, as they judge the
+answer of one upstream. They are rules of policy, not tests of a reply, so a second candidate does
+not get a turn there.
+
+#### Shared budgets
+
+A race judges one candidate at a time, so validation stays sequential, and the budget of the
+question moves from one judgement to the next.
+
+- The share of `Spend` (ADR-048, ADR-179) goes to the judgement of the first candidate, through
+  `Spend::take`. At its end, `Spend::give_back` returns what is left, and the next judgement takes
+  that. A candidate never gets a fresh share. So a race spends at most the budget of one question:
+  its queries, its 128 signature checks with 16 failed, and its 2400 NSEC3 hash calls.
+- Where the caller gives no `Spend`, `fetch` builds one for the race with `Spend::until` and the
+  deadline of the question. So no race gives a fresh budget to each candidate.
+- A judgement that runs out of budget fails that candidate. It does not write a failure to the cache
+  while another exchange can still reply.
+- The deadline is the one deadline of the question, `resolution_deadline_ms`.
+
+#### The scheduler of a route
+
+A race is one scheduler for the route, not two loops of retries. Task 4 first moves one attempt of
+the loop of `Resolution` into a step of its own, with no change of behavior. Task 5 then runs that
+step for each member of a pair.
+
+- The scheduler keeps one cursor in the order of `UpstreamHealth::order`, one deadline, and one
+  table of allowances.
+- Each exchange is one attempt of `Resolution::attempts`. A race of two spends two.
+- Where both exchanges of a pair fail, the scheduler starts the next pair: the next two upstreams in
+  the order, or one where one is left. It goes on until the attempts or the deadline end.
+
+It keeps each rule of the loop of today:
+
+- the backoff between attempts
+- the move to an open connection after `NoSocketsLeft`
+- the skip of an address whose alias chain cannot be walked
+- the memory of the addresses that refused the OPT record
+- the rest of a silent upstream and the probe that ends it
+- the best failure reply, `rejected`
+
+With three upstreams where only the third answers, the question gets that answer.
+
+#### The pair, and fresh samples (decision 298)
+
+- The pair is the first two upstreams of the order.
+- An exploration turn (`UpstreamHealth::choose`) sends the explored upstream alone, with no race. So
+  a slow upstream that never wins a race still gets a sample at each turn of exploration, as today.
+  The share of those turns stays as it is.
+- Where only one upstream is not at rest, the query goes to it alone.
+- A `[[forward]]` races inside its own `to`.
+- Both queries ask the same question. A server that sees both can tell that they are one question.
+
+#### Background work (decision 305)
+
+Background work runs with `forwarder_concurrency` 1 and `recursion_parallel` 1, whatever the file
+says. That is a prefetch, and each resolution of `Trigger::Background`. So the extra queries of a
+race or of a group are spent only on a question that a client waits for. ADR-039 halves the places
+of background resolutions, and this keeps each of them to the queries of today. A test holds it.
+
+#### The loser (decision 298)
+
+At `Race::settle`, the scheduler drops each exchange that did not win. After that:
+
+- It starts no new attempt, no retry, no stream after TC, no retry without the OPT record, and no
+  validation query for the loser.
+- A write that started finishes, inside the connection task of DoT, DoH, DoQ, `tcp://` or `h3://`.
+- A connection that the pool started to open goes on to open in its own task, bounded by the connect
+  limit of the pool (5 seconds) and by the socket budget. It then serves the next query, or closes
+  when it idles.
+- A blocking job of validation that started runs to its end, and its result is dropped. Its spend
+  stays counted.
+
+So the work of a loser is bounded, and no new query of it leaves after the win. The parked plan read
+the loser in a task of its own, for a sample. This design does not, so that task cannot outlive the
+resolution or hold a place of `max_concurrent_resolutions` (ADR-039).
+
+#### A loser on a shared connection
+
+A DoT connection holds at most `MOST_PENDING` (100) queries. When `DRAIN_AT` (16) of them are
+abandoned at once, it drains: it refuses new queries and closes (`resolver/src/dot.rs`). That rule
+finds a server that stops answering. A race abandons a written query on the slower upstream at each
+win. So the rule as it is drains a live connection again and again.
+
+- An entry that `Race::settle` drops is marked settled. It does not count toward `DRAIN_AT`.
+- `settle` drops the caller of the entry, and with it the timeout of that caller. So the connection
+  gives a settled entry a deadline of its own: the moment of its write plus the timeout of its
+  attempt.
+- At that deadline, a settled entry with no reply becomes an ordinary abandoned entry, and counts
+  toward `DRAIN_AT` as today. So a dead upstream still drains.
+- A settled or abandoned entry keeps its ID, and its place of `MOST_PENDING`, until its reply comes
+  or the connection closes, as a written ID stays taken today. So a new query on the connection
+  never takes the ID of a query that can still get a reply. A late reply reaches nobody.
+- The pending table of `tcp://` follows the same rules.
+
+#### Accounting
+
+Each exchange and each sample is counted once.
+
+- `dns_upstream_queries_total` counts one exchange at its end, in `UpstreamClient`, as today. The
+  stream after TC and the retry without OPT are inside the one count. An exchange that
+  `Race::settle` drops never reaches its end, so `settle` counts it once, under its protocol.
+- `dns_upstream_chosen_total` counts each exchange, in `UpstreamHealth::record` for one that ended,
+  and in `UpstreamHealth::count` for one that `settle` drops.
+- `dns_upstream_retries_total`: the second exchange of a pair is not a retry. Each exchange after
+  the first pair is a retry, as each attempt after the first is today.
+- An exchange that ends with a reply or a timeout before `Race::settle` records one sample with
+  `UpstreamHealth::record`. The sample is the time on the wire, not the time of judgement. A reply
+  with a failure code, or a timeout, takes the penalty of a failure, as today.
+- A reply that fails judgement after it arrived keeps its sample of time. Its failure of judgement
+  does not penalise its speed, because the speed is true.
+- An exchange that `Race::settle` drops while it waits records no sample and no penalty.
+- A new counter, `dns_forward_races_total{outcome}`, counts the races by how they ended: `first`
+  where the first candidate to arrive won, `later` where another candidate won, and `none` where
+  none passed.
+
+`manual/observability.md` gives the rows of these four counters.
+
+#### The path of a race
+
+The query log names the upstream of the last `Answer` step of the path that a server replied to
+(`Path::answered`). So a race keeps the steps of each exchange apart.
+
+- Each exchange records into a path of its own, and so does the judgement of a candidate.
+- The selected reply is the reply that goes out: the winner, or the failure reply that `rejected`
+  picks where no candidate passes. Its exchange keeps its own outcome, a failure code included.
+- At the end of the race, the race joins the paths into the path of the question. It keeps room for
+  the step of the selected reply first. `Path::absorb` keeps at most `MAX_STEPS` (64). So the race
+  joins the other steps into what is left. It counts each step past it in `left_out`, as `absorb`
+  does today.
+- The steps of the other candidates go first, each marked `Outcome::Lost`, as the walk marks the
+  loser of a hedge. The step of the selected reply goes last, so `Path::answered` reads it.
+- So the query log names the upstream of the reply that went out, even where another one replied
+  during the judgement, and even where the steps of a judgement fill the path.
+  `10-web-console/06-query-log.md` says so.
+
+#### The bounds
+
+- A raced question takes one place of `max_concurrent_resolutions`, as it does today.
+- An exchange holds one socket of the budget at a time. A datagram exchange closes its socket before
+  its stream after TC opens (`UpstreamClient`). So a race holds at most two sockets at once. The
+  validation of a candidate queries the same route, and holds one more while it runs.
+- The socket budget (`SocketBudget`, 1024) stays the hard bound. Where it has no socket for the
+  second exchange, the race runs with one, as one upstream does today. A socket that the budget
+  refuses to the validation of a candidate fails that candidate, as it fails a single answer today.
+- Pooled connections of the encrypted forwarders and of `tcp://` hold their sockets of the budget
+  outside any resolution, up to the size of their pools, as today.
+- `max_concurrent_resolutions` keeps its range, 1 to 1024. Its row in `manual/configuration.md` says
+  what one resolution holds at its worst with the new counts. It does not refuse a product, as
+  today.
+
+### Parallel queries of the walk (decision 302)
+
+`recursion_parallel` in `server.toml`, 1 to 3, 1 by default. At the first exchange with a zone, the
+recursive mode sends up to that many queries at once. They go to the first addresses in the order of
+`05-recursive-resolver/05-ns-selection.md`, one query to each address.
+
+- With 1, the walk is the walk of today. `hedge` works as today: a second address where the lead
+  takes three times its average. The race of the two families of a server with no sample, in the
+  mode `enabled`, stays as it is.
+- With 2 or 3, the first exchange is parallel, so `hedge` adds nothing there. It stays a setting,
+  and its row says that it acts only where `recursion_parallel` is 1. One name per thing: `hedge` is
+  the late second query, and `recursion_parallel` is the count of the first ones.
+
+#### The group
+
+The queries of one first exchange are a group. `Iteration::race` grows from two halves to a group of
+up to three members.
+
+- The members are distinct addresses. Two names of a server that share one address are one member.
+- The members are addresses known now. The group does not wait for the address of a name server to
+  resolve. Where fewer addresses are known than the count, the group is smaller.
+- An address needs no sample to be a member, because no wait is measured against its average. The
+  order puts an address with no sample first, so the group also measures it.
+- A query that carries part of a client's address goes alone, as it does not hedge today
+  (`Iteration::hedge_for`). Its copies can go to servers that differ in support for the option, and
+  the checks of the reply read the one that went out.
+- So with `ecs_send` on, and more so with `ecs_network`, most queries below a public suffix carry
+  the option. Then `recursion_parallel` and `hedge` act only where no option goes. Those are the
+  queries to the root, the top-level domains, the public suffixes and the zones of `ecs_exclude`.
+  The rows of both settings in `manual/configuration.md` say so.
+
+#### Admission
+
+Today `hedge_for` asks `Walk::permits(2)` once, before the lead goes out, so the room for both
+halves is known before either reply (`05-recursive-resolver/05-ns-selection.md`). `Walk::permits`
+reads the queries that are left, and reserves nothing.
+
+- The group asks `Walk::permits` once, before its first send, for the count of its members. Where
+  the walk has room for fewer, the group is that many.
+- Where the socket budget refuses a member its socket, the group goes on without it. The refusal is
+  local, so it does not count against the server, as the half of a hedge with no socket does today.
+- Each query counts against the 64 queries of one resolution. So a walk with 3 runs out of its
+  budget sooner on a zone of slow servers.
+
+#### The states of a member
+
+Each member is in one state: waiting, replied, failed or dropped.
+
+| A member that              | Becomes  | What the walk does with it                                              |
+| -------------------------- | -------- | ----------------------------------------------------------------------- |
+| sends a useful reply first | the read | The walk reads it, and drops the rest                                   |
+| sends a reply of no use    | replied  | The group waits for the rest. Lame and crowded replies are of no use    |
+| times out                  | failed   | Booked as a timeout of its address, as today                            |
+| meets a local refusal      | failed   | Booked as local, with no charge to the server                           |
+| waits at the read          | dropped  | Booked as `Iteration::lose` books the loser of a hedge today            |
+
+- "Useful" is the rule of `Iteration::race` today: a reply that is not a failure code and that the
+  walk can read. The group reads the first useful reply in the order of arrival.
+- Where no member sends a useful reply, the walk goes on with the next address of the order that it
+  did not ask, as it goes on after a failed exchange today.
+- `Iteration::lose` charges a dropped member the queries of its `Sends` that left, and writes it in
+  the path. The walk later meets the address of a member as asked, so it does not ask it again for
+  the same question.
+- A dropped member with no sample gets the grace of the race of two families: three times the time
+  of the winner, and at least 10 ms. Where it replies in that time, it is measured. Where it does
+  not, the wait is its sample, a failure. Take an IPv6 address with no sample, on a network that
+  drops IPv6. It sinks after one group, and does not lead the next one.
+- A zone is marked silent only where every member timed out. A local refusal is not silence.
+- The group judges usefulness, as the hedge does today. DNSSEC validation judges the answer of the
+  walk at its end, as it does with the hedge today. This design keeps that order and does not add a
+  judgement of each member.
+
+#### The bounds
+
+One resolution holds at most the larger of `recursion_parallel` and 2 sockets at once. The socket
+budget stays the hard bound, as above. Background work sends no group (decision 305).
+
+### A bare denial (decision 300)
+
+`denial_without_soa_ttl` in `server.toml`, 0 to 300 seconds, 0 by default. With a value above 0, a
+bare denial stays in the cache for that long. With 0, the server keeps none, as
+`02-forwarder-and-cache/03-negative-caching.md` says today.
+
+RFC 2308 section 5 advises against keeping such an answer, because nothing says how long it is good
+for. Some forwarders and some servers send one all the same. A client then asks again at each query,
+and each one goes upstream. A short time that the operator sets is the trade-off.
+
+The risk, which ADR-341 and `manual/configuration.md` state: two resolvers that keep bare denials
+and ask each other can pass one back and forth. Each keeps it for a short time, but together they
+can keep it alive with no end. The setting bounds how long this server keeps one denial. It does not
+bound how long the denial lives among resolvers. An operator who forwards to a server that forwards
+back sets 0.
+
+#### What a bare denial is
+
+- An NXDOMAIN, or a NOERROR with no record of the type asked, with no SOA in the authority section.
+- Its answer section is empty. An alias chain with nothing at its end is not a bare denial: ADR-179
+  chases it on the route of its target, as today.
+- In the recursive mode, a referral (NS records in the authority section) is not a denial.
+
+#### Its verdicts
+
+A missing SOA is not a missing proof. `Chase::judge_denial` can judge the proof of a denial with no
+SOA, and keeps the lifetime of the proof. The lifetime of a bare denial is the smallest of the
+setting, `maximum_ttl` (decision 307), and the lifetime of its proof where it has one.
+
+| Verdict                               | What the cache keeps                                        |
+| ------------------------------------- | ----------------------------------------------------------- |
+| Secure, with a proof                  | A bare denial, with the proof's lifetime in the smallest    |
+| Insecure, with an opt-out proof       | A bare denial, with the proof's lifetime in the smallest    |
+| Insecure with no proof                | A bare denial, for the smaller of the setting and `maximum_ttl` |
+| Unchecked, on a route with no validation | A bare denial, for the smaller of the setting and `maximum_ttl` |
+| Bogus                                 | A failure, for `failure_ttl`, as today                      |
+
+`minimum_ttl` does not raise it, because the setting is the most it lives.
+
+#### How the cache keeps it
+
+- `core::Denial` holds its SOA as `Option<Record<'static>>`. `None` is a bare denial. The kinds of
+  `tadoru_core::cached::Kind`, `NoRecords` and `NoName`, hold their SOA as an option too. Every
+  reader of the SOA of a denial reads the option, and the answer of a bare denial has no SOA.
+- The setting is a live limit of the cache, beside `minimum_ttl` and `maximum_ttl` in `TtlLimits`.
+  The apply of a revision sets it, as it sets those two. A bare denial goes in through its own call,
+  `Cache::insert_bare_denial`. With a limit of 0 it stores nothing.
+- `Cache::deny` reads the limits before it takes the write lock of the shard. `insert_bare_denial`
+  does not follow it: it reads the limit inside the write lock of the shard, and computes the
+  lifetime there.
+- A revision that lowers the setting, or sets 0, first publishes the new limits. Then it takes the
+  write lock of each shard in turn and drops every bare denial of that shard.
+- So an insert that read nothing yet, or that waits for the lock of a shard, reads the new limit
+  once it holds the lock. A resolution that started under an older revision cannot store a bare
+  denial past the setting that runs.
+- It is never served stale. The stale window of `stale_ttl` does not reach it, so its lifetime stays
+  the bound of how long this server serves it.
+- A snapshot of the cache skips bare denials. So the format of the snapshot does not change, and
+  `snapshot_decode` keeps its seeds. A restart loses them, which costs at most one query each.
+- The browse of the cache (`GET /api/cache`) shows a bare denial with no SOA. The field that changes
+  is `NameDenied.soa` of `api/src/cache.rs`, which becomes optional in the OpenAPI document.
+  `CacheEntry.soa` is optional today.
+- A bare denial counts in the memory of the cache as any denial. It has no SOA to box, so it is
+  smaller.
+- A positive answer that comes later for the same name replaces it, as it replaces a denial today.
+- It goes in the part of the cache of its route (ADR-178), as any answer.
+
+The answer to the client has no SOA, so it has no TTL of a denial on the wire. A client cannot read
+how long this server keeps it.
+
+### `tcp://` forwarders (decision 303)
+
+A forwarder can be `tcp://192.0.2.1` or `tcp://192.0.2.1:5353`: plain DNS over TCP alone, with no
+datagram first. Its port is 53 by default. It serves a network that blocks UDP to a forwarder.
+
+- `tadoru_core::Forwarder` gains `Tcp(SocketAddr)`, read by the reader of an entry, which
+  `11-console-parity/03-dns-client.md` task 3 moves into `core`. A plain entry with no scheme keeps
+  its meaning: UDP, with TCP for an answer that does not fit.
+- The checks of a plain entry hold: no wildcard address, no port 0, and no listener of this node.
+- The connection is reused, as RFC 7766 section 6.2.1 asks. Today `UpstreamClient::query_tcp` opens
+  a connection for each query, because TCP is the path of a long answer there. That path stays as it
+  is.
+- A `tcp://` upstream gets a `Pool<TcpConnection>` of `resolver/src/connections.rs`, keyed by the
+  protocol and the address, so a `tcp://` connection and a DoT connection to one address are two
+  keys. It shares two parts with the DoT connection: the length of two octets in front of each
+  message, and the table of pending queries. A plain TCP connect takes the place of the TLS
+  handshake.
+- Several queries can wait on one connection at once, each with its own ID. A reply is matched to
+  its query by the ID and the question.
+- A query that its resolution drops stays in the table until its reply comes or its timeout passes,
+  and its late reply is read and thrown away. An entry that `Race::settle` drops does not count
+  toward `DRAIN_AT`, as on DoT (see "A loser on a shared connection").
+- A connection that the server closes, or that breaks in the middle of a write, fails each query
+  that waits on it. The next query opens a new connection. An idle connection closes after the idle
+  time of the pool.
+- An upstream over TCP is one entry of the latency table, under the protocol `tcp`, which
+  `UpstreamProtocol::Tcp` names today.
+- A `tcp://` entry counts as one address of the 8 of the list.
+
+### DoH over HTTP/3 (decision 297)
+
+A forwarder can be `h3://dns.example/dns-query (192.0.2.1)`: DoH over HTTP/3, on port 443 by
+default. The entry takes the form of an `https://` entry, with the name of the certificate, the path
+and the addresses in parentheses. The request goes to the URI `https://dns.example/dns-query`, with
+the name of the entry as its authority.
+
+- `tadoru_core::Encryption` gains `Http3 { path }`, with the scheme `h3`. `UpstreamProtocol` gains
+  `Http3`, with the label `h3`.
+- `resolver` gains a client of HTTP/3 with `h3` and `h3-quinn`, which the workspace holds already
+  for the listener of `server`. ADR-001 names `h3` among the crates of HTTP.
+- `https://` keeps HTTP/2 alone. A server that answers both is two entries, and the latency table
+  measures each.
+- An `h3://` upstream never falls back to HTTP/2 or to plain DNS. Where the QUIC handshake fails,
+  the attempt fails, as for DoQ (`08-encrypted-transports/04-encrypted-forwarders.md`, "No fallback
+  to plain text").
+
+#### The endpoint and the connection
+
+- DoQ and HTTP/3 share the QUIC endpoint and its socket of the budget. Each connection opens with
+  the client configuration of its own protocol.
+- The configuration of DoQ stays as it is: the ALPN `doq`, and no stream that the peer can open.
+- An HTTP/3 upstream gets a `Pool<H3Connection>`, apart from the pool of DoQ. The key holds the
+  protocol, so a DoQ and an HTTP/3 connection to one address are two keys.
+- Each connection has one driver task of `h3`, which reads the control stream and the QPACK streams.
+  The driver lives as long as the connection in the pool. When the pool drops the connection, at
+  idle or when its upstream leaves the configuration, the driver ends with it.
+- The framing of DoQ and its rules of cancellation stay apart from those of HTTP/3.
+
+The client configuration of HTTP/3 names each bound:
+
+| Value                                     | Bound                                                         |
+| ----------------------------------------- | ------------------------------------------------------------- |
+| ALPN                                      | `h3`                                                          |
+| Unidirectional streams that the peer opens | 3: the control stream and the two QPACK streams (RFC 9114 section 6.2) |
+| Bidirectional streams that the peer opens | 0                                                             |
+| QPACK dynamic table                       | Capacity 0 and no blocked stream, so the static table alone   |
+| Header section of a response              | At most 16 KiB, decoded                                       |
+| Receive window of one stream              | 128 KiB, which holds a body of 65535 bytes and its headers    |
+| Receive window of the connection          | 1 MiB                                                         |
+| Idle timeout                              | `IDLE_LIMIT` of the pool, 30 seconds, with no keep-alive, as DoQ |
+
+A GOAWAY from the server ends new requests on that connection. A request below the stream ID of the
+GOAWAY goes on to its answer. A request at or above it was not processed (RFC 9114 section 5.2). It
+fails its attempt, and the scheduler moves on as it does after a failed attempt. The next query
+opens a new connection.
+
+#### The request and the answer
+
+The rules of DoH today (`resolver/src/doh.rs`) hold, word for word:
+
+- `POST`, with `content-type` and `accept` of `application/dns-message`, and an ID of 0.
+- The status must be 200, and the media type `application/dns-message`, with or without a parameter.
+- The body is at most 65535 bytes. A longer body fails the attempt, and the client stops reading it.
+- The `Age` header comes off the lifetimes of the answer.
+- The answer passes the checks of a TCP answer.
+
+Two rules are new for HTTP/3:
+
+- The decoded header section of a response is at most 16 KiB, as the table above says.
+- A query that its resolution drops resets its request stream, so the server stops its work.
+
+### A fixed network for EDNS Client Subnet (decision 301)
+
+`ecs_network` in `server.toml`, up to two prefixes, one of each family, such as
+`["198.51.100.0/24", "2001:db8:5::/48"]`. It is empty by default. The examples use documentation
+prefixes, which the check refuses in a real file, and the manual says so.
+
+The use is a server whose walk leaves through a network that is not the network of its clients: a
+tunnel, a hosted network, a provider of a second line. With no option, an authoritative server
+answers for the address that it sees, which is the address of the tunnel. The fixed network tells it
+the network of the clients.
+
+#### Precedence
+
+The fixed network takes the place of the address of the client, and of nothing else. The rules of
+`05-recursive-resolver/08-ecs.md` decide first:
+
+| The client's option                  | What goes out                                                   |
+| ------------------------------------ | --------------------------------------------------------------- |
+| None                                 | The prefix of the family of the client, where `ecs_network` names one |
+| Ignored, of an untrusted client      | Nothing, as today, whatever its SOURCE                           |
+| Trusted, with a SOURCE of 0          | Nothing, as today                                               |
+| Trusted, with a subnet               | The subnet, by the rules of today                               |
+
+- A client of a family that `ecs_network` does not name sends as today.
+- The bits sent are the smaller of the length of the prefix and the bits of `ecs_send`. A prefix
+  longer than `ecs_send` is refused, so the file never names a length that is not sent.
+- The other rules hold: never to the root, a top-level domain, a public suffix or a zone of
+  `ecs_exclude`, and the probe of a server that does not return the option.
+- Only the walk sends the option, as today. A forwarder gets none.
+
+#### One identity
+
+The network that goes out is the network that the cache reads by. Today `Deciding::asker` gives the
+address of the client to the lookup of the network-aware cache, and the walk sends the same.
+
+- `Deciding::asker` gives the fixed prefix in place of the address of the client, where the table
+  above says the prefix goes out. So the lookup, the store, the flight of one question, the refresh
+  and the hold of a failure all read the one asker.
+- Every client of the family then shares one key of the cache.
+- `AnswerIdentity` holds the fixed network only where `ecs_network` is set (decision 306). So with
+  today's settings the bytes of the identity are the bytes of today, `FORM` stays 6, and a snapshot
+  of the build before reads back. A test holds the bytes.
+- A revision that sets or changes `ecs_network` changes the identity, as a change of `ecs_send` does
+  today. A snapshot made under another network does not read back, and the cache starts without it.
+
+#### The checks
+
+- A prefix must route on the internet (`tadoru_core::destination::routes_publicly`). A private, a
+  shared or a documentation prefix is refused, because an authoritative server ignores it.
+- `ecs_network` with `ecs_send` off is refused, because it sends nothing.
+- Two prefixes of one family are refused.
+
+#### The departure from section 10
+
+RFC 7871 section 10 tells a resolver behind NAT not to send its external address. `ecs_network` is a
+network that an operator declares, and it can be the external network of the house. ADR-341 records
+the departure. The manual states the cost of privacy: each authoritative server that the walk asks
+outside `ecs_exclude` learns the declared network. Where the walk leaves through a tunnel, the
+authoritative server sees that network only through the option. RFC 7871 stays `partial` in the
+index.
+
+### The catalog of public forwarders (decision 304)
+
+`GET /api/forwarders/catalog` gives the public resolvers that the console offers in "Add a public
+forwarder". The table is built into the server, in `config::catalog::FORWARDERS`, beside the
+`BLOCKLISTS` of feature 02, so the route fetches nothing. A release changes it.
+
+#### A service profile
+
+One operator can run several services, with different filters and policies. So an entry is a service
+profile, not an operator. Each `ForwarderProfile` holds:
+
+| Field        | Holds                                                                       |
+| ------------ | --------------------------------------------------------------------------- |
+| `id`         | A name of the profile, unique in the table, such as `quad9-secure`          |
+| `operator`   | Who runs it                                                                 |
+| `service`    | The name of the service, as its operator writes it                          |
+| `filters`    | What it refuses to answer: a set of `malware`, `adult` and `ads`. Empty is none |
+| `dnssec`     | `yes`, `no` or `unknown`: whether it does DNSSEC validation                 |
+| `ecs`        | `yes`, `no` or `unknown`: whether it sends EDNS Client Subnet onward        |
+| `entries`    | For each transport that it offers, the list of entries of `forwarders` that reaches it. A plain or `tcp://` service with several addresses has one entry for each, such as `9.9.9.9` and `149.112.112.112`. An encrypted one has one entry with its addresses, such as `tls://dns.quad9.net (9.9.9.9, 149.112.112.112)` |
+| `privacy`    | The page of its privacy policy, `https`                                     |
+| `homepage`   | The page of the service, `https`                                            |
+| `as_of`      | The date of the read of the evidence, as `YYYY-MM-DD`                       |
+| `in_use`     | The transports whose entry the running revision holds already               |
+
+`unknown` is a value of its own. Where the evidence does not say, the profile says `unknown`, not
+`no`.
+
+The console fills the `forwarders` field with the list of entries of the transport that the person
+picks, and saves it through the review list. The same picker fills the `to` of a `[[forward]]`.
+
+#### The evidence
+
+A test cannot prove what an operator filters, or what its policy keeps. So the task that writes the
+table records the evidence of each profile in a comment above it:
+
+- the page of the policy, and the page of the addresses and the names
+- a page for each value of `filters`, `dnssec` and `ecs` that is not `unknown`
+- the date of the read, which is `as_of`
+
+The review of that task reads each page. A test `catalog_forwarders_answer` in `tadoru`, kept out of
+`cargo test` by `#[ignore]`, asks each entry one question over its transport. The nightly job
+`nightly-blocklists.yml` runs it beside `catalog_lists_answer` of feature 02. That shows that an
+entry answers, and nothing about its policy.
+
+#### The rules that a test holds
+
+- Each entry reads through the reader of an entry of `forwarders`, and passes its checks.
+- The ids are unique. Each page is `https`, and `as_of` is a real date.
+- No text of the table holds the name of a rival product that the maintainer named, in any field or
+  in a comment of the evidence. A service whose name is such a name stays out of the table.
+- At most 60 profiles, at most 6 transports for each, and at most 4 entries for each transport.
+- Each text field is at most 200 bytes.
+- The response of the route, with every `in_use`, is at most 64 KiB.
+
+#### `in_use`
+
+The route reads one running revision. A transport of a profile is in use where one list of the
+revision holds each of its entries: `forwarders`, or the `to` of one `[[forward]]`. Two entries are
+the same where the reader parses them to the same transport, name, port, path and set of addresses.
+The order of the entries, and of the addresses of an entry, does not count. A part of the list is
+not in use, because it is not what the console offers.
+
+#### The route
+
+`GET /api/forwarders/catalog`. Any role of a session or a token, `200` with the list. `401` and
+`429` as on every route. No entity tag: the table changes only with a release, and `in_use` with the
+revision. The path names the setting that the catalog fills, as `/api/blocking/catalog` names its
+file.
+
+### The routes and settings of this feature
+
+| Method and path                     | Role      | What changes                                                | Console page                      |
+| ----------------------------------- | --------- | ----------------------------------------------------------- | --------------------------------- |
+| `GET /api/forwarders/catalog`       | Any role  | New: the public forwarders                                  | DNS, the forwarders field         |
+| `GET /api/cache`                    | As today  | `NameDenied.soa` is optional, for a bare denial             | Cache                             |
+| `GET`, `PATCH /api/server`, schema  | As today  | `forwarder_timeout_ms`, `forwarder_retries`, `forwarder_concurrency`, `recursion_parallel`, `denial_without_soa_ttl`, `ecs_network`, and the forms `tcp://` and `h3://` of an entry | DNS, Resolving tab, Cache and DNSSEC tab, the forwarders field |
+
+Each new setting has a rule in `Server::RULES`, with its default and its limits. Each has a row in
+`manual/configuration.md`. A revision applies each, with no restart.
+
+### What an operator sees
+
+- Forwarders with a wait and retries of their own.
+- With `forwarder_concurrency = 2`, two queries for most forwarded questions that a client waits
+  for, a faster answer where one upstream is slow, and the counter of races.
+- With `recursion_parallel` above 1, more queries to name servers, and a faster walk where a server
+  of a zone is slow.
+- With `denial_without_soa_ttl` above 0, fewer queries upstream for names that a forwarder denies
+  without an SOA, and bare denials in the browse of the cache.
+- `tcp://` and `h3://` entries in `forwarders`, and the transports `tcp` and `h3` in the DNS client
+  and `tadoru dig`.
+- With `ecs_network`, answers placed for the declared network.
+- A picker of public forwarders in the console.
+- The new refusals have their rows in `manual/troubleshooting.md`.
+
+### Failure and crash points
+
+1. Every exchange of a race fails, through every pair: the failure of today for a failed forward.
+2. A candidate that fails rebinding protection or validation: the race goes on with the other.
+3. A socket budget that runs out during a race or a group: the members that got a socket go on.
+4. A loser with a write or a connect under way at the win: the write ends and the connection goes to
+   its pool, bounded by the connect limit. The connection does not drain for it.
+5. An HTTP/3 handshake that fails: the attempt fails, with no fallback. A GOAWAY: a request at or
+   above its stream ID fails its attempt, and the next query opens a new connection.
+6. A `tcp://` connection that breaks: its waiting queries fail, and the next query opens a new one.
+7. A revision that changes a setting during a race: the race ends under the settings it started
+   with, and the next question takes the new ones. A revision that lowers `denial_without_soa_ttl`
+   drops the bare denials, and the limit of the cache holds a resolution that runs across it.
+8. A crash or a restart: the bare denials are lost, because the snapshot skips them. Nothing else of
+   this feature is state.
+
+### The ADR this feature needs
+
+Task 2 writes ADR-341, after ADR-340 that feature 04 holds. Its title: "Races judge before they
+pick, a bare denial lives a set time, and a declared network stands in for a client". Its points:
+
+1. `forwarder_concurrency = 2` races two upstreams in one scheduler of the route. `resolver` gives
+   the replies, and `DnsService::fetch` judges them one at a time with one budget: validation, then
+   rebinding protection, as today. A reply wins only where it passes both. Where none passes, the
+   rules of today pick the reply that goes out. This decides the parked task of
+   `05-latency-based-selection.md`.
+2. The loser is dropped at the win, with no sample, and no new query of it leaves. Writes, connects
+   and blocking jobs that started finish, with their accounting. A loser does not drain a shared
+   connection. A turn of exploration sends one upstream alone, so samples stay fresh.
+3. `recursion_parallel` asks up to three name servers at once, inside the 64 queries of a
+   resolution, with the states of the group above. A dropped member with no sample gets the grace of
+   the race of two families.
+4. Background work, a prefetch and each resolution of `Trigger::Background`, runs with
+   `forwarder_concurrency` 1 and `recursion_parallel` 1. So the extra queries go only to questions
+   that a client waits for.
+5. `denial_without_soa_ttl`, off by default, keeps a bare denial for a time that the operator sets,
+   capped by `maximum_ttl`, never stale and never in a snapshot. This departs from the advice of RFC
+   2308 section 5, and from the rule of `03-negative-caching.md`. The ADR states the risk of a
+   denial that circulates.
+6. `ecs_network` stands in for the address of a client, in the walk alone, where no option of the
+   client decides. This departs from RFC 7871 section 10, for a network that an operator declares.
+7. `h3://` is DoH over HTTP/3 in `resolver`, with `h3` and `h3-quinn`, on the QUIC endpoint of DoQ
+   with its own configuration and pool, and it never falls back.
+
+The rest needs no ADR. The keys of the wait and the retries are settings. `tcp://` is one more form
+of an entry. The catalog follows feature 02.
+
+### Decisions
+
+Zeus logged these picks as decisions 297 to 307, for the review of the maintainer.
+
+1. 297: the form of DoH over HTTP/3 is the scheme `h3://`, with the URI of `https`.
+2. 298: the loser of a race is dropped at the win, with no sample. Writes, connects and blocking
+   jobs that started finish within their bounds. Exploration sends one upstream alone.
+3. 299: a candidate wins where it passes validation and rebinding protection, in that order. The
+   budget is shared, and no candidate writes its answer to the cache before it wins.
+4. 300: a bare denial is a setting, 0 by default, up to 300 seconds, never stale, never in a
+   snapshot, with the risk of circulation stated.
+5. 301: the fixed network goes to the walk alone. An ignored option and a SOURCE of 0 still send
+   nothing. One identity serves the lookup and the store. The departure from RFC 7871 section 10 is
+   recorded.
+6. 302: the parallel queries of recursion are a new count beside `hedge`, with the race of two
+   families kept at 1.
+7. 303: `tcp://` reuses its connections, as RFC 7766 asks, with keys per protocol.
+8. 304: the catalog is a table of service profiles built into the server, with their evidence and
+   their bounds, and no service whose name is a rival product.
+9. 305: background work runs with `forwarder_concurrency` 1 and `recursion_parallel` 1.
+10. 306: `AnswerIdentity` holds `ecs_network` only where it is set, so its form and today's bytes
+    stay.
+11. 307: a bare denial is capped by `maximum_ttl` too.
+
+## Tasks
+
+Each task that adds a route or a field writes `manual/api.md` again, in the same commit:
+`TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. A task that adds a setting gives it a
+rule in `Server::RULES` and a row in `manual/configuration.md`. It also writes fresh seeds of the
+fuzz targets `setting_write` (`config`) and `settings_body` (`api`). A setting lands with its whole
+behavior. Each task is one commit of about 400 changed lines of code and docs, with its tests on
+top. The estimate of each is in brackets.
+
+- [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
+- [ ] 2. Docs: ADR-341 in `docs/00-project/02-decisions.md`. In the same commit: the parked task of
+      `02-forwarder-and-cache/05-latency-based-selection.md` names this file,
+      `02-forwarder-and-cache/03-negative-caching.md` names the setting, and
+      `05-recursive-resolver/08-ecs.md` names `ecs_network`. [about 200]
+- [ ] 3. `config`, `pipeline` and `tadoru`: `forwarder_timeout_ms` and `forwarder_retries`, with
+      their rules, their inherited defaults, and `build_forwarding`. `manual/configuration.md`, and
+      the refusal in `manual/troubleshooting.md`. Tests:
+      - absent keys: a forwarder keeps `upstream_timeout_ms` and `max_retries`, against a literal
+      - set keys: a forwarder takes them, and the walk keeps the old ones
+      - a `forwarder_timeout_ms` past `resolution_deadline_ms`: refused
+      - one attempt for each upstream with `forwarder_retries = 0` [about 250]
+- [ ] 4. `resolver`: one attempt of the loop of `Resolution` moves into a step of its own, with no
+      change of behavior. Each rule of the loop of today stays in it, from the backoff to
+      `rejected`. Tests: the tests of `Resolution` pass with no change. [about 300]
+- [ ] 5. `resolver`: `Resolution::race`, `Race::next` and `Race::settle`, with no setting. The
+      scheduler of pairs, the turn of exploration alone, the drop of a loser, the counters of each
+      exchange, and the path of a race. Tests with fake upstreams:
+      - candidates come in the order of arrival, and `settle` drops the rest
+      - after `settle`, no query of the loser leaves: no retry, no stream after TC, no retry without
+        OPT
+      - three upstreams where only the third answers: the second pair gets it
+      - an exploration turn sends one upstream, which gets its sample
+      - a dropped loser counts once in `dns_upstream_queries_total` and `dns_upstream_chosen_total`,
+        with no sample
+      - the second exchange of a pair is not a retry
+      - the path ends with the winner, and each loser is `Lost`
+      - a rejected candidate whose judgement fills the 64 steps: the winner's step is kept, and the
+        rest is in `left_out`
+      - a race where no candidate passes: the path ends with the failure reply that `rejected` picks
+      - a budget with one socket: the race runs as one exchange
+      - property: for any order of arrival and any set of results, each exchange counts once and no
+        upstream is asked twice in one pair [about 400]
+- [ ] 6. `resolver`: the pending table of DoT marks an entry that `settle` drops as settled, and a
+      settled entry does not count toward `DRAIN_AT`. Tests:
+      - many races against a slow but live DoT upstream keep one connection
+      - a dead upstream still drains at `DRAIN_AT`
+      - a settled entry with no reply becomes abandoned at its own deadline, and counts toward
+        `DRAIN_AT` then
+      - a settled entry keeps its ID past that deadline. A new query on the connection gets another
+        ID. The late reply of the settled one does not reach it.
+      - a reply or the close of the connection frees the ID. [about 200]
+- [ ] 7. `pipeline`: the loop of judgement in `DnsService::fetch`, with `Forwarder::race` and
+      `Forwarder::judge`, and `Race::next` polled while it judges. Validation, then rebinding
+      protection. The shared `Spend`, with `Spend::until` where the caller gives none. No write of a
+      candidate. The reply where none passes. `dns_forward_races_total`. `manual/observability.md`
+      and `10-web-console/06-query-log.md`. Tests:
+      - a fast SERVFAIL and a slow answer: the slow one wins
+      - a fast Bogus answer and a slow Secure one: the Secure one wins, and nothing of the Bogus one
+        is in the cache
+      - a fast answer with a private address and a slow public one: the public one wins
+      - a fast answer whose alias leads into a local zone (`alias_inside`) and a slow clean one: the
+        clean one wins
+      - an `Allowed` candidate wins, and is not in the cache
+      - a Bogus candidate and a later SERVFAIL: a client with CD gets the Bogus data
+      - a first judgement that spends most of the budget: the second gets what is left, not more
+      - a race with no `Spend` from its caller: one budget across both candidates
+      - A wins while B replied during its judgement: the query log names A
+      - a bounded run of the `pipeline` fuzz target, 60 seconds [about 400]
+- [ ] 8. `config`, `pipeline` and `tadoru`: `forwarder_concurrency`, its rule, the wiring, and
+      background work at 1. `manual/configuration.md`, with the row of `max_concurrent_resolutions`.
+      Tests:
+      - with 2, two queries at once to two upstreams of the list
+      - one upstream not at rest: one query
+      - a `[[forward]]` races inside its `to`
+      - a prefetch with the setting at 2: one query
+      - control: with 1, the forward of today [about 200]
+- [ ] 9. `resolver`: the group of the walk, with no setting: its members, its admission, their
+      states, `Iteration::lose` for each loser, the grace of a member with no sample, and the query
+      with a client subnet alone. Tests:
+      - 3 members to a zone of three servers: the first useful reply is read
+      - a lame first reply and a useful second: the second is read
+      - a walk with room for 2: a group of 2
+      - two names on one address: one member
+      - every member silent: the zone is silent. A local refusal of one member: not silent
+      - a silent member with no sample: measured as a failure after one group, and not the lead of
+        the next
+      - a walk near its 64 queries: refused past them, with each loser charged once
+      - a query with a client subnet: one query, as today [about 400]
+- [ ] 10. `config`, `pipeline` and `tadoru`: `recursion_parallel`, its rule, the wiring, background
+      work at 1, and the rows of `recursion_parallel` and `hedge`. `manual/configuration.md`. Tests:
+      - with 2, two queries at the first exchange
+      - with 2 and `ecs_network` set, a query below a top-level domain goes alone
+      - a prefetch with the setting at 3: one query at the first exchange
+      - control: with 1, the hedge and the race of two families of today [about 200]
+- [ ] 11. `core`, `cache`, `resolver`, `api` and `tadoru`: `Denial` and `cached::Kind` hold an
+      optional SOA, with no bare denial stored yet. Each reader of the SOA reads the option.
+      `manual/api.md`. Tests, each with an SOA as today and with none:
+      - `proof_of` puts no SOA in the authority section where it has none
+      - `cached_child` sets the TTL of an SOA only where one exists
+      - the writer of the snapshot skips a denial with no SOA, and a snapshot reads back with no
+        change of format
+      - `GET /api/cache` maps it to an optional `NameDenied.soa` [about 350]
+- [ ] 12. `cache` and `tadoru`: the store of a bare denial. The limit in `TtlLimits`, with the
+      default of the struct literal of the binary. `Cache::insert_bare_denial`, which reads the
+      limit inside the write lock of the shard, with the cap by `maximum_ttl`. No stale service, and
+      the drop of every bare denial, shard by shard after the limits are published. Tests:
+      - a bare denial expires at its lifetime, with `minimum_ttl` above it
+      - with `maximum_ttl` below the limit, `maximum_ttl` is its lifetime
+      - with the limit at 0, nothing is stored
+      - an insert paused before the write lock of its shard, while the limit goes to 0 and the drop
+        runs: it stores nothing
+      - with `stale_ttl` on, it is not served past its lifetime
+      - the drop clears each bare denial and no other entry
+      - a positive answer replaces it
+      - the browse shows it with no SOA
+      - a bounded run of `snapshot_decode`, 60 seconds [about 350]
+- [ ] 13. `pipeline`, `config` and `tadoru`: `denial_without_soa_ttl`, the rule of what a bare
+      denial is, its verdicts, and the wiring of the binary that sets the limit at the apply of a
+      revision. `manual/configuration.md` with the risk of circulation, and RFC 2308 in
+      `docs/00-project/03-rfc-index.md`. Tests:
+      - an NXDOMAIN and a NODATA with no SOA: kept for the setting, and not at 0, counted by the
+        queries upstream
+      - an alias chain with nothing at its end: chased, not kept as a denial
+      - a referral of the walk: not a denial
+      - a Secure proof with a shorter life than the setting: kept for the proof's life
+      - a Bogus bare denial: a failure for `failure_ttl`
+      - a revision from 300 to 0: no bare denial served after it
+      - a revision to 0 while a resolution runs: the resolution stores nothing [about 300]
+- [ ] 14. `core`, `config` and `resolver`: `tcp://`, the form of the entry, its checks, and
+      `Pool<TcpConnection>` with the rule of settled entries. `manual/configuration.md`, and RFC
+      7766 in the index with phase 11. Tests:
+      - an entry with and without a port, and each refusal of a plain entry
+      - two queries on one connection at once, each with its own ID
+      - a dropped query, and its late reply thrown away
+      - a write broken in the middle: the waiting queries fail, and the next query reconnects
+      - an idle connection closed, and a connection that the server closed, opened again
+      - a DoT and a `tcp://` connection to one address: two keys [about 400]
+- [ ] 15. `resolver`: the QUIC endpoint opens each connection with the client configuration of its
+      protocol, so DoQ and a second protocol share it. No change of behavior. Tests: the tests of
+      DoQ pass, and one endpoint holds one socket of the budget. [about 200]
+- [ ] 16. `core` and `config`: `h3://`, the form of the entry and `Encryption::Http3`, with no
+      transport yet. The check refuses `h3://` until task 17, so no file of this commit names a
+      forwarder that cannot run. Tests: the entry, its URI of `https`, and its refusals. [about 150]
+- [ ] 17. `resolver` and `tadoru`: the client of HTTP/3. Its configuration with each bound of the
+      table, `Pool<H3Connection>`, the driver task, the request, the rules of the answer, GOAWAY,
+      and the reset of a dropped request. The check takes `h3://`. `manual/configuration.md`,
+      `manual/encrypted-dns.md`, the crate map of `docs/00-project/01-architecture.md` and the
+      `description` of `resolver`, and RFC 9114 and RFC 8484 in the index. Tests with a test
+      certificate:
+      - an answer over HTTP/3, and a second query on the same connection
+      - a server that offers no `h3`: the attempt fails, with no fallback
+      - a status that is not 200, a wrong media type, a body over 65535 bytes, and a header section
+        over 16 KiB: each fails the attempt
+      - the `Age` header comes off the lifetimes
+      - a peer that opens a fourth unidirectional stream, or a bidirectional one: it cannot
+      - a GOAWAY: a request below its ID answers, a request at or above it fails, and the next query
+        opens a new connection
+      - a dropped request resets its stream
+      - the label `h3` on the metrics [about 400]
+- [ ] 18. `config` and `pipeline`: `ecs_network`, its checks, `Deciding::asker`, and
+      `AnswerIdentity`. `manual/configuration.md` with the cost of privacy, the refusals in
+      `manual/troubleshooting.md`, and RFC 7871 in the index. Tests:
+      - a client with no option, on a private address: the prefix of its family goes out, and the
+        lookup reads the same key
+      - an untrusted option with SOURCE 0, and one with a subnet: nothing goes out
+      - a trusted SOURCE of 0 sends nothing, and a trusted subnet is sent as today
+      - a client of a family with no prefix: as today
+      - a prefix longer than `ecs_send`, a private prefix, two of one family, and `ecs_network` with
+        `ecs_send` off: refused
+      - a refresh and a hold of a failure read the same asker
+      - today's settings give the bytes of today's identity, against a literal
+      - a revision that changes the network serves none of the old tailored answers [about 400]
+- [ ] 19. `config`: `config::catalog::FORWARDERS` and `ForwarderProfile`, with the evidence of each
+      profile and the tests of the rules that a test can hold. The manual example of encrypted
+      forwarders names a service whose name is a rival product today, and this task replaces it. The
+      review reads the evidence. [about 350]
+- [ ] 20. `api`, `tadoru` and the nightly job: `GET /api/forwarders/catalog`, with `in_use`. The
+      ignored test `catalog_forwarders_answer` in `tadoru`, run by `nightly-blocklists.yml`.
+      `manual/api.md`. Tests:
+      - every profile, and the response under 64 KiB
+      - `in_use` of a list of entries in `forwarders`, of the `to` of a `[[forward]]`, and of a list
+        in another order
+      - a part of the list: not in use
+      - a viewer reads it [about 250]
+- [ ] 21. `resolver` and `tadoru`: the DNS client of feature 03 takes `tcp://` and `h3://` as forms
+      of its target, and `tcp` and `h3` as transports. `manual/dns-client.md` and `manual/cli.md`.
+      Tests: a query over each, and `tadoru dig --transport h3`. [about 250]
+
+Notes for Zeus:
+
+- 21 tasks: 2 of docs, 19 of code and tests. Of high risk: 2 (an ADR), 3 to 15, 17, 18 and 21. Each
+  changes one of these: the queries that leave the server, the judgement of answers, the cache of
+  denials, the QUIC endpoint, or the option of a client's address. Of medium risk: 1, 16, 19 and 20.
+- Tasks land in groups where one adds a part and the next calls it: 4 and 5, then 7 and 8 turn the
+  race on. 9 and 10, 11 to 13, and 15 to 17 follow the same pattern.
+- Task 14 reads entries through the reader that `03-dns-client.md` task 3 moves into `core`. Where
+  that task has not landed, task 14 extends the reader in `config`, and the move takes it with it.
+- Task 21 needs the DNS client of feature 03. Where it has not landed, this task waits for it.
+- The console needs tasks 3, 8, 10 and 13 for the Resolving and the Cache tabs, 14 and 17 for the
+  forms of the forwarders field, 18 for the fixed network, and 20 for the picker. Task 11 changes
+  the shape of `GET /api/cache`, which the Cache page reads.
+
+## Testing
+
+- **The wait of forwarders is their own.** A forwarder takes `forwarder_timeout_ms`, and the walk
+  keeps `upstream_timeout_ms`.
+- **A race judges before it wins.** A fast SERVFAIL, Bogus or rebinding answer loses to a slow good
+  one, and leaves nothing of its answer in the cache.
+- **A race spends one budget**, with or without a `Spend` from its caller.
+- **A loser sends nothing after the win**, counts once, does not drain a live connection, and keeps
+  its ID until its reply or the close of the connection.
+- **The query log names the reply that went out**, even where the path is full.
+- **A route goes on past a failed pair**, to the upstreams that the pair did not ask.
+- **Samples stay fresh.** A slow upstream that never wins gets its samples from exploration, and a
+  silent member of a group with no sample sinks.
+- **Background work sends no race and no group.**
+- **The socket budget holds.** A race or a group with too few sockets runs with fewer.
+- **The walk asks several servers at once**, inside its 64 queries, and books each loser once.
+- **A bare denial lives only as long as the operator asks**, capped by `maximum_ttl`, never stale,
+  never in a snapshot, never past a revision that lowers it, and an alias chain is still chased.
+- **`tcp://` reuses its connection**, and `h3://` never falls back and keeps the bounds of DoH.
+- **The fixed network replaces only an absent option**, the lookup reads the network that goes out,
+  and today's identity keeps its bytes.
+- **The catalog holds its rules and its bounds.**
+- **Controls.** With every new setting at its default, a forward, a walk, a denial and an option of
+  ECS behave as today.
+
+Bounded fuzz runs: `pipeline` for task 7, and `snapshot_decode` for task 12, 60 seconds each. The
+race and the group carry property tests of their accounting in tasks 5 and 9.
+
+## References
+
+- `02-forwarder-and-cache/01-upstream-client.md` - the client of a forwarder.
+- `02-forwarder-and-cache/03-negative-caching.md` - the lifetime of a denial.
+- `02-forwarder-and-cache/05-latency-based-selection.md` - the choice of an upstream, and the parked
+  task of concurrent forwarding.
+- `05-recursive-resolver/05-ns-selection.md` - the order of the name servers and the hedge.
+- `05-recursive-resolver/08-ecs.md` - EDNS Client Subnet.
+- `08-encrypted-transports/04-encrypted-forwarders.md` - the encrypted forms of a forwarder.
+- `11-console-parity/02-allow-and-block-lists.md` - the catalog of lists, which this catalog
+  follows.
+- `11-console-parity/03-dns-client.md` - the reader of an entry and the DNS client.
+- ADR-001, ADR-039, ADR-048, ADR-178 and ADR-179 in `00-project/02-decisions.md`.
+- `tadoru-console/docs/07-parity/00-phase.md` - the forwarders field and the tabs of the DNS page.
+- [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308), [RFC
+  7766](https://datatracker.ietf.org/doc/html/rfc7766), [RFC
+  7871](https://datatracker.ietf.org/doc/html/rfc7871), [RFC
+  8484](https://datatracker.ietf.org/doc/html/rfc8484), [RFC
+  9114](https://datatracker.ietf.org/doc/html/rfc9114) and [RFC
+  9457](https://datatracker.ietf.org/doc/html/rfc9457).
