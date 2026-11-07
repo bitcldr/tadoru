@@ -34,14 +34,21 @@
 //!   reason, and never refuses where it gives one.
 //! - At each frame that the replay one by one applies, what the frame does to the times of the
 //!   records is the diff of the zones before and after it (ADR-307, `record_times.rs`).
+//! - At each such frame, the notes of the zone after it are those of a model of its own (ADR-334
+//!   point 4): the notes before it, less those of each identity that the zone after holds neither
+//!   served nor off, then each note of the frame in its order, which states the whole notes of a
+//!   record that the zone after holds. The comment of the SOA stays. A frame that keeps its serial
+//!   changes no record, served or off, whatever its times and its notes.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 
-use dns_proto::Name;
+use std::collections::{HashMap, HashSet};
+
+use dns_proto::{Name, Record};
 use zone::journal::{Header, JournalId, Transaction, read};
-use zone::{ReplayError, Zone, ZoneId};
+use zone::{Expiry, ReplayError, Zone, ZoneId};
 
 /// The rule that each frame carries the bound of the text, as `tests/regressions.rs` holds it.
 #[path = "../../tests/support/replay_rules.rs"]
@@ -113,6 +120,90 @@ fn times_follow(zone: &Zone, transactions: &[Transaction]) {
     }
 }
 
+/// The notes of a zone in the model: the comment and the expiry time of each record by its
+/// identity.
+type Model = HashMap<(String, u16, Vec<u8>), (Option<String>, Option<u64>)>;
+
+/// The notes of `zone` as the model holds them.
+fn model_of(zone: &Zone) -> Model {
+    zone.notes()
+        .into_iter()
+        .map(|(record, notes)| {
+            let comment = notes.comment().map(|comment| comment.as_str().to_owned());
+            (
+                replay_rules::key_of(record),
+                (comment, notes.expiry().map(Expiry::get)),
+            )
+        })
+        .collect()
+}
+
+/// Each record of `zone`, served then turned off, as a line of a master file, sorted.
+fn lines_of(zone: &Zone) -> (Vec<String>, Vec<String>) {
+    let lines = |records: &mut dyn Iterator<Item = &Record<'static>>| {
+        let mut lines: Vec<String> = records.map(|record| Zone::master_line(record)).collect();
+        lines.sort();
+        lines
+    };
+    (
+        lines(&mut zone.holds()),
+        lines(&mut zone.turned_off().iter()),
+    )
+}
+
+/// At each frame of a run that replays, the notes after it are those of the model, and the comment
+/// of the SOA stays (ADR-334 points 1 and 4). A frame that keeps its serial changes no record.
+fn notes_follow(zone: &Zone, transactions: &[Transaction]) {
+    let soa = zone.soa_comment().cloned();
+    let mut model = model_of(zone);
+    let mut at = zone.clone();
+    for transaction in transactions {
+        let Ok(after) = at.replay(transaction) else {
+            return;
+        };
+        let held: HashSet<(String, u16, Vec<u8>)> = after
+            .holds()
+            .chain(after.turned_off())
+            .map(replay_rules::key_of)
+            .collect();
+        model.retain(|key, _| held.contains(key));
+        for noted in &transaction.noted {
+            let key = replay_rules::key_of(&noted.record);
+            assert!(
+                held.contains(&key),
+                "the frame at {} notes a record that the zone after lacks",
+                transaction.sequence
+            );
+            match &noted.notes {
+                Some(notes) => model.insert(
+                    key,
+                    (
+                        notes.comment().map(|comment| comment.as_str().to_owned()),
+                        notes.expiry().map(Expiry::get),
+                    ),
+                ),
+                None => model.remove(&key),
+            };
+        }
+        assert_eq!(
+            model_of(&after),
+            model,
+            "the notes after the frame at {}",
+            transaction.sequence
+        );
+        assert_eq!(after.soa_comment(), soa.as_ref(), "the comment of the SOA");
+        if transaction.serial_before == transaction.serial_after {
+            assert_eq!(
+                lines_of(&after),
+                lines_of(&at),
+                "the frame at {} keeps its serial and changes records",
+                transaction.sequence
+            );
+        }
+        at = after;
+    }
+}
+
 fuzz_target!(|input: &[u8]| {
     let end = input
         .iter()
@@ -137,6 +228,7 @@ fuzz_target!(|input: &[u8]| {
         .map(|(transaction, _)| transaction)
         .collect();
     times_follow(&zone, &transactions);
+    notes_follow(&zone, &transactions);
     let fold = zone.replay_all(&transactions);
     let each = transactions
         .iter()

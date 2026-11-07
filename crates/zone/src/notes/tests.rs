@@ -435,8 +435,8 @@ fn the_notes_follow_their_record_through_a_change() {
 }
 
 /// The fold of a run gives what the replay one by one gives: a record that leaves in one
-/// transaction and comes back in a later one has lost its notes. Break: leave
-/// `forget_notes` out of `Zone::folded`, and the fold keeps the old comment.
+/// transaction and comes back in a later one has lost its notes. Break: change no note for
+/// `left_by` in `Zone::folded`, and the fold keeps the old comment.
 #[test]
 fn a_fold_drops_the_notes_of_a_record_that_left_as_the_replay_does() {
     let zone = with("www IN A 192.0.2.80 ; the web\nnas IN A 192.0.2.10 ; the NAS\n");
@@ -557,7 +557,12 @@ fn the_fold_tracks_only_the_identities_with_notes() {
         };
         let frame = moving(&at, change);
         Zone::onto(&frame, &mut replaying, &mut off).unwrap();
-        left.extend(zone.left_by(&frame, &replaying, &mut off));
+        left.extend(Zone::left_by(
+            |key| zone.notes.contains_key(key),
+            &frame,
+            &replaying,
+            &mut off,
+        ));
         at = at.replay(&frame).unwrap();
     }
     assert!(left.is_empty(), "{left:?}");
@@ -569,7 +574,12 @@ fn the_fold_tracks_only_the_identities_with_notes() {
         },
     );
     Zone::onto(&frame, &mut replaying, &mut off).unwrap();
-    left.extend(zone.left_by(&frame, &replaying, &mut off));
+    left.extend(Zone::left_by(
+        |key| zone.notes.contains_key(key),
+        &frame,
+        &replaying,
+        &mut off,
+    ));
     assert_eq!(left.len(), 1);
 }
 

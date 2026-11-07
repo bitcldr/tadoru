@@ -1848,8 +1848,10 @@ fn change_between(before: &Zone, after: &Zone) -> zone::Change {
 }
 
 /// Whether the text of a checkpoint holds `at_head`: the same records ([`same_records`]), the
-/// same time of each served record, by its key (ADR-156, A2b-4), and the same notes of each record
-/// and the same comment of the SOA (ADR-334 point 1). A kept text can hold a comment that the head
+/// same time of each served record, by its key (ADR-156, A2b-4), and the same notes of each record,
+/// its comment and its expiry time, and the same comment of the SOA (ADR-334 points 1 and 2). A
+/// kept line keeps an `;expires=` mark that a note of the journal cleared, and the record would go
+/// at a time that was removed, so that text gives way too (review EX-A-001). A kept text can hold a comment that the head
 /// dropped, as after a record removed and added again in two frames, or lose one that the head
 /// keeps, as a line that `Document::apply` writes anew. Either gives way to the export (reviews
 /// CR-002, CR-A-001). Each comment compares as the export writes it
@@ -1869,6 +1871,7 @@ pub(crate) fn same_checkpoint_state(one: &Zone, other: &Zone) -> bool {
         && one_notes.iter().all(|(record, _)| {
             other.notes_of(record).is_some()
                 && one.comment_as_written(record) == other.comment_as_written(record)
+                && one.expiry_of(record) == other.expiry_of(record)
         })
 }
 
@@ -4406,6 +4409,75 @@ pub(crate) mod tests {
         let mut written = files.clone();
         written.records = Some(Cow::Owned(text.to_string()));
         one(Path::new(""), &checkpoint_id(), &written).unwrap()
+    }
+
+    /// A note of the journal that clears the expiry time of a record and keeps its comment leaves
+    /// the same records and the same comments as the files that hold its `;expires=` mark. Those
+    /// files are no checkpoint of the head: a kept line would keep the mark, and the record would
+    /// go at a time that was removed (review EX-A-001). A note that moves the time is no
+    /// checkpoint of them either. The control: a note of the same notes is. Break: compare no
+    /// expiry time in `same_checkpoint_state`.
+    #[test]
+    fn an_expiry_time_that_the_journal_cleared_is_no_checkpoint_of_the_files() {
+        let text = format!("{FILES}www IN A 192.0.2.80 ;expires=2027-01-15T08:00:00Z the web\n");
+        let at_files = zone::Zone::read_files(
+            checkpoint_id(),
+            dns_proto::Name::from_text("example.test").unwrap(),
+            &zone::Files::one(&text).with_record_expiry(true),
+        )
+        .unwrap();
+        let www = named(&at_files, "www").clone();
+        assert_eq!(
+            at_files.expiry_of(&www).map(zone::Expiry::get),
+            Some(1_800_000_000)
+        );
+        let noted = |expiry: Option<u64>| {
+            let serial = at_files.soa().serial;
+            let frame = zone::journal::Transaction {
+                kind: zone::journal::Kind::Change,
+                sequence: 1,
+                serial_before: serial,
+                serial_after: serial,
+                time: 1,
+                command: [0; 16],
+                removed: Vec::new(),
+                added: Vec::new(),
+                noted: vec![zone::journal::Noted {
+                    record: www.clone(),
+                    notes: zone::Notes::new(
+                        zone::RecordComment::new("the web"),
+                        expiry.and_then(zone::Expiry::new),
+                    ),
+                }],
+            };
+            at_files.replay(&frame).unwrap()
+        };
+        let cleared = noted(None);
+        assert_eq!(cleared.expiry_of(&www), None);
+        assert_eq!(
+            cleared.comment_of(&www).map(|c| c.as_str()),
+            Some("the web")
+        );
+        assert!(same_records(&at_files, &cleared));
+        assert!(!same_checkpoint_state(&at_files, &cleared));
+        assert!(!same_checkpoint_state(&cleared, &at_files));
+        assert!(!same_checkpoint_state(
+            &at_files,
+            &noted(Some(1_900_000_000))
+        ));
+        assert!(same_checkpoint_state(
+            &at_files,
+            &noted(Some(1_800_000_000))
+        ));
+        // Until task 10 the checkpoint reads its text back without `record_expiry`, so a head
+        // with an expiry time finds no text that reads as it, and the checkpoint gives none
+        // rather than lose the time. The head with the time cleared takes a text.
+        let files = checkpoint_parts(&text, &[]);
+        let checkpoint = |at_head: &zone::Zone| {
+            checkpoint_text(Path::new(""), &checkpoint_id(), &files, at_head, u64::MAX).unwrap()
+        };
+        assert_eq!(checkpoint(&noted(Some(1_900_000_000))), None);
+        assert!(checkpoint(&cleared).is_some());
     }
 
     /// A record that one frame removes and a later one adds again has lost its comment, as the
