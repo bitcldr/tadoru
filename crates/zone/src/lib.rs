@@ -1476,8 +1476,9 @@ pub struct Zone {
     /// Whether an `$INCLUDE` line split the records over more than one file. An update, a replay
     /// and a stop keep it, because they change no file.
     split: bool,
-    /// Whether the zone has `record_expiry`, so its files hold the mark `;expires=` (ADR-334 point
-    /// 2). The export writes the words of a comment by it. An update, a replay and a stop keep it.
+    /// Whether the zone was read with `record_expiry`, so its files hold the mark `;expires=`
+    /// (ADR-334 point 2). The export writes the words of a comment by it. An update, a replay and a
+    /// stop keep it.
     record_expiry: bool,
     /// The time of each served record that has one, in whole seconds since 1970, by its
     /// [`RecordKey`] (ADR-156). A record with no time is static and never ages. The marks of the
@@ -1639,8 +1640,9 @@ impl Zone {
                 ))
             })
             .collect();
-        // The comments name places too. The comment of the SOA goes apart from the notes, and the
-        // reader gives each record one comment at most, of the line where it ends (ADR-334).
+        // The comments and the expiry times name places too. The comment of the SOA goes apart
+        // from the notes, and the reader gives each record one comment and one expiry time at
+        // most, of the line where it ends, and none on the SOA (ADR-334).
         let mut soa = None;
         let mut found: HashMap<RecordKey, (Option<RecordComment>, Option<Expiry>)> =
             HashMap::with_capacity(file.comments.len() + file.off_comments.len());
@@ -1658,6 +1660,18 @@ impl Zone {
                 found.entry(record_key(record)).or_default().0 = Some(comment);
             }
         }
+        let expiries = file
+            .expiries
+            .iter()
+            .filter_map(|(at, expiry)| Some((file.records.get(*at)?, expiry)))
+            .chain(
+                file.off_expiries
+                    .iter()
+                    .filter_map(|(at, expiry)| Some((file.off.get(*at)?, expiry))),
+            );
+        for (record, expiry) in expiries {
+            found.entry(record_key(record)).or_default().1 = Some(*expiry);
+        }
         let notes: HashMap<RecordKey, Notes> = found
             .into_iter()
             .filter_map(|(key, (comment, expiry))| Some((key, Notes::new(comment, expiry)?)))
@@ -1666,6 +1680,7 @@ impl Zone {
         zone.keep_times(times);
         zone.keep_notes(notes, soa);
         zone.split = file.split;
+        zone.record_expiry = file.record_expiry;
         let unread = file.unread.into_iter().map(|file| ZoneWarning::Unread {
             id: zone.id.clone(),
             file,
@@ -2981,8 +2996,8 @@ impl Zone {
         self.split
     }
 
-    /// Whether the zone has `record_expiry`, so the mark `;expires=` of its files gives the expiry
-    /// time of a record (ADR-334 point 2).
+    /// Whether the zone was read with `record_expiry`, so the mark `;expires=` of its files gives
+    /// the expiry time of a record ([`Files::with_record_expiry`], ADR-334 point 2).
     pub fn record_expiry(&self) -> bool {
         self.record_expiry
     }

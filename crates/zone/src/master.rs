@@ -258,6 +258,25 @@ pub enum Problem {
     RefreshedSoa,
     /// A `;refreshed=` mark on an ANAME, which has no record on the wire and never ages.
     RefreshedAname,
+    /// In a zone with `record_expiry`, a comment whose `;expires=` mark holds no time after it of
+    /// the one form `YYYY-MM-DDTHH:MM:SSZ`, from 1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z.
+    /// `text` is the word after the `=` (ADR-334 point 1).
+    ExpiresForm { text: String },
+    /// In a zone with `record_expiry`, a comment with an `;expires=` mark that holds a second one,
+    /// right after the time or at the start of a later word. A record has one expiry time.
+    ExpiresTwice,
+    /// In a zone with `record_expiry`, a `;expires=` mark where no record ends: on a line of its
+    /// own, inside parentheses, or on a directive. Or a later word of a comment that opens with a
+    /// `;refreshed=` mark that starts `;expires=`, where the mark goes right after that mark.
+    ExpiresPlace,
+    /// In a zone with `record_expiry`, a word that starts `;refreshed=` after the `;expires=` mark
+    /// of a comment. The `;refreshed=` mark comes first.
+    ExpiresBeforeRefreshed,
+    /// In a zone with `record_expiry`, a `;expires=` mark on the SOA, which never leaves its zone.
+    ExpiresSoa,
+    /// In a zone with `record_expiry`, a `;expires=` mark on an ANAME, which the journal cannot
+    /// remove.
+    ExpiresAname,
 }
 
 impl core::fmt::Display for Problem {
@@ -465,6 +484,36 @@ impl core::fmt::Display for Problem {
                 "the ANAME record holds a ;refreshed= mark, and an ANAME never ages. Delete the \
                  mark"
             ),
+            Self::ExpiresForm { text } => write!(
+                out,
+                "the mark ;expires={text} holds no time of the form YYYY-MM-DDTHH:MM:SSZ in UTC, \
+                 from 1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z"
+            ),
+            Self::ExpiresTwice => write!(
+                out,
+                "the comment holds a second ;expires= mark, and a record has one expiry time. Keep \
+                 one mark"
+            ),
+            Self::ExpiresPlace => write!(
+                out,
+                "a ;expires= mark goes first in the comment of the line where a record ends, or \
+                 right after its ;refreshed= mark, outside parentheses"
+            ),
+            Self::ExpiresBeforeRefreshed => write!(
+                out,
+                "the comment holds a ;refreshed= word after the ;expires= mark. Write the \
+                 ;refreshed= mark first, then the ;expires= mark, then the comment"
+            ),
+            Self::ExpiresSoa => write!(
+                out,
+                "the SOA record holds a ;expires= mark, and the SOA never leaves its zone. Delete \
+                 the mark"
+            ),
+            Self::ExpiresAname => write!(
+                out,
+                "the ANAME record holds a ;expires= mark, and an ANAME takes no expiry time. \
+                 Delete the mark"
+            ),
         }
     }
 }
@@ -556,6 +605,16 @@ pub struct File {
     /// The comment of each record of `off`, by its place in `off`: the comment of its `;off` line,
     /// after the record.
     pub off_comments: Vec<(usize, crate::RecordComment)>,
+    /// The expiry time of each record of `records` that a `;expires=` mark gives one, by its place
+    /// in `records`, in the order of the text. Only a read of a zone with `record_expiry` gives
+    /// one ([`Files::with_record_expiry`], ADR-334 point 2).
+    pub expiries: Vec<(usize, crate::Expiry)>,
+    /// The expiry time of each record of `off` that the `;expires=` mark of its `;off` line gives
+    /// one, by its place in `off`.
+    pub off_expiries: Vec<(usize, crate::Expiry)>,
+    /// Whether the reader read the mark `;expires=`, for a zone with `record_expiry`
+    /// ([`Files::with_record_expiry`]).
+    pub record_expiry: bool,
     /// The files of the map that no `$INCLUDE` reached, by name.
     pub unread: Vec<String>,
     /// Whether an `$INCLUDE` line read another file, so the records come from more than one file.
@@ -589,6 +648,9 @@ pub struct CrlfEscapes {
 #[derive(Debug, Clone)]
 pub struct Files<'a> {
     files: BTreeMap<&'a str, &'a str>,
+    /// Whether the zone has `record_expiry`, so the reader reads the mark `;expires=`. In any other
+    /// zone the text is a comment (ADR-334 point 2).
+    record_expiry: bool,
 }
 
 impl<'a> Files<'a> {
@@ -600,6 +662,19 @@ impl<'a> Files<'a> {
     pub fn one(text: &'a str) -> Self {
         Self {
             files: BTreeMap::from([(Self::START, text)]),
+            record_expiry: false,
+        }
+    }
+
+    /// These files as the files of a zone with `record_expiry` set to `on`, which its `zone.toml`
+    /// gives. With it on, the reader reads the mark `;expires=` and refuses each misplaced one.
+    /// With it off, as [`Files::one`] starts, the text `;expires=` is a comment, as in every build
+    /// before (ADR-334 point 2).
+    #[must_use]
+    pub fn with_record_expiry(self, on: bool) -> Self {
+        Self {
+            record_expiry: on,
+            ..self
         }
     }
 
@@ -665,7 +740,7 @@ pub(crate) fn read_document(
     files: &Files<'_>,
     apex: &Name<'_>,
 ) -> Result<(File, Document), InFile> {
-    let mut document = Document::new(start_of(files));
+    let mut document = Document::new(start_of(files), files.record_expiry);
     let file = read_into(files, apex, Some(&mut document))?;
     Ok((file, document))
 }
@@ -889,6 +964,7 @@ fn read_into(
     let mut file = reader.file;
     // `read` counts the start and each `$INCLUDE`, so more than one is a zone that includes.
     file.split = reader.read > 1;
+    file.record_expiry = files.record_expiry;
     file.unread = files
         .files
         .keys()
@@ -935,7 +1011,7 @@ impl<'a> Reader<'_, 'a, '_> {
         };
         // The start is the one file of the document, and no include reads it again.
         let in_start = name == Files::START;
-        let mut cut = Cut::new(text);
+        let mut cut = Cut::new(text).with_expiry(self.files.record_expiry);
         // Whether an `;off` record came last, with no record since. A directive does not end it,
         // and an `$INCLUDE` passes it into the file it reads, whose first line comes next.
         while let Some(entry) = cut.next_entry().map_err(in_file)? {
@@ -1260,10 +1336,19 @@ impl<'a> Reader<'_, 'a, '_> {
         let record = Record::new(at, Class::IN, ttl, rdata);
         // The document holds a record turned off as an entry of its own, which no change removes,
         // and whose inherited lifetime and the owner below it `apply` keeps.
+        let expiry = entry
+            .comment
+            .as_ref()
+            .and_then(|comment| comment.expiry.as_ref());
         if entry.off {
             self.kept(entry, origin, in_start, words, || Held::Off(record.clone()));
             if let Some(comment) = comment {
                 self.file.off_comments.push((self.file.off.len(), comment));
+            }
+            if let Some(expiry) = expiry {
+                self.file
+                    .off_expiries
+                    .push((self.file.off.len(), expiry.time));
             }
             self.file.off.push(record);
             return Ok(None);
@@ -1291,6 +1376,12 @@ impl<'a> Reader<'_, 'a, '_> {
         }
         if let Some(comment) = comment {
             self.file.comments.push((self.file.records.len(), comment));
+        }
+        // The cut refused an `;expires=` mark on a directive, a SOA and an ANAME (ADR-334).
+        if let Some(expiry) = expiry {
+            self.file
+                .expiries
+                .push((self.file.records.len(), expiry.time));
         }
         self.file.records.push(record);
         Ok(None)
@@ -1329,10 +1420,11 @@ impl<'a> Reader<'_, 'a, '_> {
 /// and outside parentheses, so a comment on a line of its own or inside parentheses never comes
 /// here.
 fn record_comment(text: &str, comment: &Comment) -> Option<crate::RecordComment> {
-    let after = comment
-        .mark
-        .as_ref()
-        .map_or(comment.span.start + 1, |mark| mark.span.end);
+    let after = match (&comment.mark, &comment.expiry) {
+        (_, Some(expiry)) => expiry.span.end,
+        (Some(mark), None) => mark.span.end,
+        (None, None) => comment.span.start + 1,
+    };
     crate::RecordComment::read(text.get(after..comment.span.end)?)
 }
 
@@ -1354,8 +1446,93 @@ pub(crate) fn comment_blank(byte: &u8) -> bool {
 /// with no mark, it is comment, and a mark put in front of it would make it a second mark, so
 /// [`crate::document::Document::apply`] puts none there. One rule for both (ADR-156).
 pub(crate) fn has_a_mark_word(text: &[u8]) -> bool {
+    has_word(text, REFRESHED)
+}
+
+/// Whether a word of the comment text `text`, a word that blanks delimit, starts with `mark`.
+pub(crate) fn has_word(text: &[u8], mark: &str) -> bool {
     text.split(comment_blank)
-        .any(|word| word.starts_with(REFRESHED.as_bytes()))
+        .any(|word| word.starts_with(mark.as_bytes()))
+}
+
+/// The byte of the comment text `text` where its `;expires=` mark stands, or `None` where it holds
+/// none in its place: at the start, where `from` is 0, or right after the blanks at the byte
+/// `from` after the time of a `;refreshed=` mark (ADR-334 point 1).
+fn expiry_at(text: &[u8], from: usize) -> Option<usize> {
+    let rest = text.get(from..)?;
+    let at = match from {
+        0 => 0,
+        _ => from + rest.iter().take_while(|byte| comment_blank(byte)).count(),
+    };
+    text.get(at..)?
+        .starts_with(EXPIRES.as_bytes())
+        .then_some(at)
+}
+
+/// The `;expires=` mark of the comment `text` of the line where `entry` ends, which starts at byte
+/// `start` of its file, where `on` says that the zone has `record_expiry` (ADR-334 point 1). `from`
+/// is the byte of `text` after the `;refreshed=` mark and its time, where it opens with one, and 0
+/// where it does not. `None` where the comment holds no mark, and always where the key is off.
+///
+/// The mark is the exact text `;expires=` at the start of the comment, or right after the blanks
+/// after the `;refreshed=` mark, and a time of [`crate::civil::moment_of`] up to a blank or the
+/// end of the line. It is refused on a directive, a SOA and an ANAME. A comment that opens with a
+/// mark holds no later word, a word that blanks delimit, that starts a mark: a second `;expires=`
+/// mark, and a `;refreshed=` word after the `;expires=` mark, because that mark comes first. A
+/// comment that opens with no mark holds none, and its words are comment, as for `;refreshed=`.
+/// So is a `;expires=` inside a later word, such as a URL that holds it.
+fn expiry_mark(
+    entry: &Entry,
+    text: &[u8],
+    start: usize,
+    from: usize,
+    on: bool,
+) -> Result<Option<Mark<crate::Expiry>>, Problem> {
+    const MARK: &[u8] = EXPIRES.as_bytes();
+    if !on {
+        return Ok(None);
+    }
+    let directive = is_directive(entry);
+    let word = type_word(entry).filter(|word| !word.quoted());
+    let aname = word.is_some_and(|word| word.text().eq_ignore_ascii_case("ANAME"));
+    let Some(at) = expiry_at(text, from) else {
+        // A `;refreshed=` mark opened the comment, and the caller refused it on a directive and
+        // an ANAME.
+        return match from > 0 && has_word(text.get(from..).unwrap_or_default(), EXPIRES) {
+            true => Err(Problem::ExpiresPlace),
+            false => Ok(None),
+        };
+    };
+    if directive {
+        return Err(Problem::ExpiresPlace);
+    }
+    if aname {
+        return Err(Problem::ExpiresAname);
+    }
+    if word.is_some_and(|word| RecordType::parse(word.text()) == Some(RecordType::SOA)) {
+        return Err(Problem::ExpiresSoa);
+    }
+    let after = text.get(at + MARK.len()..).unwrap_or_default();
+    let word = after
+        .iter()
+        .position(comment_blank)
+        .map_or(after, |end| after.get(..end).unwrap_or_default());
+    let tail = after.get(word.len()..).unwrap_or_default();
+    if word.windows(MARK.len()).any(|window| window == MARK) || has_word(tail, EXPIRES) {
+        return Err(Problem::ExpiresTwice);
+    }
+    if has_word(tail, REFRESHED) {
+        return Err(Problem::ExpiresBeforeRefreshed);
+    }
+    let time = core::str::from_utf8(word)
+        .ok()
+        .and_then(crate::civil::moment_of)
+        .and_then(crate::Expiry::new)
+        .ok_or_else(|| Problem::ExpiresForm {
+            text: String::from_utf8_lossy(word).into_owned(),
+        })?;
+    let span = start + at..start + at + MARK.len() + word.len();
+    Ok(Some(Mark { span, time }))
 }
 
 /// Whether the next word of `entry`, the entry the tokenizer is cutting, stands after the type
@@ -1503,6 +1680,8 @@ struct Cut<'a> {
     blank_before_paren: bool,
     /// Whether this cuts the record of an `;off` line, where no mark is read again.
     nested: bool,
+    /// Whether the zone has `record_expiry`, so a comment holds the mark `;expires=` (ADR-334).
+    expiry: bool,
     /// The byte after the last word, `(` or `)` that the cut read, where the blanks before a
     /// comment on its line start.
     after_words: usize,
@@ -1530,11 +1709,18 @@ impl<'a> Cut<'a> {
             indented: false,
             blank_before_paren: false,
             nested: false,
+            expiry: false,
             after_words: 0,
             dangling: None,
             crlf_first: None,
             crlf_count: 0,
         }
+    }
+
+    /// This cut, which reads the mark `;expires=` where `on` says that the zone has
+    /// `record_expiry`.
+    fn with_expiry(self, on: bool) -> Self {
+        Self { expiry: on, ..self }
     }
 
     /// The cut of the record of an `;off` line: `raw` is the text after the mark, to the end of the
@@ -1551,6 +1737,7 @@ impl<'a> Cut<'a> {
             indented: false,
             blank_before_paren: false,
             nested: true,
+            expiry: false,
             after_words: 0,
             dangling: None,
             crlf_first: None,
@@ -1579,7 +1766,7 @@ impl<'a> Cut<'a> {
         let from = self.pos + MARK.len();
         let body = raw.get(from..(end + 1).min(raw.len())).unwrap_or_default();
         let line = self.line;
-        let mut cut = Cut::nested(body, line);
+        let mut cut = Cut::nested(body, line).with_expiry(self.expiry);
         // Every refusal of the cut is on this one line, the line end that it reads included.
         let on_this_line = |refused: Refused| Refused { line, ..refused };
         let Some(mut entry) = cut.next_entry().map_err(on_this_line)? else {
@@ -1603,10 +1790,14 @@ impl<'a> Cut<'a> {
         for place in &mut entry.places {
             *place = place.start + from..place.end + from;
         }
-        // The cut refused a mark on the line, so a comment there is a comment alone.
+        // The cut refused a `;refreshed=` mark on the line, so a comment there is a comment and
+        // an `;expires=` mark at most.
         if let Some(comment) = &mut entry.comment {
             comment.span = comment.span.start + from..comment.span.end + from;
             comment.after_words += from;
+            if let Some(expiry) = &mut comment.expiry {
+                expiry.span = expiry.span.start + from..expiry.span.end + from;
+            }
         }
         entry.words_end += from;
         Ok(Some((entry, end)))
@@ -1614,7 +1805,8 @@ impl<'a> Cut<'a> {
 
     /// Note the comment of the bytes `range`, from its `;` to the end of its line, on the entry
     /// that ends on that line: the entry is open, and no parenthesis is. Read the `;refreshed=`
-    /// mark that opens it (ADR-156).
+    /// mark that opens it (ADR-156), and in a zone with `record_expiry` the `;expires=` mark
+    /// ([`expiry_mark`], ADR-334 point 1), which an `;off` line takes too.
     ///
     /// The mark is the exact text `;refreshed=` and a time of [`crate::civil::moment_of`], up to a
     /// blank or the end of the line. It stands only in the comment of the line where a record
@@ -1630,20 +1822,24 @@ impl<'a> Cut<'a> {
         let span = range.start..range.start + text.len();
         let after_words = self.after_words.max(self.line_start);
         let marked = text.starts_with(MARK);
+        let expiry = self.expiry;
         if marked && self.nested {
             return Err(refuse(Problem::RefreshedOff));
         }
         let Some(entry) = self.current.as_mut().filter(|_| self.open == 0) else {
-            return match marked {
-                true => Err(refuse(Problem::RefreshedPlace)),
-                false => Ok(()),
+            return match (marked, expiry && text.starts_with(EXPIRES.as_bytes())) {
+                (true, _) => Err(refuse(Problem::RefreshedPlace)),
+                (false, true) => Err(refuse(Problem::ExpiresPlace)),
+                (false, false) => Ok(()),
             };
         };
         if !marked {
+            let expiry = expiry_mark(entry, text, span.start, 0, expiry).map_err(refuse)?;
             entry.comment = Some(Comment {
                 span,
                 after_words,
                 mark: None,
+                expiry,
             });
             return Ok(());
         }
@@ -1683,10 +1879,13 @@ impl<'a> Cut<'a> {
             span: span.start..span.start + MARK.len() + word.len(),
             time,
         };
+        let from = MARK.len() + word.len();
+        let expiry = expiry_mark(entry, text, span.start, from, expiry).map_err(refuse)?;
         entry.comment = Some(Comment {
             span,
             after_words,
             mark: Some(mark),
+            expiry,
         });
         Ok(())
     }
