@@ -1121,9 +1121,10 @@ The comment of a directive, such as `$TTL`, and of an ANAME line belongs to no r
 A comment is no data of the record. It goes into no answer and no zone transfer, and it moves no
 serial. The record keeps its comment when a change gives it a new lifetime, turns it off or turns it
 on. A record that leaves the zone loses its comment, and a record added again later has none. The
-SOA keeps its comment when the serial moves. A checkpoint that cannot keep each comment where it
-is, or that would bring back the comment of a record that left, writes the whole zone as its
-export.
+SOA keeps its comment when the serial moves. A checkpoint writes a new, changed or cleared
+comment on the line of its record, in place, and keeps the rest of the line and of the file. Where
+it cannot keep a comment that way, it writes the whole zone as its export, which holds every
+comment of a record.
 
 `tadoru zone export` writes the comment of each record at the end of its line: after the mark, or
 after `; ` where the line has no mark. After a `;refreshed=` mark, a comment with a word that

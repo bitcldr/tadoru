@@ -9,6 +9,7 @@ use crate::{Change, Refreshed, Zone, ZoneId};
 
 mod expiry;
 mod expiry_mark;
+mod rewrite;
 
 const HEAD: &str =
     "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n";

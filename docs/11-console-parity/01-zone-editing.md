@@ -119,8 +119,9 @@ several lines. A record turned off takes the comment of its `;off` line in the s
 - The export writes the comment after the marks of the line, or as `; <comment>` where the line has
   no mark. The export of today writes no comment, so each comment is new text in it.
 - A checkpoint writes a new or changed comment in place, through `Document::apply`, and keeps the
-  rest of the line and of the file (`04-zone-files.md`, rule 9). Where it cannot keep the layout,
-  it writes the whole zone as an export, which now holds every comment of a record.
+  rest of the line and of the file (`04-zone-files.md`, rule 11, as built in task 9). Where it
+  cannot keep the layout, it writes the whole zone as an export, which now holds every comment of
+  a record.
 - The bound of ADR-094 counts the octets of each comment and 3 more for `; `.
 - The SOA. A zone has one SOA, and every move of the serial gives it a new identity. So the zone
   holds the comment of its SOA apart from the notes by identity. Every writer and every replay
@@ -908,7 +909,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       model of its own, and its bound of the text counts the notes of each frame. The tests of
       `config` write three frames of notes alone into a journal by hand, as the tests of aging do
       (`updates/tests/notes_chains.rs`).
-- [ ] 9. `zone` and `config`: the checkpoint writes the notes. `Document::apply` sets, changes and
+- [x] 9. `zone` and `config`: the checkpoint writes the notes. `Document::apply` sets, changes and
       clears a comment and a mark of an expiry time in place, and keeps the rest of the line. The
       fuzz target `zone_rewrite` takes steps of notes. The digest of the witness and the list of
       differences leave the notes out. Tests:
@@ -919,6 +920,28 @@ commit of about 400 changed lines of code and docs, with its tests on top.
 
       Note (review EX-A-004 of task 6): `zone_rewrite` also takes `record_expiry` from a bit of its
       input, and holds the text that it writes to the same notes, read back with the key.
+
+      What it built: `zone::Change` carries notes, set through `Change::with_notes`, which refuses
+      a note of the SOA and one identity twice (`NotesError`), as the replay does.
+      `Transaction::change` writes them as the notes of its frame, `Change::is_empty` counts them,
+      and `Change::text_bound_after` counts each note in place of the notes that its record had,
+      and gives `None` where they pass the bound (review NW-001).
+      `Zone::noted_to` gives the notes that take one zone to another, and `change_between` of the
+      checkpoint carries them. `Document::apply` follows rule 11 of `04-zone-files.md`: a line that
+      keeps its record takes its note in place, and a line that the change writes takes its note,
+      or else the notes of the line of the same identity that went. So a record turned on in
+      another case and a record of several lines turned off keep their comment in the kept text,
+      where the export came before, and so does a SOA in the generic form whose serial moves
+      (review NW-002). A comment of a note that ends in a backslash at the end of a text with no
+      line end gets its line end (review NW-A-002). A note that no line holds gives `Canonical`: of the SOA, of a
+      record that the text does not hold, an expiry time in a text read without the key, and a
+      comment with a word of a mark after a mark, which the export writes with its warning. The
+      digest of the witness and the list of differences already left the notes out, and tests
+      now hold both for a frame of notes alone. The fuzz target `zone_rewrite` takes steps of
+      notes after the byte 0xB1, with `record_expiry` from the byte after it. Its `hostile` step
+      keeps the change with no times and no notes, as before. Until task 10, the checkpoint reads
+      its text back without the key, so an expiry time of the head still finds no text, and the
+      checkpoint is refused rather than lose it.
 - [ ] 10. `config` and `api`: `record_expiry` in `zone.toml`, its checks and its read. The check
       refuses the key on a stub and on a primary that `$INCLUDE` splits. It judges
       `expiry-past-on` and `expiry-held` on the zone at its head, the files and the journal

@@ -311,6 +311,59 @@ fn a_change_of_times_alone_judges_same() {
     );
 }
 
+/// A change of notes alone keeps its serial, and judges `Same`: the digest leaves the notes out,
+/// so it serves no new content and writes no row (ADR-334 point 3). `example-test` takes a note
+/// of `ns` at serial 1, which the row holds, in a frame that `Transaction::change` writes from the
+/// change. The control: an update of the same zone that adds a record moves the serial to 2 and
+/// gives its row. Break: hash the comment of each record into `Zone::transferable`, and the
+/// change keeps its serial with another digest, which the writer refuses.
+#[test]
+fn a_change_of_notes_alone_judges_same() {
+    let (_dir, manager, live) = example();
+    let base = live
+        .load()
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "example-test")
+        .unwrap()
+        .clone();
+    let name = dns_proto::Name::from_text("ns.example.test").unwrap();
+    let record = base
+        .holds()
+        .find(|record| record.name == name)
+        .unwrap()
+        .clone();
+    let noted = zone::journal::Noted {
+        record: record.clone(),
+        notes: zone::Notes::new(zone::RecordComment::new("the server"), None),
+    };
+    let change = zone::Change::default().with_notes(vec![noted]).unwrap();
+    let serial = base.soa().serial;
+    let frame =
+        zone::journal::Transaction::change(1, (serial, serial), 1, [0; 16], &change).unwrap();
+    let zone = base.replay(&frame).unwrap();
+    assert_eq!(
+        zone.comment_of(&record).map(|c| c.as_str()),
+        Some("the server")
+    );
+    let scheme = zone::SerialScheme::Increment;
+    let (kept, written) = manager
+        .judge_writer(&base, zone::Applied { zone, change }, scheme, (NOW, NOW))
+        .unwrap();
+    assert_eq!(written, Written::Same);
+    assert_eq!(kept.zone.soa().serial, 1);
+    let at = super::super::gate::system_time(NOW);
+    let changed = base.update(&add("u", 7), scheme, at).unwrap();
+    let (moved, written) = manager
+        .judge_writer(&base, changed, scheme, (NOW, NOW))
+        .unwrap();
+    assert_eq!(moved.zone.soa().serial, 2);
+    assert!(
+        matches!(&written, Written::Row { row, moved: None } if row.serial == 2),
+        "{written:?}"
+    );
+}
+
 /// The row of `example.test` in the memory of `manager`: F, W, and the digest `digest`. A history
 /// that an earlier writer found spent is a mark of the row it had, so it goes too.
 fn set_row(manager: &ConfigManager, (first, serial): (u32, u32), digest: [u8; 32]) {

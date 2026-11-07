@@ -190,12 +190,13 @@ record: no answer, transfer, serial or digest reads it. Each change of records k
 the records that stay, served or off, and carries the comment of the SOA to the new SOA. A record
 that leaves the zone loses its notes. A fold of the journal drops the notes of a record that leaves
 in one transaction and comes back in a later one, as the replay one by one does, and it looks only
-at the identities that hold notes. A checkpoint takes its kept text only where it reads back with
-the notes of the zone at the head and the comment of its SOA. A text that lost a comment, such as
-the `;off` line of a record of several lines that `Document::apply` writes anew, or that brings back
-a comment that the head dropped, gives way to the export. The checkpoint keeps the bound of the zone
-that its text reads back as. The journal carries no note yet
-(`11-console-parity/01-zone-editing.md`, tasks 7 and 8).
+at the identities that hold notes. The journal carries the notes in a section of each frame
+(`11-console-parity/01-zone-editing.md`, "The notes in the journal"). A checkpoint gives
+`Document::apply` the notes of each record whose notes the head changed (`Zone::noted_to`), and
+`apply` writes them in place (rule 11). It takes its kept text only where it reads back with the
+notes of the zone at the head and the comment of its SOA. A text that cannot hold a note, such as
+a comment with a word of a mark after the time of its record, gives way to the export. The
+checkpoint keeps the bound of the zone that its text reads back as.
 
 ### The mark `;expires=`
 
@@ -228,7 +229,8 @@ time has the form and the range of `;refreshed=`.
   goes before the `;expires=` mark, and a clear takes it with the blanks after it. In a zone with the
   key, a comment with no mark and a word that starts `;expires=` takes no `;refreshed=` mark in
   place: in front of it, the word would read as a mark or be refused, so the rewrite gives way to
-  the export. Writing the `;expires=` mark itself in place is task 9.
+  the export. `Document::apply` sets, moves and clears the `;expires=` mark itself in place, by
+  rule 11.
 - The reader judges no time against the clock. A time in the past reads. The check of the key at the
   head of a zone is task 10 of `11-console-parity/01-zone-editing.md`.
 
@@ -365,7 +367,7 @@ impl Document {
 }
 ```
 
-`apply` follows ten rules:
+`apply` follows eleven rules:
 
 1. A removed record loses its entry: the lines of its span go. A comment on a line of its own above
    the entry stays, because it can describe the next entry as well.
@@ -441,6 +443,29 @@ impl Document {
 10. Each backslash right before a CRLF line end, which escapes the CR, is written as `\013` in the
     text that `apply` gives, on a line that the change touches or not (ADR-174 point 5). The word
     keeps byte 13, so the text reads as the same records. Every other byte stays.
+11. The notes of a record follow `Change.notes` (ADR-334 point 4), which `Change::with_notes` sets
+    and `Transaction::change` writes as the notes of its frame. Each note states the whole notes of
+    its record after the change, by its identity, or none for a clear. The line that holds the
+    record after the change, served or `;off`, takes them in place, after its time mark:
+    - where the time and the expiry time stay, a new comment takes the place of the old one, and
+      the blanks around it stay. Right after a `;`, a comment that starts `refreshed=` or
+      `expires=` takes a blank before it, or it would read as a mark;
+    - where the time and the comment stay, a new expiry time changes the time word of its mark;
+    - otherwise the comment of the line is written anew from its `;`, as the export writes it: the
+      `;refreshed=` mark, the `;expires=` mark, then the comment, or `; <comment>` with no mark.
+      The blanks before the `;` stay. A line left with nothing loses its comment back to the end of
+      its last word, and a line with no comment takes the new one after one blank.
+
+    A line that the change writes for a record, by rules 3 and 9, ends the same way, with the notes
+    of its note, or else those of the line of the same identity that the change takes out. So a
+    record turned on in another case, or a record of several lines turned off, keeps its comment,
+    as the replay keeps the notes of its identity. A SOA that rule 3 writes anew, as a SOA in the
+    generic form at a new serial, keeps the comment of the SOA line that went. Where a comment of a
+    note ends in a backslash on the last line of a text with no line end, that line takes its line
+    end, so a later `apply` takes the text. A note of the SOA, a note of a record that the
+    text does not hold after the change, an expiry time in a text of a zone without
+    `record_expiry`, and a comment with a word that would read as a mark on a line with a mark give
+    `Rewrite::Canonical`. The export writes such a word as `; refreshed=` and warns (decision 269).
 
 A backslash right before a CRLF line end is no reason for `Canonical`: `apply` writes it as `\013` in
 place (above). A change that `apply` cannot map returns `Rewrite::Canonical`: a removed record with

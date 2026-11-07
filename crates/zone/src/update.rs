@@ -15,6 +15,7 @@ use dns_proto::{
 
 use crate::expire::{GroupKey, group_of};
 use crate::export::TIME_SLACK;
+use crate::journal::Noted;
 use crate::serial::is_ahead;
 use crate::{
     Aging, AgingNow, Aname, Origin, RecordKey, Refreshed, SerialScheme, UpdatePolicy, Zone,
@@ -65,6 +66,12 @@ pub struct Applied {
 /// [`Zone::update_aged`] gives each record that it adds new the time of the clock of aging.
 /// `journal::Transaction::change` writes each time on its `Addition::New`, and refuses a time that
 /// it would drop.
+///
+/// [`Change::notes`] holds the notes that the change gives records, each the whole notes of its
+/// record after the change, or none for a clear, as a frame states them (ADR-334 point 4). A record
+/// that no note names keeps the notes that it had, by its identity. Outside this crate
+/// [`Change::with_notes`] is the one way to set them. `journal::Transaction::change` writes them as
+/// the notes of its frame, and `Document::apply` writes them into the lines of their records.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Change {
     pub removed: Vec<Record<'static>>,
@@ -74,6 +81,8 @@ pub struct Change {
     /// Set through [`Change::with_times`]. The crate sets it in its own writers and tests. Review
     /// found a writer outside the checks setting it (B3C-003).
     pub(crate) times: Times,
+    /// Set through [`Change::with_notes`], as the times are.
+    pub(crate) notes: Vec<Noted>,
 }
 
 /// The times that a change gives the records that it adds as new (ADR-156 point 2): one time per
@@ -165,6 +174,20 @@ pub enum TimeChangeError {
     },
 }
 
+/// Why a list of notes does not go with a change.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotesError {
+    /// The list notes one record twice, by its identity (`ReplayError::NotedTwice`).
+    #[error("the notes name {name} {rtype} twice")]
+    Twice {
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// A note of the SOA, whose comment the zone holds apart (`ReplayError::NotedSoa`).
+    #[error("the comment of the SOA follows the SOA, and takes no note")]
+    Soa,
+}
+
 /// Why a list of times does not go with a change.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TimesError {
@@ -213,6 +236,30 @@ impl Change {
     /// The times of the change, one per record in canonical DNS order.
     pub fn times(&self) -> &Times {
         &self.times
+    }
+
+    /// This change with `notes` as its notes, each the whole notes of its record after the change
+    /// by its identity, or none for a clear (ADR-334 point 4). Refused as the replay refuses them:
+    /// one identity twice, and a note of the SOA. This check does not see the zone, so the replay
+    /// refuses a note of a record that the zone does not hold after the change (`NotedNotHeld`).
+    pub fn with_notes(mut self, notes: Vec<Noted>) -> Result<Self, NotesError> {
+        let mut seen: HashSet<RecordKey> = HashSet::with_capacity(notes.len());
+        for noted in &notes {
+            let (name, rtype) = (noted.record.name.clone(), noted.record.record_type());
+            if rtype == RecordType::SOA {
+                return Err(NotesError::Soa);
+            }
+            if !seen.insert(record_key(&noted.record)) {
+                return Err(NotesError::Twice { name, rtype });
+            }
+        }
+        self.notes = notes;
+        Ok(self)
+    }
+
+    /// The notes of the change, in the order that it was given them.
+    pub fn notes(&self) -> &[Noted] {
+        &self.notes
     }
 
     /// Carry the time of each record of `before` that this change replaces with a record of the
@@ -265,12 +312,13 @@ impl Change {
         })
     }
 
-    /// Whether the change changes nothing.
+    /// Whether the change changes nothing, its notes included.
     pub fn is_empty(&self) -> bool {
         self.removed.is_empty()
             && self.added.is_empty()
             && self.off_removed.is_empty()
             && self.off_added.is_empty()
+            && self.notes.is_empty()
     }
 
     /// The owners of the records of the change, served or turned off, as its journal frame names
@@ -304,7 +352,8 @@ impl Change {
     ///
     /// Each line that leaves or joins carries the comment of its record in the zone before, which
     /// the zone after keeps where it holds the record (ADR-334 point 5). The comment of the SOA
-    /// stays with the SOA.
+    /// stays with the SOA. A note of the change takes the place of the notes that its record had,
+    /// on a line that stays or joins.
     ///
     /// `None` where `before` is less than what leaves, which no bound of the zone before is: the
     /// bound given drifted from the zone. The change carries records alone, so a writer that
@@ -356,12 +405,20 @@ impl Change {
                 false => after.saturating_add(line(record, time)),
             };
         }
-        Some(
-            self.off_added
-                .iter()
-                .map(|record| line(record, None))
-                .fold(after, u64::saturating_add),
-        )
+        let after = self
+            .off_added
+            .iter()
+            .map(|record| line(record, None))
+            .fold(after, u64::saturating_add);
+        // A note takes the place of the notes that its record had, which `before` or a line that
+        // joins counted. `None` where they pass the bound, as for a mark (review NW-001).
+        self.notes.iter().try_fold(after, |after, noted| {
+            let had = zone
+                .notes_of(&noted.record)
+                .map_or(0, crate::Notes::text_bound);
+            let has = noted.notes.as_ref().map_or(0, crate::Notes::text_bound);
+            Some(after.checked_sub(had)?.saturating_add(has))
+        })
     }
 }
 

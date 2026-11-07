@@ -316,6 +316,39 @@ impl Zone {
         noted
     }
 
+    /// The notes that take the notes of this zone to those of `after`, as a frame states them
+    /// (ADR-334 point 4): one for each record that `after` holds, served or off, whose notes
+    /// differ by its identity, with its notes in `after`, or none for a clear. The records with
+    /// notes in `after` come first, in canonical DNS order. The comment of the SOA is apart, and
+    /// follows the SOA. The checkpoint gives them to `Document::apply` (rule 11).
+    pub fn noted_to(&self, after: &Zone) -> Vec<Noted> {
+        let mut noted: Vec<Noted> = after
+            .notes()
+            .into_iter()
+            .filter(|(record, notes)| self.notes_of(record) != Some(*notes))
+            .map(|(record, notes)| Noted {
+                record: record.clone(),
+                notes: Some(notes.clone()),
+            })
+            .collect();
+        let cleared: HashSet<&RecordKey> = self
+            .notes
+            .keys()
+            .filter(|key| !after.notes.contains_key(*key))
+            .collect();
+        if !cleared.is_empty() {
+            let held = after.holds().chain(after.turned_off());
+            noted.extend(
+                held.filter(|record| cleared.contains(&record_key(record)))
+                    .map(|record| Noted {
+                        record: record.clone(),
+                        notes: None,
+                    }),
+            );
+        }
+        noted
+    }
+
     /// The octets that the notes of the zone add to [`Zone::export`] at most, the comment of the
     /// SOA included. Each note is of a record that the zone holds, as [`Zone::keep_notes`] keeps
     /// them, so the sum costs the notes and not the records.
