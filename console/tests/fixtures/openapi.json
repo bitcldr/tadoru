@@ -877,7 +877,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
+            "description": "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
             "headers": {
               "etag": {
                 "schema": {
@@ -919,6 +919,7 @@
                   "regex": [],
                   "source": [
                     {
+                      "action": null,
                       "exceptions": "source",
                       "format": "auto",
                       "id": "hagezi-pro",
@@ -1562,6 +1563,7 @@
                       "id": "hagezi-pro",
                       "outcome": "ran",
                       "report": {
+                        "action": "block",
                         "id": "hagezi-pro",
                         "interval_minutes": 480,
                         "last_attempt": {
@@ -1817,6 +1819,7 @@
                 },
                 "example": [
                   {
+                    "action": "block",
                     "id": "hagezi-pro",
                     "interval_minutes": 480,
                     "last_attempt": {
@@ -9330,7 +9333,7 @@
             "items": {
               "$ref": "#/components/schemas/BlockingEntry"
             },
-            "description": "Names this operator blocks whatever the lists say.",
+            "description": "Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a\nsource with `exceptions = \"global\"`, still allow them.",
             "default": [],
             "maxItems": 10000
           },
@@ -9404,7 +9407,7 @@
           "min_rules": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "The fewest block rules a published list may compile to. 100 by default. A source with a\n`path` keeps its own floor of 1, because a file in the config root is what you typed.",
+            "description": "The fewest rules of its action a published list may compile to: block rules for a block\nsource, and allow rules for an allow source. 100 by default. A source with a `path` keeps\nits own floor of 1, because a file in the config root is what you typed.",
             "maximum": 10000000,
             "minimum": 1
           },
@@ -9526,7 +9529,7 @@
             "items": {
               "$ref": "#/components/schemas/BlockingEntry"
             },
-            "description": "Names this operator blocks whatever the lists say.",
+            "description": "Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a\nsource with `exceptions = \"global\"`, still allow them.",
             "maxItems": 10000
           },
           "block_report": {
@@ -9594,7 +9597,7 @@
           "min_rules": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "The fewest block rules a published list may compile to. 100 by default. A source with a\n`path` keeps its own floor of 1, because a file in the config root is what you typed.",
+            "description": "The fewest rules of its action a published list may compile to: block rules for a block\nsource, and allow rules for an allow source. 100 by default. A source with a `path` keeps\nits own floor of 1, because a file in the config root is what you typed.",
             "maximum": 10000000,
             "minimum": 1
           },
@@ -9705,9 +9708,15 @@
         "description": "One `[[source]]`: a published list, named by an id, at a URL or at a path.",
         "required": ["id"],
         "properties": {
+          "action": {
+            "type": ["string", "null"],
+            "description": "What the rules of this list do: `block`, which is the default, or `allow`. An allow\nsource reads every rule of its body as a name to allow, a plain name and a `||name^` line\nalike, and cancels every block of the groups that use it. It takes no `exceptions`.",
+            "default": "block",
+            "enum": ["block", "allow", null]
+          },
           "exceptions": {
             "type": ["string", "null"],
-            "description": "Whose blocks this source's own allow rules cancel: `source` for its own, which is the\ndefault, or `global` for every source.",
+            "description": "Whose blocks this source's own allow rules cancel: `source` for its own, which is the\ndefault, or `global` for every source. A block source alone takes it.",
             "default": "source",
             "enum": ["source", "global", null]
           },
@@ -9755,7 +9764,7 @@
           "min_rules": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "The fewest block rules this one source may compile to.",
+            "description": "The fewest rules of its action this one source may compile to: block rules for a block\nsource, and allow rules for an allow source.",
             "maximum": 10000000,
             "minimum": 1
           },
@@ -10111,7 +10120,7 @@
           },
           "text": {
             "$ref": "#/components/schemas/CheckpointText",
-            "description": "`kept`, where the new `records.zone` kept the comments and the layout of the file, or\n`export`, where it is the export of the zone, which has no comments. Absent where nothing\nwas made, or where a repeat of a key answers from the ledger, which does not keep it."
+            "description": "`kept`, where the new `records.zone` kept the comments and the layout of the file, or\n`export`, where it is the export of the zone, which keeps the comment of each record and\ndrops the other comments and the layout. Absent where nothing\nwas made, or where a repeat of a key answers from the ledger, which does not keep it."
           },
           "zone": {
             "type": "string",
@@ -14085,7 +14094,7 @@
           "rules": {
             "type": "integer",
             "format": "int32",
-            "description": "Block rules in it.",
+            "description": "Rules of the action of the source in it: block rules for a block source, and allow rules\nfor an allow source.",
             "minimum": 0
           }
         }
@@ -14181,6 +14190,11 @@
           }
         }
       },
+      "SourceAction": {
+        "type": "string",
+        "description": "What the rules of one blocklist source do: `block` or `allow`, the words of `action` on a\npattern rule.",
+        "enum": ["block", "allow"]
+      },
       "SourceCounts": {
         "type": "object",
         "description": "What the reader made of one body.\n\nThe same six numbers the log line for that source carries, so a report and a log line say the\nsame thing. `rules` is beside them in `serving`, because it is the count after the repeats are\ndropped rather than something the reader counted.",
@@ -14253,8 +14267,12 @@
       "SourceReport": {
         "type": "object",
         "description": "One blocklist source, as an operator reads it.\n\nThree groups, because the fields answer three different questions and a flat row made them look\nlike one. What is serving, what the last pass did, and when the next one is. A row that mixed\nthem said \"224,572 rules\" beside \"the publisher declares 480 minutes\" for two different bodies.",
-        "required": ["id", "origin", "state"],
+        "required": ["id", "origin", "action", "state"],
         "properties": {
+          "action": {
+            "$ref": "#/components/schemas/SourceAction",
+            "description": "What its rules do: `block` blocks their names, and `allow` answers them normally whatever\na block rule says. `serving.rules` counts the rules of this action."
+          },
           "id": {
             "type": "string",
             "description": "The id the configuration gave it, which is the `block_list` column of a blocked query's row."

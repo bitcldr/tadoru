@@ -16,6 +16,7 @@ import {
 function report(id: string, at?: number): SourceReport {
   return {
     id,
+    action: "block",
     origin: `https://cdn.example/${id}.txt`,
     state: "ok",
     ...(at === undefined ? {} : { last_attempt: { state: "read", at } }),

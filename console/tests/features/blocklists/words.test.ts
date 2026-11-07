@@ -107,6 +107,7 @@ test("each key that the helpers give has a text", () => {
   }
   const source: SourceReport = {
     id: "tiny",
+    action: "block",
     origin: "lists/tiny.txt",
     state: "refused",
     serving: { rules: 3, bytes: 40, fetched_at: 1, counts },
