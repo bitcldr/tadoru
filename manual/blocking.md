@@ -591,7 +591,7 @@ Five metrics carry the same thing over time, at the endpoint [Install and run](i
 
 | Metric                            | Is                                                             |
 | --------------------------------- | -------------------------------------------------------------- |
-| `dns_blocklist_rules`             | Rules the source is serving, by source                         |
+| `dns_blocklist_rules`             | Rules of its action the source is serving, by source and action |
 | `dns_blocklist_bytes`             | What its compiled list costs to hold, by source                |
 | `dns_blocklist_check_age_seconds` | How long since a pass over it worked, by source                |
 | `dns_blocklist_passes_total`      | Passes over it, by source and by what the pass ended as        |

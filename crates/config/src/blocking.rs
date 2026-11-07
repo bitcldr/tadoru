@@ -88,6 +88,7 @@ pub struct Source {
     subtree: bool,
     format: blocklist::Format,
     exceptions: Exceptions,
+    action: Action,
     refresh: Option<Duration>,
     thresholds: Thresholds,
 }
@@ -108,9 +109,32 @@ impl Source {
         self.subtree
     }
 
-    /// Whose blocks its own allow rules cancel.
+    /// Whose blocks its own allow rules cancel, as the key `exceptions` says.
+    ///
+    /// The value of the key, for the writer of the file and the report. A set compiled from this
+    /// source takes `scope` instead.
     pub fn exceptions(&self) -> Exceptions {
         self.exceptions
+    }
+
+    /// What its rules do: block their names, or allow them.
+    ///
+    /// `block` for every source until the key `action` comes (`02-allow-and-block-lists.md`).
+    /// Each count of the rules of a source counts the rules of this action.
+    pub fn action(&self) -> Action {
+        self.action
+    }
+
+    /// Whose blocks the allow rules of a set compiled from this source cancel.
+    ///
+    /// `exceptions` for a block source. An allow source cancels every block of the groups that use
+    /// it, in the first allow tier, so its scope is global whatever the key says. Every place that
+    /// builds a `Compiled` from a source takes its scope from here.
+    pub fn scope(&self) -> Exceptions {
+        match self.action {
+            Action::Block => self.exceptions,
+            Action::Allow => Exceptions::Global,
+        }
     }
 
     /// How long between reads of this one source, where it names a number of its own.
@@ -126,13 +150,21 @@ impl Source {
         self.format
     }
 
+    /// The same source with another action, for a test of another crate. No file names an allow
+    /// source until the key `action` comes (`02-allow-and-block-lists.md`), and a report that
+    /// reads the action needs one to test. Never in a build without debug assertions.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    #[must_use]
+    pub fn with_action_for_tests(self, action: Action) -> Self {
+        Self { action, ..self }
+    }
+
     /// How to read its body, which is what the compiler needs.
     pub fn reading(&self) -> Reading {
         Reading {
             format: self.format,
             subtree: self.subtree,
-            // Every source blocks until the key `action` comes (`02-allow-and-block-lists.md`).
-            action: blocklist::Action::Block,
+            action: self.action,
         }
     }
 
@@ -180,6 +212,14 @@ impl Source {
 
         Checksum::new(*hasher.finalize().as_bytes())
     }
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+impl Source {
+    #[allow(dead_code)]
+    fn with_action_for_tests(self) {}
 }
 
 /// One name an operator decided about, checked.
@@ -1135,6 +1175,8 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
         subtree: raw.subtree.unwrap_or(true),
         format,
         exceptions,
+        // Every source blocks until the key `action` comes (`02-allow-and-block-lists.md`).
+        action: Action::Block,
         refresh,
         thresholds,
     })
@@ -2192,6 +2234,35 @@ name = "clicks.example.com"
             entries.decide(blocklist::Origin::Baseline, &key("example.org")),
             Decision::Unlisted
         );
+    }
+
+    /// Every source blocks until the key `action` comes, and the scope of a block source is the
+    /// key `exceptions`. An allow source has the global scope whatever the key says, keeps the key
+    /// for the writer, and reads its body as allow. No file can name an allow source yet, so the
+    /// test makes one from each checked source with `with_action_for_tests`. Break: a `scope` that
+    /// gives `exceptions` for an allow source or `Global` for every source, or a `reading` that
+    /// keeps `block`.
+    #[test]
+    fn the_scope_and_the_reading_of_a_source_follow_its_action() {
+        let blocking = checked(
+            "[[source]]\nid = \"own\"\nurl = \"https://lists.example.com/a.txt\"\n\n\
+             [[source]]\nid = \"every\"\nurl = \"https://lists.example.com/b.txt\"\n\
+             exceptions = \"global\"\n",
+        )
+        .expect("a good file");
+        let sources = blocking.sources();
+        assert_eq!(sources.len(), 2);
+        for (source, scope) in sources.iter().zip([Exceptions::Source, Exceptions::Global]) {
+            assert_eq!(source.action(), Action::Block, "{:?}", source.id());
+            assert_eq!(source.scope(), scope, "{:?}", source.id());
+            assert_eq!(source.reading().action, Action::Block);
+
+            let allow = source.clone().with_action_for_tests(Action::Allow);
+            assert_eq!(allow.action(), Action::Allow);
+            assert_eq!(allow.scope(), Exceptions::Global, "{:?}", source.id());
+            assert_eq!(allow.exceptions(), scope, "the key stays as written");
+            assert_eq!(allow.reading().action, Action::Allow);
+        }
     }
 
     /// An empty file, and a file that is not there, are the same thing: nothing blocked.

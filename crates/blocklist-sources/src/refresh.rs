@@ -219,7 +219,7 @@ pub async fn load(
         let counts = found.artifact.counts;
         let arrived = found.artifact.record.fetched;
         let declared = found.artifact.record.declared;
-        let compiled = found.artifact.compiled(source.exceptions());
+        let compiled = found.artifact.compiled(source.scope());
         // The numbers this configuration holds a source to, against the artifact's own counts. An
         // operator who lowered a limit while the server was stopped, and a pass that published under
         // a revision that is over, both leave an artifact this configuration would refuse. Serving it
@@ -228,7 +228,7 @@ pub async fn load(
         if let Err(why) = gate::admissible_stored(
             &counts,
             &compiled,
-            blocklist::Action::Block,
+            source.action(),
             declared,
             &blocking.limits_for(source),
         ) {
@@ -1538,7 +1538,7 @@ pub async fn pass_over(
                     let fetched = held.as_ref().map(|held| held.artifact.record.fetched);
                     let counts = held.as_ref().map(|held| held.artifact.counts);
                     let declared = held.as_ref().and_then(|held| held.artifact.record.declared);
-                    let compiled = held.map(|held| held.artifact.compiled(source.exceptions()));
+                    let compiled = held.map(|held| held.artifact.compiled(source.scope()));
                     // The numbers this configuration holds a source to, against what is on disk. A
                     // 304 publishes the artifact rather than a body, so without this a limit an
                     // operator lowered would never reach a source whose origin keeps saying "your
@@ -1547,7 +1547,7 @@ pub async fn pass_over(
                         && let Err(why) = gate::admissible_stored(
                             &counts,
                             compiled,
-                            blocklist::Action::Block,
+                            source.action(),
                             declared,
                             &limits,
                         )
@@ -1769,7 +1769,7 @@ async fn read_and_publish(
     let compiled = Compiled {
         id: source.id().clone(),
         rules,
-        scope: source.exceptions(),
+        scope: source.scope(),
         counts,
         // The settings this set was compiled under, so a request can tell whether it is the
         // set its own revision asked for (`02-atomic-list-compilation.md`).
@@ -1786,7 +1786,7 @@ async fn read_and_publish(
     if let Err(why) = gate::admissible(
         &counts,
         &compiled,
-        blocklist::Action::Block,
+        source.action(),
         current.as_ref(),
         record.declared,
         size,
@@ -2457,6 +2457,165 @@ mod tests {
             set.decide(&blocklist::Key::new([b"n7".as_slice(), b"example", b"com"]).unwrap()),
             blocklist::Decision::Blocked(_)
         ));
+    }
+
+    /// A block source is held to its block rules, and its set takes the scope of the source, in a
+    /// pass and in the load of a start, as before a source had an action. The body holds two block
+    /// rules and three `@@` rules under `exceptions = "global"`, so a floor of three refuses it and
+    /// a floor of two passes it, and a floor that counted the allow rules would pass both. Break:
+    /// pass `Action::Allow` to the gate of the pass or of the load, or compile with
+    /// `Exceptions::Source` in place of the scope.
+    #[tokio::test]
+    async fn a_block_source_is_held_to_its_block_rules_with_its_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        std::fs::write(
+            root.join("blocklists/ours.txt"),
+            "a.example.com\nb.example.com\n@@||ok.a.example.com^\n@@||ok.b.example.com^\n\
+             @@||c.example.org^\n",
+        )
+        .unwrap();
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided(root.clone()),
+            state: decided(dir.path().join("state")),
+            runtime: decided(dir.path().join("run")),
+        };
+        let file = |floor: u32| {
+            std::fs::write(
+                root.join("blocking.toml"),
+                format!(
+                    "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n\
+                     exceptions = \"global\"\nmin_rules = {floor}\n"
+                ),
+            )
+            .unwrap();
+            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file")
+        };
+
+        let strict = file(3);
+        let source = strict.sources()[0].clone();
+        let (outcome, compiled) = pass_over(
+            None,
+            &source,
+            &roots,
+            None,
+            strict.limits_for(&source),
+            None,
+        )
+        .await;
+        let Outcome::Refused { why, .. } = &outcome else {
+            panic!("two block rules passed a floor of three: {outcome:?}");
+        };
+        assert_eq!(
+            why,
+            &gate::Refusal::TooFew {
+                rules: 2,
+                floor: 3,
+                action: blocklist::Action::Block,
+            }
+        );
+        assert!(compiled.is_none());
+
+        let loose = file(2);
+        let source = loose.sources()[0].clone();
+        let (outcome, compiled) =
+            pass_over(None, &source, &roots, None, loose.limits_for(&source), None).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
+        let compiled = compiled.expect("a compiled set");
+        assert_eq!(compiled.scope, blocklist::Exceptions::Global);
+        assert_eq!(compiled.rules.len(), 5, "the set holds its allow rules too");
+
+        // A start loads the stored set with the same scope, and holds it to the same floor.
+        let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+        let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        load(&roots, loose.sources(), &loose, &sources).await;
+        assert_eq!(
+            sources.load().get(&key).map(|set| set.scope),
+            Some(blocklist::Exceptions::Global)
+        );
+        let strict = file(3);
+        let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        load(&roots, strict.sources(), &strict, &sources).await;
+        assert!(
+            sources.load().is_empty(),
+            "a stored set of two block rules loaded under a floor of three"
+        );
+    }
+
+    /// A 304 publishes the stored set of a block source with the scope of the source, and holds it
+    /// to the floor of its block rules, as the load of a start does. The body holds two block rules
+    /// and three `@@` rules under `exceptions = "global"`, so a floor of three refuses the stored
+    /// set and a floor of two keeps it. Break: compile the stored set of a 304 with
+    /// `Exceptions::Source`, or pass `Action::Allow` to its gate.
+    #[tokio::test]
+    async fn a_304_keeps_the_scope_and_the_floor_of_a_block_source() {
+        use crate::fetch::tests::{Canned, Origin};
+
+        let body = b"a.example.com\nb.example.com\n@@||ok.a.example.com^\n@@||ok.b.example.com^\n\
+                     @@||c.example.org^\n";
+        let origin = Origin::start(vec![
+            Canned::ok(body).with("ETag", "\"v1\""),
+            Canned::status(304),
+            Canned::status(304),
+        ])
+        .await;
+        let fetcher = origin.fetcher();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        std::fs::create_dir_all(&root).unwrap();
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided(root.clone()),
+            state: decided(dir.path().join("state")),
+            runtime: decided(dir.path().join("run")),
+        };
+        let file = |floor: u32| {
+            std::fs::write(
+                root.join("blocking.toml"),
+                format!(
+                    "{}exceptions = \"global\"\nmin_rules = {floor}\n",
+                    url_source("ours", &origin, "/list.txt")
+                ),
+            )
+            .unwrap();
+            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file")
+        };
+
+        let loose = file(2);
+        let source = loose.sources()[0].clone();
+        let pass = |limits| pass_over(Some(&fetcher), &source, &roots, None, limits, None);
+        let (outcome, _) = pass(loose.limits_for(&source)).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
+
+        let (outcome, compiled) = pass(loose.limits_for(&source)).await;
+        assert!(matches!(outcome, Outcome::Unchanged { .. }), "{outcome:?}");
+        let compiled = compiled.expect("the stored set");
+        assert_eq!(compiled.scope, blocklist::Exceptions::Global);
+        assert_eq!(compiled.rules.len(), 5, "the set holds its allow rules too");
+
+        // The floor is a number of the source, so the limits come from the source of the new file.
+        let strict = file(3);
+        let (outcome, compiled) = pass(strict.limits_for(&strict.sources()[0])).await;
+        let Outcome::Refused { why, .. } = &outcome else {
+            panic!("two block rules passed a floor of three on a 304: {outcome:?}");
+        };
+        assert_eq!(
+            why,
+            &gate::Refusal::TooFew {
+                rules: 2,
+                floor: 3,
+                action: blocklist::Action::Block,
+            }
+        );
+        assert!(compiled.is_none());
     }
 
     /// A link that arrived after the revision was made is refused as the file is read, at the

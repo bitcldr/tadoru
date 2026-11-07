@@ -422,9 +422,11 @@ stopped they take the state root's lock and do the work themselves, which for `s
 reading what the server wrote last, and for the other two means fetching the list here and
 now.
 
-`status` prints a block per list: where it reads from, what it is serving, when the body
-arrived, what the last pass did, how often it is read, and the problem where there is one. A
-refused body is printed with the command that accepts it, so you can copy the line.
+`status` prints a block per list: where it reads from, its action, what it is serving, when the
+body arrived, what the last pass did, how often it is read, and the problem where there is one. A
+refused body is printed with the command that accepts it, so you can copy the line. The action is
+`block` or `allow`, and the count of rules beside `serving` counts the rules of that action. So
+for a list that blocks, which is every list today, the `@@` lines of the list are not in it.
 
 `refresh` does not change when the list is next read on its own. It is an extra read, not a
 new schedule. One pass runs at a time, so a refresh asked for while the server is reading its

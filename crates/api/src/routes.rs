@@ -46,7 +46,8 @@ pub use query_path::{QueryPath, QueryStep, QueryStepProtocol, QueryStepPurpose};
 pub use vocabulary::{
     AccountRole, AttemptState, BlockedMode, BlockingSwitch, CertificateHealthState,
     ClockHealthState, DiscoveryUpgradeKind, GroupSources, NegativeTrustAnchorState, PrivateRelay,
-    QueryBlockOrigin, QueryColumn, QueryKind, RevisionOrigin, RevisionState, SourceReportState,
+    QueryBlockOrigin, QueryColumn, QueryKind, RevisionOrigin, RevisionState, SourceAction,
+    SourceReportState,
 };
 
 /// Every route under `/api`.
@@ -999,6 +1000,10 @@ fn clock_health(report: &tadoru_core::ClockReport) -> ClockHealth {
 
 /// Whether every source is serving, from what the refresh task published.
 ///
+/// A source serves where its set holds a rule of its action: a block rule for a block source, and
+/// an allow rule for an allow source. A block source of `@@` lines alone blocks nothing, so it
+/// serves nothing, as before.
+///
 /// Two reads of a pointer and a walk of at most 64 sources, so an endpoint anybody can call costs
 /// nothing. The key carries the compile settings, so a set compiled under settings this revision
 /// moved away from counts as nothing serving, which is what a request finds as well.
@@ -1021,7 +1026,7 @@ fn blocking_health(blocking: &Blocking, sources: &[config::blocking::Source]) ->
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let serving = held
             .get(&key)
-            .is_some_and(|compiled| compiled.rules.block_rules() > 0);
+            .is_some_and(|compiled| compiled.rules.rules_of(source.action()) > 0);
         if serving {
             continue;
         }
@@ -1062,6 +1067,9 @@ pub struct SourceReport {
     pub id: String,
     /// Where it reads from now: the URL, or the path inside the config root.
     pub origin: String,
+    /// What its rules do: `block` blocks their names, and `allow` answers them normally whatever
+    /// a block rule says. `serving.rules` counts the rules of this action.
+    pub action: SourceAction,
     /// What this source is serving: `ok`, `refused` or `empty`.
     ///
     /// `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and
@@ -1090,7 +1098,8 @@ pub struct SourceReport {
 /// The set of one source that is answering queries.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Serving {
-    /// Block rules in it.
+    /// Rules of the action of the source in it: block rules for a block source, and allow rules
+    /// for an allow source.
     pub rules: u32,
     /// What it costs to hold, in bytes.
     ///
@@ -1216,7 +1225,7 @@ pub struct UnreadCounts {
     path = "/api/blocking/sources",
     tag = "blocking",
     responses(
-        (status = 200, body = Vec<SourceReport>, description = "Every source the configuration names", example = json!([{"id": "hagezi-pro", "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "state": "ok", "interval_minutes": 480, "serving": {"rules": 224572, "bytes": 5187248, "fetched_at": 1789137416, "counts": {"lines": 224585, "candidates": 224572, "duplicates": 0, "ignored": 13, "unsupported": 0, "invalid": 0}}, "last_attempt": {"state": "read", "at": 1789137416, "succeeded_at": 1789137416, "declared_expiry": 480}}])),
+        (status = 200, body = Vec<SourceReport>, description = "Every source the configuration names", example = json!([{"id": "hagezi-pro", "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "action": "block", "state": "ok", "interval_minutes": 480, "serving": {"rules": 224572, "bytes": 5187248, "fetched_at": 1789137416, "counts": {"lines": 224585, "candidates": 224572, "duplicates": 0, "ignored": 13, "unsupported": 0, "invalid": 0}}, "last_attempt": {"state": "read", "at": 1789137416, "succeeded_at": 1789137416, "declared_expiry": 480}}])),
         (status = 401, body = Problem, description = "No credentials, or credentials this server does not accept"),
         (status = 503, body = Problem, description = "Nothing keeps the lists current, so there is nothing to report"),
     ),
@@ -1297,9 +1306,10 @@ pub(crate) fn report_of(
     SourceReport {
         id: String::from(source.id().as_str()),
         origin,
+        action: SourceAction::from(source.action()),
         state,
         serving: serving.map(|compiled| Serving {
-            rules: u32::try_from(compiled.rules.block_rules()).unwrap_or(u32::MAX),
+            rules: u32::try_from(compiled.rules.rules_of(source.action())).unwrap_or(u32::MAX),
             bytes: compiled.rules.bytes(),
             fetched_at: last.and_then(|attempt| attempt.content_at),
             counts: SourceCounts {
@@ -7647,6 +7657,7 @@ pub(crate) fn now_seconds() -> i64 {
         NegativeTrustAnchorState,
         AttemptState,
         SourceReportState,
+        SourceAction,
         BlockingSwitch,
         RevisionOrigin,
         RevisionState,
@@ -8395,7 +8406,7 @@ mod tests {
             blocklist::Sources::empty().with(std::sync::Arc::new(blocklist::Compiled {
                 id: sources[0].id().clone(),
                 rules,
-                scope: sources[0].exceptions(),
+                scope: sources[0].scope(),
                 counts,
                 inputs: sources[0].inputs(),
             })),
@@ -8489,6 +8500,71 @@ mod tests {
         assert_eq!(health.empty[0].state, Some(AttemptState::Refused));
     }
 
+    /// A block source counts its block rules alone, in the row and in the health, as before a
+    /// source had an action. Its `@@` lines are rules of its set and not rules of its action, and
+    /// a block source of `@@` lines alone blocks nothing, so it serves nothing in the health. The
+    /// row says `block`. Break: count every rule of the set in `report_of` or in
+    /// `blocking_health`, or write `allow` on the row.
+    #[test]
+    fn a_block_source_counts_its_block_rules_alone() {
+        let file = config::blocking::Blocking::from_text(
+            "[[source]]\nid = \"mixed\"\nurl = \"https://lists.example.com/a\"\n\
+             exceptions = \"global\"\n\
+             [[source]]\nid = \"exceptions\"\nurl = \"https://lists.example.com/b\"\n",
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
+        )
+        .expect("a checked file");
+        let sources = file.sources();
+        let set = |source: &config::blocking::Source, body: &[u8], all: usize| {
+            let mut compiler = blocklist::Compiler::new(source.reading());
+            compiler.read_body(body).expect("a body of names");
+            let (rules, counts) = compiler.finish();
+            assert_eq!(rules.len(), all, "the set holds its allow rules too");
+            std::sync::Arc::new(blocklist::Compiled {
+                id: source.id().clone(),
+                rules,
+                scope: source.scope(),
+                counts,
+                inputs: source.inputs(),
+            })
+        };
+        let held = blocklist::Sources::empty()
+            .with(set(
+                &sources[0],
+                b"ads.example.com\ntrack.example.com\n@@||ok.ads.example.com^\n",
+                3,
+            ))
+            .with(set(
+                &sources[1],
+                b"@@||a.example.org^\n@@||b.example.org^\n",
+                2,
+            ));
+        let records = blocklist::record::Records::new();
+
+        let mixed = report_of(&sources[0], &held, &records);
+        assert_eq!(mixed.action, SourceAction::Block);
+        assert_eq!(mixed.state, SourceReportState::Ok);
+        assert_eq!(mixed.serving.as_ref().map(|serving| serving.rules), Some(2));
+        let exceptions = report_of(&sources[1], &held, &records);
+        assert_eq!(exceptions.action, SourceAction::Block);
+        assert_eq!(
+            exceptions.serving.as_ref().map(|serving| serving.rules),
+            Some(0)
+        );
+
+        let blocking = Blocking {
+            held: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(held)),
+            records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(records)),
+            refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            refresher: None,
+        };
+        let health = blocking_health(&blocking, sources);
+        assert!(!health.ok);
+        assert_eq!(health.serving, 1);
+        assert_eq!(health.empty.len(), 1);
+        assert_eq!(health.empty[0].id, "exceptions");
+    }
+
     /// The whole row, from a state that has a source serving and a source refused.
     ///
     /// The route is what an operator reads when a list stops working, so every field it promises is
@@ -8529,7 +8605,7 @@ mod tests {
             blocklist::Sources::empty().with(std::sync::Arc::new(blocklist::Compiled {
                 id: sources[0].id().clone(),
                 rules,
-                scope: sources[0].exceptions(),
+                scope: sources[0].scope(),
                 counts,
                 inputs: sources[0].inputs(),
             })),
@@ -8589,6 +8665,7 @@ mod tests {
         let serving = &rows[0];
         assert_eq!(serving["id"], "serving");
         assert_eq!(serving["origin"], "https://lists.example.com/a");
+        assert_eq!(serving["action"], "block");
         assert_eq!(serving["state"], "ok");
         assert_eq!(serving["interval_minutes"], 480);
         assert_eq!(serving["serving"]["rules"], 1);
@@ -8605,6 +8682,7 @@ mod tests {
 
         let refused = &rows[1];
         assert_eq!(refused["id"], "refused");
+        assert_eq!(refused["action"], "block");
         assert_eq!(refused["state"], "refused");
         assert!(refused["serving"].is_null(), "it is serving nothing");
         assert_eq!(refused["last_attempt"]["state"], "refused");

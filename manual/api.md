@@ -3125,6 +3125,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
       "id": "hagezi-pro",
       "outcome": "ran",
       "report": {
+        "action": "block",
         "id": "hagezi-pro",
         "interval_minutes": 480,
         "last_attempt": {
@@ -3201,6 +3202,7 @@ curl -s --unix-socket $S -H "$A" \
 ```json
 [
   {
+    "action": "block",
     "id": "hagezi-pro",
     "interval_minutes": 480,
     "last_attempt": {
@@ -5338,7 +5340,7 @@ The set of one source that is answering queries.
 | `bytes` | integer | yes | What it costs to hold, in bytes. The sum over the sources is what an operator on a small machine reads before adding another list. |
 | `counts` | [`SourceCounts`](#schema-sourcecounts) | yes | What the reader made of that body. |
 | `fetched_at` | integer | no | When the body it was compiled from arrived, in seconds since the epoch. The body's own age. An origin that answers "your copy is current" for a year is checked every hour and its body is a year old, so this and `last_attempt.succeeded_at` are two numbers. Absent where this server cannot say which body is serving, which is a restart after a pass whose write to disk failed. |
-| `rules` | integer | yes | Block rules in it. |
+| `rules` | integer | yes | Rules of the action of the source in it: block rules for a block source, and allow rules for an allow source. |
 
 <a id="schema-setblockingstate"></a>
 
@@ -5407,6 +5409,15 @@ route.
 | `needed` | boolean | yes | True while no account with the role `admin` can log in. That is when a start writes a setup token. |
 | `token_usable` | boolean | no | Whether a start would keep the setup token in the state root. There while `needed` is true. False means that the next start writes a new token: the file is missing, does not read, or no longer matches its row, its row expired, or, on Unix, its mode is wider than 0600. Until that start, a token copied before can still redeem. |
 
+<a id="schema-sourceaction"></a>
+
+### SourceAction
+
+What the rules of one blocklist source do: `block` or `allow`, the words of `action` on a
+pattern rule.
+
+One of `block`, `allow`.
+
 <a id="schema-sourcecounts"></a>
 
 ### SourceCounts
@@ -5441,6 +5452,7 @@ them said "224,572 rules" beside "the publisher declares 480 minutes" for two di
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `action` | [`SourceAction`](#schema-sourceaction) | yes | What its rules do: `block` blocks their names, and `allow` answers them normally whatever a block rule says. `serving.rules` counts the rules of this action. |
 | `id` | string | yes | The id the configuration gave it, which is the `block_list` column of a blocked query's row. |
 | `interval_minutes` | integer | no | How often this source is read, in minutes. The interval the last pass decided on, which is the source's own number, or the file's shortened by what the publisher declares. Not the time left before the next read, and not the half minute a source that did not answer is tried again on. |
 | `last_attempt` | [`LastAttempt`](#schema-lastattempt) | no | What the last pass over it did, where one has run under the settings it names now. Absent for a source somebody just added and for one whose settings just changed: the pass this server remembers was about the list as it used to be read. |

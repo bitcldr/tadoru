@@ -1782,21 +1782,7 @@ fn report_blocklists(
             // query can reach. Two sets for one id would also write the gauge twice in one tick,
             // and whichever went last would win. Found by review.
             let snapshot = live.snapshot();
-            let sets = held.load();
-            for source in snapshot.blocking.sources() {
-                let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
-                let Some(compiled) = sets.get(&key) else {
-                    continue;
-                };
-                let name = String::from(source.id().as_str());
-                #[allow(clippy::cast_precision_loss)]
-                {
-                    gauge!(blocklist_telemetry::RULES, "source" => name.clone())
-                        .set(compiled.rules.block_rules() as f64);
-                    gauge!(blocklist_telemetry::BYTES, "source" => name)
-                        .set(compiled.rules.bytes() as f64);
-                }
-            }
+            sample_sets(snapshot.blocking.sources(), &held.load());
             drop(snapshot);
             // How long since a pass over each source worked. A source that has never worked has no
             // age rather than an age of zero: zero reads as "checked just now", which is the
@@ -1811,6 +1797,38 @@ fn report_blocklists(
             }
         }
     });
+}
+
+/// Write the rules and the bytes of the set that each source of the running revision serves.
+///
+/// The rules are those of the action of the source, under the label `action`: the block rules of a
+/// block source, and the allow rules of an allow source. The series of the other action gets 0 at
+/// each sample, from the action that the configuration names, whether or not a set is held under
+/// the key of the source. The exporter never drops a series, so a source whose action changed would
+/// otherwise keep the count of its old action beside the new one until its first pass
+/// (`11-console-parity/02-allow-and-block-lists.md`). The series of its own action, and the bytes,
+/// are written only where its set is held, so a source whose set is not held under its key now
+/// keeps its last count there. So does a source that the revision removed, until the process ends.
+fn sample_sets(sources: &[config::blocking::Source], sets: &blocklist::Sources) {
+    for source in sources {
+        let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+        let held = sets.get(&key);
+        let name = String::from(source.id().as_str());
+        for action in [blocklist::Action::Block, blocklist::Action::Allow] {
+            let rules = match (action == source.action(), held) {
+                (false, _) => 0,
+                (true, Some(compiled)) => compiled.rules.rules_of(action),
+                (true, None) => continue,
+            };
+            #[allow(clippy::cast_precision_loss)]
+            gauge!(blocklist_telemetry::RULES, "source" => name.clone(), "action" => action.word())
+                .set(rules as f64);
+        }
+        if let Some(compiled) = held {
+            #[allow(clippy::cast_precision_loss)]
+            gauge!(blocklist_telemetry::BYTES, "source" => name).set(compiled.rules.bytes() as f64);
+        }
+    }
 }
 
 /// Turn the forwarder list and its policy into what the pipeline takes.
@@ -3470,6 +3488,79 @@ mod tests {
                 max_bytes: 134_217_728,
                 stats_max_age: Duration::from_secs(90 * 86_400),
             }
+        );
+    }
+
+    /// `dns_blocklist_rules` of a block source counts its block rules, as before a source had an
+    /// action, under `action="block"`, and writes 0 under `action="allow"`. The body holds two
+    /// block rules and one allow rule, so a count of every rule shows. A source with no set writes
+    /// the 0 of the other action alone. A change of the action writes 0 to the series of the old
+    /// action at the next sample, before any pass holds a set under the new key. Break: count every
+    /// rule of the set, leave the label out, drop the 0 of the other action, or write it only
+    /// where a set is held.
+    #[test]
+    fn the_rules_gauge_counts_the_rules_of_the_action_of_a_source() {
+        let file = config::blocking::Blocking::from_text(
+            "[[source]]\nid = \"mixed\"\nurl = \"https://lists.example.com/a\"\n\
+             [[source]]\nid = \"unread\"\nurl = \"https://lists.example.com/b\"\n",
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
+        )
+        .unwrap();
+        let source = &file.sources()[0];
+        let mut compiler = blocklist::Compiler::new(source.reading());
+        compiler
+            .read_body(b"ads.example.com\ntrack.example.com\n@@||ok.ads.example.com^\n")
+            .unwrap();
+        let (rules, counts) = compiler.finish();
+        assert_eq!(rules.len(), 3, "the set holds its allow rule too");
+        let sets = blocklist::Sources::empty().with(Arc::new(blocklist::Compiled {
+            id: source.id().clone(),
+            rules,
+            scope: source.scope(),
+            counts,
+            inputs: source.inputs(),
+        }));
+
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || sample_sets(file.sources(), &sets));
+        let text = handle.render();
+        assert!(
+            text.contains("dns_blocklist_rules{source=\"mixed\",action=\"block\"} 2\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dns_blocklist_rules{source=\"mixed\",action=\"allow\"} 0\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dns_blocklist_rules{source=\"unread\",action=\"allow\"} 0\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("dns_blocklist_rules{source=\"unread\",action=\"block\"}"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("dns_blocklist_bytes{source=\"unread\"}"),
+            "{text}"
+        );
+
+        // The same source as allow, sampled before any pass: no set is held for it.
+        let allow = [source
+            .clone()
+            .with_action_for_tests(blocklist::Action::Allow)];
+        metrics::with_local_recorder(&recorder, || {
+            sample_sets(&allow, &blocklist::Sources::empty());
+        });
+        let text = handle.render();
+        assert!(
+            text.contains("dns_blocklist_rules{source=\"mixed\",action=\"block\"} 0\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dns_blocklist_rules{source=\"mixed\",action=\"allow\"} 0\n"),
+            "{text}"
         );
     }
 
