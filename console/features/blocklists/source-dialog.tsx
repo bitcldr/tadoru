@@ -7,9 +7,14 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
+import { useApi } from "@/contexts/api"
 import {
+  type Action,
+  actionOf,
+  actionWords,
   gateHelp,
   GATES,
+  offersAction,
   SOURCE_MEMBERS,
   type SourceInputs,
   sourceInputs,
@@ -28,6 +33,9 @@ type SourceDialogProps = {
   entry: Entry | undefined
   // The source was added in this draft, so it has no read to equal.
   added: boolean
+  // The entry of the read for this source, or none for a new source and for
+  // a source that the draft added.
+  base: Entry | undefined
   // The ids of the other sources of the draft.
   taken: readonly string[]
   onClose: () => void
@@ -36,31 +44,54 @@ type SourceDialogProps = {
 
 // One source of blocking.toml in the form drawer (ADR-049). "Done" puts it
 // in the draft, and "Save changes" sends it. The id of a source of the read
-// does not change (ADR-040.5), so only a new source has "Name".
+// does not change (ADR-040.5), so only a new source has "Name". The line
+// under the title follows what the list does, so the dialog keeps the action
+// that the form picked. Each open starts from the action of the entry.
 export function SourceDialog({ open, onClose, ...rest }: SourceDialogProps) {
   const { t } = useTranslation()
   const { entry } = rest
+  const api = useApi()
+  const [picked, setPicked] = useState<Action | null>(null)
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) setPicked(null)
+  }
+  const action = picked ?? actionOf(entry?.action)
   return (
     <FormDrawer
       open={open}
       title={entry ? t("blocklists.dialog.editTitle", { id: String(entry.id ?? "") }) : t("blocklists.dialog.newTitle")}
-      description={t("blocklists.dialog.about")}
+      description={t(actionWords(action).about)}
       onClose={onClose}
     >
-      <SourceForm {...rest} />
+      <SourceForm {...rest} offered={api.kind === "ready" && offersAction(api.spec)} onAction={setPicked} />
     </FormDrawer>
   )
 }
 
-function SourceForm({ entry, added, taken, onDone }: Omit<SourceDialogProps, "open" | "onClose">) {
+type SourceFormProps = Omit<SourceDialogProps, "open" | "onClose"> & {
+  // The server knows `action`, so the form offers "What the list does".
+  offered: boolean
+  onAction: (action: Action) => void
+}
+
+function SourceForm({ entry, added, base, taken, offered, onDone, onAction }: SourceFormProps) {
   const { t } = useTranslation()
   const id = useId()
   // What the form opened with, so a close asks only after a change.
-  const [opened] = useState<SourceInputs>(() => sourceInputs(entry))
+  const [opened] = useState<SourceInputs>(() => sourceInputs(entry, base))
   const [inputs, setInputs] = useState<SourceInputs>(opened)
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
-  const set = (key: string, value: string | boolean) => setInputs((old) => ({ ...old, [key]: value }))
+  const set = (key: string, value: string | boolean) => {
+    setInputs((old) => ({ ...old, [key]: value }))
+    if (key === "action") onAction(actionOf(value))
+  }
   const where: Where = inputs.where === "path" ? "path" : "url"
+  // An allow list takes no "Its allow rules cancel", and some words follow
+  // the action (actionWords).
+  const action = actionOf(inputs.action)
+  const actionKeys = actionWords(action)
   const say = (phrase: Phrase | undefined) => (phrase ? t(phrase.key, phrase.values) : undefined)
 
   const form = useRef<HTMLFormElement>(null)
@@ -70,7 +101,7 @@ function SourceForm({ entry, added, taken, onDone }: Omit<SourceDialogProps, "op
   // A failed "Done" moves the focus to the first input with an error.
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const built = sourceOf(inputs, taken, entry, added)
+    const built = sourceOf(inputs, taken, entry, added, base)
     if (built.ok) {
       onDone(built.entry)
       return
@@ -152,16 +183,23 @@ function SourceForm({ entry, added, taken, onDone }: Omit<SourceDialogProps, "op
         >
           {text("origin")}
         </Row>
+        {offered ? (
+          <Row id={`${id}-action`} label={t("blocklists.dialog.action")} help={t("blocklists.dialog.help.action")}>
+            {choice("action")}
+          </Row>
+        ) : null}
         <Row id={`${id}-format`} label={t("blocklists.dialog.format")} help={t("blocklists.dialog.help.format")}>
           {choice("format")}
         </Row>
-        <Row
-          id={`${id}-exceptions`}
-          label={t("blocklists.dialog.exceptions")}
-          help={t("blocklists.dialog.help.exceptions")}
-        >
-          {choice("exceptions")}
-        </Row>
+        {action === "allow" ? null : (
+          <Row
+            id={`${id}-exceptions`}
+            label={t("blocklists.dialog.exceptions")}
+            help={t("blocklists.dialog.help.exceptions")}
+          >
+            {choice("exceptions")}
+          </Row>
+        )}
         <Field orientation="horizontal">
           <Switch
             id={`${id}-subtree`}
@@ -170,8 +208,8 @@ function SourceForm({ entry, added, taken, onDone }: Omit<SourceDialogProps, "op
             onCheckedChange={(on) => set("subtree", on)}
           />
           <div className="flex flex-col gap-1">
-            <FieldLabel htmlFor={`${id}-subtree`}>{t("blocklists.dialog.subtree")}</FieldLabel>
-            <FieldDescription id={`${id}-subtree-help`}>{t("blocklists.dialog.help.subtree")}</FieldDescription>
+            <FieldLabel htmlFor={`${id}-subtree`}>{t(actionKeys.subtree)}</FieldLabel>
+            <FieldDescription id={`${id}-subtree-help`}>{t(actionKeys.subtreeHelp)}</FieldDescription>
           </div>
         </Field>
         {number("refresh_hours", t("blocklists.dialog.refresh"), {

@@ -4,8 +4,8 @@ This file adds the list functions of server feature 11.02 to the Blocklists page
 the Blocking settings page and the top bar. The source writes of server feature 10.05 came first.
 `03-filter/02-blocklists.md` holds them: the table, "Add a list" with a web address or a file in the
 configuration folder, the draft of the sources, and its review. This file holds only what 11.02
-adds. Server 11.02 tasks 1 to 5 are on the server main now. Task 0 of this file is done, and tasks 1
-and 2 can be built now. Each other task names the server task that it waits for. ADR-069 gives the
+adds. Server 11.02 tasks 1 to 5 are on the server main now. Tasks 0, 1 and 2 of this file are done,
+and task 5a can be built now. Each other task names the server task that it waits for. ADR-069 gives the
 rules of the three writes that use their own routes after a review in the drawer. ADR-070 gives the
 form of the picker of a catalog. "Decisions" at the end holds what the maintainer decided.
 
@@ -838,6 +838,7 @@ list while this page holds a change.
 | `blocklists.totalBlockRules`        | {{count, number}} block rules                                                                                                                                             | 1    |
 | `blocklists.totalAllowRules`        | {{count, number}} allow rules                                                                                                                                             | 1    |
 | `blocklists.label.allows`           | Allows names                                                                                                                                                              | 1    |
+| `blocklists.label.actionOther`      | Action {{action}}                                                                                                                                                         | 1    |
 | `blocklists.dialog.aboutAllow`      | A list that the server reads. It answers each name of the list as usual, whatever another list blocks.                                                                    | 1    |
 | `blocklists.dialog.subtreeAllow`    | Allow the names under each name                                                                                                                                           | 1    |
 | `blocklists.askRemoveDetailAllow`   | After the save, the server stops allowing the names of this list, so other lists can block them.                                                                          | 1    |
@@ -998,7 +999,7 @@ The manual names each control by these words.
 
 ## Tasks
 
-Task 0 is done, and task 1 and task 2 can be built now. Each other task waits for the server task
+Tasks 0, 1 and 2 are done, and task 5a can be built now. Each other task waits for the server task
 that it names, and lands after the commit of that server task is on the server main. Each task that
 changes a type of the OpenAPI document starts with a regeneration of its own, as task 0 says.
 
@@ -1010,7 +1011,7 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
       `NOT_YET_MEMBERS = ["action"]` in `tests/features/blocklists/sources.test.ts`. A later task
       that needs a newer document starts with the same kind of commit. Zeus gives its order against
       the lanes of features 01 and 02.
-- [ ] 1. The action of a source, now. About 300 lines.
+- [x] 1. The action of a source, now. About 300 lines.
   - Add `action` to `SOURCE_MEMBERS`, with the choice "What the list does" in the form, its gate
     `offersAction(spec)`, and the rule of `exceptions` for an allow source. Take `action` out of
     `NOT_YET_MEMBERS` of `sources.test.ts`, which task 0 put there.
@@ -1025,6 +1026,22 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
   - Tests of `tests/features/blocklists/view.test.ts`: the totals with and without an allow list,
     and the labels of a row. `stateInfoKey` of "Refused" for a block list and for an allow list. The
     rows of task 1 in `parity-words.test.ts`.
+  - As built: `totalsOf` gives `byAction`, null where every list blocks, and `ruleParts(totals)`
+    gives the parts of the header. A report with no action, from an older server, blocks. The
+    rules of an action that the console does not know count in `rules`, the sum of every list, and
+    in neither part of the header, as the rules of a row with no report count in neither. Its row
+    shows `blocklists.label.actionOther` with the word. `rowLabels(entry)` reads the action of the
+    draft entry, so a list turned to allow shows its label before the save. `actionOf(value)`
+    reads an action of the form, and a word that it does not know blocks.
+  - As built: the form takes the entry of the read, `readEntry(state, key)` of `edits.ts`, and none
+    for a source that the draft added. `sourceInputs` takes `exceptions` from it for an allow entry,
+    and `sourceOf` gives back the value of the read for `action` and `exceptions` where the inputs
+    equal it. So a list turned to allow, then back to block in a second open, equals the read.
+    The question of "Remove" takes the action of the read, else of the report, and the action of
+    the draft only for a source that the draft added (`removalAction`).
+  - As built: `taskWordsTable` of `tests/helpers.ts` reads the column "Task". The rows of
+    `blocklists.dialog.about` and of the two helps of "Fewest rules" left the words table of
+    `03-filter/02-blocklists.md`.
 - [x] 2. Move to the core what the upload and the import share with the zones page (ADR-048.3). A
       `refactor` commit of about 200 lines.
   - The file field goes from `features/zones/zone-file-field.tsx` to

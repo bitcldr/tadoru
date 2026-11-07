@@ -12,6 +12,7 @@ import {
   countParts,
   fetchedPhrase,
   lastReadTime,
+  rowLabels,
   type RowLine,
   rowLines,
   stateInfoKey,
@@ -92,6 +93,11 @@ export function BlocklistTable({
                   <span id={`${nameId}-${row.index}`} className={`break-all ${struck}`}>
                     {String(row.original.entry.id ?? "")}
                   </span>
+                  {rowLabels(row.original.entry).map((label) => (
+                    <span key={label.key} className="text-muted-foreground font-sans text-xs">
+                      {t(label.key, label.values)}
+                    </span>
+                  ))}
                   {mark ? (
                     <span className="text-muted-foreground font-sans text-xs">{t(`blocklists.mark.${mark}`)}</span>
                   ) : null}
@@ -114,7 +120,7 @@ export function BlocklistTable({
               )
             }
             const word = stateOf(report)
-            const info = stateInfoKey(word)
+            const info = stateInfoKey(word, report.action)
             return (
               <CodeTip info={info === null ? null : t(info)} className={STATE_CLASS[word.color]}>
                 {t(word.key, word.values)}
@@ -154,7 +160,7 @@ export function BlocklistTable({
             if (row.original.report === null) return null
             const last = row.original.report.last_attempt
             const attempt = attemptOf(last)
-            const attemptInfo = stateInfoKey(attempt)
+            const attemptInfo = stateInfoKey(attempt, row.original.report.action)
             const time = lastReadTime(last)
             return (
               <div className="flex flex-col max-md:flex-row max-md:flex-wrap max-md:gap-x-2">

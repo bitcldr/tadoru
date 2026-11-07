@@ -6,7 +6,9 @@
 // docs/03-filter/02-blocklists.md, under "Change the sources".
 
 import type { SourceReport } from "../../lib/api/blocklists.ts"
+import type { Entry } from "../../lib/drafts/list-changes.ts"
 import {
+  draftOf,
   initialLists,
   type ListRefusal,
   type ListSpec,
@@ -15,6 +17,7 @@ import {
   type Row,
   rowsOf,
 } from "../../lib/drafts/lists-draft.ts"
+import { type Action, actionOf } from "./sources.ts"
 
 export type { Mark }
 
@@ -53,4 +56,25 @@ export function takenIds(state: ListsState, key: string | null): string[] {
 // removed source. The page then links to the Devices page.
 export function aboutDevices(refusal: SourceRefusal | null): boolean {
   return refusal?.problem.file?.split("/").pop() === "clients.toml"
+}
+
+// The entry of the read for the row `key`, or none for a source that the
+// draft added. The form of a source uses it to give back the values of the
+// read (sourceOf).
+export function readEntry(state: ListsState, key: string): Entry | undefined {
+  const draft = draftOf(state, SOURCE.name)
+  if (draft.added.includes(key)) return undefined
+  return draft.base.find((item) => item.key === key)?.entry
+}
+
+// What the list of the row `key` does now, for the words of "Remove". A
+// source of the read takes the action of the read, else that of its report,
+// because a change of the action in the draft does not serve before the
+// save. A source that the draft added takes the action of the draft.
+export function removalAction(state: ListsState, key: string, report: SourceReport | null): Action {
+  const draft = draftOf(state, SOURCE.name)
+  if (draft.added.includes(key)) return actionOf(draft.list.find((item) => item.key === key)?.entry.action)
+  const read = readEntry(state, key)
+  if (read !== undefined) return actionOf(read.action)
+  return actionOf(report?.action)
 }

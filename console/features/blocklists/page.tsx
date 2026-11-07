@@ -16,8 +16,16 @@ import { useSession } from "@/contexts/session"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { type SourceReport, sourcesQuery } from "@/lib/api/blocklists"
 import type { Problem } from "@/lib/api/problem"
-import { aboutDevices, joinRows, type JoinedRow, SOURCE, takenIds } from "@/features/blocklists/edits"
-import { isNotRunning, totalsOf } from "@/features/blocklists/view"
+import {
+  aboutDevices,
+  joinRows,
+  type JoinedRow,
+  readEntry,
+  removalAction,
+  SOURCE,
+  takenIds,
+} from "@/features/blocklists/edits"
+import { isNotRunning, ruleParts, totalsOf } from "@/features/blocklists/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
 import { nextShown, type Shown, takesDone } from "@/lib/form-close"
@@ -87,6 +95,7 @@ export function Blocklists() {
   const sources = query.data ?? null
   const rows = joinRows(rowsOf(state, "source"), sources)
   const changes = entryChanges(state, "source")
+  const removingRow = removing === null ? undefined : rows.find((row) => row.key === removing)
   // A refusal that names no row shows above the table (refusalAbove).
   const above = refusalAbove(state)
   // The source that the form edits, or null. A source that went away, such
@@ -281,13 +290,15 @@ export function Blocklists() {
           open={open !== null}
           entry={shown.item.entry}
           added={shown.item.key !== "new" && draft.added.includes(shown.item.key)}
+          base={shown.item.key === "new" ? undefined : readEntry(state, shown.item.key)}
           taken={takenIds(state, shown.item.key === "new" ? null : shown.item.key)}
           onClose={() => setDialog(null)}
           onDone={done}
         />
       )}
       <RemoveQuestion
-        id={removing === null ? null : String(rows.find((row) => row.key === removing)?.entry.id ?? "")}
+        id={removing === null ? null : String(removingRow?.entry.id ?? "")}
+        action={removing === null ? "block" : removalAction(state, removing, removingRow?.report ?? null)}
         onClose={() => setRemoving(null)}
         finalFocus={() => {
           const key = asked.current
@@ -317,14 +328,17 @@ function StateProblem({ problem }: { problem: Problem }) {
 }
 
 // "3 lists, 224,572 rules, 5.2 MB". A rule in two lists counts twice, as on
-// the overview card.
+// the overview card. Where a list allows, the rules are "block rules" and
+// "allow rules".
 function Totals({ sources }: { sources: SourceReport[] }) {
   const { t, i18n } = useTranslation()
   const totals = totalsOf(sources)
   return (
     <p className="text-muted-foreground flex flex-wrap gap-x-3 tabular-nums">
       <span>{t("blocklists.totalLists", { count: totals.lists })}</span>
-      <span>{t("blocklists.totalRules", { count: totals.rules })}</span>
+      {ruleParts(totals).map((part) => (
+        <span key={part.key}>{t(part.key, part.values)}</span>
+      ))}
       <span>{t("blocklists.totalSize", { size: formatBytes(totals.bytes, i18n.language) })}</span>
     </p>
   )

@@ -485,7 +485,6 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
 | `blocklists.mark.removed`                        | removed                                                                                                   |
 | `blocklists.dialog.newTitle`                     | Add a list                                                                                                |
 | `blocklists.dialog.editTitle`                    | Change {{id}}                                                                                             |
-| `blocklists.dialog.about`                        | A list that the server reads and blocks from. Nothing goes to the server before "Save changes".           |
 | `blocklists.dialog.id`                           | Name                                                                                                      |
 | `blocklists.dialog.where`                        | Where the list is                                                                                         |
 | `blocklists.dialog.url`                          | A web address                                                                                             |
@@ -511,7 +510,6 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
 | `blocklists.dialog.help.id`                      | Lower case letters, digits and hyphens, 40 at most. The query log names each block by it.                 |
 | `blocklists.dialog.help.path`                    | A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already. |
 | `blocklists.dialog.help.subtree`                 | A rule for example.com also blocks ads.example.com.                                                       |
-| `blocklists.dialog.help.min_rules_path`          | The fewest block rules a copy must hold. Empty means 1 for a file.                                        |
 
 Each tip and each help of the table below says what its word or its field means for a user who does
 not know DNS well, and ends with an example where that helps (decision 241). A pipe of a text is
@@ -527,7 +525,6 @@ written `\|` in the table.
 | `blocklists.dialog.help.refresh_hours`           | Hours between two reads of this list, from 1 to 8760. A number here wins over the time that the list names itself. Empty takes "Read the lists every" of the Blocking settings, 24 hours by default, and then a list that names a shorter time of its own is read more often. For example, 6 reads the list four times a day.                                                       |
 | `blocklists.dialog.help.max_source_bytes`        | The most bytes that one copy of this list can hold. The server refuses a larger copy, and the list keeps its old copy. Empty takes "Largest copy" of the Blocking settings, 64 MiB by default. For example, 134217728 is 128 MiB, the highest value.                                                                                                                                |
 | `blocklists.dialog.help.max_invalid_percent`     | How much of a copy can be lines that are not names. Empty takes "Most unreadable lines" of the Blocking settings, 20 percent by default, and 100 turns the check off. For example, an error page of a proxy in place of the list is many such lines, so the server refuses it.                                                                                                      |
-| `blocklists.dialog.help.min_rules`               | The fewest block rules that a copy of this list must give. Empty takes "Fewest rules" of the Blocking settings, 100 by default. For example, a small list of 40 names needs 40 or less here.                                                                                                                                                                                        |
 | `blocklists.dialog.help.min_share_percent`       | How much of the rules of the old copy a new copy must still hold. Empty takes "Least share of the old copy" of the Blocking settings, 50 percent by default, and 0 turns the check off. For example, with 50, a copy that lost more than half of its names overnight is refused.                                                                                                    |
 | `blocklists.dialog.help.max_compiled_bytes`      | The most memory that the rules of this list can take, after the server builds them from the copy. Empty takes "Largest compiled set" of the Blocking settings, 256 MiB by default, which is also the highest value. For example, a list of 2.4 million names takes about 50 MiB.                                                                                                    |
 | `blocklists.dialog.help.max_count_drift_percent` | How far a copy can fall short of the count of rules that its own header gives. Empty takes "Most rules short of the count" of the Blocking settings, 5 percent by default, and 100 turns the check off. For example, a download that stopped half way falls short, so the server refuses it.                                                                                        |
@@ -538,6 +535,10 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
 
 `blocklists.askRemoveGroups` takes `count`, the number of groups, so `_one` is the form for one
 group. The lines of the review are keys of `settings.list`, in `05-blocking-settings.md`.
+
+Task 1 of `docs/07-parity/03-blocklists.md` changes `blocklists.dialog.about`,
+`blocklists.dialog.help.min_rules` and `blocklists.dialog.help.min_rules_path`, so their rows are in
+the words table of that file now.
 
 ## Tasks
 

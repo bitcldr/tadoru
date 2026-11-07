@@ -18,7 +18,8 @@ how.
 
 Next to the title, one line gives the totals of all lists, for example "3 lists", "224,572 rules"
 and "5.2 MB in memory". A rule that is in two lists counts twice. A list that serves nothing adds no rules
-and no size.
+and no size. If a list allows names, the line counts the two kinds of rules apart, for example
+"224,572 block rules" and "1,240 allow rules".
 
 On the right is "Read again". Click it to read the lists again, for example after you changed
 `blocking.toml` on the server. Next to it, an `operator` and an `admin` see "Refresh all" and "Add a
@@ -29,20 +30,26 @@ list".
 The table has one row for each list:
 
 - "List": the name of the list in `blocking.toml`, and under it, where the server reads the list
-  from. That is a web address, or a file in the configuration directory of the server.
+  from. That is a web address, or a file in the configuration directory of the server. A list that
+  allows its names has "Allows names" in gray beside its name. A list that blocks has no such word.
+  If a newer server gives a list another action, the page shows that word, such as "Action
+  redirect".
 - "State": what the list does now.
-  - "Serving" in green: the server blocks with the rules of this list.
+  - "Serving" in green: the server uses the rules of this list. A list that blocks blocks its
+    names, and a list that allows names allows them.
   - "Refused" in red: a check of the server refused the last copy of the list, and no older copy
-    of the list serves now, so the list blocks nothing. The word opens a short description: tap it,
-    click it, or press Enter on it.
-  - "No rules" in red: the list blocks nothing for another reason. For example, the server did
-    not get the list yet.
+    of the list serves now, so the list blocks nothing. For a list that allows names, the list
+    allows nothing, so other lists can block its names. The word opens a short description: tap
+    it, click it, or press Enter on it.
+  - "No rules" in red: the list blocks nothing, or allows nothing, for another reason. For
+    example, the server did not get the list yet.
   - Another word in yellow-brown: a newer server sent a state that this console does not know.
   - "Not read yet" in gray: the server did not read the list yet, for example just after you added
     it.
   - "State unknown" in gray: the page could not read the state of the lists. The line above the
     table gives the words of the server.
-- "Rules": how many rules the list serves.
+- "Rules": how many rules the list serves. For a list that allows names, these are its allow
+  rules.
 - "Size": how much memory the rules of the list use.
 - "Last read": the date and time of the last read of the list, as month-day and hour, and under it
   what that read did.
@@ -151,11 +158,19 @@ it, so you can make several changes and save them together.
     then remove the old list.
   - "Move up" and "Move down" move the list one place. The server tries the lists in this order.
   - "Remove" asks first. If a group of devices names the list, the question names the group. The
-    server then refuses the save until the group stops naming the list. A removed list stays in the
+    server then refuses the save until the group stops naming the list. For a list that allows
+    names, the question says that other lists can block those names after the save. A removed list stays in the
     table, struck out, with "Undo", until you save.
+- "What the list does" in the panel has two choices. "Block these names" blocks each name of the
+  list. "Allow these names" answers each name of the list as usual, for each group that uses the
+  list, whatever another list or your own blocked names say. For an allow list, the panel does not
+  show "Its allow rules cancel", and the switch says "Allow the names under each name". If you
+  pick "Block these names" again, the panel shows "Its allow rules cancel" with your last pick. A
+  server that does not know the choice gets no such field, and each list blocks.
 - "Checks of a new copy" in the panel holds the six checks of the server for this one list. An
   empty field takes the number of `blocking.toml`. For a list in a file, an empty "Fewest rules"
-  means 1.
+  means 1. "Fewest rules" counts the rules of what the list does: block rules for a list that
+  blocks, and allow rules for a list that allows.
 - "Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
   swipe close it too. If you changed the form, the panel does not close at once. "Cancel" turns red
   and says "Discard changes", and a line beside it says "Click again to close without your
@@ -170,7 +185,9 @@ At the bottom of the page, a bar counts your changes, with "Discard" and "Review
 
 1. Click "Review and save". The review opens in a panel at the right side of the page, beside the
    table. On a phone, it rises from the bottom. It lists each change, such as "Add mine" or "Move
-   tiny from 2 to 1". Click "Back" to close the panel: your changes stay on the page.
+   tiny from 2 to 1". A change of what a list does names `action`, such as "Change fixes: action".
+   A list of the server that turns to allow also names `exceptions`, because it drops that setting.
+   Click "Back" to close the panel: your changes stay on the page.
 2. Read the line about comments. The comment lines of `blocking.toml` stay at their place in the
    file. After a removal or a move, a comment can sit above another list. The comment lines inside a
    list are lost.

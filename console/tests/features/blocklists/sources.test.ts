@@ -3,9 +3,11 @@ import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import {
+  actionWords,
   gateHelp,
   GATES,
   groupsNaming,
+  offersAction,
   shownGroups,
   SOURCE_MEMBERS,
   type SourceKind,
@@ -33,14 +35,10 @@ function typeOf(property: Property): string {
   return types.find((name) => name !== "null") ?? ""
 }
 
-// The properties of BlockingSource that the form does not have yet. Task 1 of
-// the 07.03 design (to come) adds `action` to SOURCE_MEMBERS and takes it out
-// of this list.
-const NOT_YET_MEMBERS = ["action"]
-
 test("each member of a source is a property of BlockingSource, of the same type, and each property a member", () => {
   const properties = schema.properties
-  const keys = Object.keys(properties).filter((key) => !NOT_YET_MEMBERS.includes(key))
+  const keys = Object.keys(properties)
+  assert.ok(keys.includes("action"), "the fixture has no action of a source")
   assert.deepEqual(SOURCE_MEMBERS.map((member) => member.key).sort(), keys.sort())
   for (const member of SOURCE_MEMBERS) {
     assert.equal(TYPE_OF_KIND[member.kind], typeOf(properties[member.key] ?? {}), member.key)
@@ -176,6 +174,100 @@ test("an edit of an allow source of the read keeps its action and its null excep
   assert.equal(built.entry.action, "allow")
   assert.equal(built.entry.exceptions, null)
   assert.equal(built.entry.min_rules, 50)
+})
+
+test("a new allow entry has the action and no exceptions, whatever the form holds there", () => {
+  const inputs = { ...sourceInputs(), id: "fixes", origin: "https://l.example/fixes", action: "allow" }
+  assert.deepEqual(sourceOf({ ...inputs, exceptions: "global" }, []), {
+    ok: true,
+    entry: { id: "fixes", url: "https://l.example/fixes", action: "allow" },
+  })
+})
+
+test("an entry of the read turned to allow sends exceptions null", () => {
+  const built = sourceOf({ ...sourceInputs(READ), action: "allow" }, [], READ)
+  assert.ok(built.ok)
+  assert.equal(built.entry.action, "allow")
+  assert.equal(built.entry.exceptions, null)
+  assert.ok(Object.hasOwn(built.entry, "exceptions"))
+})
+
+test("a switch back to block keeps the pick of exceptions", () => {
+  const picked = { ...sourceInputs(READ), exceptions: "global" }
+  const allow = sourceOf({ ...picked, action: "allow" }, [], READ)
+  assert.ok(allow.ok)
+  assert.equal(allow.entry.exceptions, null)
+  const block = sourceOf({ ...picked, action: "block" }, [], READ)
+  assert.ok(block.ok)
+  assert.equal(block.entry.action, null)
+  assert.equal(block.entry.exceptions, "global")
+})
+
+// A second open of the form starts from the draft entry, which holds no
+// exceptions for an allow list. The entry of the read gives them back.
+test("a list of the read turned to allow, then back to block in a second open, equals the read", () => {
+  for (const exceptions of ["source", "global"]) {
+    const read = { ...READ, exceptions }
+    const first = sourceOf({ ...sourceInputs(read, read), action: "allow" }, [], read, false, read)
+    assert.ok(first.ok)
+    assert.equal(first.entry.exceptions, null)
+    const inputs = sourceInputs(first.entry, read)
+    assert.equal(inputs.exceptions, exceptions)
+    const second = sourceOf({ ...inputs, action: "block" }, [], first.entry, false, read)
+    assert.deepEqual(second, { ok: true, entry: read })
+  }
+})
+
+test("a list of the read with no action key turned to allow and back has no action key", () => {
+  const read = { id: "old", url: "https://l.example/old", exceptions: "global" }
+  const first = sourceOf({ ...sourceInputs(read, read), action: "allow" }, [], read, false, read)
+  assert.ok(first.ok)
+  const second = sourceOf({ ...sourceInputs(first.entry, read), action: "block" }, [], first.entry, false, read)
+  assert.deepEqual(second, { ok: true, entry: read })
+})
+
+test("an allow list of the read keeps its null exceptions, and sourceInputs gives the default", () => {
+  const read = { ...READ, action: "allow", exceptions: null }
+  assert.equal(sourceInputs(read, read).exceptions, "source")
+  const built = sourceOf({ ...sourceInputs(read, read), refresh_hours: "6" }, [], read, false, read)
+  assert.deepEqual(built, { ok: true, entry: { ...read, refresh_hours: 6 } })
+})
+
+test("a source added in the draft as allow has no exceptions key on an edit", () => {
+  const before = { id: "fixes", url: "https://l.example/fixes", action: "allow" }
+  const built = sourceOf({ ...sourceInputs(before), refresh_hours: "6" }, [], before, true)
+  assert.deepEqual(built, { ok: true, entry: { ...before, refresh_hours: 6 } })
+  const back = sourceOf({ ...sourceInputs(before), action: "block" }, [], before, true)
+  assert.deepEqual(back, { ok: true, entry: { id: "fixes", url: "https://l.example/fixes" } })
+})
+
+test("an entry with no action, from a server before the action, gets no action key", () => {
+  const before = { id: "old", url: "https://l.example/old", exceptions: "global" }
+  assert.deepEqual(sourceOf(sourceInputs(before), [], before), { ok: true, entry: before })
+})
+
+test("actionWords gives the words of each action", () => {
+  assert.deepEqual(actionWords("block"), {
+    about: "blocklists.dialog.about",
+    subtree: "blocklists.dialog.subtree",
+    subtreeHelp: "blocklists.dialog.help.subtree",
+    askRemoveDetail: "blocklists.askRemoveDetail",
+  })
+  assert.deepEqual(actionWords("allow"), {
+    about: "blocklists.dialog.aboutAllow",
+    subtree: "blocklists.dialog.subtreeAllow",
+    subtreeHelp: "blocklists.dialog.help.subtreeAllow",
+    askRemoveDetail: "blocklists.askRemoveDetailAllow",
+  })
+})
+
+test("offersAction follows action in BlockingSource", () => {
+  const spec = readFixture()
+  assert.equal(offersAction(spec), true)
+  const older = readFixture()
+  const source = older.components?.schemas?.BlockingSource as { properties: Record<string, unknown> }
+  delete source.properties.action
+  assert.equal(offersAction(older), false)
 })
 
 test("an empty name or origin, a name that the draft holds and a gate that is not a whole number are errors", () => {
