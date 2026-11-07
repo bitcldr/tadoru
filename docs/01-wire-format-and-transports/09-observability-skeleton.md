@@ -61,6 +61,11 @@ Our conventions (no RFC):
   also bridges the `log` crate, so the records of rustls, notify and mio reach the
   log. There is no file appender: the journal or the container runtime keeps the
   log, and a collector reads the JSON from there.
+- **Superseded in part by ADR-339:** the log also writes to a ring of recent lines in memory,
+  which `GET /api/logs` reads. Where `log_file_days` is above 0, it also writes one file a day in
+  `STATE_ROOT/logs/`. Each sink that can wait has a queue of its own, so a stalled standard output
+  stops neither. The next bullet is amended too: the thread `log-out` writes standard output, and
+  the warning, the drops and the stop follow ADR-339 (`11-console-parity/04-logs-and-stats.md`).
 - Both forms write into one bounded queue, `logging::Pipe` (`tadoru/src/logging/pipe.rs`,
   ADR-326), and the thread `log` alone writes standard output, through a descriptor of its own
   with no buffer. A thread that logs formats its event, reserves its bytes, and hands them over

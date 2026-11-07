@@ -144,6 +144,10 @@ because this log is append-only.
 **Rule 1 is superseded in part by ADR-337**: a list file of a source is raw text, not TOML, and
 it is configuration.
 
+**The layout is superseded in part by ADR-340**, and rule 4 stands: with `telemetry_storage =
+"memory"`, `telemetry.sqlite` lives on a verified memory mount of the runtime root, not in the state
+root.
+
 Decided 2026-08-28 after studying how the reference server and a common blocker store data, and after an
 external model review (Codex) of the proposed reversal.
 
@@ -1135,6 +1139,9 @@ Decided 2026-09-20, with the packaging of phase 04.
   - Nothing in the crates changes for the unit or the image, which is the point of both.
 
 ## ADR-036: The container's runtime directory is on the image, not in the data volume (supersedes part of ADR-025)
+
+**Added to by ADR-340**: in memory mode, `/run/tadoru` of a container is a `tmpfs` private to the
+container, never a named volume, and writable by uid 65532.
 
 Decided 2026-09-20, after the image was run rather than only written.
 
@@ -9181,6 +9188,10 @@ task of `10-web-console/06-query-log.md`, "Follow-up hardening".
 
 ## ADR-326: A log line is dropped rather than hold the server where standard output does not take it (adds to ADR-083 to ADR-085)
 
+**Points 1, 2, 4, 5, 6 and 7 are amended by ADR-339**: the log also writes to a ring of recent lines
+and to a file. Each sink that can wait has a queue of its own. Kept as written, because this log is
+append-only.
+
 Decided 2026-11-04 by the maintainer (decision 129), for the open line of review R-NTS-001 in
 `12-zone-replication/04-notify.md`. ADR-083 to ADR-085 choose what is logged and in what form, and
 they stand. This decides how a line reaches standard output.
@@ -9581,6 +9592,10 @@ RP-P-007). It keeps ADR-320 as it is.
     (it answers a list, and a change of it breaks every reader).
 
 ## ADR-330: `tadoru rewrite` copies each state store with the server stopped, checks the copy row by row, and renames it over the store (completes point 6 of ADR-324 and point 5 of ADR-328)
+
+**Points 1, 2 and 8 are amended by ADR-340**: in memory mode the rewrite works on the telemetry
+store at its effective place, and its copy and its room are on that mount. A rewrite whose copy
+does not fit refuses, and every row stays. Kept as written, because this log is append-only.
 
 Decided 2026-11-04 by the maintainer (decision 144, its questions Q1 to Q7 as the plan pass of
 Codex answered them, and decision 152), for the task of `10-web-console/06-query-log.md`, "A
@@ -10273,3 +10288,129 @@ A338-001 to A338-011. The landing fixes the number.
   - `manual/dns-client.md`, `manual/api.md`, `manual/cli.md`, `manual/accounts.md`,
     `manual/observability.md` and `manual/troubleshooting.md` change with the tasks of the feature
     file.
+
+## ADR-339: The log writes to standard output, to a ring of recent lines and to a file, and each sink that can wait has a queue of its own (supersedes the rule of `09-observability-skeleton.md` that the log has no file, and amends points 1, 2, 4, 5, 6 and 7 of ADR-326)
+
+Decided 2026-11-06 by Zeus (decisions 281 to 284, 291 and 292), for
+`11-console-parity/04-logs-and-stats.md`. The maintainer was away, and Zeus listed the decisions for
+the maintainer's review. The reviews are LG-P-001 to LG-P-021, LG-A-001 to LG-A-023, LG-C-001 to
+LG-C-006 and A339-001 to A339-012. The landing fixes the number.
+
+- **Context:**
+  - The console of the reference server reads the recent lines of the log of the server. Today the
+    log goes to standard output alone, and the journal or the runtime of a container keeps it
+    (`09-observability-skeleton.md`, "There is no file appender").
+  - The thread `log` writes standard output (ADR-326). A reader of standard output that stops
+    reading stops the thread, so a ring or a file fed by that thread stops at the moment an operator
+    needs it.
+  - A line can hold the names of accounts, the addresses of clients and the paths of files. A line
+    of a reply in another case names the question whatever `store_names` says.
+- **Decision:**
+  1. The pipe carries events, the plain text of the setup token, and barriers, as three kinds. The
+     setup token goes to standard output alone (ADR-326 point 8).
+  2. The thread `log` distributes each event to the ring and to a queue for each sink that can wait,
+     and never waits. Each queue has a bound in items and a budget in bytes, and a full queue drops
+     the line for its sink alone. The ring takes a line under a lock that the thread only tries,
+     with a short backlog. A read of the ring has a bound of its own. The log takes about 34 MiB at
+     most.
+  3. A stop drains through barriers, under one absolute deadline.
+  4. The ring keeps 10,000 lines or 4 MiB, in `api`, and `GET /api/logs` reads it for an operator or
+     an admin, two reads at a time, with cursors of an epoch. No command uses it, so no socket.
+  5. A file for each day in `STATE_ROOT/logs/`, owner-only, off by default, kept for `log_file_days`
+     and within `log_file_mib`, best effort.
+  6. `log_resolution_errors` drops four events through the target `resolution`. `log_local_time`
+     writes the zone of the machine, through the `time` crate that exists. `jiff` is not added,
+     because `time` does the work. It comes in only where a test shows that `time` cannot do it.
+  7. The reasons of `dns_log_dropped_total` gain `stdout_full`, `file_full`, `file_write_failed` and
+     `ring_busy`. A stalled standard output moves from `queue_full` to `stdout_full`.
+  8. As it turns on, the file writes the lines of the start that the ring holds, up to a boundary
+     that the distributor draws, and then the live lines after it. A panic message is never in it
+     (ADR-327).
+  9. The line of a reply in another case follows `store_names`.
+- **What it changes of ADR-326:** point 1, because the thread `log` now distributes and the thread
+  `log-out` writes standard output. Point 2, because the ring cuts a line past 64 KiB. Point 4,
+  because the thread `log-out` writes the warning, once its own queue has room. Point 5, for the new
+  reasons. Point 6, because a stop drains through barriers. Point 7, because two threads must start
+  and a third can.
+- **Rejected:** a file that the thread `log` writes itself, because a stalled disk then stops
+  standard output and the ring. A route that reads the file, because the ring answers the console
+  and the file is the operator's to read.
+- **Consequences:**
+  - A stalled reader of standard output stops neither the ring nor the file.
+  - An alert on `reason="queue_full"` no longer fires for a stalled standard output. An alert on
+    `stdout_full` takes its place, and `manual/observability.md` gives one for each reason.
+  - `STATE_ROOT/logs/` joins the state root, of the node, in no backup.
+  - `api` holds the ring, and `00-project/01-architecture.md` says so.
+  - `03-config-store-and-api/12-privacy-levels.md` says what the route of the log holds.
+  - `manual/observability.md`, `manual/configuration.md`, `manual/api.md`, `manual/accounts.md`,
+    `manual/query-log.md` and `manual/troubleshooting.md` change with the tasks of the feature file.
+
+## ADR-340: The telemetry store can live on a verified memory mount (supersedes part of the layout of ADR-012, adds to ADR-036, and amends points 1, 2 and 8 of ADR-330)
+
+Decided 2026-11-06 by Zeus (decisions 285 to 287, 289, 290 and 295), and narrowed 2026-11-07 by Zeus
+(decision 345), for `11-console-parity/04-logs-and-stats.md`. The maintainer was away, and Zeus
+listed the decisions for the maintainer's review. The reviews are LG-P-001 to LG-P-021, LG-A-001 to
+LG-A-023, LG-C-001 to LG-C-006 and A339-001 to A339-012. The landing fixes the number.
+
+- **Context:**
+  - The layout of ADR-012 keeps `telemetry.sqlite`, the query log and the statistics, in the state
+    root (`00-project/05-storage-layout.md`). Rule 4 of ADR-012 says only that they live in
+    `telemetry.sqlite`. The console of the reference server can keep its statistics in memory alone.
+    Then the server writes no query log and no statistics to the disk.
+  - The packaged unit makes `/run/tadoru` at every start and removes it at every stop
+    (`RuntimeDirectory=tadoru`), so a store there goes with a restart.
+  - Two state roots can share one runtime root, which `api::bind` calls a known misconfiguration.
+  - ADR-036 keeps the runtime directory of a container, with the socket of the API, on the layer of
+    the image. A directory there cannot be mounted by a second container.
+  - ADR-330 rewrites a store inside the state root, and asks for no confirmation, because every row
+    stays.
+- **Decision:**
+  1. `telemetry_storage = "memory"` puts `telemetry.sqlite` in the runtime root, where the start
+     verifies a memory file system with room. Where it does not find one, telemetry is off, and DNS
+     runs. There is no fallback to the disk.
+  2. The effective place is in `STATE_ROOT/telemetry.place`, and every reader of the store reads it.
+  3. `telemetry_memory_mib` is the room of the mount. The data takes three quarters of it, and the
+     rule of ADR-320 point 3 holds on that bound. The writer measures the files of the store before
+     each batch, and writes no row past the allowance. The check refuses only a change of
+     `node.toml`. A change of `server.toml` that does not fit a node turns telemetry off on that
+     node, with the reason.
+  4. In memory mode, a copy migration at a start that does not fit the room drops the store and
+     starts it empty, with a log line and the reason in the health. A `tadoru rewrite` that does not
+     fit refuses, names the room that it needs, and keeps every row (decision 345). A redaction that
+     lacks room is refused, as ADR-333 says.
+  5. The store is in a directory of its own state root, `telemetry-<id>`, so two installations never
+     share or delete one store. `ramfs` is refused, and the room counts the store that the mount
+     holds.
+  6. The packaged unit keeps the runtime root from a stop to the next start, so a restart keeps the
+     store, and a reboot loses it.
+  7. The start after a change opens the new place first, and only then deletes the copy at the old
+     place, by name, under checks of owner and identity. `telemetry.place` holds the pending
+     cleanup, with the old identity, until the old copy is gone. So the next start finishes a crash
+     or a failed deletion. `telemetry.place` is written atomically, and a file that does not read
+     deletes nothing.
+  8. A backup, a restore and a rewrite follow the effective place. No archive holds
+     `telemetry.place` or `logs/`, and a restore writes the place of a store that it installs.
+  9. In a container, memory mode needs a `tmpfs` at `/run/tadoru` that is private to the container:
+     `--tmpfs`, or a `tmpfs:` entry of compose, and never a named volume. The mount must be writable
+     by uid 65532.
+- **What it changes of ADR-330:** point 1, because in memory mode the rewrite opens the telemetry
+  store under the held directory of its effective place, not under the state root. Point 2, because
+  the copy and its room are on that mount. Point 8, because the promise holds at that place. A
+  rewrite there still keeps every row, or refuses.
+- **What it adds to ADR-036:** memory mode puts the socket on the mount of point 9. A named volume
+  can be mounted by a second container, which then reaches the socket.
+- **Rejected:** a fallback to the disk where the mount fails, because a memory mode that writes to
+  the disk breaks the reason for the setting. The statistics alone in memory, apart from the query
+  log: one store with one code and one fold is simpler, and the place is the one change. A rewrite
+  that drops the store where its copy does not fit: an operator's command must not lose the query
+  log with no prompt (decision 345).
+- **Consequences:**
+  - A reboot empties the query log and the statistics in memory mode.
+  - The kernel can still write the pages of a `tmpfs` to swap. A log file at `trace` names every
+    query in `STATE_ROOT/logs/` (ADR-339). The manual says both.
+  - The runtime root gains `telemetry-<id>/`, and the state root gains `telemetry.place`.
+    `00-project/05-storage-layout.md` says so.
+  - `RuntimeDirectoryPreserve=yes` joins the unit, and the five places that say a stop takes the
+    runtime root change, with task 19 of the feature file.
+  - `manual/configuration.md`, `manual/install.md`, `manual/backup.md`, `manual/cli.md`,
+    `manual/query-log.md` and `manual/troubleshooting.md` change with the tasks of the feature file.

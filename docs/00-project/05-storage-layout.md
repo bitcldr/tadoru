@@ -9,7 +9,7 @@ ADR-012, ADR-013, ADR-014, ADR-022, ADR-023.
 | ----------- | ------------------ | -------------- | --------------------------------------- |
 | Config root | `/etc/tadoru`     | `/data/config` | Human intent. Text files you may edit.  |
 | State root  | `/var/lib/tadoru` | `/data/state`  | Machine-managed data. Do not hand-edit. |
-| Runtime     | `/run/tadoru`     | `/run/tadoru` | Unix domain sockets, PID file.          |
+| Runtime     | `/run/tadoru`     | `/run/tadoru` | Unix domain sockets, PID file, and the telemetry store of memory mode (ADR-340). |
 
 `--data-dir=/data` is shorthand that sets both roots underneath one directory, which
 is what the Docker image uses (one volume, two subdirectories). macOS development
@@ -36,6 +36,7 @@ with something else that answers differently.
 | List files of `path` sources          | Cluster                                | Yes, with the generation                   |
 | The cache snapshot                    | Node, derived                          | No                                         |
 | Telemetry                             | Node                                   | On request                                 |
+| The log files                         | Node                                   | No                                         |
 | Zone signing keys                     | Cluster, by secret command             | Yes, encrypted                             |
 | ACME material and the node key        | Node                                   | Yes, encrypted                             |
 | DHCP leases (phase 15)                | Node                                   | Yes, once they exist                       |
@@ -130,7 +131,10 @@ unencrypted.
 | `setup-token`                    | The one-time token that makes the first administrator (ADR-008)   | No                                          | A start writes another while nobody can log in                | Yes    |
 | `restore-unfinished`             | The mark a restore leaves while it replaces files                 | No                                          | A half-restored root starts, so leave this one alone          | No     |
 | `leases.sqlite`                  | DHCP offers, leases, declines, DNS registration outbox (phase 15) | No                                          | The server can hand out an address a client already has       | No     |
-| `telemetry.sqlite`               | The query log and the statistics. Its writes zero the cells that they drop, a redaction zeroes the pages that it frees too, and a scrub gives the free pages back and cuts the `-wal` after it. The unused space inside pages in use can keep copies of what was cleared, until `tadoru rewrite` rewrites the file with the server stopped (ADR-324, ADR-330) | No | The log and the statistics go, and nothing else | No |
+| `telemetry.sqlite`               | The query log and the statistics. Its writes zero the cells that they drop, a redaction zeroes the pages that it frees too, and a scrub gives the free pages back and cuts the `-wal` after it. The unused space inside pages in use can keep copies of what was cleared, until `tadoru rewrite` rewrites the file with the server stopped (ADR-324, ADR-330). In memory mode it is in `RUNTIME_ROOT/telemetry-<id>/` instead, below (ADR-340) | No | The log and the statistics go, and nothing else | No |
+| `telemetry.place`                | Where the telemetry store runs (phase 11, ADR-340): the word `state` or `runtime`, the `<id>` of `RUNTIME_ROOT/telemetry-<id>/`, and the device and inode of the directory of the store. During a change of place it also holds the cleanup of the old place, until the old copy is gone. The start writes `telemetry.place.new`, syncs it, renames it and syncs the directory. A start deletes a `telemetry.place.new` that a crash left. No archive holds it. A restore leaves it as it is, unless it installs a store, and then writes it for that place | No | A start reads a missing file as the state root, and writes it again with a new id. In memory mode the store then starts empty in a new directory. The old directory stays in the runtime root, and keeps its room on the mount, until a reboot. On a mount sized just past `telemetry_memory_mib`, the next start then finds too little room, and telemetry stays off. So delete the directory of the old id as well, with the server stopped: the file names that id. A file that does not read deletes nothing, and the health says why | No, but 0600 |
+| `logs/`                          | The log files of the server, where `log_file_days` is above 0 (phase 11, ADR-339). No archive holds the directory or a file in it, and a restore leaves them as they are | No | The log files go, and nothing else. Delete it only with the server stopped. The server holds the directory open. So while it runs, the file of the day keeps its lines and its room in a file with no name, until the day ends | No, but 0700 |
+| `logs/tadoru-YYYY-MM-DD.log`     | The log of one day, in the form of `log_format`. The day is in UTC, or in the time zone of the machine where `log_local_time` is on. The thread `log-file` keeps `log_file_days` days, within `log_file_mib` in all | No | The lines of that day go. Until the next day, the rest of its lines go to the file with no name. When the thread closes that file, its room comes back | No, but 0600 in its 0700 directory |
 | `generations/<revision>/`        | One staged configuration generation (ADR-013)                     | The shared files in it, not this node's own | That revision cannot be served or rolled back to              | No     |
 | `generations/current`            | Which generation is active                                        | No                                          | A start refuses: the marker is gone (ADR-022 rule 1)          | No     |
 | `projected.toml`                 | A hash per file of what was last written into the config root     | No                                          | A start refuses unless the config root matches the generation | No     |
@@ -261,6 +265,27 @@ Rules:
   needs another transfer, so its primary must be reachable. The old tag said "safe to delete" about
   all of them, which was true of one (ADR-022).
 
+## Runtime root
+
+The runtime root holds the sockets and the PID file, and a reboot empties it. In memory mode it
+also holds the telemetry store, in a directory of this state root alone (phase 11, ADR-340). Two
+state roots can share one runtime root. So `<id>` is a random number of 128 bits that
+`STATE_ROOT/telemetry.place` holds. A server opens and deletes only in the directory of its own id.
+The start runs the store there only on a `tmpfs` with room, and on a runtime root that is not
+the state root.
+
+| Path                                         | Holds                                                         | Same on every node | If it goes                                                         | Secret       |
+| -------------------------------------------- | ------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------ | ------------ |
+| `telemetry-<id>/`                            | The directory of the telemetry store in memory mode           | No                 | As for the files in it                                             | No, but 0700 |
+| `telemetry-<id>/telemetry.sqlite`            | The query log and the statistics, as in the state root         | No                 | The log and the statistics go, and nothing else. A reboot takes them in any case | No, but 0600 |
+| `telemetry-<id>/telemetry.sqlite-wal`, `-shm` and `-journal` | The side files of SQLite of that store        | No                 | As for the store. Delete them only with the store, with no server running | No, but 0600 |
+| `telemetry-<id>/telemetry.sqlite.rewrite` | The copy of the store that `tadoru rewrite` writes and checks before it renames the copy over the store, with its `-journal` for a moment (ADR-330) | No | Nothing: the next rewrite and the next start delete one that a rewrite left, with its side files, whether the store is there or not | No, but 0600 |
+| `telemetry-<id>/telemetry.sqlite.rewrite-aside-<device>-<inode>-<inode>-<digest>` | During the exchange that publishes a rewrite: the copy before it, or the file that had the name of the store after it, until the rewrite checks that file and deletes it or puts it back (ADR-330) | No | The next rewrite and the next start delete it where it is the old store or an untouched copy, and put it back where it is a file of another process beside an untouched copy. Otherwise it stays beside the store: a rewrite of that store refuses, and the server does not start, until a person keeps one of the two | No, but 0600 |
+
+After a change of `telemetry_storage`, the start opens the store at the new place first. Then it
+deletes these files at the old place, by name, under checks of owner and identity. "A change of the
+place" in `11-console-parity/04-logs-and-stats.md` gives the steps.
+
 ## Ownership and permissions
 
 | Path                                  | Owner           | Mode                        |
@@ -270,14 +295,18 @@ Rules:
 | `STATE_ROOT/`                         | service account | directory 0750              |
 | Anything the tables mark secret       | service account | 0600, directory 0700        |
 | `STATE_ROOT/telemetry.sqlite` and its journals | service account | 0600          |
+| `STATE_ROOT/telemetry.place`          | service account | 0600                        |
+| `STATE_ROOT/logs/` and each log file  | service account | 0600, directory 0700        |
+| `RUNTIME_ROOT/telemetry-<id>/` and the files of the store | service account | 0600, directory 0700 |
 | The cache snapshot and its temporary file | service account | 0600                    |
 | `STATE_ROOT/overwritten/` and each copy in it | service account | 0640, directory 0750 |
 
 The copies in `STATE_ROOT/overwritten/` are the text of edits that a command wrote over. They are
-not secret, because a configuration holds no secret (ADR-012). They are in the state root so that
-a stop, an upgrade and a reboot keep them: the runtime root of the packaged unit goes at every
-stop. A copy is made through a hard link and two flushes of directories, so the filesystem of the
-state root has to keep hard links and flush durably. A volatile overlay of a container does not.
+not secret, because a configuration holds no secret (ADR-012). They are in the state root so that a
+stop, an upgrade and a reboot keep them. A reboot empties the runtime root. Until task 19 of
+`11-console-parity/04-logs-and-stats.md`, the packaged unit also removes it at every stop (ADR-340).
+A copy is made through a hard link and two flushes of directories, so the filesystem of the state
+root has to keep hard links and flush durably. A volatile overlay of a container does not.
 
 The two rows before the copies are not secret, because neither holds a credential. Both hold the names the house
 asked, and no member of the service's group needs to read them.
@@ -315,7 +344,9 @@ One writer per file, with one exception at the end of this section:
 | Zone journals      | the command applier of `config`, under its lock, with the format from `zone` (ADR-070). `tadoru zone journal cut` and `remake` write it with the server stopped, under the lock of the state root |
 | `zones/<zone-id>/stub.zone` | the refresh task of the binary, through `config::learned_stubs`: a temporary file, `fsync`, a rename and a sync of the directory, each new directory and each delete synced too |
 | `leases.sqlite`    | the DHCP engine                                                           |
-| `telemetry.sqlite` | the telemetry writer task (batched). `tadoru rewrite` replaces it whole with the server stopped, under the lock of the state root (ADR-330) |
+| `telemetry.sqlite` | the telemetry writer task (batched). `tadoru rewrite` replaces it whole with the server stopped, under the lock of the state root (ADR-330). In memory mode the same writers write it in `RUNTIME_ROOT/telemetry-<id>/`. After a change of place, the start deletes the copy at the old place (ADR-340) |
+| `telemetry.place`  | the start, and `tadoru restore` with the server stopped where it installs a store. Both hold the lock of the state root (ADR-340) |
+| `logs/`            | the thread `log-file` of the binary: it makes the directory, writes the file of the day and deletes the old files (ADR-339) |
 | `cache/snapshot.bin` | the snapshot task of the binary, one job at a time                      |
 | `trust-anchors.toml` | the binary: the start, then the anchor task                             |
 | `pki/acme/`        | the ACME renewal task of the binary, one order at a time. `current` is written under the lock of the certificate slots of the listeners. `tadoru acme rotate-account-key` writes the account key with the server stopped, under the state root's lock |
@@ -348,7 +379,8 @@ A backup is a manifest, not a recursive copy (review finding):
 4. Copy secrets (encrypted at rest in the archive).
 5. Emit checksums and the revision number into a manifest.
 
-An archive is the state root and nothing else. The config root is a checkout of the
+An archive is the state root and nothing else, and in memory mode the telemetry store at its
+effective place (ADR-340). The config root is a checkout of the
 generation (ADR-013), so a restore writes it from the generation it put back rather than
 from a copy of somebody else's checkout. Carrying both let an unadopted hand edit ride
 along and then be adopted (ADR-022, and `03-config-store-and-api/14-backup-restore.md`).

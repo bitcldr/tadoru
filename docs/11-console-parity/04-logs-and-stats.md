@@ -486,12 +486,16 @@ place, its id and the identity of its directory (review LG-C-001). The cleanup i
 old copy is gone.
 
 - The start writes it as `aging.clock` is written: a `.new` file, a sync, a rename and a sync of the
-  directory. So a loss of power leaves the old file or the new one, never a torn one.
+  directory. So a loss of power leaves the old file or the new one, never a torn one. As for
+  `aging.clock`, a start deletes a `telemetry.place.new` that a crash left.
 - A missing file means the state root. That is every install of today at its upgrade, and the start
   then writes the file with a new id.
 - A file that does not read means that the place is not known. The start deletes nothing, runs with
   telemetry at its requested place where that place passes its checks, and the health gives
-  `old_copy` with the reason. A person deletes the file to reset it.
+  `old_copy` with the reason. A person resets it with the server stopped: they delete the file, and
+  in memory mode the directory `telemetry-<id>/` of this server in the runtime root. The old
+  directory keeps its room on the mount until a reboot. On a mount sized just past
+  `telemetry_memory_mib`, telemetry then stays off at the next start (review A339-004).
 - The identity serves one question: whether the directory of the store is still the one that the
   file names. After a reboot, `/run/tadoru` is a new directory, so the identity differs. The store
   of the run before went with the reboot, and there is nothing to delete. The start makes a new
@@ -552,8 +556,10 @@ bound of the data is the smaller of `retention_mib` and three quarters of `telem
   `telemetry_memory_mib` less what the store takes now. The start then drops the store, and starts
   it empty at the new version. A log line and the health give the reason (decision 8). The store in
   memory is volatile anyway, and a migration that never fits is a store that stays off for good.
-- `tadoru rewrite` in memory mode follows the same rule. A second copy that does not fit inside the
-  room drops the store and starts it empty, with a line and the reason, in place of the rewrite.
+- `tadoru rewrite` in memory mode does not follow that rule (decision 345, review A339-001). A
+  person runs it, so a second copy that does not fit inside the room refuses. The refusal names the
+  room that the rewrite needs, and every row stays, as ADR-330 promises. Only a copy migration at a
+  start, where no person can be asked, drops the store.
 - A redaction that lacks room is refused, as ADR-333 says today. The manual says so: in memory mode,
   a redaction of a large store can need more room than the mount has. The way out is a store that a
   smaller `retention_days` holds.
@@ -586,9 +592,12 @@ taken over at the start, as `api::bind` does today.
 - A restart or a stop and a start of the service keeps the store. A reboot of the machine empties
   it, and the query log and the statistics start empty.
 - In a container, the runtime root is on the layer of the image (ADR-036). Memory mode needs a
-  `tmpfs` mount at `/run/tadoru` with a size, which `manual/install.md` gives. The mount of a
-  container goes with the container, so a new container starts empty. A restart of the same
-  container keeps it only where the runtime keeps the mount.
+  `tmpfs` mount at `/run/tadoru` with a size, which `manual/install.md` gives. The mount must be
+  private to the container: `--tmpfs`, or a `tmpfs:` entry of compose, and never a named volume. A
+  named volume can be mounted by a second container, which then reaches the socket of the API. It
+  must be writable by uid 65532 (ADR-340 point 9, review A339-002). The mount of a container goes
+  with the container, so a new container starts empty. A restart of the same container keeps it only
+  where the runtime keeps the mount.
 - Five places say today that a stop takes the runtime root: the step "A stop takes the runtime
   directory with it" of `.github/workflows/packaging.yml`, `tadoru/tests/packaging.rs`,
   `packaging/install.sh`, the comment of `packaging/tadoru.service`, and
@@ -697,8 +706,9 @@ restart. `telemetry_memory_mib` applies at the next prune, on the effective plac
 8. A start in memory mode with no memory mount, or one too small: DNS runs, telemetry is off, and
    the health and the log say why.
 9. A full memory mount: the rows of the writes drop, the health says `full`, and DNS goes on.
-10. A migration or a rewrite that does not fit the memory mount: the store starts empty, with a line
-    and the reason in the health.
+10. A copy migration at a start that does not fit the memory mount: the store starts empty, with a
+    line and the reason in the health. A rewrite that does not fit refuses, names the room that it
+    needs, and keeps every row.
 11. A crash during a change of place: the steps of "A change of the place" start again at the next
     start, and an old copy is deleted then.
 12. A reboot in memory mode: the query log and the statistics start empty, and the fold starts its
@@ -711,16 +721,18 @@ Two, as `00-phase.md` says. Task 2 writes both, with the next free numbers. ADR-
 the numbers at the time of this draft, after the ADR-338 that feature 03 holds.
 
 **ADR-339.** Its title: "The log writes to standard output, to a ring of recent lines and to a file,
-each through a queue of its own". It supersedes the rule of `09-observability-skeleton.md` that the
-log has no file. It amends points 1, 2, 4, 5, 6 and 7 of ADR-326 (review LG-A-016): point 2, because
-the ring cuts a line past 64 KiB, and point 7, because two threads must start and a third can. Its
-points:
+and each sink that can wait has a queue of its own". It supersedes the rule of
+`09-observability-skeleton.md` that the log has no file. It amends points 1, 2, 4, 5, 6 and 7 of
+ADR-326 (review LG-A-016): point 2, because the ring cuts a line past 64 KiB, and point 7, because
+two threads must start and a third can. Its points:
 
 1. The pipe carries events, the plain text of the setup token, and barriers, as three kinds. The
    setup token goes to standard output alone (ADR-326 point 8).
-2. The thread `log` distributes each event to the ring and to a queue for each sink, and never
-   waits. Each queue has a bound in items and a budget in bytes, and a full queue drops the line for
-   its sink alone. A read of the ring has a bound of its own. The log takes about 34 MiB at most.
+2. The thread `log` distributes each event to the ring and to a queue for each sink that can wait,
+   and never waits. Each queue has a bound in items and a budget in bytes, and a full queue drops
+   the line for its sink alone. The ring takes a line under a lock that the thread only tries,
+   with a short backlog. A read of the ring has a bound of its own. The log takes about 34 MiB at
+   most.
 3. A stop drains through barriers, under one absolute deadline.
 4. The ring keeps 10,000 lines or 4 MiB, in `api`, and `GET /api/logs` reads it for an operator or
    an admin, two reads at a time, with cursors of an epoch. No command uses it, so no socket.
@@ -728,7 +740,7 @@ points:
    and within `log_file_mib`, best effort.
 6. `log_resolution_errors` drops four events through the target `resolution`. `log_local_time`
    writes the zone of the machine, through the `time` crate that exists. `jiff` is not added,
-   because `time` does the work.
+   because `time` does the work. It comes in only where a test shows that `time` cannot do it.
 7. The reasons of `dns_log_dropped_total` gain `stdout_full`, `file_full`, `file_write_failed` and
    `ring_busy`. A stalled standard output moves from `queue_full` to `stdout_full`.
 8. As it turns on, the file writes the lines of the start that the ring holds, up to a boundary
@@ -737,8 +749,10 @@ points:
 9. The line of a reply in another case follows `store_names`.
 
 **ADR-340.** Its title: "The telemetry store can live on a verified memory mount". It supersedes
-part of rule 4 of ADR-012, which keeps the statistics in `telemetry.sqlite` of the state root. Its
-points:
+part of the layout of ADR-012, which keeps `telemetry.sqlite` in the state root. Rule 4 of ADR-012
+stands (review A339-011). It adds to ADR-036 the rule of the mount of a container (review
+A339-002). It amends points 1, 2 and 8 of ADR-330, because the rewrite works at the effective place
+(review A339-001). Its points:
 
 1. `telemetry_storage = "memory"` puts `telemetry.sqlite` in the runtime root, where the start
    verifies a memory file system with room. Where it does not find one, telemetry is off, and DNS
@@ -746,23 +760,28 @@ points:
 2. The effective place is in `STATE_ROOT/telemetry.place`, and every reader of the store reads it.
 3. `telemetry_memory_mib` is the room of the mount. The data takes three quarters of it, and the
    rule of ADR-320 point 3 holds on that bound. The writer measures the files of the store before
-   each batch, and writes no row past the allowance. The check refuses only a change of `node.toml`.
-   A change of `server.toml` that does not fit a node turns telemetry off on that node, with the
-   reason.
-4. In memory mode, a copy migration or a rewrite that does not fit the room drops the store and
-   starts it empty. A redaction that lacks room is refused, as ADR-333 says.
+   each batch, and writes no row past the allowance. The check refuses only a change of
+   `node.toml`. A change of `server.toml` that does not fit a node turns telemetry off on that
+   node, with the reason.
+4. In memory mode, a copy migration at a start that does not fit the room drops the store and
+   starts it empty, with a log line and the reason in the health. A `tadoru rewrite` that does not
+   fit refuses, names the room that it needs, and keeps every row (decision 345). A redaction that
+   lacks room is refused, as ADR-333 says.
 5. The store is in a directory of its own state root, `telemetry-<id>`, so two installations never
    share or delete one store. `ramfs` is refused, and the room counts the store that the mount
    holds.
 6. The packaged unit keeps the runtime root from a stop to the next start, so a restart keeps the
    store, and a reboot loses it.
 7. The start after a change opens the new place first, and only then deletes the copy at the old
-   place, by name, under checks of owner and identity. `telemetry.place` holds the pending cleanup,
-   with the old identity, until the old copy is gone. So the next start finishes a crash or a failed
-   deletion. `telemetry.place` is written atomically, and
-   a file that does not read deletes nothing.
-8. A backup, a restore and a rewrite follow the effective place. No archive holds `telemetry.place`
-   or `logs/`, and a restore writes the place of a store that it installs.
+   place, by name, under checks of owner and identity. `telemetry.place` holds the pending
+   cleanup, with the old identity, until the old copy is gone. So the next start finishes a crash
+   or a failed deletion. `telemetry.place` is written atomically, and a file that does not read
+   deletes nothing.
+8. A backup, a restore and a rewrite follow the effective place. No archive holds
+   `telemetry.place` or `logs/`, and a restore writes the place of a store that it installs.
+9. In a container, memory mode needs a `tmpfs` at `/run/tadoru` that is private to the container:
+   `--tmpfs`, or a `tmpfs:` entry of compose, and never a named volume. The mount must be writable
+   by uid 65532.
 
 ### Decisions
 
@@ -784,9 +803,10 @@ recommended options (Zeus decisions 281 to 287). They are logged for the review 
 
 Zeus decided five more points after the reviews r1 and r2, logged for the review of the maintainer:
 
-8. A copy migration or a rewrite in memory mode that does not fit the room drops the store and
-   starts it empty, with a line and the reason in the health. A redaction that lacks room is refused
-   as today. The manual recommends a `tmpfs` of its own over the shared `/run` (decision 289).
+8. A copy migration in memory mode that does not fit the room drops the store and starts it empty,
+   with a line and the reason in the health. Decision 345 took the rewrite out of this rule. A
+   redaction that lacks room is refused as today. The manual recommends a `tmpfs` of its own over
+   the shared `/run` (decision 289).
 9. The rule of ADR-320 is judged on the node. The check refuses only the change of `node.toml`. A
    valid change of `stats_retention_days` that does not fit the memory of a node turns telemetry off
    on that node, with the reason in the health. The shared file is never refused for one node
@@ -799,6 +819,12 @@ Zeus decided five more points after the reviews r1 and r2, logged for the review
     `-wal` and `-shm`. Past the allowance it writes no row, counted, with the reason in the health,
     until a checkpoint brings the files under it. DNS is never held. The readers keep their time
     bounds, which bound how long a WAL stays pinned (decision 295).
+
+Zeus decided one more point after the review of ADR-340, logged for the review of the maintainer:
+
+13. In memory mode, a `tadoru rewrite` that does not fit refuses, names the room that it needs, and
+    keeps every row, as ADR-330 promises. Only a copy migration at a start drops the store, because
+    the start has no person to ask (decision 345, which narrows 289).
 
 ## Tasks
 
@@ -814,7 +840,7 @@ top. The estimate of each is in brackets.
       exception, as decisions 255 and 276 did for features 02 and 03 (review LG-P-019). In the same
       commit: the row of phase 11 in `docs/README.md`, the row D15 of
       `99-reference/admin-portal-gaps.md`, and item 4 of `00-phase.md`. [docs]
-- [ ] 2. Docs: ADR-339 and ADR-340 in `docs/00-project/02-decisions.md`. In the same commit:
+- [x] 2. Docs: ADR-339 and ADR-340 in `docs/00-project/02-decisions.md`. In the same commit:
       - `01-wire-format-and-transports/09-observability-skeleton.md`: a note that ADR-339 adds a
         file and a ring
       - `00-project/05-storage-layout.md`, table by table (reviews LG-P-021 and LG-A-021):
@@ -973,21 +999,24 @@ top. The estimate of each is in brackets.
 - [ ] 18. `state` and `tadoru`: backup, restore and rewrite at the effective place. `backup::What`
       gains the directory of the store. `telemetry.place` and `logs` join `NODE_NAMES`. A restore
       installs at the effective place of the restored configuration, and writes the place file. A
-      rewrite keeps the checks of ADR-330 at that place, and in memory mode starts the store empty
-      where its copy does not fit. A start cleans the leftovers of both places. Tests:
+      rewrite keeps the checks of ADR-330 at that place. In memory mode, a rewrite whose copy does
+      not fit refuses, names the room that it needs, and keeps every row (decision 345). A start
+      cleans the leftovers of both places. Tests:
       - a backup, a restore and a start in each mode, and across a change of mode
       - an archive that names `telemetry.place`, and one with a file under `logs/`: refused (review
         LG-A-006)
       - a restore in memory mode with no mount: telemetry left out, and nothing deleted later
-      - a rewrite in memory mode with too little room: the store starts empty, with its reason
-        [about 400]
+      - a rewrite in memory mode with too little room: it refuses, names the room, and every row
+        stays (review A339-001) [about 400]
 - [ ] 19. `config`, `api`, `tadoru` and `packaging`: the public settings `telemetry_storage` and
       `telemetry_memory_mib`, with their rules and the wait for a restart, the field `telemetry` of
       the full health, and `RuntimeDirectoryPreserve=yes` in the unit. The five places that say a
       stop takes the runtime root change, the step of `packaging.yml` among them (review LG-A-011).
       `manual/configuration.md`, `manual/install.md` (with a `tmpfs` of its own, and that of a
       container), `manual/backup.md`, `manual/cli.md`, `manual/query-log.md` and
-      `manual/troubleshooting.md`. Tests:
+      `manual/troubleshooting.md`. The mount of a container that `manual/install.md` gives is
+      private to the container: `--tmpfs` or a `tmpfs:` entry of compose, never a named volume. It
+      is writable by uid 65532 (review A339-002). Tests:
       - a `PATCH` of `telemetry_storage` answers it in `waits_for_restart`
       - the health on the socket names both places, and its answer of liveness on a TCP door does
         not

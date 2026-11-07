@@ -133,6 +133,19 @@ that breaks. Series labelled with a real group before the change keep their samp
 as the rows already written. Found by review, which read the counter as a way around the
 switch.
 
+### The log of the server is not the query log
+
+`GET /api/logs` serves the recent lines of the log of the server, for an operator or an admin
+(ADR-339). The three switches decide what the query log stores, and they do not reach the log as a
+whole. A line of the log can hold the names of accounts, the addresses of clients and the paths of
+files.
+
+- A line names the question of a query only where `store_names` is on: the lines of an alias chain,
+  and the line of a reply in another case (`11-console-parity/04-logs-and-stats.md`, task 3).
+- At `trace`, the event `routing` names every query, whatever `store_names` says. A log at `trace`,
+  its ring and its file then name every query, and the manual says so.
+- The files of `STATE_ROOT/logs/` are owner-only, and no backup holds them.
+
 ### Changing the setting does not change the past
 
 Turning storage off stops new rows carrying the value. It does not erase the

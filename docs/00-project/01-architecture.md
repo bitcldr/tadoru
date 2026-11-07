@@ -73,6 +73,10 @@ Dependency rules that prevent cycles (from external review):
   form of a target, `tadoru_core::ClientTarget`. It also holds its rule,
   `tadoru_core::destination::client_allowed`, which `resolver` and the binary run. `api` reads
   `ClientTarget` alone (`11-console-parity/03-dns-client.md`, ADR-338).
+- `api` holds the ring of the recent lines of the log, `api::logs::Ring`, which the binary writes
+  and `GET /api/logs` reads. The formats of a line and the threads of the sinks stay in the binary.
+  The binary depends on `api` already, so no edge is new (ADR-339,
+  `11-console-parity/04-logs-and-stats.md`).
 - `api` depends on `zone` for the zone routes: the id of a zone read from a path, the records,
   the state and the freeze of each zone of the running revision, and each line of a change of
   records, which `zone::read_line` reads (`09-authoritative-zones/07-zone-types.md`).
