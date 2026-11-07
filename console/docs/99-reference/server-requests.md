@@ -57,7 +57,8 @@ maintainer decides where each request goes there. This file only tracks what the
 | Statistics in memory and their room, in `node.toml`, with `waits_for_restart` (11.04)                                           | none   | This node, Logging and clock tab                  |
 | The state of telemetry in the full health: the two places, `off`, `full` and `old_copy` (11.04)                                 | none   | The status icon, This node                        |
 | A catalog of public forwarders (11.05)                                                                                          | none   | The forwarders field                              |
-| `in_use`, the profiles and the lists of entries of `GET /api/forwarders/catalog` (11.05)                                        | none   | DNS, the forwarders field, the picker             |
+| `in_use`, the profiles, the lists of entries and the names of the transports of `GET /api/forwarders/catalog` (11.05)           | none   | DNS, the forwarders field, the picker             |
+| A mark on each profile of `GET /api/forwarders/catalog` that this node can reach now, such as `usable` (decision 360)           | none   | DNS, the forwarders field, the picker             |
 | A timeout and retries of forwarders: `forwarder_timeout_ms` and `forwarder_retries` (11.05)                                     | none   | DNS, Resolving tab                                |
 | Concurrent forwarding: `forwarder_concurrency` (11.05)                                                                          | none   | DNS, Resolving tab                                |
 | Parallel queries of recursion: `recursion_parallel`, beside `hedge` (11.05)                                                     | none   | DNS, Resolving tab                                |

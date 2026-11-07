@@ -42,9 +42,8 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
 2. `02-forwarders.md` - "Add a public forwarder" on the `forwarders` field, which the DNS page
    already edits. It opens a picker from the catalog of server feature 11.05. Each entry names its
    operator, what it filters and its transports. The picker fills the address in the form of the
-   transport, such as `tls://` or `https://`, and the user saves through the review list. The same
-   picker fills the `to` of a `[[forward]]` table once `PATCH` takes an array of tables (server
-   10.03).
+   transport, such as `tls://`, `https://` or `h3://`, and the user saves through the review list.
+   The same picker fills the `to` of a `[[forward]]` table.
 3. `03-blocklists.md` - the parity functions of server feature 11.02 on the Blocklists page.
    "Add list" takes an address or an uploaded file, and the choice "Block these names" or "Allow
    these names". "Add a known list" opens a picker from the catalog of the server, with the size
