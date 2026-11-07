@@ -74,6 +74,13 @@ maintainer decides where each request goes there. This file only tracks what the
 | Deny entries (`!`) in `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` (11.06)                      | none   | This node, Listening, and Disk and API tabs   |
 | `http_trust` refuses a list that trusts a whole address family (11.06)                                                          | none   | This node, the `http_trust` field             |
 | `GET /api/health` shows each entry of `listen` as written, with its device (11.06)                                              | none   | The status icon, This node                    |
+| `GET /api/node/secrets`: `name`, `set`, `readable` and `changed_at` of each secret (11.07)                                      | none   | This node, Encryption tab                     |
+| `PUT` and `DELETE /api/node/secrets/{name}`, with `reload`: `served`, `failed` or `none` (11.07)                                | none   | This node, Encryption tab                     |
+| `tls_pkcs12_file` and `tls_self_signed` in `/api/node`, each a source of the certificate (11.07)                                | none   | This node, Encryption tab                     |
+| `console_http3` in `/api/node` (11.07)                                                                                          | none   | This node, Disk and API tab                   |
+| `http_help_page`, and `http_listen` beside `acme_http_listen` in `/api/node` (11.07)                                            | none   | This node, Encryption and Listening tabs      |
+| The two fingerprints of a self-signed certificate, and the state of a secret, in the full health (11.07)                        | none   | This node                                     |
+| The refusals of a PKCS #12 file, of a secret, and of a listener (11.07)                                                         | none   | This node, the review list and each field     |
 | The new settings of features 04 to 09 in the schema (11.04 to 11.09)                                                            | none   | The settings forms                            |
 | A write of a secret setting: a PKCS #12 or a proxy password (11.07, 11.08)                                                      | none   | The This node page                            |
 | The newest release that the update check found (11.09)                                                                          | none   | The status icon                               |
