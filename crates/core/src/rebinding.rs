@@ -4,6 +4,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use dns_proto::{IpNet, Name, Question, RData, Record, RecordType, SvcParam};
 
+use crate::destination;
+
 /// Whether an answer from outside may point at a private address, and which names may.
 ///
 /// DNS rebinding turns a name on the internet into a way to reach a machine on the network that
@@ -32,16 +34,6 @@ use dns_proto::{IpNet, Name, Question, RData, Record, RecordType, SvcParam};
 ///
 /// In `core` for the reason [`crate::Recursion`] is: `config` checks what an operator wrote, and
 /// `pipeline` asks about an answer that arrived.
-/// Whether this address is in the well-known NAT64 prefix, `64:ff9b::/96`.
-///
-/// Read by [`Rebinding`] whether or not `rebind_nat64` names it, for the reason
-/// `embedded_ipv4` gives. Written out rather than parsed, because a prefix this file always
-/// reads should not depend on a string being read back correctly.
-fn is_well_known_nat64(six: Ipv6Addr) -> bool {
-    let parts = six.segments();
-    parts[0] == 0x0064 && parts[1] == 0xff9b && parts[2..6] == [0, 0, 0, 0]
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rebinding {
     on: bool,
@@ -171,26 +163,18 @@ impl Rebinding {
         //
         // Section 3.1 forbids the well-known prefix with a non-global IPv4 address, so an answer
         // of that shape is one no translator produces. Reading it and refusing it is the point.
-        if is_well_known_nat64(six) {
-            let octet = six.octets();
-            return Some(Ipv4Addr::from([octet[12], octet[13], octet[14], octet[15]]));
+        //
+        // The octets come from `destination::embedded_ipv4`, which the rule of the target of the
+        // DNS client reads too, so the two never read a prefix differently.
+        if destination::is_well_known_nat64(six) {
+            return destination::embedded_ipv4(six, 96);
         }
         let prefix = self
             .nat64
             .iter()
             .find(|range| range.contains(IpAddr::V6(six)))?
             .prefix();
-        let octet = six.octets();
-        let four = match prefix {
-            32 => [octet[4], octet[5], octet[6], octet[7]],
-            40 => [octet[5], octet[6], octet[7], octet[9]],
-            48 => [octet[6], octet[7], octet[9], octet[10]],
-            56 => [octet[7], octet[9], octet[10], octet[11]],
-            64 => [octet[9], octet[10], octet[11], octet[12]],
-            96 => [octet[12], octet[13], octet[14], octet[15]],
-            _ => return None,
-        };
-        Some(Ipv4Addr::from(four))
+        destination::embedded_ipv4(six, prefix)
     }
 
     /// Whether one of this operator's own prefixes holds the address.
