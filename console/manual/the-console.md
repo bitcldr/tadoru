@@ -99,8 +99,8 @@ on, put the pointer on the countdown, or move to it with the Tab key.
 
 ## Search the console
 
-The search box finds a page, a tab of a page or a setting, and opens it. To open the box, do one of
-these:
+The search box finds a page, a tab of a page, a setting or a zone, and opens it. To open the box,
+do one of these:
 
 - Press Cmd+K on a Mac, or Ctrl+K on another computer. This works on each page, also while you type
   in a field. While a panel or a question is open, such as "Leave this page?", the keys do
@@ -110,9 +110,11 @@ these:
 Then type a part of what you look for. The box finds a setting by the words of its label, by the
 words of its help text, and by its name in the file, such as `zones.ns_ttl`. The words can come in
 any order. Case and accents do not count. A word of one or two letters does not search the help
-text.
+text. The box finds a zone by its name, such as `home.lan` or `home.lan.`, and opens the page of
+the zone.
 
-The results are in two groups, "Pages" and "Settings". "Pages" holds the pages and their tabs. The
+The results are in three groups, "Pages", "Settings" and "Zones". "Pages" holds the pages and
+their tabs. The
 best match of each group comes first. Under each result, a gray line names the places above it,
 such as "Settings > DNS" for the tab Zones of the DNS page. So you can tell it from the page Zones,
 whose line says "Serve". A setting also shows its name in the file at the right end. On a narrow
@@ -126,7 +128,12 @@ account.
 The box lists only the pages that your role can open. If you are not an administrator, Accounts is
 not in it.
 
-If no page and no setting matches, the box says "No page or setting matches", with your text.
+The box reads the list of zones each time it opens. While it reads, the line under the results
+says "Reading the zones", and the pages and the settings still show. If the read fails, the line
+says "The console could not read the zones". To try again, close the box and open it again.
+
+If no page, no setting and no zone matches, the box says "No page, setting or zone matches", with
+your text.
 
 When you open a page with changes that you did not save, the console asks "Leave this page?"
 first, as the sidebar does.

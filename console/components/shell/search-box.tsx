@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query"
 import { useLocation, useNavigate } from "@tanstack/react-router"
 import { type RemixiconComponentType, RiArrowRightSLine, RiCloseLine, RiSearchLine, RiUserLine } from "@remixicon/react"
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -18,19 +19,22 @@ import {
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { InputGroupAddon } from "@/components/ui/input-group"
 import { useSession } from "@/contexts/session"
-import { type PlaceGroup, searchPlaces } from "@/lib/places/match"
+import { zonesQuery } from "@/lib/api/zones"
+import { noneKey, type PlaceGroup, searchPlaces, zonesNote } from "@/lib/places/match"
 import { isCurrentPage } from "@/lib/navigation"
 import { isApple, MODAL_PARTS, opensSearch, shortcutOf } from "@/lib/places/shortcut"
-import { type Place, type PlaceKind, placesFor } from "@/lib/places/table"
+import { type Place, type PlaceKind, placesFor, seesZones, zonePlaces } from "@/lib/places/table"
+import type { Role } from "@/lib/session/store"
+import { cn } from "@/lib/utils"
 
 // The icon of each page of the sidebar, by path. Your account is not in the
 // sidebar, so it takes the icon of its item in the user menu.
 const ICONS: Record<string, RemixiconComponentType | undefined> = PAGE_ICONS
 
 // The search box of the shell: the button "Search" of the top bar, the
-// shortcut, and the box that finds a page, a tab or a setting. The box is a
-// dialog with an inline combobox, which shows the groups of searchPlaces and
-// does no filter of its own. A choice closes the box, and the move to the
+// shortcut, and the box that finds a page, a tab, a setting or a zone. The
+// box is a dialog with an inline combobox, which shows the groups of
+// searchPlaces and does no filter of its own. A choice closes the box, and the move to the
 // place starts once it is closed, so the focus of the box does not fight the
 // focus of the page. The design is in docs/01-foundation/09-search.md
 // (ADR-064).
@@ -49,8 +53,6 @@ export function SearchBox() {
   const apple = useMemo(() => isApple(navigator.platform), [])
   const keys = shortcutOf(apple)
   const role = session?.identity.role ?? "viewer"
-  const places = useMemo(() => placesFor(role, t), [role, t])
-  const groups = useMemo(() => searchPlaces(places, query), [places, query])
 
   const change = useCallback((next: boolean) => {
     if (next) setChoice(null)
@@ -118,57 +120,100 @@ export function SearchBox() {
         className="top-4 max-w-[calc(100%-2rem)] translate-y-0 gap-0 overflow-hidden p-0 sm:top-[12vh] sm:max-w-xl"
       >
         <DialogTitle className="sr-only font-semibold">{t("searchBox.title")}</DialogTitle>
-        <Combobox
-          inline
-          open={open}
-          onOpenChange={(next) => {
-            if (!next) setOpen(false)
-          }}
-          items={groups}
-          filter={null}
-          autoHighlight
-          inputValue={query}
-          onInputValueChange={setQuery}
-          value={null}
-          onValueChange={choose}
-          itemToStringLabel={(place: Place) => place.label}
-          isItemEqualToValue={(a: Place, b: Place) => a.id === b.id}
-        >
-          <ComboboxInput
-            showTrigger={false}
-            placeholder={t("searchBox.placeholder")}
-            aria-label={t("searchBox.title")}
-            className="h-12 rounded-none border-0 border-b bg-transparent px-1 has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-transparent"
-          >
-            <InputGroupAddon align="inline-start">
-              <RiSearchLine aria-hidden="true" />
-            </InputGroupAddon>
-            <InputGroupAddon align="inline-end">
-              <DialogClose render={<Button variant="ghost" size="icon-sm" />}>
-                <RiCloseLine aria-hidden="true" />
-                <span className="sr-only">{t("searchBox.close")}</span>
-              </DialogClose>
-            </InputGroupAddon>
-          </ComboboxInput>
-          <ComboboxEmpty className="text-muted-foreground flex px-4 py-6 text-sm empty:p-0">
-            {t("searchBox.none", { query: query.trim() })}
-          </ComboboxEmpty>
-          {/* A press on a group name or on the padding keeps the focus in
-              the input, so the user can type on. */}
-          <ComboboxList
-            className="max-h-[min(24rem,60dvh)] scroll-py-2 p-2"
-            onMouseDown={(event) => event.preventDefault()}
-          >
-            {(group: PlaceGroup) => (
-              <ComboboxGroup key={group.value} items={group.items} className="not-last:mb-2">
-                <ComboboxLabel>{t(`searchBox.${group.value}`)}</ComboboxLabel>
-                <ComboboxCollection>{(place: Place) => <Result key={place.id} place={place} />}</ComboboxCollection>
-              </ComboboxGroup>
-            )}
-          </ComboboxList>
-        </Combobox>
+        <SearchPanel open={open} role={role} query={query} onQuery={setQuery} onChoose={choose} onClose={change} />
       </DialogContent>
     </Dialog>
+  )
+}
+
+type PanelProps = {
+  open: boolean
+  role: Role
+  query: string
+  onQuery: (query: string) => void
+  onChoose: (place: Place | null) => void
+  onClose: (open: boolean) => void
+}
+
+// The input and the results of the box. The dialog mounts it only while the
+// box is open, so the box reads the list of zones at each open, and the
+// cache drops the list when the box closes, unless the Zones page reads it
+// too. While the Zones page holds the list, the box uses it with no read.
+// The pages and the settings match while the list reads, and when its
+// read fails.
+function SearchPanel({ open, role, query, onQuery, onChoose, onClose }: PanelProps) {
+  const { t } = useTranslation()
+  // A list in the cache, such as the one of the Zones page, serves as it is.
+  const read = useQuery({
+    ...zonesQuery(),
+    enabled: seesZones(role),
+    refetchOnMount: (query) => query.state.data === undefined,
+  })
+  const places = useMemo(() => placesFor(role, t), [role, t])
+  const zones = useMemo(() => zonePlaces(read.data?.data ?? [], role, t), [read.data, role, t])
+  const all = useMemo(() => [...places, ...zones], [places, zones])
+  const groups = useMemo(() => searchPlaces(all, query), [all, query])
+  const note = zonesNote({ loading: read.isLoading, failed: read.isError && read.data === undefined }, query)
+  const none = noneKey(note)
+  return (
+    <Combobox
+      inline
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose(false)
+      }}
+      items={groups}
+      filter={null}
+      autoHighlight
+      inputValue={query}
+      onInputValueChange={onQuery}
+      value={null}
+      onValueChange={onChoose}
+      itemToStringLabel={(place: Place) => place.label}
+      isItemEqualToValue={(a: Place, b: Place) => a.id === b.id}
+    >
+      <ComboboxInput
+        showTrigger={false}
+        placeholder={t("searchBox.placeholder")}
+        aria-label={t("searchBox.title")}
+        className="h-12 rounded-none border-0 border-b bg-transparent px-1 has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-transparent"
+      >
+        <InputGroupAddon align="inline-start">
+          <RiSearchLine aria-hidden="true" />
+        </InputGroupAddon>
+        <InputGroupAddon align="inline-end">
+          <DialogClose render={<Button variant="ghost" size="icon-sm" />}>
+            <RiCloseLine aria-hidden="true" />
+            <span className="sr-only">{t("searchBox.close")}</span>
+          </DialogClose>
+        </InputGroupAddon>
+      </ComboboxInput>
+      <ComboboxEmpty className="text-muted-foreground flex px-4 py-6 text-sm empty:p-0">
+        {none === null ? null : t(none, { query: query.trim() })}
+      </ComboboxEmpty>
+      {/* A press on a group name or on the padding keeps the focus in
+          the input, so the user can type on. */}
+      <ComboboxList
+        className="max-h-[min(24rem,60dvh)] scroll-py-2 p-2"
+        onMouseDown={(event) => event.preventDefault()}
+      >
+        {(group: PlaceGroup) => (
+          <ComboboxGroup key={group.value} items={group.items} className="not-last:mb-2">
+            <ComboboxLabel>{t(`searchBox.${group.value}`)}</ComboboxLabel>
+            <ComboboxCollection>{(place: Place) => <Result key={place.id} place={place} />}</ComboboxCollection>
+          </ComboboxGroup>
+        )}
+      </ComboboxList>
+      <p
+        role="status"
+        className={cn(
+          "border-t px-4 py-2 text-sm empty:hidden",
+          note === "failed" ? "text-crimson" : "text-muted-foreground",
+        )}
+      >
+        {note === "reading" ? t("searchBox.zonesReading") : note === "failed" ? t("searchBox.zonesFailed") : null}
+      </p>
+    </Combobox>
   )
 }
 
@@ -183,7 +228,7 @@ function Result({ place }: { place: Place }) {
       <Icon aria-hidden="true" className="text-muted-foreground mt-0.5" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex items-baseline justify-between gap-3">
-          <span className="min-w-0">{place.label}</span>
+          <span className={cn("min-w-0", place.kind === "zone" && "font-mono break-all")}>{place.label}</span>
           {place.key === "" ? null : (
             <span className="text-muted-foreground hidden shrink-0 font-mono text-xs sm:inline">{place.key}</span>
           )}

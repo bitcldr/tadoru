@@ -41,8 +41,13 @@ test("each key of searchBox is in the table, or is one of the two outside it", (
 
 test("the box uses the keys of the table", () => {
   const source = readFileSync(join(ROOT, "components/shell/search-box.tsx"), "utf8")
-  for (const key of ["button", "title", "placeholder", "none", "close", "trailSeparator"]) {
+  for (const key of ["button", "title", "placeholder", "close", "trailSeparator", "zonesReading", "zonesFailed"]) {
     assert.ok(source.includes(`t("searchBox.${key}"`), key)
+  }
+  // noneKey of lib/places/match.ts picks the line of no result.
+  const match = readFileSync(join(ROOT, "lib/places/match.ts"), "utf8")
+  for (const key of ["none", "noneWithoutZones"]) {
+    assert.ok(match.includes(`"searchBox.${key}"`), key)
   }
   // The names of the groups are the values of PlaceGroup.
   assert.ok(source.includes("t(`searchBox.${group.value}`)"))

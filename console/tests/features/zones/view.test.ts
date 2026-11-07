@@ -131,6 +131,11 @@ test("zoneRows sorts by name whatever its case, and names a kind that a newer se
   assert.deepEqual(rows[0]?.kind, { key: "zones.kindWord.other", values: { kind: "secondary" } })
 })
 
+test("zoneRows shows the root zone as a dot, not as an empty name", () => {
+  const rows = zoneRows([zone({ id: "root", name: "." })], NOW)
+  assert.equal(rows[0]?.name, ".")
+})
+
 test("a freeze of 23 hours has no line and one of 25 hours has the line of a forgotten freeze", () => {
   assert.equal(forgottenFreeze(frozenAgo(23 * HOUR_MS), NOW), false)
   assert.equal(forgottenFreeze(frozenAgo(25 * HOUR_MS), NOW), true)

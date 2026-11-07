@@ -4,9 +4,12 @@
 // The design is in docs/06-serve/01-zones.md and 02-zone-files-and-stubs.md.
 // The client sends the forgery token. Tests give their own fetch as the last
 // parameter.
-import { call, type Result } from "./client.ts"
+import type { QueryFunctionContext } from "@tanstack/query-core"
+
+import { call, type Result, unwrap } from "./client.ts"
 import { change, create, delete_, export_, freeze, import_, list, one, patch, records, thaw } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
+import { keys } from "./keys.ts"
 import type { Applied, Guard, KeyGuard } from "./settings.ts"
 
 export type ZoneRow = Gen.ZoneRow
@@ -50,6 +53,23 @@ export type RecordsCursor = { from?: number; version?: string }
 // because the states of the rows move with no new revision.
 export function readZones(signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneRow[]>> {
   return call(list({ signal, fetch: send }))
+}
+
+// The list with the time of its read, because the time of a freeze is counted from it.
+export type ZonesRead = { data: ZoneRow[]; at: number }
+
+// The query of the list, which the Zones page and the search box of the shell read. It is in the
+// core, so both read one answer of one shape under one key (ADR-048). send and now are the fetch
+// and the clock of a test. They do not change what the read means, so they stay out of the key.
+export function zonesQuery(send?: typeof fetch, now: () => number = Date.now) {
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.zones,
+    queryFn: async ({ signal }: QueryFunctionContext): Promise<ZonesRead> => ({
+      data: unwrap(await readZones(signal, send)),
+      at: now(),
+    }),
+  }
 }
 
 // One zone, with `stub` for a stub zone, `anames` for a zone with ANAME

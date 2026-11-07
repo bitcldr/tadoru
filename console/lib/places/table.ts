@@ -1,6 +1,6 @@
 // The places that the search box of the shell opens: each page of the
-// sidebar, Your account, the tabs of the pages, and each setting of the
-// settings forms. A label is the key of common.json that the page itself
+// sidebar, Your account, the tabs of the pages, each setting of the
+// settings forms, and each zone of the server. A label is the key of common.json that the page itself
 // shows, so the box and the page say the same thing. The design is in
 // docs/01-foundation/09-search.md, under "The places" (ADR-064).
 
@@ -8,15 +8,17 @@ import type { Translate } from "../feedback/problem-message.ts"
 import { FIELDS, type SettingsFile, TABS } from "../drafts/fields.ts"
 import { ACCOUNT_PATH, canOpen, findPage, navigation } from "../navigation.ts"
 import { stringifySearch } from "../nav-target.ts"
+import { zoneName } from "../record-line.ts"
 import type { Role } from "../session/store.ts"
 
-export type PlaceKind = "page" | "tab" | "setting"
+export type PlaceKind = "page" | "tab" | "setting" | "zone"
 
 // One place, with keys of common.json for its words. trail holds the labels
 // of the places above it, such as the page and the tab of a setting. help and
 // key are only for a setting: its help and its name in the file, such as
 // zones.ns_ttl. page is the path of the page that the place opens, for its
-// icon and its role. href is the whole address.
+// icon and its role. href is the whole address. A zone has no entry, because
+// its words come from the server: zonePlaces gives its place.
 export type PlaceEntry = {
   id: string
   kind: PlaceKind
@@ -29,7 +31,7 @@ export type PlaceEntry = {
 }
 
 // A place with its words, as the box shows and matches it. help and key are
-// "" for a page and a tab.
+// "" for a page, a tab and a zone. The label of a zone is its name.
 export type Place = Omit<PlaceEntry, "label" | "trail" | "help" | "key"> & {
   label: string
   trail: readonly string[]
@@ -146,4 +148,36 @@ export function placesFor(role: Role, t: Translate): Place[] {
       help: entry.help === undefined ? "" : t(entry.help),
       key: entry.key ?? "",
     }))
+}
+
+// The page of the list of zones, whose group and label are the trail of a
+// zone.
+const ZONES_PAGE = "/zones/"
+
+// Tells whether the role can open the Zones page, so the box reads the list
+// of zones and shows them.
+export function seesZones(role: Role): boolean {
+  return canOpen(role, ZONES_PAGE)
+}
+
+// The zones of the list of the server as places, sorted by name as the Zones
+// page sorts them. A zone is data, so its label is its name with no final
+// dot, or "." for the root zone, not a key of common.json. Its trail is
+// "Serve > Zones", and it opens the page of the zone. A role that cannot open the Zones page gets none.
+export function zonePlaces(zones: readonly { id: string; name: string }[], role: Role, t: Translate): Place[] {
+  if (!seesZones(role)) return []
+  const words = pageWords(ZONES_PAGE)
+  const trail = [...words.trail, words.label].map((key) => t(key))
+  return zones
+    .map((zone): Place => ({
+      id: `zone:${zone.id}`,
+      kind: "zone",
+      label: zoneName(zone.name),
+      trail,
+      help: "",
+      key: "",
+      page: ZONES_PAGE,
+      href: `${ZONES_PAGE}${encodeURIComponent(zone.id)}/`,
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label, "en", { sensitivity: "base" }))
 }
