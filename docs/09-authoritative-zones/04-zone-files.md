@@ -197,6 +197,41 @@ a comment that the head dropped, gives way to the export. The checkpoint keeps t
 that its text reads back as. The journal carries no note yet
 (`11-console-parity/01-zone-editing.md`, tasks 7 and 8).
 
+### The mark `;expires=`
+
+The mark `;expires=<time>` gives a record its expiry time, in a zone with `record_expiry` alone
+(ADR-334 points 1 and 2). The reader reads it where `Files::with_record_expiry` says the zone has
+the key, and the zone keeps the key as `Zone::record_expiry`. `config` sets it from `zone.toml` in
+task 10 of `11-console-parity/01-zone-editing.md`, so until then no zone reads the mark. In any
+other zone the text is comment text, as in every build before, a time in the past included. The
+time has the form and the range of `;refreshed=`.
+
+- The mark is the first word of the comment of the line where a record ends, or the word right
+  after the blanks after a `;refreshed=` mark. The comment of the record follows both marks.
+- An `;off` line takes the mark. The record turned off keeps its expiry time, as `Notes` by its
+  identity, beside its comment.
+- In a zone with the key, the reader refuses at the line of the mark:
+  - a time of another form, with an offset, of 0, or past the range (`ExpiresForm`)
+  - a second mark after the time: inside its word, or at the start of a later word
+    (`ExpiresTwice`)
+  - a mark on a line of its own, inside parentheses, or on a directive, and a later word that
+    starts `;expires=` after a `;refreshed=` mark with no `;expires=` mark in its place
+    (`ExpiresPlace`)
+  - a word that starts `;refreshed=` after the `;expires=` mark (`ExpiresBeforeRefreshed`)
+  - a mark on the SOA (`ExpiresSoa`) or on an ANAME (`ExpiresAname`)
+- So a comment that opens with a mark holds no later word that starts a mark. A comment that opens
+  with no mark holds none, and its words are comment, as for `;refreshed=`: `; note ;expires=<time>`
+  is a comment, and so is `;EXPIRES=` or `; expires=`.
+- The bound of ADR-094 counts 32 octets for each record with an expiry time.
+- A checkpoint that keeps the layout keeps the mark where `Document::apply` sets, clears or moves
+  the `;refreshed=` mark before it, and where it turns the record off or on. The `;refreshed=` mark
+  goes before the `;expires=` mark, and a clear takes it with the blanks after it. In a zone with the
+  key, a comment with no mark and a word that starts `;expires=` takes no `;refreshed=` mark in
+  place: in front of it, the word would read as a mark or be refused, so the rewrite gives way to
+  the export. Writing the `;expires=` mark itself in place is task 9.
+- The reader judges no time against the clock. A time in the past reads. The check of the key at the
+  head of a zone is task 10 of `11-console-parity/01-zone-editing.md`.
+
 ### `$INCLUDE`
 
 - The file named by `$INCLUDE` is a file of the same zone directory, with a name that ends in

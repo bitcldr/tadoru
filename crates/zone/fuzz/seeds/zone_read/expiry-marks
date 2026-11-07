@@ -1,0 +1,12 @@
+$TTL 300
+@ IN SOA ns admin 1 3600 600 604800 300 ; the start
+@ IN NS ns
+ns IN A 192.0.2.1
+www IN A 192.0.2.8 ;refreshed=2026-10-21T12:00:00Z ;expires=2026-12-01T00:00:00Z test page
+guest IN A 192.0.2.9 ;expires=2026-12-01T00:00:00Z
+tab IN A 192.0.2.10 ;refreshed=2026-10-21T12:00:00Z	;expires=9999-12-31T23:59:59Z
+;off old IN A 192.0.2.11 ;expires=1970-01-01T00:00:01Z before the move
+note IN A 192.0.2.12 ; a note ;expires=2026-12-01T00:00:00Z
+url IN A 192.0.2.13 ; http://x/;expires=2026-12-01T00:00:00Z ;EXPIRES=x
+txt IN TXT ( "a" ; ;expires=x
+ "b" ) ;expires=2027-01-01T00:00:00Z

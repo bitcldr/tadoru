@@ -167,6 +167,14 @@ the range of `;refreshed=` (ADR-156 point 5): UTC, whole seconds, from `1970-01-
   - a mark where no record ends: on a line of its own, inside parentheses, or on a directive
   - a mark on the SOA or on an ANAME. The SOA leaves no zone, and an ANAME has no form in the
     journal, so the sweep cannot remove it.
+
+  As built in task 6: the later word of the second bullet is a word of a comment that opens with a
+  mark. So a comment that opens with a mark holds no later word that starts `;expires=` or
+  `;refreshed=`, and a `;refreshed=` word after the `;expires=` mark is refused too, because the
+  order is fixed. A comment that opens with no mark holds none, and `; note ;expires=<time>` is
+  comment text, as `; note ;refreshed=<time>` is. So the export of every zone reads back: in a
+  zone with the key, a word `;expires=` of a comment on a line with a mark goes out as
+  `; expires=`, as a word `;refreshed=` does (decision 269).
 - A mark on an `;off` line is valid. A record turned off keeps its expiry time and its comment, and
   the sweep removes it at its time all the same (decision 6). An `;off` line refuses `;refreshed=`, and
   takes `;expires=`. An operator who turns a record off to test the network still wants it gone at
@@ -814,13 +822,26 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       zone that its text reads back as (reviews CR-002, CR-A-001, CR-A-002). It compares each
       comment as the export writes it. The commit passes about 400 lines by a size exception
       (decision 268).
-- [ ] 6. `zone`: the mark `;expires=`, read and exported where the reader is told that the zone has
+- [x] 6. `zone`: the mark `;expires=`, read and exported where the reader is told that the zone has
       `record_expiry`, with each refusal of "The expiry time of a record". The bound of ADR-094
       counts it. The oracle of `zone_read` reads it. Tests:
       - each refusal with its line, and the order of the two marks
       - an `;off` line with a mark
       - the same text without the key, which is comment text, with a past date
       - the round trip of the export
+
+      What it built: `zone::Expiry` and the expiry time in `Notes`, with `Zone::expiry_of`.
+      `Files::with_record_expiry` tells the reader that the zone has the key, and the zone keeps it
+      as `Zone::record_expiry`, which the export reads for the words of a comment. Each refusal is
+      a `Problem` of its own: `ExpiresForm`, `ExpiresTwice`, `ExpiresPlace`,
+      `ExpiresBeforeRefreshed`, `ExpiresSoa` and `ExpiresAname`. The export writes the mark of a
+      served and of an `;off` record after the `;refreshed=` mark, and `Notes::text_bound` counts
+      32 octets for it. `Document::apply` keeps the mark where it sets, clears or moves the
+      `;refreshed=` mark and where it turns the record off or on, and it puts no `;refreshed=` mark
+      in front of a word `;expires=` of a comment with no mark in a zone with the key (review
+      EX-001). Nothing in `config` sets the key
+      yet, so no running zone reads the mark before task 10. The oracle of `zone_read` reads the
+      key from the first byte of an input, and holds each expiry time to the mark of its line.
 - [ ] 7. `zone`: the section of notes of a frame of the journal: the writer, the walk, the length of
       a `u32`, the bounds and the one form. The fuzz target `journal_read` reads frames with notes.
       Tests:
@@ -837,6 +858,10 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - the comment of the SOA after a move of the serial, in a read, an export, a checkpoint that
         falls back to the export, and a restart
       - in `config`: notes across a restart, a cut, a prune and a rollback
+
+      Note (review EX-A-001 of task 6): `same_checkpoint_state` compares `expiry_of` in this
+      task, with the first writer that can clear an expiry time. Otherwise a kept line keeps an
+      `;expires=` mark that the head cleared, and the record goes at a time that was removed.
 - [ ] 9. `zone` and `config`: the checkpoint writes the notes. `Document::apply` sets, changes and
       clears a comment and a mark of an expiry time in place, and keeps the rest of the line. The
       fuzz target `zone_rewrite` takes steps of notes. The digest of the witness and the list of
@@ -845,6 +870,9 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a checkpoint that falls back to the export and keeps every comment
       - a frame of notes alone writes no row of the witness and no difference
       - an expiry time set and cleared on a record whose comment passes 65,535 octets
+
+      Note (review EX-A-004 of task 6): `zone_rewrite` also takes `record_expiry` from a bit of its
+      input, and holds the text that it writes to the same notes, read back with the key.
 - [ ] 10. `config` and `api`: `record_expiry` in `zone.toml`, its checks and its read. The check
       refuses the key on a stub and on a primary that `$INCLUDE` splits. It judges
       `expiry-past-on` and `expiry-held` on the zone at its head, the files and the journal
@@ -859,6 +887,11 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a rollback that turns the key on over a past time, refused, and one that turns it off,
         with no expiry time after it (review ZE-A-002)
       The scenarios through the route of the records come in task 14 (review ZE-C-004).
+
+      Notes (reviews of task 6): `checkpoint_reads_as` reads the text back with the key of the
+      zone, or no compare of the notes sees an expiry time. The turn-on of the key makes each
+      future `;expires=` time of the files a deletion time, which was comment text before, so the
+      revision names them, or warns. The warning of `Zone::respaced` names `;expires=` words too.
 - [ ] 11. `zone`: the rule of the NS record with no expiry time, in the rules of a zone that every
       writer and every check share. The update path ignores the delete of the last such record.
       Tests:

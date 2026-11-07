@@ -43,6 +43,13 @@
 //!   turned off, has the comment that the oracle of `tests/support/comment_rules.rs` reads from the
 //!   last line of its entry, the SOA as the comment of the SOA, and no record has another. The
 //!   text with every comment taken out reads as the same zone, with no comment.
+//! - The mark `;expires=` (ADR-334 points 1 and 2). The first byte also says whether the zone has
+//!   `record_expiry`: its quotient by 3 is odd. With the key, in a zone of one file, each record,
+//!   served or turned off, has the expiry time of the mark that the same oracle reads, with the
+//!   time that this target reads from its word, and no record has another, the SOA none. The text
+//!   reads as the same records without the key, where no record has an expiry time. A refusal of
+//!   an `;expires=` mark comes only with the key, and names a line that holds `;expires=`. Any other
+//!   refusal with the key is the refusal of the same text without it.
 //! - No record is served and turned off at once, by its owner without case, its type and its data
 //!   (ADR-069).
 //! - A `;refreshed=` mark changes no record (ADR-156). In a zone of one file, an entry has a mark
@@ -86,7 +93,7 @@ use std::sync::Arc;
 use dns_proto::{Name, RData, Record, RecordType, Rewrite};
 use libfuzzer_sys::fuzz_target;
 use zone::{
-    Files, Found, MAX_RECORDS, MAX_TEXT_BYTES, Problem, Served, Zone, ZoneError, ZoneId,
+    Expiry, Files, Found, MAX_RECORDS, MAX_TEXT_BYTES, Problem, Served, Zone, ZoneError, ZoneId,
     ZoneWarning, Zones, crlf_escapes_for_fuzzing, entries_for_fuzzing, marks_for_fuzzing,
 };
 
@@ -215,6 +222,22 @@ fn identity(record: &Record<'_>) -> (Vec<u8>, RecordType, Vec<u8>) {
     )
 }
 
+/// Whether `error` refuses an `;expires=` mark.
+fn about_an_expiry(error: &ZoneError) -> bool {
+    matches!(
+        error,
+        ZoneError::Line {
+            problem: Problem::ExpiresForm { .. }
+                | Problem::ExpiresTwice
+                | Problem::ExpiresPlace
+                | Problem::ExpiresBeforeRefreshed
+                | Problem::ExpiresSoa
+                | Problem::ExpiresAname,
+            ..
+        }
+    )
+}
+
 /// Whether `error` refuses a `;refreshed=` mark.
 fn about_a_mark(error: &ZoneError) -> bool {
     matches!(
@@ -291,9 +314,10 @@ fn moment(word: &str) -> Option<u64> {
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-/// The rules of the marks of `text`, which read as `zone` (ADR-156).
-fn marks_hold(text: &str, apex: &Name<'static>, zone: &Zone) {
-    let Some(seen) = marks_for_fuzzing(&files_of(text).0, apex) else {
+/// The rules of the marks of `text`, which read as `zone` with `record_expiry` set to `expiry`
+/// (ADR-156).
+fn marks_hold(text: &str, apex: &Name<'static>, zone: &Zone, expiry: bool) {
+    let Some(seen) = marks_for_fuzzing(&files_of(text).0.with_record_expiry(expiry), apex) else {
         return;
     };
     let start = part_of(text, Files::START).unwrap_or_default();
@@ -345,8 +369,8 @@ fn marks_hold(text: &str, apex: &Name<'static>, zone: &Zone) {
     assert!(none.refreshed.is_empty(), "a plain comment gave a time");
 }
 
-/// The comment of each record of `zone`, and of its SOA, as text that keeps the case of every
-/// name, so two zones compare by their comments.
+/// The comment and the expiry time of each record of `zone`, and the comment of its SOA, as text
+/// that keeps the case of every name, so two zones compare by their notes.
 fn comments(zone: &Zone) -> (Option<String>, Vec<String>) {
     let soa = zone
         .soa_comment()
@@ -356,24 +380,35 @@ fn comments(zone: &Zone) -> (Option<String>, Vec<String>) {
         .into_iter()
         .map(|(record, notes)| {
             let comment = notes.comment().map(|comment| comment.as_str());
-            format!("{} {comment:?}", Zone::master_line(record))
+            let expiry = notes.expiry().map(Expiry::get);
+            format!("{} {comment:?} {expiry:?}", Zone::master_line(record))
         })
         .collect();
     notes.sort();
     (soa, notes)
 }
 
-/// The rules of the comment of a record in `text`, which reads as `zone` (ADR-334 point 1).
-fn comments_hold(text: &str, apex: &Name<'static>, zone: &Zone) {
-    let Some(entries) = entries_for_fuzzing(&files_of(text).0, apex) else {
+/// The rules of the comment and the expiry time of a record in `text`, which reads as `zone` with
+/// `record_expiry` set to `expiry` (ADR-334 points 1 and 2).
+fn comments_hold(text: &str, apex: &Name<'static>, zone: &Zone, expiry: bool) {
+    let Some(entries) = entries_for_fuzzing(&files_of(text).0.with_record_expiry(expiry), apex)
+    else {
         return;
     };
     let start = part_of(text, Files::START).unwrap_or_default();
     let mut noted = 0;
     for (record, span) in &entries {
-        let expected = comment_rules::comment_of(start, span.clone());
+        let (expected, word) = comment_rules::notes_of(start, span.clone(), expiry);
         let soa = record.record_type() == RecordType::SOA;
-        noted += usize::from(expected.is_some() && !soa);
+        assert!(!(soa && word.is_some()), "a SOA with an expiry time read");
+        let time = word.map(|word| moment(&word).filter(|time| *time > 0));
+        let time = time.map(|time| time.expect("an expiry time of the one form"));
+        assert_eq!(
+            zone.expiry_of(record).map(Expiry::get),
+            time.filter(|_| !soa),
+            "the expiry time of {record:?}"
+        );
+        noted += usize::from((expected.is_some() || time.is_some()) && !soa);
         let found = match soa {
             true => zone.soa_comment(),
             false => zone.comment_of(record),
@@ -669,8 +704,10 @@ fuzz_target!(|data: &[u8]| {
     .expect("an apex this target writes");
     let text = String::from_utf8_lossy(text);
 
+    let expiry = (choice / 3) % 2 == 1;
     let id = ZoneId::new("fuzzed").expect("an id this target writes");
     let (files, names) = files_of(&text);
+    let files = files.with_record_expiry(expiry);
     stub_rules::stub_holds(
         &apex,
         text.split('\0').next().unwrap_or_default(),
@@ -685,6 +722,20 @@ fuzz_target!(|data: &[u8]| {
     let zone = match Zone::read_files(id, apex.clone(), &files) {
         Ok(zone) => zone,
         Err(error) => {
+            // The key adds the refusals of an expiry mark alone: any other refusal with the key is
+            // the refusal without it.
+            if expiry && !about_an_expiry(&error) {
+                let plain = Zone::read_files(
+                    ZoneId::new("fuzzed").expect("an id this target writes"),
+                    apex.clone(),
+                    &files_of(&text).0,
+                );
+                assert_eq!(
+                    plain.as_ref().err(),
+                    Some(&error),
+                    "the key changed a refusal"
+                );
+            }
             // The reader takes a backslash at the end with a warning, and refuses no file for it
             // (ADR-173). The check of a new text still holds for each file of the input.
             assert!(
@@ -733,6 +784,19 @@ fuzz_target!(|data: &[u8]| {
                     given(file),
                     "a refusal names a file the input did not give: {error}"
                 );
+                if about_an_expiry(&error) {
+                    assert!(
+                        expiry,
+                        "a refusal of an expiry time without the key: {error}"
+                    );
+                    let holds = part_of(&text, file)
+                        .and_then(|part| part.split('\n').nth(*line - 1))
+                        .is_some_and(|written| written.contains(";expires="));
+                    assert!(
+                        holds,
+                        "a refusal of an expiry time on a line with none: {error}"
+                    );
+                }
                 if about_a_mark(&error) {
                     let holds = part_of(&text, file)
                         .and_then(|part| part.split('\n').nth(*line - 1))
@@ -756,8 +820,32 @@ fuzz_target!(|data: &[u8]| {
         }
     };
 
-    marks_hold(&text, &apex, &zone);
-    comments_hold(&text, &apex, &zone);
+    marks_hold(&text, &apex, &zone, expiry);
+    comments_hold(&text, &apex, &zone, expiry);
+    // The key adds refusals and expiry times alone: without it, the text reads as the same
+    // records, and no record has an expiry time.
+    if expiry {
+        let plain = Zone::read_files(
+            ZoneId::new("fuzzed").expect("an id this target writes"),
+            apex.clone(),
+            &files_of(&text).0,
+        )
+        .unwrap_or_else(|error| {
+            panic!("a text that reads with the key is refused without: {error}")
+        });
+        assert_eq!(
+            content(&plain),
+            content(&zone),
+            "the key changed the records"
+        );
+        assert!(
+            plain
+                .notes()
+                .iter()
+                .all(|(_, notes)| notes.expiry().is_none()),
+            "an expiry time without the key"
+        );
+    }
     dangling_holds(&text, &apex, &names, &zone);
     crlf_holds(&text, &apex, &names, &zone);
 
@@ -817,10 +905,10 @@ fuzz_target!(|data: &[u8]| {
         zone.text_bound()
     );
     if exported.len() <= MAX_TEXT_BYTES {
-        let again = Zone::read(
+        let again = Zone::read_files(
             ZoneId::new("fuzzed").expect("an id this target writes"),
             apex.clone(),
-            &exported,
+            &Files::one(&exported).with_record_expiry(expiry),
         )
         .unwrap_or_else(|error| panic!("the export does not read back: {error}\n{exported}"));
         assert_eq!(
@@ -828,8 +916,9 @@ fuzz_target!(|data: &[u8]| {
             content(&zone),
             "the export changed the zone:\n{exported}"
         );
-        // A comment of a file never holds a word that starts a second mark after a time, which
-        // the reader refuses, so the export keeps every comment (ADR-334 point 1).
+        // A comment of a file never holds a word that starts a second mark after a time or an
+        // expiry time, which the reader refuses, so the export keeps every comment and every
+        // expiry time (ADR-334 point 1).
         assert_eq!(
             comments(&again),
             comments(&zone),

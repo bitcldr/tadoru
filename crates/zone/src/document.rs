@@ -33,6 +33,9 @@ pub struct Document {
     end_origin: Option<Name<'static>>,
     /// The line end of the text, CRLF where its first line ends so, which an added line takes.
     line_end: &'static str,
+    /// Whether the zone has `record_expiry`, so a word of a comment that starts `;expires=` reads
+    /// as a mark after a `;refreshed=` mark (ADR-334 point 1).
+    record_expiry: bool,
 }
 
 /// One entry of the text: one record, on one line or on the lines that parentheses join.
@@ -79,16 +82,19 @@ pub(crate) struct Comment {
     pub(crate) after_words: usize,
     /// The `;refreshed=` mark that opens the comment, where it opens with one (ADR-156).
     pub(crate) mark: Option<Mark>,
+    /// The `;expires=` mark of the comment, first or right after the `;refreshed=` mark, which
+    /// only a read of a zone with `record_expiry` gives (ADR-334 point 1).
+    pub(crate) expiry: Option<Mark<crate::Expiry>>,
 }
 
-/// The mark `;refreshed=<time>` that opens a comment, the time of the record of its entry
-/// (ADR-156).
+/// A mark of a comment and its time: `;refreshed=<time>` that opens it, the time of the record of
+/// its entry (ADR-156), or `;expires=<time>`, its expiry time (ADR-334).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Mark {
+pub(crate) struct Mark<T = crate::Refreshed> {
     /// The bytes of the mark, from its `;` to the end of its time.
     pub(crate) span: Range<usize>,
     /// The time, in the range of a mark.
-    pub(crate) time: crate::Refreshed,
+    pub(crate) time: T,
 }
 
 /// Where the lifetime of an entry comes from, as the reader finds it (RFC 1035 section 5.1, RFC
@@ -260,8 +266,8 @@ fn owner_key(name: &Name<'_>) -> Vec<u8> {
 }
 
 impl Document {
-    /// A document of `text` with no entry yet.
-    pub(crate) fn new(text: &str) -> Self {
+    /// A document of `text` with no entry yet, of a zone with `record_expiry` set to `on`.
+    pub(crate) fn new(text: &str, on: bool) -> Self {
         let crlf = text
             .split_once('\n')
             .is_some_and(|(line, _)| line.ends_with('\r'));
@@ -271,6 +277,7 @@ impl Document {
             includes: false,
             end_origin: None,
             line_end: if crlf { "\r\n" } else { "\n" },
+            record_expiry: on,
         }
     }
 
@@ -528,8 +535,9 @@ impl Document {
 
     /// The edit that takes the `;refreshed=` mark of `entry` away, or `None` where it has none
     /// (ADR-156). Where the mark is all that the comment holds, the comment goes with the blanks
-    /// before it, back to the end of the last word. Otherwise the mark goes after its `;`, and the
-    /// `;` and the rest of the comment stay.
+    /// before it, back to the end of the last word. Where an `;expires=` mark follows it, the mark
+    /// goes with the blanks after it, so the `;expires=` mark opens the comment (ADR-334 point 1).
+    /// Otherwise the mark goes after its `;`, and the `;` and the rest of the comment stay.
     fn unmark(&self, entry: &Entry) -> Result<Option<(Range<usize>, String)>, Rewrite> {
         let Some((comment, mark)) = entry
             .words
@@ -542,6 +550,9 @@ impl Document {
         let rest = self.slice(mark.span.end..comment.span.end)?;
         if rest.trim_matches([' ', '\t', '\r']).is_empty() {
             return Ok(Some((comment.after_words..comment.span.end, String::new())));
+        }
+        if let Some(expiry) = &comment.expiry {
+            return Ok(Some((mark.span.start..expiry.span.start, String::new())));
         }
         Ok(Some((mark.span.start + 1..mark.span.end, String::new())))
     }
@@ -576,6 +587,21 @@ impl Document {
             // those of the reader, which a CR delimits too (review B2N-001).
             if crate::master::has_a_mark_word(rest.as_bytes()) {
                 return Err(Rewrite::Canonical);
+            }
+            // In a zone with the key, a word `;expires=` after a time mark would read as the
+            // `;expires=` mark, or be refused there (ADR-334 point 1), so such a comment takes no
+            // time mark either. A comment that the mark opens holds no such word.
+            let expires = crate::master::EXPIRES;
+            if self.record_expiry
+                && comment.expiry.is_none()
+                && crate::master::has_word(rest.as_bytes(), expires)
+            {
+                return Err(Rewrite::Canonical);
+            }
+            // An `;expires=` mark opens the comment, and the time mark goes before it (ADR-334).
+            if comment.expiry.is_some() {
+                let at = comment.span.start;
+                return Ok(Some((at..at, format!("{REFRESHED}{text} "))));
             }
             let blank = match rest.as_bytes().first() {
                 Some(byte) if !crate::master::comment_blank(byte) => " ",

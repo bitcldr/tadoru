@@ -84,9 +84,9 @@ fn file_name(path: &Path) -> String {
 /// The names of the files after the first, as the fuzz target names them.
 const INCLUDED: [&str; 3] = ["a.zone", "b.zone", "c.zone"];
 
-/// The zone the fuzz target reads from one input: the first byte chooses the apex, and the rest
-/// is the text of up to four files, split at the first three NUL bytes, as `files_of` of the target
-/// splits it.
+/// The zone the fuzz target reads from one input: the first byte chooses the apex, and whether the
+/// zone has `record_expiry` where its quotient by 3 is odd. The rest is the text of up to four
+/// files, split at the first three NUL bytes, as `files_of` of the target splits it.
 fn as_the_target_reads(input: &[u8]) -> (Name<'static>, Result<Zone, ZoneError>) {
     let (choice, text) = input.split_first().unwrap_or((&0, &[]));
     let apex = match choice % 3 {
@@ -102,6 +102,7 @@ fn as_the_target_reads(input: &[u8]) -> (Name<'static>, Result<Zone, ZoneError>)
     for (name, part) in INCLUDED.iter().zip(parts) {
         files.insert(name, part);
     }
+    let files = files.with_record_expiry((choice / 3) % 2 == 1);
     let read = Zone::read_files(id, apex.clone(), &files);
     (apex, read)
 }
