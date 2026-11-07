@@ -238,8 +238,8 @@ problem document that names the setting.
 +----------------------------------------------------------------------------+
 | [Resolving] [Cache and DNSSEC *] [Safety] [Query log and privacy] [Zones]  |
 | Cache                                                                      |
-|   Largest entry count     [ 100000 ]                                       |
-|   Help text, then the default: 50000                                       |
+|   Largest entry count (i) [ 100000 ]                                       |
+|   Short text, then the default: 50000                                      |
 | Resolver                                                                   |
 |   ...                                                                      |
 +----------------------------------------------------------------------------+
@@ -256,10 +256,12 @@ problem document that names the setting.
   tab groups related sections. Inside a tab, each section keeps its heading. A tab with a change,
   an error or a conflict shows a mark. The address keeps the active tab, such as `?tab=privacy`.
 - The maintainer changed this part on 2026-10-18 (ADR-025). On a wide screen, each setting is a
-  row of two columns. The label is on the left. The input is on the right and fills the rest of
-  the row. The help, the limits and the error go under both, across the row (ADR-065, 2026-11-06).
-  On a narrow screen, each setting is one column. A viewer sees the same two columns, with the
-  value as text.
+  row of two columns. The label, a short text of one sentence, the limits and the error are on
+  the left. The input is on the right and fills the rest of the row. On a narrow screen, each
+  setting is one column. A viewer sees the same two columns, with the value as text.
+- The maintainer changed this part on 2026-11-06 (ADR-067, decision 318). The `(i)` beside the
+  label is an info button. It opens the whole help of the setting, with its context and its
+  example, in a popup.
 - A changed field has a mark at its edge. The save bar appears at the bottom with the count of
   changes, and it stays until the user saves or discards.
 - Leaving the page with changes asks first.

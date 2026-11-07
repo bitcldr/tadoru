@@ -15,7 +15,8 @@ export type PlaceKind = "page" | "tab" | "setting" | "zone"
 
 // One place, with keys of common.json for its words. trail holds the labels
 // of the places above it, such as the page and the tab of a setting. help and
-// key are only for a setting: its help and its name in the file, such as
+// key are only for a setting: the keys of its short text and of its whole
+// help, which the box matches both, and its name in the file, such as
 // zones.ns_ttl. page is the path of the page that the place opens, for its
 // icon and its role. href is the whole address. A zone has no entry, because
 // its words come from the server: zonePlaces gives its place.
@@ -24,14 +25,15 @@ export type PlaceEntry = {
   kind: PlaceKind
   label: string
   trail: readonly string[]
-  help?: string
+  help?: readonly string[]
   key?: string
   page: string
   href: string
 }
 
-// A place with its words, as the box shows and matches it. help and key are
-// "" for a page, a tab and a zone. The label of a zone is its name.
+// A place with its words, as the box shows and matches it. help is the short
+// text and the whole help of a setting, one after the other. help and key
+// are "" for a page, a tab and a zone. The label of a zone is its name.
 export type Place = Omit<PlaceEntry, "label" | "trail" | "help" | "key"> & {
   label: string
   trail: readonly string[]
@@ -113,7 +115,7 @@ function settingPlaces(): PlaceEntry[] {
         kind: "setting",
         label: `${names}.label`,
         trail: [pageWords(page).label, tab.label],
-        help: `${names}.help`,
+        help: [`${names}.short`, `${names}.help`],
         key: field.key,
         page,
         href: address(page, { tab: index === 0 ? undefined : tab.id, setting: field.key }),
@@ -145,7 +147,7 @@ export function placesFor(role: Role, t: Translate): Place[] {
       ...entry,
       label: t(entry.label),
       trail: entry.trail.map((key) => t(key)),
-      help: entry.help === undefined ? "" : t(entry.help),
+      help: (entry.help ?? []).map((key) => t(key)).join(" "),
       key: entry.key ?? "",
     }))
 }

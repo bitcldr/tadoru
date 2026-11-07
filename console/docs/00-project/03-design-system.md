@@ -133,12 +133,14 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   another, and the form has the width of any form. When the form is gone, whatever closed it, the
   panel shows again where it was, and the focus goes back to the button that opened the form. The
   maintainer chose this on 2026-11-02.
-- A settings form is the exception (ADR-025, ADR-065). When the form is 56rem wide or more, each
-  setting is a row of two columns. The name is on the left, at most 26rem wide, and the input is
-  on the right and fills the rest of the row. The help text, the limits and the error go under
-  both, across the row. They stop at 64rem, about 160 characters, which is the whole row at
-  1366 px. On a wider screen, a longer line is hard to follow back to its start. Beside a tall input, the name stays at the top. A thin line
-  separates two rows. Under 56rem, the setting is one column.
+- A settings form is the exception (ADR-025, ADR-067). When the form is 56rem wide or more, each
+  setting is a row of two columns. The name, a short text of one sentence, the limits and the
+  error are on the left, at most about 60 characters wide. The input is on the right and fills
+  the rest of the row. Beside a tall input, the name stays at the top. A thin line separates two
+  rows. Under 56rem, the setting is one column.
+- The whole help of a setting, with its context and its example, opens from an info button beside
+  the name: the icon `RiInformationLine` at 16 px in `muted-foreground`, in a ghost button of
+  24 px. The button is not part of the label, so a click on the name still focuses the input.
 
 ## Motion
 
@@ -166,6 +168,15 @@ animate in. Every animation stops under `prefers-reduced-motion`.
   description beside it, or in a tooltip that touch and keyboard can open: "NXDOMAIN, the name
   does not exist". The maintainer
   asked for this on 2026-11-01, so that each page tells the user more.
+- A popup of help text, such as the help of a setting or of a row of a donut legend, is 24rem
+  wide (`w-96`) and never wider than the screen (`max-w-(--available-width)`). Its text is
+  `text-sm`, and its title, where it has one, is the name that it explains, at 600. A tap, a
+  click, Enter or Space on its trigger opens it. A pointer that rests on the trigger opens
+  nothing. Escape closes it and gives the focus back to the trigger. A popup taller than the
+  screen scrolls inside. On a phone, the help of a setting opens above its button, so it does not
+  cover the input.
+- A short gloss of a code, such as "TTL" in `CodeTip`, is different: a small popup at most 20rem
+  wide (`max-w-xs`), which a pointer that rests on the code opens too.
 
 ## What to avoid
 

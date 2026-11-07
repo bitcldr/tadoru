@@ -40,8 +40,10 @@ order of the sidebar and of each page. Each place has these parts:
   "Serve". A tab has the group and the page, such as "Settings > DNS". A setting has the page and
   the tab, such as "DNS > Zones", because all settings are in the group "Settings" of the box.
   Your account is in the user menu, not in the sidebar, so its trail is "User menu".
-- The help of a setting, from `settingsFields.<file>.<key>.help`, and its key in the file, such as
-  `zones.ns_ttl`. A page and a tab have neither.
+- The help of a setting and its key in the file, such as `zones.ns_ttl`. A page and a tab have
+  neither. The help is the short text under the label, `settingsFields.<file>.<key>.short`, then
+  the whole help of the popup, `settingsFields.<file>.<key>.help`, so the box finds a word of
+  either (ADR-067).
 - The address: the path, `?tab=` for a tab, and `?setting=` for a setting (see "The move to a
   place"). A tab that the page opens first, such as "Resolving", has no `?tab=`, as each link of
   the console leaves a default out.
@@ -283,7 +285,8 @@ screen reader only.
 ## Testing
 
 - `tests/lib/places/table.test.ts`: each setting of `FIELDS` has one place, on the page and the
-  tab that `tabOf` gives. Each label and trail key has a text. A viewer and an operator get no
+  tab that `tabOf` gives. Each label, trail and help key has a text. The help of a setting is its
+  short text, then its whole help. A viewer and an operator get no
   Accounts, and an admin gets it. The copies of the tabs of Rules and Your account are the tabs of
   those features. The address of a field is `/settings/dns/?tab=zones&setting=zones.ns_ttl`, and
   a field of a first tab has no `?tab=`.

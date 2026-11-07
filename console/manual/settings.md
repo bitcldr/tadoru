@@ -56,8 +56,9 @@ conflict, the change.
 ### Find a setting
 
 To find a setting without a look through the tabs, open the search box with Cmd+K on a Mac, or
-Ctrl+K on another computer, or click "Search" in the top bar. Type a part of the label, of the help
-text, or of the name of the setting in the file, such as `ns_ttl`. Then pick the setting.
+Ctrl+K on another computer, or click "Search" in the top bar. Type a part of the label, of the short
+text under it, of the help that its info button opens, or of the name of the setting in the file,
+such as `ns_ttl`. Then pick the setting.
 [Moving Around the Console](the-console.md) tells more about the box.
 
 The page opens on the tab of the setting. The setting moves to the middle of the screen, and the
@@ -77,16 +78,22 @@ in place of the address.
 
 Each setting shows these parts, from top to bottom:
 
-1. The label, such as "Retries after a failure".
+1. The label, such as "Retries after a failure", with an info button beside it.
 2. The value, in a field that you can change.
-3. The help: what the setting does.
+3. A short text: one sentence that says what the setting does.
 4. The limits and the default, such as "From 0 to 10. Default: 2." A list says how many entries
    it takes, such as "Up to 64 entries.". A text field says how many characters it takes.
 
-On a wide screen, each setting is a row of two columns. The label is on the left. The field is on
-the right and fills the rest of the row. The help, the limits and an error are under both, across
-the row. A thin line separates two settings. On a narrow screen, such as a phone, the parts stand one under the
-other, in the order above.
+The info button opens the help of the setting: what it does, the terms that it uses, and often an
+example of when it matters. Click or tap the button, or press Enter or Space while the button has
+the focus. On a phone, the help opens above the button where it has room. To close it, press
+Escape, click the button again, or click outside the help. A click on the label puts the cursor in
+the field, as before. A few settings say all they need in the short text, and they have no button.
+
+On a wide screen, each setting is a row of two columns. The label, the short text, the limits and
+an error are on the left. The field is on the right and fills the rest of the row. A thin line
+separates two settings. On a narrow screen, such as a phone, the parts stand one under the other,
+in the order above.
 
 The kind of field depends on the setting:
 
@@ -298,8 +305,8 @@ it as your value. When each conflict has a pick, click "Review and save".
 ### What a viewer sees
 
 A user with the role `viewer` can read the settings and cannot change them. The form shows each
-value as text, with its label, its help and its limits. On a wide screen, the value is in the
-right column. A switch says "On" or "Off". The form shows no fields and no save bar.
+value as text, with its label, its short text, the button of its help and its limits. On a wide
+screen, the value is in the right column. A switch says "On" or "Off". The form shows no fields and no save bar.
 
 ### If the read fails
 
@@ -533,7 +540,7 @@ each one as "The default". If you pick `address` again, the addresses of the fil
 server refuses an address with another answer.
 
 "Shortest time between reads" can be at most the time of "Read the lists every", in minutes. The
-line under its help gives that limit for the value that you typed. The server checks it too.
+line under its short text gives that limit for the value that you typed. The server checks it too.
 
 If the server has no `blocking.toml` yet, the page shows each default. The first save makes the
 file.

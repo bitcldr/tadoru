@@ -21,26 +21,75 @@ test("the line after Use the default comes from resetLine", () => {
   assert.doesNotMatch(SOURCE, /"settings\.goesToDefault"/)
 })
 
-// ADR-065: from 56rem of form, the label and the input share the first line,
-// and the help, the limits and the error go under both, across the row, up to
-// 64rem. The parts keep the order label, input, help in the page.
-const classes = (name: string) => SOURCE.match(new RegExp(`^const ${name} = "([^"]*)"`, "m"))?.[1]?.split(" ") ?? []
+// ADR-067: from 56rem of form, the label, the short text, the limits and the
+// error are in the left column, and the input is in the right column, over
+// both lines. The parts keep the order label, button, input, short text in
+// the page.
+const classes = (name: string) => SOURCE.match(new RegExp(`^const ${name} =\\s+"([^"]*)"`, "m"))?.[1]?.split(" ") ?? []
 
-test("the help of a wide row goes under the label and the input", () => {
+test("a wide row has the label and the short text on the left and the input on the right", () => {
   const text = classes("TEXT")
-  for (const name of ["@4xl:col-span-2", "@4xl:col-start-1", "@4xl:row-start-2", "@4xl:max-w-5xl"]) {
-    assert.ok(text.includes(name), `TEXT has ${name}`)
-  }
+  assert.ok(text.includes("@4xl:col-start-1") && text.includes("@4xl:row-start-2"), "the short text is under the label")
+  assert.ok(
+    !text.some((name) => name.startsWith("@4xl:col-span") || name.startsWith("@4xl:max-w")),
+    "TEXT stays in its column",
+  )
   const control = classes("CONTROL")
-  assert.ok(control.includes("@4xl:col-start-2") && control.includes("@4xl:row-start-1"))
-  assert.ok(!control.some((name) => name.startsWith("@4xl:row-span")), "the input stays on the first line")
-  assert.ok(classes("LABEL").includes("@4xl:row-start-1"))
+  for (const name of ["@4xl:col-start-2", "@4xl:row-start-1", "@4xl:row-span-2"]) {
+    assert.ok(control.includes(name), `CONTROL has ${name}`)
+  }
+  assert.ok(classes("ROW").includes("@4xl:grid-rows-[auto_1fr]"))
+  const label = classes("LABEL")
+  for (const name of ["@4xl:col-start-1", "@4xl:row-start-1", "@4xl:self-start"]) {
+    assert.ok(label.includes(name), `LABEL has ${name}`)
+  }
+  // A switch meets the middle of the line of the label (HP-A-006).
+  assert.deepEqual(classes("SWITCH_BESIDE_LABEL"), ["@4xl:pt-0.75"])
+  assert.match(SOURCE, /cn\(CONTROL, editable && field\.kind === "switch" && SWITCH_BESIDE_LABEL\)/)
 })
 
-test("the label, the input and the help keep their order in the page", () => {
+test("the label, its button, the input and the short text keep their order in the page", () => {
   const label = SOURCE.indexOf("<FieldLabel")
-  const control = SOURCE.indexOf("<div className={CONTROL}>")
+  const labelEnd = SOURCE.indexOf("</FieldLabel>")
+  const button = SOURCE.indexOf("<HelpTip label={label} help={help} />")
+  const control = SOURCE.indexOf("<div className={cn(CONTROL,")
   const text = SOURCE.indexOf("<div className={TEXT}>")
-  assert.ok(label > 0 && label < control && control < text)
-  assert.match(SOURCE, /<div id=\{describedBy\}/)
+  assert.ok(label > 0 && label < labelEnd && labelEnd < button && button < control && control < text)
+})
+
+// The input names the short text and the limits in aria-describedby. The
+// whole help is in the popup, which a screen reader reaches from the button.
+test("the input is described by the short text, and the help is only in the popup", () => {
+  assert.match(SOURCE, /"aria-describedby": describedBy/)
+  assert.match(SOURCE, /<div id=\{describedBy\}[^>]*>\s*<FieldDescription>\{short\}<\/FieldDescription>/)
+  assert.match(SOURCE, /const short = t\(`\$\{names\}\.short`\)/)
+  assert.match(SOURCE, /const help = t\(`\$\{names\}\.help`\)/)
+  assert.equal(SOURCE.split(">{help}<").length - 1, 1, "the help shows once, in the popup")
+  assert.match(SOURCE, /\{help !== short \? <HelpTip label=\{label\} help=\{help\} \/> : null\}/)
+})
+
+// Decision 318: the button opens the whole help on a tap, a click, Enter or
+// Space, as the popup of a donut legend does, and not on a pointer that only
+// passes over the form. Base UI closes the popup on Escape and gives the
+// focus back to the button, so the source sets no focus of its own. On a
+// phone, the popup opens above the button, so it does not cover the input.
+test("the button beside the label opens the help in a popup named by the label", () => {
+  const tip = SOURCE.slice(SOURCE.indexOf("function HelpTip"))
+  assert.match(tip, /<PopoverTrigger\s+render=\{\s*<Button\s+variant="ghost"\s+size="icon-xs"/)
+  assert.doesNotMatch(tip, /openOnHover|delay=/)
+  assert.match(tip, /aria-label=\{t\("settings\.about", \{ label \}\)\}/)
+  assert.match(tip, /<RiInformationLine aria-hidden="true"/)
+  assert.match(tip, /side=\{phone \? "top" : "bottom"\}/)
+  assert.match(tip, /<PopoverTitle[^>]*>\{label\}<\/PopoverTitle>/)
+  assert.match(tip, /<PopoverDescription[^>]*>\{help\}<\/PopoverDescription>/)
+  assert.doesNotMatch(tip, /initialFocus|finalFocus|modal=/)
+})
+
+// One width for the popups of help text: the popup of a donut legend and the
+// help of a setting are 24rem wide, and never wider than the screen.
+test("the popup of the help is as wide as the popup of a donut legend", () => {
+  const donut = readFileSync(join(ROOT, "features/overview/donut.tsx"), "utf8")
+  for (const source of [SOURCE.slice(SOURCE.indexOf("function HelpTip")), donut]) {
+    assert.match(source, /className="[^"]*\bw-96 max-w-\(--available-width\)/)
+  }
 })

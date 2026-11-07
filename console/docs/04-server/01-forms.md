@@ -115,8 +115,9 @@ it. The choices below go past the page map, and the maintainer reviews them:
 - The sections are in tabs that group related sections (ADR-024). The maintainer asked for the
   tabs on 2026-10-18.
 - On a wide screen, each setting is a row of two columns (ADR-025). The maintainer asked for
-  them on 2026-10-18. The help goes under the label and the input, across the row (ADR-065). The
-  maintainer asked for this on 2026-11-06. The drawing below shows the narrow layout.
+  them on 2026-10-18. A short text of one sentence goes under the label, and the whole help opens
+  from an info button beside the label (ADR-067). The maintainer asked for this on 2026-11-06
+  (decision 318). The drawing below shows the narrow layout, with `(i)` for the button.
 
 ```
 +----------------------------------------------------------------------------+
@@ -125,8 +126,8 @@ it. The choices below go past the page map, and the maintainer reviews them:
 +----------------------------------------------------------------------------+
 | [Resolving /] [Cache and DNSSEC] [Safety] [Query log and privacy] [Zones]  |
 | Resolution                                                                 |
-|   Resolution mode           [Forward v]                                    |
-|   Help text.                                                               |
+|   Resolution mode (i)       [Forward v]                                    |
+|   Short text.                                                              |
 |   Default: forward.                                                        |
 | | Retries after a failure   [ 4 ]                                          |
 | | From 0 to 10. Default: 2.                                                |
@@ -160,10 +161,12 @@ time, and `withRules` puts them on the field (ADR-031):
 - `whole` is a whole number. `list` is a list of text, one entry on each line. `ports` is
   `exclude_ports`: a number for one port, or text such as `8000-8100` for a range. `table` is a
   list of tables, edited one entry at a time (`02-dns.md`, "Lists of tables", ADR-033).
-- The label and the help of a field are keys of `common.json`, such as
-  `settingsFields.server.cache_bytes.label` and `settingsFields.server.cache_bytes.help`. The
-  console writes the help in plain words. It is not the description of the schema.
-- `limitsPhrase(field)` gives the line under the help: "From 1 to 300 seconds. Default: 60." The
+- The label, the short text and the help of a field are keys of `common.json`, such as
+  `settingsFields.server.cache_bytes.label`, `settingsFields.server.cache_bytes.short` and
+  `settingsFields.server.cache_bytes.help`. The console writes them in plain words. They are not
+  the description of the schema. The short text is one sentence of at most 16 words, from the
+  help with no new fact (decision 318).
+- `limitsPhrase(field)` gives the line under the short text: "From 1 to 300 seconds. Default: 60." The
   numbers come from the rules, so the words in `common.json` never repeat them. A field with a
   default and no limit gives "Default: 60." alone.
 - `limitsPhrase(field)` gives the line as a list of parts, one `Phrase` for each sentence. A field
@@ -275,17 +278,15 @@ time, and `withRules` puts them on the field (ADR-031):
 - The sections are one column under the tabs. Each section has a heading and an id. "The tabs"
   below gives the rules of the tabs.
 - The form is a container (`@container`). When it is 56rem wide or more (`@4xl`), each setting
-  is a grid of two columns (ADR-025, ADR-065). On the first line, the left column is at most
-  26rem wide and holds the label, and the right column holds the input and fills the rest. A
-  `text`, a `choice`, a `list`, `ports` and a `table` fill the column. A `switch` keeps its size
-  at the start, and a `whole` field keeps its width with its unit. The conflict choice stays
-  above the input in the right column. Beside a tall input, the label stays at the top. On the
-  second line, the help, the limits and the error go across both columns, and stop at 64rem,
-  about 160 characters, so a line of a very wide screen stays easy to read. A thin line separates two rows. Under
-  56rem, a setting is one column, as before. The order of the parts in the page is the same in
-  both layouts.
-- Each field shows its label, its input, its help, the line of its limits and its error, in that
-  order (`03-design-system.md`). A `whole` field shows its unit after the input. `cache_bytes`
+  is a grid of two columns (ADR-025, ADR-067). The left column is at most 26rem wide and holds
+  the label with its button, the short text, the limits and the error. The right column holds
+  the input over both lines and fills the rest. A `text`, a `choice`, a `list`, `ports` and a
+  `table` fill the column. A `switch` keeps its size at the start, and a `whole` field keeps its
+  width with its unit. The conflict choice stays above the input in the right column. Beside a
+  tall input, the label stays at the top. A thin line separates two rows. Under 56rem, a setting
+  is one column, as before. The order of the parts in the page is the same in both layouts.
+- Each field shows its label with the button of its help, its input, its short text, the line of
+  its limits and its error, in that order (`03-design-system.md`). A `whole` field shows its unit after the input. `cache_bytes`
   and `delegation_bytes` also show the size in words, such as "64 MiB", with `formatBytes`.
 - A `choice` is a native select. A `switch` is a switch. A `list` and `ports` are a text area
   with one entry on each line.
@@ -300,8 +301,17 @@ time, and `withRules` puts them on the field (ADR-031):
 - "Read again" keeps the edits of the draft. It reads the file and runs `mergeAfterConflict`, as
   after a conflict. If the revision changed, the toast of the merge shows. With no edits, "Read
   again" only replaces `base`.
-- A `viewer` sees each value as text with its label, its help and its limits, in the same
-  columns as an input. `ValueView` in `features/settings/value.tsx` shows the value by
+- The button of the help is an info icon beside the label, outside the `<label>` element, so a
+  click on the label still focuses the input. Its name is `settings.about`, such as "About Cache
+  size". A tap, a click, Enter or Space opens a popover, as the popup of a donut legend does, with
+  the label as its title and the help as its text, 24rem wide and never wider than the screen. A
+  pointer that rests on the button opens nothing. On a phone, the popup opens above the button,
+  so it does not cover the input. On a wide row, a switch starts 3 px lower, so it meets the
+  middle of the line of the label. Escape closes it and gives the focus back to
+  the button. The input names the short text and the limits in `aria-describedby`. Where the help
+  is the short text alone, the row has no button (ADR-067).
+- A `viewer` sees each value as text with its label, its short text, the button of its help and
+  its limits, in the same columns as an input. `ValueView` in `features/settings/value.tsx` shows the value by
   `valueShape`, as the review list and a field in conflict do. A switch says "On" or "Off", and
   a value that the file leaves out, an empty list and an empty text say "Not set". A select of
   a setting with no value starts on "Not set", so the first word is a real choice. The form shows no
@@ -617,6 +627,7 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.defaultValue`           | The default                                                                                                        |
 | `settings.noRules`                | The console cannot read the rules of the server. Limits, defaults and restart marks are missing.                   |
 | `settings.changed`                | Changed                                                                                                            |
+| `settings.about`                  | About {{label}}                                                                                                    |
 | `settings.on`                     | On                                                                                                                 |
 | `settings.off`                    | Off                                                                                                                |
 | `settings.otherSettings`          | Other settings                                                                                                     |
@@ -729,7 +740,13 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Put the help, the limits and the error of a wide setting under its label and its input,
       across the row, up to 64rem. Write ADR-065, with the tests of the grid classes and of the
       order of the parts in `tests/features/settings/field.test.ts`. The maintainer asked for
-      this on 2026-11-06 (decision 274).
+      this on 2026-11-06 (decision 274). Note: ADR-067 superseded this layout, as the next task
+      says.
+- [x] Put a short text of one sentence under the label of each setting, in the left column of
+      ADR-025 again, and open the whole help from an info button beside the label. Write the
+      short texts of all 120 settings, ADR-067, and the tests of the short texts, the button, the
+      popup, the order of the parts and the search box. The maintainer asked for this on
+      2026-11-06 (decision 318).
 - [x] Give the header the who and the summary of the running revision (task 18). Note: the line
       went on 2026-11-06, as the last task says.
 - [x] Check the forms in Chrome against a scratch Tadoru, and write what the check found under
@@ -818,10 +835,16 @@ These are the words of the frame of the form. The words of each page, section an
   otherwise not. `tabOf` of a setting on each tab, and of a key that no field holds. `tabMarks`
   gives no mark, a change, and an error before a conflict before a change. `parseTab` of a known id, no id, an unknown id and `other`.
 - `tests/lib/feedback/toast.test.ts`: `saved` with an action and with none.
-- `tests/features/settings/field.test.ts`: from 56rem of form, the label and the input share the
-  first line of the grid, the help, the limits and the error span both columns on the second line
-  up to 64rem, and the input spans no second line (ADR-065). The label, the input and the help
-  keep their order in the page, and the help keeps the id that `aria-describedby` names.
+- `tests/features/settings/field.test.ts`: from 56rem of form, the label and the short text are
+  in the left column, and the input spans both lines of the right column (ADR-067). The label,
+  its button, the input and the short text keep their order in the page, and the button is not
+  in the label. The input names the short text in `aria-describedby`, and the help shows only in
+  the popup. The button opens on a tap and a key and not on hover, has the name
+  `settings.about`, opens above on a phone, and sets no focus of its own, so Base UI gives the
+  focus back after Escape. The popup is as wide as the
+  popup of a donut legend.
+- `tests/features/settings/words.test.ts`: each field of `FIELDS` has a short text of one sentence
+  with at most 16 words, no longer than its help.
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above.
   `tests/lib/plurals.test.ts` checks each text with a count for its `_one` form.
 - By hand: two browser tabs. A change of another setting keeps the edits, and a change of the same

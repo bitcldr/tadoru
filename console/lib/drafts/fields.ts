@@ -4,9 +4,10 @@
 // kind of a field. The limits, the default, the closed words and the restart
 // mark come from the schema of the server at run time (rules.ts, ADR-031). A
 // test holds the names and the kinds to the schemas ServerPatch, NodePatch
-// and BlockingPatch of tests/fixtures/openapi.json. The label and the help of a field are keys
-// of common.json: settingsFields.<file>.<key>.label and .help. The design is
-// in docs/04-server/01-forms.md.
+// and BlockingPatch of tests/fixtures/openapi.json. The label, the short text
+// and the help of a field are keys of common.json:
+// settingsFields.<file>.<key>.label, .short and .help. The design is in
+// docs/04-server/01-forms.md.
 
 import type { Phrase } from "../phrase.ts"
 
@@ -285,7 +286,7 @@ export function fieldsOf(file: SettingsFile, scope?: readonly string[]): Field[]
   return FIELDS.filter((field) => field.file === file && (scope === undefined || scope.includes(field.key)))
 }
 
-// The line under the help of a field, as parts: the range or the one limit,
+// The line under the short text of a field, as parts: the range or the one limit,
 // then the default. "From 1 to 300 seconds." and "Default: 60." A list
 // counts its entries, "Up to 64 entries.", and a text field its characters.
 // A field with no limit and no default gives no part. The value `unit` is

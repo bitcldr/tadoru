@@ -457,7 +457,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The order of the sections of `node.toml` changes: "Behind a proxy" moves before "Encrypted
     DNS", so that each tab holds its sections in the order of the page.
 
-## ADR-025: Each setting has two columns on a wide screen (point 2 and its consequence on the help superseded in part by ADR-065)
+## ADR-025: Each setting has two columns on a wide screen (point 2 and its consequence on the help superseded in part by ADR-065, point 2 holds again by ADR-067 with a short text in place of the help)
 
 - **Context:** The settings forms are one column, at most 48rem wide. On a wide screen, the
   inputs are narrow and most of the page is empty. On 2026-10-18, the maintainer asked for two
@@ -1871,7 +1871,9 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - Another page can link to a setting with the same address.
   - The design is in `docs/01-foundation/09-search.md`.
 
-## ADR-065: The help of a wide setting goes across the row, under the label and the input (supersedes in part point 2 of ADR-025 and its consequence on the help)
+## ADR-065: The help of a wide setting goes across the row, under the label and the input (supersedes in part point 2 of ADR-025 and its consequence on the help, superseded by ADR-067)
+
+Note: ADR-067 supersedes this decision. The help now opens from a button beside the label.
 
 - **Context:** ADR-025 put the help, the line of the limits and the error in the left column of
   a wide settings row, at most 26rem wide. On 2026-11-06, the maintainer saw that a long help,
@@ -1944,6 +1946,63 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The Zones page and the box share one read where both are open.
   - A server with many zones gives a long list for a short query. The list scrolls.
   - The design is in `docs/01-foundation/09-search.md`, under "The zones".
+
+## ADR-067: A short text goes under the label of a setting, and the whole help opens from a button beside it (supersedes ADR-065)
+
+- **Context:** Decision 241 gave the help of each setting its context and an example, so most
+  help texts are now three to six sentences long. ADR-065 put that help across the row, under the
+  label and the input. On 2026-11-06, the maintainer found the rows still long, and asked for two
+  changes (decision 318). The text under the label goes back to the left column, where it was
+  before ADR-065, but it is one short sentence. The whole help, with its context and its example,
+  opens in a popup from an info button beside the label.
+- **Decision:** This decision supersedes ADR-065. Point 2 of ADR-025 holds again, with the short
+  text in place of the help: the left column of a wide row holds the label, the short text, the
+  line of the limits and the error.
+  1. Each setting of `FIELDS` has a short text, `settingsFields.<file>.<key>.short`: one sentence
+     of at most 16 words that says what the setting does. It holds no fact that the help does not
+     hold. The help, `settingsFields.<file>.<key>.help`, does not change.
+  2. The short text shows under the label, in place of the help. The order of the parts in the
+     page is the label, the button, the input, the short text, the limits and the error. The
+     input names the short text and the limits in `aria-describedby`, as it named the help
+     before.
+  3. An info button (`RiInformationLine`, 16 px, `muted-foreground`, a ghost button of 24 px)
+     stands beside the label, outside the `<label>` element. A click on the label still focuses
+     the input. The name of the button is "About" and the label, such as "About Cache size".
+  4. The button opens a popover on a tap, a click, Enter or Space, as the popup of a donut legend
+     does. A pointer that rests on it opens nothing, so a pointer that crosses a long form opens
+     no popup (Zeus, review HP-A-002). The popup has the label as its title at 600 and the help in
+     `text-sm`. It is 24rem wide, as the popup of a donut legend is, and never wider than the
+     screen, so at 360 px it is the width of the screen less a margin. On a screen under 768 px,
+     it opens above the button, and below it where the space above is too small, so it does not
+     cover the input under the label. A popup taller than the screen scrolls inside. Escape, a
+     click outside and a second click close it. After Escape, the focus goes back to the button.
+  5. Where the help is that one sentence and the short text is the same, the row has no button,
+     because the popup would say nothing more. On 2026-11-06 three settings were so:
+     `quic_idle_timeout_seconds`, `api_client_header` and `refresh_hours`.
+  6. The search box matches the short text and the help, one after the other, with the score of
+     the help (ADR-064).
+  7. The rows go back to the grid of ADR-025: the input spans both lines of the right column, and
+     the left column is at most 26rem wide. The label stays at the top beside a tall input, as in
+     point 3 of ADR-065. The label and its button share a line 24 px high, which starts 4 px lower
+     beside an input, so the line meets the middle of the input. A switch, 18 px high, starts
+     3 px lower, so its middle meets the middle of the line.
+- **Why not the label as the trigger:** a click on a label must focus its input. A button of its
+  own is reachable by the Tab key, and a screen reader hears its name.
+- **Why not the help across the row, cut to its first sentence:** ADR-065 keeps a second line in
+  each row, and a cut sentence can stop in the middle of a fact. A short text of its own is
+  written to stand alone.
+- **Why not a link "More" under the short text:** it puts one more line in each row, and its name
+  says nothing to a screen reader without the label.
+- **Consequences:**
+  - A row is about as tall as its input again. At 1366 px, the row of "Cache size" is 97 px high,
+    where it was 147 px with ADR-065.
+  - The context and the example of a setting take one more step: a tap, a click or a key on the
+    button.
+  - `CodeTip` stays a short gloss of a code, at most 20rem wide (`max-w-xs`), and still opens on
+    a pointer that rests on it.
+  - The members of a list of tables keep their help under their input, in their drawer, with no
+    short text.
+  - A new setting needs a short text, or the words test fails.
 
 ## ADR-068: On a wide screen, the sidebar folds to a rail of icons (supersedes the consequence of ADR-061 on a sidebar with icons only)
 

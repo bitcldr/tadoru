@@ -114,10 +114,10 @@ do one of these:
 - Click "Search" in the top bar. On a narrow screen, the button shows only a magnifying glass.
 
 Then type a part of what you look for. The box finds a setting by the words of its label, by the
-words of its help text, and by its name in the file, such as `zones.ns_ttl`. The words can come in
-any order. Case and accents do not count. A word of one or two letters does not search the help
-text. The box finds a zone by its name, such as `home.lan` or `home.lan.`, and opens the page of
-the zone.
+words of the short text under the label and of the help that its info button opens, and by its
+name in the file, such as `zones.ns_ttl`. The words can come in any order. Case and accents do
+not count. A word of one or two letters does not search the short text or the help. The box finds
+a zone by its name, such as `home.lan` or `home.lan.`, and opens the page of the zone.
 
 The results are in three groups, "Pages", "Settings" and "Zones". "Pages" holds the pages and
 their tabs. The
