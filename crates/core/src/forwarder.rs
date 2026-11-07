@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 
 /// The port of plain DNS, which RFC 7858 section 3.1 and RFC 9250 section 4.1.1 keep away from
 /// DNS over TLS and DNS over QUIC.
-const PLAIN_PORT: u16 = 53;
+pub(crate) const PLAIN_PORT: u16 = 53;
 
 /// One destination of `forwarders` or of the `to` of a `[[forward]]`.
 ///
@@ -394,7 +394,7 @@ pub fn is_wildcard(address: SocketAddr) -> bool {
 
 /// Split `name[:port]`, with an IPv6 name in brackets when a port follows. `None` for a port that
 /// is not a number.
-fn split_port(authority: &str) -> Option<(&str, Option<u16>)> {
+pub(crate) fn split_port(authority: &str) -> Option<(&str, Option<u16>)> {
     if let Some(inner) = authority.strip_prefix('[') {
         let (address, after) = inner.split_once(']')?;
         return match after.strip_prefix(':') {
@@ -416,15 +416,14 @@ fn split_port(authority: &str) -> Option<(&str, Option<u16>)> {
 /// Read an encrypted entry, `scheme://name[:port][/path] (address, address)`. `scheme` and `rest`
 /// are the two sides of `://`.
 fn encrypted(scheme: &str, rest: &str) -> Result<EncryptedForwarder, ForwarderError> {
-    let https = match scheme {
-        "tls" | "quic" => false,
-        "https" => true,
-        other => return Err(ForwarderError::BadScheme(other.to_owned())),
-    };
+    // The scheme is refused before the list is read, so its refusal wins over the others.
+    if !matches!(scheme, "tls" | "https" | "quic") {
+        return Err(ForwarderError::BadScheme(scheme.to_owned()));
+    }
     // The addresses: the server never looks the name up, so they are written here. The list
     // is the last parenthesis, because a DoH path can hold one and an address cannot. Found by
     // review.
-    let Some((head, list)) = rest.rsplit_once('(') else {
+    let Some((head_text, list)) = rest.rsplit_once('(') else {
         return Err(ForwarderError::NoAddressList);
     };
     let Some(list) = list.trim_end().strip_suffix(')') else {
@@ -442,8 +441,25 @@ fn encrypted(scheme: &str, rest: &str) -> Result<EncryptedForwarder, ForwarderEr
         }
         addresses.push(address);
     }
-    // The name, the port and the path. A space can stand before the parenthesis, and nowhere
-    // else in this part.
+    let (protocol, name, port) = encrypted_head(scheme, head_text)?;
+    EncryptedForwarder::new(protocol, name, port, addresses)
+}
+
+/// Read the part of an encrypted entry before its list of addresses, `name[:port][/path]`, for a
+/// `scheme` of `tls`, `https` or `quic`. The port is `None` where the part names none.
+///
+/// The reader of an entry of `forwarders` and the reader of a target of the DNS client share it,
+/// so a name, a port and a path mean one thing in both (`crate::client_target`).
+pub(crate) fn encrypted_head(
+    scheme: &str,
+    head: &str,
+) -> Result<(Encryption, PeerName, Option<u16>), ForwarderError> {
+    let https = match scheme {
+        "tls" | "quic" => false,
+        "https" => true,
+        other => return Err(ForwarderError::BadScheme(other.to_owned())),
+    };
+    // A space can stand before the parenthesis, and nowhere else in this part.
     let head = head.trim_end();
     if head.contains(char::is_whitespace) || head.is_empty() {
         return Err(ForwarderError::NoName);
@@ -474,7 +490,24 @@ fn encrypted(scheme: &str, rest: &str) -> Result<EncryptedForwarder, ForwarderEr
     let Some(name) = PeerName::parse(name) else {
         return Err(ForwarderError::BadName(name.to_owned()));
     };
-    EncryptedForwarder::new(protocol, name, port, addresses)
+    Ok((protocol, name, port))
+}
+
+/// The port of an encrypted transport: the transport's own where `port` is `None`, and never zero,
+/// nor 53 for TLS or QUIC.
+pub(crate) fn encrypted_port(
+    protocol: &Encryption,
+    port: Option<u16>,
+) -> Result<u16, ForwarderError> {
+    let port = port.unwrap_or_else(|| protocol.default_port());
+    if port == 0 {
+        return Err(ForwarderError::PortZero);
+    }
+    match protocol {
+        Encryption::Tls if port == PLAIN_PORT => Err(ForwarderError::DnsPort("TLS")),
+        Encryption::Quic if port == PLAIN_PORT => Err(ForwarderError::DnsPort("QUIC")),
+        _ => Ok(port),
+    }
 }
 
 impl EncryptedForwarder {
@@ -489,17 +522,7 @@ impl EncryptedForwarder {
         port: Option<u16>,
         addresses: Vec<IpAddr>,
     ) -> Result<Self, ForwarderError> {
-        let port = port.unwrap_or_else(|| protocol.default_port());
-        if port == 0 {
-            return Err(ForwarderError::PortZero);
-        }
-        match &protocol {
-            Encryption::Tls if port == PLAIN_PORT => return Err(ForwarderError::DnsPort("TLS")),
-            Encryption::Quic if port == PLAIN_PORT => {
-                return Err(ForwarderError::DnsPort("QUIC"));
-            }
-            _ => {}
-        }
+        let port = encrypted_port(&protocol, port)?;
         if addresses.is_empty() {
             return Err(ForwarderError::NoAddress);
         }

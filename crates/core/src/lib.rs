@@ -11,6 +11,7 @@ pub mod blocked;
 pub mod cached;
 pub mod certificate;
 pub mod client;
+pub mod client_target;
 pub mod clock;
 pub mod command;
 pub mod destination;
@@ -44,6 +45,9 @@ pub use certificate::{CertificateOrigin, CertificateReport, CertificateState, Va
 pub use client::{
     ClientId, ClientName, Clients, GroupId, GroupName, NameProblem, NotAdded, Selectors,
     WrittenTwice,
+};
+pub use client_target::{
+    ClientTarget, ClientTargetError, ClientTransport, NamedTarget, PlainTarget, PlainTransport,
 };
 pub use clock::{Clock, ClockGate, ClockReport};
 pub use command::{Again, ChangeOrigin, CommandId, CommandState};
