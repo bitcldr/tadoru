@@ -719,8 +719,9 @@ pub struct Blocking {
     /// How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an
     /// error page from a proxy reads as thousands of unreadable lines.
     pub max_invalid_percent: Option<u32>,
-    /// The fewest block rules a published list may compile to. 100 by default. A source with a
-    /// `path` keeps its own floor of 1, because a file in the config root is what you typed.
+    /// The fewest rules of its action a published list may compile to: block rules for a block
+    /// source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
+    /// its own floor of 1, because a file in the config root is what you typed.
     pub min_rules: Option<u32>,
     /// How much of what a source held before a new body must still hold, as a percentage. 50 by
     /// default: a list that lost half its names is a broken publisher rather than an edit.
@@ -733,7 +734,8 @@ pub struct Blocking {
     /// The lists to block from, in the order they are tried.
     #[serde(rename = "source", skip_serializing_if = "Option::is_none")]
     pub source: Option<Vec<Source>>,
-    /// Names this operator blocks whatever the lists say.
+    /// Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a
+    /// source with `exceptions = "global"`, still allow them.
     #[serde(rename = "block", skip_serializing_if = "Option::is_none")]
     pub block: Option<Vec<Entry>>,
     /// Names this operator allows whatever the lists say.
@@ -761,11 +763,15 @@ pub struct Source {
     /// A file to read instead, relative to the config root. One of `url` or `path`, never both. No
     /// leading `/`, no `..`, and no symbolic link anywhere along it. 512 bytes and 8 parts at most.
     pub path: Option<String>,
+    /// What the rules of this list do: `block`, which is the default, or `allow`. An allow
+    /// source reads every rule of its body as a name to allow, a plain name and a `||name^` line
+    /// alike, and cancels every block of the groups that use it. It takes no `exceptions`.
+    pub action: Option<String>,
     /// Whether a plain name in this list covers the names under it. On by default, which is
     /// what both publishers mean by their plain-domain files.
     pub subtree: Option<bool>,
     /// Whose blocks this source's own allow rules cancel: `source` for its own, which is the
-    /// default, or `global` for every source.
+    /// default, or `global` for every source. A block source alone takes it.
     pub exceptions: Option<String>,
     /// Which dialect to read this list as: `auto`, which classifies each line on its own, or
     /// `abp` for Adblock Plus, which counts everything that is not one of its forms. `auto` by
@@ -778,7 +784,8 @@ pub struct Source {
     pub max_source_bytes: Option<u64>,
     /// How much of this one source's rule lines may be unreadable, as a percentage.
     pub max_invalid_percent: Option<u32>,
-    /// The fewest block rules this one source may compile to.
+    /// The fewest rules of its action this one source may compile to: block rules for a block
+    /// source, and allow rules for an allow source.
     pub min_rules: Option<u32>,
     /// How much of what this one source held before a new body must still hold, as a percentage.
     pub min_share_percent: Option<u32>,
@@ -1096,6 +1103,7 @@ mod tests {
                 id: Some(String::from("id")),
                 url: Some(String::from("url")),
                 path: Some(String::from("path")),
+                action: Some(String::from("block")),
                 subtree: Some(true),
                 exceptions: Some(String::from("source")),
                 format: Some(String::from("auto")),
@@ -1404,7 +1412,25 @@ mod tests {
         let zones = zones_defaults()
             .into_iter()
             .map(|(key, default)| ("## `zones/<zone-id>/zone.toml`", key, default));
-        forward.chain(zones).collect()
+        // `action` of a `[[source]]`, whose row comes before the one of a `[[regex]]` in the part
+        // of `blocking.toml`. The writer leaves it out for a block source, so it is read from the
+        // checked source and not from the shape of the file.
+        let source = std::iter::once((
+            "## `blocking.toml`",
+            String::from("action"),
+            source_action_default(),
+        ));
+        forward.chain(zones).chain(source).collect()
+    }
+
+    /// The action of a source that leaves `action` out, as TOML text.
+    fn source_action_default() -> String {
+        let text = "[[source]]\nid = \"one\"\nurl = \"https://example.com/l\"\n";
+        let raw: Blocking = toml::from_str(text).expect("valid TOML");
+        let checked = crate::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
+            .expect("a source with no action");
+        let action = checked.sources().first().expect("one source").action();
+        toml::Value::String(String::from(action.word())).to_string()
     }
 
     /// The defaults a zone's `zone.toml` has: its kind, whether it is served, and the two

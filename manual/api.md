@@ -447,7 +447,7 @@ Role: any role. On the socket, the server's own uid or root needs no credential.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Blocking`](#schema-blocking) as `application/json` | The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`. Carries `etag`. |
+| 200 | [`Blocking`](#schema-blocking) as `application/json` | The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -488,6 +488,7 @@ curl -s --unix-socket $S -H "$A" \
   "regex": [],
   "source": [
     {
+      "action": null,
       "exceptions": "source",
       "format": "auto",
       "id": "hagezi-pro",
@@ -520,7 +521,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `allow` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator allows whatever the lists say. |
 | body | `answer_ttl_seconds` | integer | no | How long a blocked answer lives, in seconds. Two by default: an operator who allows a name waits that long rather than five minutes. |
-| body | `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever the lists say. |
+| body | `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a source with `exceptions = "global"`, still allow them. |
 | body | `block_report` | boolean | no | Whether a TXT question about a blocked name answers with the list and the rule. On by default. |
 | body | `block_v4` | string | no | The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
 | body | `block_v6` | string | no | The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
@@ -532,7 +533,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | body | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
 | body | `max_source_bytes` | integer | no | The most decoded bytes one source's body may hold. 64 mebibytes by default. |
 | body | `min_refresh_minutes` | integer | no | The shortest interval this server will use, in minutes, whatever a publisher declares. An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher decides their cadence and this machine decides what it can afford. |
-| body | `min_rules` | integer | no | The fewest block rules a published list may compile to. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
+| body | `min_rules` | integer | no | The fewest rules of its action a published list may compile to: block rules for a block source, and allow rules for an allow source. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
 | body | `min_share_percent` | integer | no | How much of what a source held before a new body must still hold, as a percentage. 50 by default: a list that lost half its names is a broken publisher rather than an edit. |
 | body | `mode` | string | no | What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`. |
 | body | `private_relay` | string | no | What to do about the names Apple Private Relay starts up through: `allow`, which is the default, or `block`, which turns Private Relay off for this network. |
@@ -623,7 +624,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token |
 | body | `allow` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator allows whatever the lists say. |
 | body | `answer_ttl_seconds` | integer | no | How long a blocked answer lives, in seconds. Two by default: an operator who allows a name waits that long rather than five minutes. |
-| body | `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever the lists say. |
+| body | `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a source with `exceptions = "global"`, still allow them. |
 | body | `block_report` | boolean | no | Whether a TXT question about a blocked name answers with the list and the rule. On by default. |
 | body | `block_v4` | string | no | The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
 | body | `block_v6` | string | no | The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
@@ -635,7 +636,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | body | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
 | body | `max_source_bytes` | integer | no | The most decoded bytes one source's body may hold. 64 mebibytes by default. |
 | body | `min_refresh_minutes` | integer | no | The shortest interval this server will use, in minutes, whatever a publisher declares. An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher decides their cadence and this machine decides what it can afford. |
-| body | `min_rules` | integer | no | The fewest block rules a published list may compile to. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
+| body | `min_rules` | integer | no | The fewest rules of its action a published list may compile to: block rules for a block source, and allow rules for an allow source. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
 | body | `min_share_percent` | integer | no | How much of what a source held before a new body must still hold, as a percentage. 50 by default: a list that lost half its names is a broken publisher rather than an edit. |
 | body | `mode` | string | no | What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`. |
 | body | `private_relay` | string | no | What to do about the names Apple Private Relay starts up through: `allow`, which is the default, or `block`, which turns Private Relay off for this network. |
@@ -3544,7 +3545,7 @@ Mostly entries rather than settings. Each list is a TOML array of tables: `[[sou
 | --- | --- | --- | --- |
 | `allow` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator allows whatever the lists say. |
 | `answer_ttl_seconds` | integer | no | How long a blocked answer lives, in seconds. Two by default: an operator who allows a name waits that long rather than five minutes. |
-| `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever the lists say. |
+| `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a source with `exceptions = "global"`, still allow them. |
 | `block_report` | boolean | no | Whether a TXT question about a blocked name answers with the list and the rule. On by default. |
 | `block_v4` | string | no | The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
 | `block_v6` | string | no | The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
@@ -3556,7 +3557,7 @@ Mostly entries rather than settings. Each list is a TOML array of tables: `[[sou
 | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
 | `max_source_bytes` | integer | no | The most decoded bytes one source's body may hold. 64 mebibytes by default. |
 | `min_refresh_minutes` | integer | no | The shortest interval this server will use, in minutes, whatever a publisher declares. An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher decides their cadence and this machine decides what it can afford. |
-| `min_rules` | integer | no | The fewest block rules a published list may compile to. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
+| `min_rules` | integer | no | The fewest rules of its action a published list may compile to: block rules for a block source, and allow rules for an allow source. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
 | `min_share_percent` | integer | no | How much of what a source held before a new body must still hold, as a percentage. 50 by default: a list that lost half its names is a broken publisher rather than an edit. |
 | `mode` | string | no | What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`. |
 | `private_relay` | string | no | What to do about the names Apple Private Relay starts up through: `allow`, which is the default, or `block`, which turns Private Relay off for this network. |
@@ -3601,7 +3602,7 @@ The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A 
 | --- | --- | --- | --- |
 | `allow` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator allows whatever the lists say. |
 | `answer_ttl_seconds` | integer | no | How long a blocked answer lives, in seconds. Two by default: an operator who allows a name waits that long rather than five minutes. |
-| `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever the lists say. |
+| `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a source with `exceptions = "global"`, still allow them. |
 | `block_report` | boolean | no | Whether a TXT question about a blocked name answers with the list and the rule. On by default. |
 | `block_v4` | string | no | The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
 | `block_v6` | string | no | The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
@@ -3613,7 +3614,7 @@ The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A 
 | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
 | `max_source_bytes` | integer | no | The most decoded bytes one source's body may hold. 64 mebibytes by default. |
 | `min_refresh_minutes` | integer | no | The shortest interval this server will use, in minutes, whatever a publisher declares. An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher decides their cadence and this machine decides what it can afford. |
-| `min_rules` | integer | no | The fewest block rules a published list may compile to. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
+| `min_rules` | integer | no | The fewest rules of its action a published list may compile to: block rules for a block source, and allow rules for an allow source. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
 | `min_share_percent` | integer | no | How much of what a source held before a new body must still hold, as a percentage. 50 by default: a list that lost half its names is a broken publisher rather than an edit. |
 | `mode` | string | no | What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`. |
 | `private_relay` | string | no | What to do about the names Apple Private Relay starts up through: `allow`, which is the default, or `block`, which turns Private Relay off for this network. |
@@ -3651,14 +3652,15 @@ One `[[source]]`: a published list, named by an id, at a URL or at a path.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `exceptions` | string | no | Whose blocks this source's own allow rules cancel: `source` for its own, which is the default, or `global` for every source. |
+| `action` | string | no | What the rules of this list do: `block`, which is the default, or `allow`. An allow source reads every rule of its body as a name to allow, a plain name and a `\|\|name^` line alike, and cancels every block of the groups that use it. It takes no `exceptions`. |
+| `exceptions` | string | no | Whose blocks this source's own allow rules cancel: `source` for its own, which is the default, or `global` for every source. A block source alone takes it. |
 | `format` | string | no | Which dialect to read this list as: `auto`, which classifies each line on its own, or `abp` for Adblock Plus, which counts everything that is not one of its forms. `auto` by default, and it reads an Adblock list without being told. |
 | `id` | string | yes | What to call this source. Lower case letters, digits and hyphens, 40 bytes at most, and unique in the file. It names the files the content is written to and the `block_list` column of a blocked query's row, so it is checked like a name. |
 | `max_compiled_bytes` | integer | no | The most bytes this one source's compiled set may take. |
 | `max_count_drift_percent` | integer | no | How far below its own declared count this one source's body may read, as a percentage. |
 | `max_invalid_percent` | integer | no | How much of this one source's rule lines may be unreadable, as a percentage. |
 | `max_source_bytes` | integer | no | The most decoded bytes this one source's body may hold. |
-| `min_rules` | integer | no | The fewest block rules this one source may compile to. |
+| `min_rules` | integer | no | The fewest rules of its action this one source may compile to: block rules for a block source, and allow rules for an allow source. |
 | `min_share_percent` | integer | no | How much of what this one source held before a new body must still hold, as a percentage. |
 | `path` | string | no | A file to read instead, relative to the config root. One of `url` or `path`, never both. No leading `/`, no `..`, and no symbolic link anywhere along it. 512 bytes and 8 parts at most. |
 | `refresh_hours` | integer | no | How many hours between reads of this one source. It wins over the file's own number and over the expiry the publisher declares. |

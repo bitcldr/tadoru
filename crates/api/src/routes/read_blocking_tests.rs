@@ -160,6 +160,50 @@ async fn the_blocking_read_answers_what_runs_as_json_and_as_text() {
     assert_eq!(answer.tag.as_deref(), Some(tag.as_str()));
 }
 
+/// A block source reads with `action` `null` and its `exceptions`, and an allow source with
+/// `action` `allow` and `exceptions` `null`, as the description of the route says. The read sent
+/// back as a `PATCH` of `source` changes nothing and spends no revision. Break: write `block` for a
+/// block source, or `exceptions` for an allow source (the read sent back is refused).
+#[tokio::test]
+async fn the_blocking_read_names_the_action_of_each_source() {
+    let (_dir, state, manager, _) = crate::testing::served();
+    let file = "[[source]]\nid = \"ads\"\nurl = \"https://lists.example.net/ads.txt\"\n\
+                exceptions = \"global\"\n\n\
+                [[source]]\nid = \"fixes\"\nurl = \"https://lists.example.net/fixes.txt\"\n\
+                action = \"allow\"\n";
+    replaced(&manager, file);
+    let router = crate::testing::router(state, crate::Door::Socket);
+
+    let answer = call(&router, read("GET", &[], true)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let sources = answer.json()["source"].clone();
+    assert_eq!(sources[0]["id"], "ads");
+    assert_eq!(sources[0]["action"], serde_json::Value::Null);
+    assert_eq!(sources[0]["exceptions"], "global");
+    assert_eq!(sources[1]["id"], "fixes");
+    assert_eq!(sources[1]["action"], "allow");
+    assert_eq!(sources[1]["exceptions"], serde_json::Value::Null);
+
+    let revision = running(&manager);
+    let mut patch = Request::builder()
+        .method("PATCH")
+        .uri("/api/blocking")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "source": sources }).to_string()))
+        .unwrap();
+    patch.extensions_mut().insert(crate::Local {
+        uid: 998,
+        pid: None,
+    });
+    let answer = call(&router, patch).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(
+        running(&manager),
+        revision,
+        "a read sent back spent a revision"
+    );
+}
+
 /// A generation without the file runs every default: the JSON is the defaults, the text is empty,
 /// and both carry the tag.
 #[tokio::test]

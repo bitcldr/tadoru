@@ -155,6 +155,8 @@ The refusals you meet:
 | `path = "../list.txt"` or an absolute path | A source path stays inside the config root                      |
 | A path through a symbolic link             | A link inside the root can point anywhere                       |
 | A name with two dots, a space or no ASCII  | It is not a name this server can look up                        |
+| An `action` that is not `block` or `allow` | A source blocks its names or allows them                        |
+| `exceptions` on an allow source            | An allow source cancels every block, so it takes no scope       |
 | More than 64 sources, or 10000 entries     | The counts are bounded, and the message names both numbers      |
 
 Anything in the config root that is not a plain file or a directory refuses the whole
@@ -187,7 +189,7 @@ running, and the log line says which source and why:
 | `is not a regular file`                 | A `path` source names a directory, a pipe or a device                                                               |
 | `passed the ... bytes one source holds` | The body passed the limit while it was read, so the read stopped                                                    |
 | `bytes decoded, and one source holds`   | A body already on disk, or a file, that is bigger than this source may be                                           |
-| `the fewest this source is allowed`     | The body holds too few block rules to be the list it claims                                                         |
+| `the fewest this source is allowed`     | The body holds too few rules of its action, block rules or allow rules, to be the list it claims                    |
 | `percent short`                         | The body reads as fewer rules than its own header declares, so something cut it short                               |
 | `the least this source may keep`        | The body lost too many of the rules this source had before                                                          |
 | `and one set is allowed`                | The body compiles to more than one set may hold                                                                     |

@@ -1520,7 +1520,7 @@ download a proxy cut short from becoming a list that blocks almost nothing.
 | ------------------------- | ----------- | ----------------- | ------------------------------------------------------------------- |
 | `max_source_bytes`        | `67108864`  | 1024 to 134217728 | A body holding more decoded bytes than this                         |
 | `max_invalid_percent`     | `20`        | 0 to 100          | A body with more of its rule lines than this holding no usable name |
-| `min_rules`               | `100`       | 1 to 10000000     | A published list compiling to fewer block rules than this           |
+| `min_rules`               | `100`       | 1 to 10000000     | A published list compiling to fewer rules of its action than this   |
 | `min_share_percent`       | `50`        | 0 to 100          | A body keeping less of what the source held before                  |
 | `max_compiled_bytes`      | `268435456` | 1024 to 268435456 | A compiled set bigger than this                                     |
 | `max_count_drift_percent` | `5`         | 0 to 100          | A body reading further below its own declared count than this       |
@@ -1539,8 +1539,8 @@ whatever you write, because that is a truncation.
 
 A change to one of these twelve settings reads that source again at once, so a number you write
 to get past a refusal is tried while you are still watching. So does a change to `url`, `path`,
-`subtree`, `exceptions` or `format`: the first two change where the list comes from, and the last
-three change what its lines mean.
+`action`, `subtree`, `exceptions` or `format`: the first two change where the list comes from, and
+the last four change what its lines mean.
 
 `max_compiled_bytes` lowers the limit rather than raising it: its range ends at its default,
 because a compiled set bigger than that is one this server writes and then cannot read back at
@@ -1597,6 +1597,11 @@ id = "ours"
 path = "blocklists/ours.txt"
 subtree = false
 exceptions = "global"
+
+[[source]]
+id = "fixes"
+url = "https://example.net/lists/allow-common-breakage.txt"
+action = "allow"
 ```
 
 | Key                       | Default    | Range                   | What it does                                                                                        |
@@ -1605,13 +1610,14 @@ exceptions = "global"
 | `id`                      |            | Lower case, digits, `-` | What to call it, 40 bytes at most                                                                   |
 | `url`                     |            | An `https` address      | Where to fetch it. Plain `http` is refused                                                          |
 | `path`                    |            | Inside the config root  | A file to read instead of a URL                                                                     |
+| `action`                  | `"block"`  | `block` or `allow`      | What the rules of the list do                                                                       |
 | `subtree`                 | `true`     | On or off               | Whether a plain name in it covers the names under it                                                |
 | `format`                  | `"auto"`   | `auto` or `abp`         | Which dialect to read it as                                                                         |
 | `exceptions`              | `"source"` | `source` or `global`    | Whose blocks this list's own allow rules cancel                                                     |
 | `refresh_hours`           |            | 1 to 8760               | How often to read this one list. It wins over the file's number and over the publisher's own expiry |
 | `max_source_bytes`        |            | 1024 to 134217728       | The most decoded bytes this one list may hold                                                       |
 | `max_invalid_percent`     |            | 0 to 100                | How much of this one list may hold no usable name                                                   |
-| `min_rules`               |            | 1 to 10000000           | The fewest block rules this one list may compile to                                                 |
+| `min_rules`               |            | 1 to 10000000           | The fewest rules of its action this one list may compile to                                         |
 | `min_share_percent`       |            | 0 to 100                | How much of what this one list held before it must keep                                             |
 | `max_compiled_bytes`      |            | 1024 to 268435456       | The most bytes this one list's compiled set may take                                                |
 | `max_count_drift_percent` |            | 0 to 100                | How far below its own declared count this one list may read                                         |
@@ -1639,7 +1645,15 @@ wants `subtree = false`.
 cancel every source. Give that to a publisher you trust with the whole policy. Otherwise an
 advertising list that allows a name turns off a malware list somebody else maintains.
 
-Your own entries go in the same file, and they beat every list:
+`action = "allow"` makes a list of names to allow. Every rule of it allows its name, a plain name
+and a `||name^` line alike, and it cancels every block of the groups that use it: the other
+lists, your own `[[block]]` entries and the group's own `block` names. Give that to a list you
+trust with the whole policy of those groups, for the same reason. An allow source takes no
+`exceptions`, because it already cancels every block, and its `min_rules` counts its allow rules.
+[Blocking](blocking.md) has the rest.
+
+Your own entries go in the same file. Your allow entries beat every list, and your blocks beat
+every list but an allow source and an `@@` line of a source with `exceptions = "global"`:
 
 ```toml
 [[block]]
@@ -1651,12 +1665,12 @@ name = "clicks.example.com"
 note = "the shop we buy from sends order mail through this"
 ```
 
-| Key     | Default | Range               | What it does                              |
-| ------- | ------- | ------------------- | ----------------------------------------- |
-| `block` |         | Up to 10000 entries | Names you block whatever the lists say    |
-| `allow` |         | Up to 10000 entries | Names you allow whatever the lists say    |
-| `name`  |         | A name              | The name, which covers the names under it |
-| `note`  |         | Text                | Why, for whoever reads the file in a year |
+| Key     | Default | Range               | What it does                               |
+| ------- | ------- | ------------------- | ------------------------------------------ |
+| `block` |         | Up to 10000 entries | Names you block whatever a block list says |
+| `allow` |         | Up to 10000 entries | Names you allow whatever the lists say     |
+| `name`  |         | A name              | The name, which covers the names under it  |
+| `note`  |         | Text                | Why, for whoever reads the file in a year  |
 
 An allow entry of yours cancels every block, from every list. You looked at the name and
 decided. Nothing reads a note. The audit trail keeps the change that added it, so the note is
@@ -1713,8 +1727,9 @@ A file this server cannot use is refused, and the last good configuration keeps 
 is refused: an id that is not lower case letters, digits and hyphens, two sources with one id,
 a source with both `url` and `path` or with neither, a plain `http` url, a url with a
 credential in it, a path that leaves the config root or goes through a symbolic link, an
-`exceptions` that is not one of the two words, a name this server cannot look up, and a count
-past one of the limits above. A pattern rule is refused for any of these:
+`action` or an `exceptions` that is not one of the two words, `exceptions` on an allow source,
+a name this server cannot look up, and a count past one of the limits above. A pattern rule is
+refused for any of these:
 
 - an empty `pattern`, or an expression this server cannot compile
 - an `action` that is neither word

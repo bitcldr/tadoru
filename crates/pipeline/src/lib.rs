@@ -864,7 +864,9 @@ pub struct Blocking {
     pub report: bool,
     /// A client address or subnet no rule ever blocks.
     pub bypass: Vec<dns_proto::IpNet>,
-    /// The operator's own block and allow entries, which beat every list.
+    /// The operator's own block and allow entries. The allow entries beat every list, and the
+    /// block entries beat every block list. An allow source and the allow rules of a source with
+    /// global exceptions answer before them, in the first allow tier.
     ///
     /// The baseline tier: it applies to every group that tests anything, and a group's own
     /// entries are read before it (`06-client-groups.md`). The word baseline rather than
@@ -20954,6 +20956,154 @@ mod tests {
             scoped.answers[0].rdata,
             RData::A(std::net::Ipv4Addr::UNSPECIFIED),
             "an exception of one source cancelled a rule the operator wrote"
+        );
+    }
+
+    /// An allow source answers a name that a block source blocks, for a group that uses both, and
+    /// the same name stays blocked for a group that uses the block source alone. The allow source
+    /// is compiled as `config` hands it over: its body read with the action `allow`, a plain name
+    /// as any other line, and the global scope. A group whose only source is the allow source
+    /// takes the fast path, because the allow source holds no block rule, and answers as it does
+    /// with no source. The search names the allow rule as the one that decides, with the origin
+    /// `source`. Break: compile the allow source with the block reading, or give it the scope of
+    /// its own source; count every rule of a set in `tests_nothing`.
+    #[tokio::test]
+    async fn an_allow_source_answers_a_name_that_a_block_source_blocks() {
+        let compiled = |id: &str, action, scope, inputs: u8| {
+            let mut compiler = blocklist::Compiler::new(blocklist::Reading {
+                action,
+                ..blocklist::Reading::default()
+            });
+            compiler
+                .read_body(b"example.test\n")
+                .expect("a body this test wrote");
+            let (rules, counts) = compiler.finish();
+            Arc::new(blocklist::Compiled {
+                id: blocklist::SourceId::new(id).expect("an id"),
+                rules,
+                scope,
+                counts,
+                inputs: blocklist::Checksum::new([inputs; 32]),
+            })
+        };
+        let ads = compiled(
+            "ads",
+            blocklist::Action::Block,
+            blocklist::Exceptions::Source,
+            21,
+        );
+        let fixes = compiled(
+            "fixes",
+            blocklist::Action::Allow,
+            blocklist::Exceptions::Global,
+            22,
+        );
+        assert_eq!(
+            fixes.rules.block_rules(),
+            0,
+            "an allow source blocks nothing"
+        );
+        let (ads_key, fixes_key) = (
+            blocklist::SourceKey::of(&ads),
+            blocklist::SourceKey::of(&fixes),
+        );
+        let held = blocklist::Sources::empty()
+            .with(Arc::clone(&ads))
+            .with(Arc::clone(&fixes));
+        let written = vec![
+            Group {
+                name: group("both"),
+                sources: vec![ads_key.clone(), fixes_key.clone()],
+                ..Group::default()
+            },
+            Group {
+                name: group("alone"),
+                sources: vec![ads_key],
+                ..Group::default()
+            },
+            Group {
+                name: group("only"),
+                sources: vec![fixes_key],
+                ..Group::default()
+            },
+        ];
+        assert!(tests_nothing(
+            &written[2],
+            &Blocking::default(),
+            &held,
+            RecordType::A
+        ));
+        assert!(!tests_nothing(
+            &written[0],
+            &Blocking::default(),
+            &held,
+            RecordType::A
+        ));
+
+        let mut clients = tadoru_core::Clients::default();
+        for (index, group) in written.iter().enumerate() {
+            let at = tadoru_core::GroupId::at(index + 1).expect("a small group list");
+            let client = clients
+                .add(
+                    ClientName::new(group.name.as_str()).expect("a group name is a client name"),
+                    at,
+                )
+                .expect("a small table");
+            let address = std::net::IpAddr::from([192, 0, 2, 10 + u8::try_from(index).unwrap()]);
+            clients
+                .claim_address(address, client)
+                .expect("one address once");
+        }
+        let service = service().with_sources(Arc::new(ArcSwap::from_pointee(held)));
+        service.reload(
+            1,
+            Settings {
+                clients: Arc::new(clients),
+                groups: Arc::new(Groups::new(Group::default(), written)),
+                zones: zoned(),
+                ..settings()
+            },
+        );
+
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+        let zone = RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1));
+        for (client, want) in [
+            ("192.0.2.10", zone.clone()),
+            ("192.0.2.11", RData::A(std::net::Ipv4Addr::UNSPECIFIED)),
+            ("192.0.2.12", zone),
+        ] {
+            let message = answer_as(&service, &query, client).await;
+            assert_eq!(message.answers[0].rdata, want, "{client}");
+        }
+
+        let search = |at: &str| {
+            let ask = SearchAsk {
+                name: name_of("example.test"),
+                qtype: RecordType::A,
+                client: SearchClient::Address(at.parse().expect("an address")),
+            };
+            match service.search(&ask) {
+                Searched::Found(search) => search,
+                Searched::NoClient => panic!("no client at {at}"),
+            }
+        };
+        let rule = |list: &str| SearchRule {
+            origin: state::telemetry::Origin::Source,
+            list: Some(list.to_owned()),
+            text: Some(String::from("*.example.test")),
+        };
+        let both = search("192.0.2.10");
+        assert_eq!(both.decision, Decision::Allowed(rule("fixes")));
+        let decides: Vec<(blocklist::Action, &SearchRule)> = both
+            .matches
+            .iter()
+            .filter(|entry| entry.effect == blocklist::Effect::Decides)
+            .map(|entry| (entry.action, &entry.rule))
+            .collect();
+        assert_eq!(decides, [(blocklist::Action::Allow, &rule("fixes"))]);
+        assert_eq!(
+            search("192.0.2.11").decision,
+            Decision::Blocked(rule("ads"))
         );
     }
 

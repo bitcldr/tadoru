@@ -2166,9 +2166,9 @@ async fn read_node(
         (
             status = 200,
             body = config::raw::Blocking,
-            description = "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
+            description = "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
             headers(("etag" = String, description = "The revision this answer is from, with its record. Send it back as If-Match to write against it")),
-            example = json!({"refresh_hours": 24, "min_refresh_minutes": 60, "mode": "zero", "block_v4": null, "block_v6": null, "answer_ttl_seconds": 2, "block_report": true, "cname_blocking": true, "canary": true, "private_relay": "allow", "bypass": [], "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null, "source": [{"id": "hagezi-pro", "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "path": null, "subtree": true, "exceptions": "source", "format": "auto", "refresh_hours": null, "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null}], "block": [{"name": "ads.example.com", "note": "the banner of the news site"}], "allow": [], "regex": []}),
+            example = json!({"refresh_hours": 24, "min_refresh_minutes": 60, "mode": "zero", "block_v4": null, "block_v6": null, "answer_ttl_seconds": 2, "block_report": true, "cname_blocking": true, "canary": true, "private_relay": "allow", "bypass": [], "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null, "source": [{"id": "hagezi-pro", "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "path": null, "action": null, "subtree": true, "exceptions": "source", "format": "auto", "refresh_hours": null, "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null}], "block": [{"name": "ads.example.com", "note": "the banner of the news site"}], "allow": [], "regex": []}),
         ),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and reading the generation failed"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -8498,6 +8498,52 @@ mod tests {
         };
         let health = blocking_health(&blocking, changed.sources());
         assert_eq!(health.empty[0].state, Some(AttemptState::Refused));
+    }
+
+    /// A working allow source is `ok` in the health, and its row counts its allow rules and says
+    /// `allow`. The source comes from the key of the file, and its body of plain names compiles to
+    /// allow rules alone. Break: count block rules in `report_of` or in `blocking_health`, or write
+    /// `block` on the row.
+    #[test]
+    fn a_working_allow_source_serves_in_the_health() {
+        let file = config::blocking::Blocking::from_text(
+            "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example.com/a\"\n\
+             action = \"allow\"\n",
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
+        )
+        .expect("a checked file");
+        let source = &file.sources()[0];
+        let mut compiler = blocklist::Compiler::new(source.reading());
+        compiler
+            .read_body(b"ok.example.org\nfine.example.org\n")
+            .expect("a body of names");
+        let (rules, counts) = compiler.finish();
+        assert_eq!(rules.block_rules(), 0, "an allow source blocks nothing");
+        let held = blocklist::Sources::empty().with(std::sync::Arc::new(blocklist::Compiled {
+            id: source.id().clone(),
+            rules,
+            scope: source.scope(),
+            counts,
+            inputs: source.inputs(),
+        }));
+        let records = blocklist::record::Records::new();
+
+        let row = report_of(source, &held, &records);
+        assert_eq!(row.action, SourceAction::Allow);
+        assert_eq!(row.state, SourceReportState::Ok);
+        assert_eq!(row.serving.as_ref().map(|serving| serving.rules), Some(2));
+        assert_eq!(serde_json::to_value(&row).unwrap()["action"], "allow");
+
+        let blocking = Blocking {
+            held: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(held)),
+            records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(records)),
+            refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            refresher: None,
+        };
+        let health = blocking_health(&blocking, file.sources());
+        assert!(health.ok, "{health:?}");
+        assert_eq!(health.serving, 1);
+        assert!(health.empty.is_empty());
     }
 
     /// A block source counts its block rules alone, in the row and in the health, as before a
