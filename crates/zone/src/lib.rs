@@ -104,7 +104,8 @@ pub use stub_set::{
 };
 pub use transfer::{Requester, TransferRule, TransferRules};
 pub use update::{
-    Applied, Change, Ignored, MAX_UPDATE_RECORDS, TimeChangeError, Times, TimesError, UpdateError,
+    Applied, Change, Ignored, MAX_UPDATE_RECORDS, NotesError, TimeChangeError, Times, TimesError,
+    UpdateError,
 };
 pub use witness::{
     Judgment, MovePlan, MoveReason, MoveStep, RowState, ThawStop, WitnessError, WitnessStop,

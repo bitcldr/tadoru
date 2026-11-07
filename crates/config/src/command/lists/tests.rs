@@ -396,6 +396,68 @@ fn a_change_of_times_alone_keeps_the_list() {
     );
 }
 
+/// A change of notes alone keeps the serial and the content that the digest covers, so its
+/// journal publish keeps the list itself, the same value (ADR-334 point 3). No writer of the
+/// applier makes one yet, so the test gives the helper a frame of notes that
+/// `Transaction::change` writes from a change, as the record change will (task 14 of
+/// `11-console-parity/01-zone-editing.md`). The control: an update that adds a name adds one
+/// difference. Break: hash the comment of each record into `Zone::transferable`, and the list
+/// meets another content at its serial, which empties it.
+#[test]
+fn a_change_of_notes_alone_keeps_the_list() {
+    let (_dir, manager, live) = kept();
+    let prime = update_of("example.test", &[("p", 50, true)]);
+    manager
+        .submit_update(sent("u0", "example-test", prime), 200)
+        .unwrap();
+    let list = list_at(&live.load().zones, "example-test").unwrap();
+    let held = serials(&live, "example-test").unwrap();
+    let snapshot = live.snapshot();
+    let base = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.origin() == Origin::Operator && zone.id() == &example())
+        .unwrap();
+    let name = Name::from_text("p.example.test").unwrap();
+    let record = base
+        .holds()
+        .find(|record| record.name == name)
+        .unwrap()
+        .clone();
+    let noted = zone::journal::Noted {
+        record: record.clone(),
+        notes: zone::Notes::new(zone::RecordComment::new("a note"), None),
+    };
+    let change = zone::Change::default().with_notes(vec![noted]).unwrap();
+    let serial = base.soa().serial;
+    let frame =
+        zone::journal::Transaction::change(2, (serial, serial), 1, [0; 16], &change).unwrap();
+    let noted = base.replay(&frame).unwrap();
+    assert_eq!(
+        noted.comment_of(&record).map(|c| c.as_str()),
+        Some("a note")
+    );
+    let after = snapshot.zones.with_zone(noted).unwrap();
+    let how = PublishedAs::Journal {
+        id: &example(),
+        base,
+        change: &change,
+    };
+    let listed = manager.with_lists(&after, how).unwrap();
+    live.publish_zones(Arc::new(listed.zones), |_| {});
+    assert_eq!(zone_of(&live, "example-test").soa().serial, serial);
+    assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
+    let control = update_of("example.test", &[("u", 77, true)]);
+    manager
+        .submit_update(sent("u1", "example-test", control), 300)
+        .unwrap();
+    assert_eq!(
+        serials(&live, "example-test").unwrap().len(),
+        held.len() + 1,
+        "the control"
+    );
+}
+
 /// A change of records adds one difference at the owners of its lists: an add of `h0`, a removal
 /// of `h05`, and `h06` turned off, which a transfer no longer sends. The strict apply of the copy
 /// at the serial before gives the zone after. The control: a change with a stale `If-Match` is

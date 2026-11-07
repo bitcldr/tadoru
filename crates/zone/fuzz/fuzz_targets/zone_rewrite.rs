@@ -66,6 +66,29 @@
 //!   comment has no mark and a later word starting `;refreshed=`, as the reader cuts the comment
 //!   and as a space, a tab or a CR delimit its words. A mark there would make that word a second
 //!   one, so `apply` gives `Canonical` there, and never a text.
+//!
+//! The notes of a record (ADR-334 points 1 and 4, task 9 of `11-console-parity/01-zone-editing.md`):
+//! where the change part starts with the byte 0xB1, the next byte says whether the zone has
+//! `record_expiry` (its low bit), and the steps are four bytes, as after 0xA2, with the steps of
+//! time. A step whose first byte has its high bit clear and bit 6 set is a step of notes. It takes
+//! the served or `;off` record that its second byte chooses, but the SOA, and its third byte keeps,
+//! clears or sets its comment (bits 0 and 1), from a list of hard comments that the fourth byte
+//! chooses or as a text of the step, and keeps, clears or sets its expiry time (bits 2 and 3),
+//! from the fourth and the third bytes. The text is read with the key, and so is the text that
+//! `apply` writes (review EX-A-004). The target keeps a model of the notes of its own: a step sets
+//! the notes of its record, a removal drops them, and a new lifetime, a turn off and a turn on
+//! keep them, by the identity of the record. The change states the notes of each record whose
+//! model differs from the zone, as a frame does, and it then holds:
+//!
+//! - the replayed zone has the notes of the model, by record;
+//! - the text that `apply` wrote reads back with the notes of the replayed zone, and with its
+//!   comment of the SOA, in every format of input;
+//! - without the key, a step that sets an expiry time builds a change that `apply` refuses with
+//!   `Canonical`, because the reader of that text reads the mark as comment, and the step is
+//!   passed over;
+//! - `Canonical` comes for a change of notes only where the replayed zone holds a record with a
+//!   mark whose comment has a word that would read as a second mark (`Zone::respaced`), which the
+//!   export writes with a space after its `;`. A text never comes there.
 
 #![no_main]
 
@@ -73,10 +96,10 @@ use std::collections::HashMap;
 
 use dns_proto::{Name, RData, Record, RecordType, Ttl, TxtData};
 use libfuzzer_sys::fuzz_target;
-use zone::journal::Transaction;
+use zone::journal::{Noted, Transaction};
 use zone::{
-    Change, Files, Refreshed, Rewrite, Zone, ZoneId, ZoneWarning, crlf_escapes_for_fuzzing,
-    marks_for_fuzzing,
+    Change, Expiry, Files, Notes, RecordComment, Refreshed, Rewrite, Zone, ZoneId, ZoneWarning,
+    crlf_escapes_for_fuzzing, marks_for_fuzzing,
 };
 
 /// The oracle of a backslash right before a CRLF line end, shared with `zone_read`.
@@ -92,6 +115,86 @@ const MAX_TEXT: usize = 64 * 1024;
 
 /// The first byte of the change part of an input whose steps are four bytes, with steps of time.
 const WITH_TIMES: u8 = 0xA2;
+
+/// The first byte of the change part of an input whose steps are four bytes, with steps of time
+/// and of notes, after a byte that says whether the zone has `record_expiry`.
+const WITH_NOTES: u8 = 0xB1;
+
+/// The comments that a step of notes chooses from: text that reads as a mark right after a `;`,
+/// a word of a mark that may not follow a mark, a backslash at the end, a CR inside, and letters
+/// past ASCII.
+const COMMENTS: [&str; 8] = [
+    "the web",
+    "refreshed=x",
+    "expires=2026-12-01T00:00:00Z",
+    "see ;refreshed=2020-01-01T00:00:00Z",
+    "a ;expires=2026-12-01T00:00:00Z",
+    "ends in \\",
+    "a\rb",
+    "été ;off x",
+];
+
+/// The notes of each record by its key, as the model of the target holds them: a comment and an
+/// expiry time.
+type Model = HashMap<Key, (Option<String>, Option<u64>)>;
+
+/// The notes of `zone`, by key, sorted.
+fn notes_in(zone: &Zone) -> Vec<(Key, Option<String>, Option<u64>)> {
+    let mut all: Vec<_> = zone
+        .notes()
+        .into_iter()
+        .map(|(record, notes)| {
+            let comment = notes.comment().map(|comment| comment.as_str().to_owned());
+            (key(record), comment, notes.expiry().map(Expiry::get))
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+/// `model` for the records of `held` alone, sorted, as `notes_in` gives them.
+fn kept_notes(model: &Model, held: &[Record<'static>]) -> Vec<(Key, Option<String>, Option<u64>)> {
+    let mut all: Vec<_> = held
+        .iter()
+        .filter_map(|record| {
+            let (comment, expiry) = model.get(&key(record))?.clone();
+            (comment.is_some() || expiry.is_some()).then(|| (key(record), comment, expiry))
+        })
+        .collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// `change` with a note of each record of `held` whose notes in `model` differ from those of
+/// `zone`, as a frame states them: the notes of the model, or none for a clear.
+fn with_notes(change: Change, zone: &Zone, held: &[Record<'static>], model: &Model) -> Change {
+    let mut noted = Vec::new();
+    for record in held {
+        let wanted = model.get(&key(record)).cloned().unwrap_or_default();
+        let had = zone.notes_of(record).map(|notes| {
+            let comment = notes.comment().map(|comment| comment.as_str().to_owned());
+            (comment, notes.expiry().map(Expiry::get))
+        });
+        if had.unwrap_or_default() == wanted {
+            continue;
+        }
+        let comment = wanted
+            .0
+            .as_deref()
+            .map(|text| RecordComment::new(text).expect("a comment of the list stands as it is"));
+        let expiry = wanted
+            .1
+            .map(|seconds| Expiry::new(seconds).expect("a time in range"));
+        noted.push(Noted {
+            record: record.clone(),
+            notes: Notes::new(comment, expiry),
+        });
+    }
+    change
+        .with_notes(noted)
+        .expect("one note per record, none of the SOA")
+}
 
 /// The last moment that a `;refreshed=` mark can hold, 9999-12-31T23:59:59Z (ADR-156 point 5).
 const LAST_TIME: u64 = 253_402_300_799;
@@ -430,9 +533,10 @@ fn written(record: &Record<'_>) -> Written {
 /// a space, a tab or a CR delimit them, that starts `;refreshed=`. A mark in front of it would make
 /// it a second mark, so `apply` gives `Canonical` for a time on such a record. The comment is the
 /// one the reader found, so a `;` inside quotes opens none.
-fn later_marks(text: &str, apex: &Name<'_>) -> (Vec<Written>, Vec<Written>) {
+fn later_marks(text: &str, apex: &Name<'_>, on: bool) -> (Vec<Written>, Vec<Written>) {
     const MARK: &str = ";refreshed=";
-    let Some(seen) = marks_for_fuzzing(&Files::one(text), apex) else {
+    const EXPIRES: &str = ";expires=";
+    let Some(seen) = marks_for_fuzzing(&Files::one(text).with_record_expiry(on), apex) else {
         return (Vec::new(), Vec::new());
     };
     let blank = |letter: char| matches!(letter, ' ' | '\t' | '\r');
@@ -446,7 +550,10 @@ fn later_marks(text: &str, apex: &Name<'_>) -> (Vec<Written>, Vec<Written>) {
                 .as_ref()
                 .and_then(|span| text.get(span.clone()))
                 .and_then(|comment| comment.strip_prefix(';'))
-                .is_some_and(|rest| rest.split(blank).any(|word| word.starts_with(MARK)));
+                .is_some_and(|rest| {
+                    rest.split(blank)
+                        .any(|word| word.starts_with(MARK) || (on && word.starts_with(EXPIRES)))
+                });
         match has_later {
             true => later.push(written(record)),
             false => other.push(written(record)),
@@ -470,15 +577,19 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let steps = parts.next().unwrap_or_default();
-    let (timed, steps, width) = match steps.split_first() {
-        Some((&WITH_TIMES, rest)) => (true, rest, 4),
-        _ => (false, steps, 3),
+    let (timed, noting, on, steps, width) = match steps.split_first() {
+        Some((&WITH_TIMES, rest)) => (true, false, false, rest, 4),
+        Some((&WITH_NOTES, rest)) => match rest.split_first() {
+            Some((flags, rest)) => (true, true, flags & 1 == 1, rest, 4),
+            None => (true, true, false, rest, 4),
+        },
+        _ => (false, false, false, steps, 3),
     };
     let (Some(apex), Ok(id)) = (Name::from_text("home.arpa"), ZoneId::new("fuzzed")) else {
         return;
     };
-    let Ok((zone, document)) = Zone::read_document(id.clone(), apex.clone(), &Files::one(text))
-    else {
+    let files = Files::one(text).with_record_expiry(on);
+    let Ok((zone, document)) = Zone::read_document(id.clone(), apex.clone(), &files) else {
         return;
     };
     let warned = zone
@@ -501,7 +612,79 @@ fuzz_target!(|data: &[u8]| {
     let mut by = 1u32;
     let mut replayed = None;
     let mut times: Times = times_in(&zone).into_iter().collect();
+    let mut model: Model = notes_in(&zone)
+        .into_iter()
+        .map(|(key, comment, expiry)| (key, (comment, expiry)))
+        .collect();
+    // The change from the zone to `after` and `after_off`, with the times of `times` and, where
+    // the input notes, the notes of `model`.
+    let build =
+        |after: &[Record<'static>], after_off: &[Record<'static>], times: &Times, model: &Model| {
+            let change = change_with_off((&base, after), (&base_off, after_off));
+            let change = match timed {
+                true => with_times(change, &zone, after, times)
+                    .expect("the times of records that the change adds"),
+                false => change,
+            };
+            match noting {
+                true => {
+                    let held: Vec<Record<'static>> =
+                        after.iter().chain(after_off).cloned().collect();
+                    with_notes(change, &zone, &held, model)
+                }
+                false => change,
+            }
+        };
     for (at, step) in steps.chunks_exact(width).take(MAX_STEPS).enumerate() {
+        if noting && step[0] & 0xC0 == 0x40 {
+            let held: Vec<&Record<'static>> = records
+                .iter()
+                .chain(&off)
+                .filter(|record| record.record_type() != RecordType::SOA)
+                .collect();
+            let Some(&chosen) = held.get(usize::from(step[1]) % held.len().max(1)) else {
+                continue;
+            };
+            let mut candidate = model.clone();
+            let (mut comment, mut expiry) =
+                candidate.get(&key(chosen)).cloned().unwrap_or_default();
+            match step[2] % 4 {
+                0 => {}
+                1 => comment = None,
+                2 => comment = Some(COMMENTS[usize::from(step[3]) % COMMENTS.len()].to_owned()),
+                _ => comment = Some(format!("note {at}")),
+            }
+            match (step[2] >> 2) % 4 {
+                0 => {}
+                1 => expiry = None,
+                _ => {
+                    let time = time_of_step(step[3], step[2]);
+                    if time > LAST_TIME {
+                        assert_eq!(Expiry::new(time), None, "an expiry time past the range");
+                        continue;
+                    }
+                    expiry = Some(time);
+                }
+            }
+            candidate.insert(key(chosen), (comment, expiry));
+            let after = with_serial(&records, serial, by);
+            let change = build(&after, &off, &times, &candidate);
+            if !on && expiry.is_some() {
+                // The reader of a text without the key reads the mark as comment.
+                assert_eq!(
+                    document.apply(&change),
+                    Err(Rewrite::Canonical),
+                    "an expiry time went into a text without the key"
+                );
+                continue;
+            }
+            let tx = transaction(&change, serial, serial.wrapping_add(by));
+            if let Ok(next) = zone.replay(&tx) {
+                model = candidate;
+                replayed = Some((change, next));
+            }
+            continue;
+        }
         if timed && step[0] & 0x80 != 0 {
             let served: Vec<&Record<'static>> = records.iter().collect();
             let Some(&chosen) = served.get(usize::from(step[1]) % served.len().max(1)) else {
@@ -554,9 +737,7 @@ fuzz_target!(|data: &[u8]| {
                 false => candidate_times.insert(key(chosen), time),
             };
             let after = with_serial(&records, serial, by);
-            let change = change_with_off((&base, &after), (&base_off, &off));
-            let change = with_times(change, &zone, &after, &candidate_times)
-                .expect("the times of records that the change adds");
+            let change = build(&after, &off, &candidate_times, &model);
             let tx = transaction(&change, serial, serial.wrapping_add(by));
             if let Ok(next) = zone.replay(&tx) {
                 times = candidate_times;
@@ -585,19 +766,26 @@ fuzz_target!(|data: &[u8]| {
             stepped((&records, &off), at, step).unwrap_or_else(|| (records.clone(), off.clone()));
         let candidate_by = by + more;
         let after = with_serial(&candidate, serial, candidate_by);
-        let change = change_with_off((&base, &after), (&base_off, &candidate_off));
         // The times go with the records that stay. A record whose set took a new lifetime keeps
-        // its time, by its key; a record turned on or new has none until a step of time.
-        let change = match timed {
-            true => with_times(change, &zone, &after, &times)
-                .expect("the times of records that the change adds"),
-            false => change,
-        };
+        // its time, by its key; a record turned on or new has none until a step of time. The
+        // notes go with the records that stay, served or off, by their key.
+        let candidate_model: Model = model
+            .iter()
+            .filter(|(held, _)| {
+                candidate
+                    .iter()
+                    .chain(&candidate_off)
+                    .any(|record| key(record) == **held)
+            })
+            .map(|(held, notes)| (held.clone(), notes.clone()))
+            .collect();
+        let change = build(&after, &candidate_off, &times, &candidate_model);
         let tx = transaction(&change, serial, serial.wrapping_add(candidate_by));
         if let Ok(next) = zone.replay(&tx) {
             records = candidate;
             off = candidate_off;
             by = candidate_by;
+            model = candidate_model;
             replayed = Some((change, next));
             // A record that left the served records, removed or turned off, loses its time.
             times.retain(|held, _| records.iter().any(|record| key(record) == *held));
@@ -650,13 +838,32 @@ fuzz_target!(|data: &[u8]| {
             "the replay is not the model of the times: {change:?}"
         );
     }
+    let held: Vec<Record<'static>> = records.iter().chain(&off).cloned().collect();
+    if noting {
+        assert_eq!(
+            notes_in(&after),
+            kept_notes(&model, &held),
+            "the replay is not the model of the notes: {change:?}"
+        );
+    }
+    // A record with a mark whose comment has a word that would read as a second mark: no line
+    // holds the comment as it stands, so `apply` gives way to the export.
+    let respaced = !after.respaced().is_empty();
     // A comment with no mark whose later word starts `;refreshed=` takes no mark, because the mark
     // would make that word a second one: the one `Canonical` of a valid change of times, and only
     // where the change gives a time to the record of such a line.
-    let (later, other) = later_marks(text, &apex);
+    let (later, other) = later_marks(text, &apex, on);
+    // The records of a note take their comment from it, so their later words are those of the
+    // note: `respaced` judges them.
+    let noted: Vec<Key> = change
+        .notes()
+        .iter()
+        .map(|noted| key(&noted.record))
+        .collect();
     let timed: Vec<Written> = change
         .times()
         .iter()
+        .filter(|(record, _)| !noted.contains(&key(record)))
         .map(|(record, _)| written(record))
         .collect();
     let result = match document.apply(&change) {
@@ -668,14 +875,20 @@ fuzz_target!(|data: &[u8]| {
                     .all(|record| !later.contains(record) || other.contains(record)),
                 "a mark went in front of a later word of a mark: {result:?}"
             );
+            assert!(
+                !respaced,
+                "a comment that reads as a mark went after one: {result:?}"
+            );
             result
         }
+        Err(Rewrite::Canonical) if respaced => return,
         Err(Rewrite::Canonical) if timed.iter().any(|record| later.contains(record)) => return,
         Err(_) => panic!("no text for {change:?}"),
     };
-    let read = Zone::read(id, apex, &result).unwrap_or_else(|refused| {
-        panic!("the text that apply wrote is refused: {refused}\n{result:?}")
-    });
+    let read = Zone::read_files(id, apex, &Files::one(&result).with_record_expiry(on))
+        .unwrap_or_else(|refused| {
+            panic!("the text that apply wrote is refused: {refused}\n{result:?}")
+        });
     assert!(
         !read
             .warnings()
@@ -705,5 +918,17 @@ fuzz_target!(|data: &[u8]| {
         times_in(&read),
         times_in(&after),
         "the text does not hold the times of the changed zone: {result:?}"
+    );
+    // And the notes, read back with the key of the zone (review EX-A-004), and the comment of the
+    // SOA, which the zone carries apart (review NW-002).
+    assert_eq!(
+        notes_in(&read),
+        notes_in(&after),
+        "the text does not hold the notes of the changed zone: {result:?}"
+    );
+    assert_eq!(
+        read.soa_comment().map(RecordComment::as_str),
+        after.soa_comment().map(RecordComment::as_str),
+        "the text does not hold the comment of the SOA: {result:?}"
     );
 });

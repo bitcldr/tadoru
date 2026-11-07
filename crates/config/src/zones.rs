@@ -1798,7 +1798,9 @@ fn identity(record: &dns_proto::Record<'_>) -> (Vec<u8>, u16, Vec<u8>, u32) {
 /// The times go with it, in the forms of the frames (ADR-156, A2b-4): each added record, a new one,
 /// one of a new lifetime or one turned on, with its time in `after` where it has one; and each
 /// record that both serve as written whose time differs, as an add alone with its time in `after`,
-/// or none for a clear. So the text of a checkpoint writes the time of each record of `after`.
+/// or none for a clear. So the text of a checkpoint writes the time of each record of `after`. The
+/// notes go with it too, a note for each record of `after` whose notes differ by its identity
+/// ([`zone::Zone::noted_to`]), so the text keeps the notes of `after` in place (rule 11).
 fn change_between(before: &Zone, after: &Zone) -> zone::Change {
     let ids = |records: &mut dyn Iterator<Item = &dns_proto::Record<'static>>| {
         records
@@ -1841,9 +1843,18 @@ fn change_between(before: &Zone, after: &Zone) -> zone::Change {
     // Each added record is once in `added`, and `after` holds no time on its SOA, so the times
     // hold to the rules of `with_times`. A change that they did not fit would write no time, and
     // the text would then not read as `after`, so the checkpoint takes the export.
-    match zone::Times::new(times).and_then(|times| change.clone().with_times(times)) {
+    let change = match zone::Times::new(times).and_then(|times| change.clone().with_times(times)) {
         Ok(timed) => timed,
         Err(_) => change,
+    };
+    // The notes of each record whose notes `after` changed, or cleared (ADR-334 point 4). The zone
+    // holds no note of its SOA and one note per identity, so they hold to the rules of
+    // `with_notes`. Notes that they did not fit would be written by no line, and the text would
+    // then not read as `after`, so the checkpoint takes the export.
+    let noted = before.noted_to(after);
+    match noted.is_empty() {
+        true => change,
+        false => change.clone().with_notes(noted).unwrap_or(change),
     }
 }
 
@@ -1852,9 +1863,9 @@ fn change_between(before: &Zone, after: &Zone) -> zone::Change {
 /// its comment and its expiry time, and the same comment of the SOA (ADR-334 points 1 and 2). A
 /// kept line keeps an `;expires=` mark that a note of the journal cleared, and the record would go
 /// at a time that was removed, so that text gives way too (review EX-A-001). A kept text can hold a comment that the head
-/// dropped, as after a record removed and added again in two frames, or lose one that the head
-/// keeps, as a line that `Document::apply` writes anew. Either gives way to the export (reviews
-/// CR-002, CR-A-001). Each comment compares as the export writes it
+/// dropped, or lose one that the head keeps, where the change of the checkpoint does not carry
+/// the notes that the head changed. Either gives way to the export (reviews CR-002, CR-A-001).
+/// Since rule 11, the change carries them, and `Document::apply` writes them in place. Each comment compares as the export writes it
 /// ([`zone::Zone::comment_as_written`]), so a word `;refreshed=` that the export writes as
 /// `; refreshed=` after a mark reads back as the same comment (decision 269). For the checkpoint alone: a thaw, a rollback and the warning of a serial
 /// that stays compare records, and a change of times alone is no change of records for them.
@@ -3940,9 +3951,12 @@ pub(crate) mod tests {
     }
 
     /// `head` as the zone `at_files` with the change between the two replayed, or `head` where the
-    /// replay does not give its records.
+    /// replay does not give its records. The change carries no note, so the records that stay keep
+    /// the notes of the files, as a change of records keeps them.
     fn replayed(at_files: &zone::Zone, head: &zone::Zone) -> zone::Zone {
-        let change = change_between(at_files, head);
+        let change = change_between(at_files, head)
+            .with_notes(Vec::new())
+            .unwrap();
         let serials = (at_files.soa().serial, head.soa().serial);
         zone::journal::Transaction::change(1, serials, 1, [0; 16], &change)
             .ok()
@@ -4097,8 +4111,9 @@ pub(crate) mod tests {
     /// another case is the record of its `;off` line by the identity of a record of a set. The
     /// change between the files and the head names it, and its transaction turns it on (OF1-001).
     /// The record keeps the comment of its `;off` line, and `Document::apply` writes its line anew
-    /// without it, so the checkpoint writes the export, which keeps it (review CR-002). Writing it
-    /// in place is task 9 of `11-console-parity/01-zone-editing.md`.
+    /// with it, as the replay keeps the notes of its identity (rule 11, review CR-002), so the
+    /// checkpoint keeps the layout. Break: carry no notes in `Document::carried`, and the line
+    /// comes without its comment, so the export comes.
     #[test]
     fn a_checkpoint_turns_on_a_record_by_its_identity() {
         let files_text = format!(
@@ -4113,13 +4128,15 @@ pub(crate) mod tests {
             WWW 61 IN A 192.0.2.7\n\
             mx IN MX 10 mail.example.test.\n";
         let (text, at_head) = rewrite(&files, head);
-        let Some(Rewritten::Whole(text)) = text else {
+        let Some(Rewritten::Kept(text)) = text else {
             panic!("the kept text loses the comment of the record turned on: {text:?}");
         };
-        assert!(!text.contains(";off"), "{text}");
-        assert!(
-            text.contains("\nWWW 61 IN A   192.0.2.7 ; the old one\n"),
-            "{text}"
+        assert_eq!(
+            text,
+            format!(
+                "{}WWW 61 IN A 192.0.2.7 ; the old one\nmx 300 IN MX 10 mail.example.test.\n",
+                FILES.replace("( 1 ", "( 3 ")
+            )
         );
         assert!(reads_as(&files, &text, &at_head), "{text}");
 
@@ -4481,12 +4498,12 @@ pub(crate) mod tests {
     }
 
     /// A record that one frame removes and a later one adds again has lost its comment, as the
-    /// replay one by one gives it (ADR-334 point 1), though the file still holds its old line. A
-    /// kept text would bring the comment back, so the checkpoint compares the notes and writes the
-    /// export. It reads back with no comment on the record, and keeps the comments of the others.
-    /// The bound that it gives holds the zone that the text reads back as (review CR-A-001).
-    /// Break: compare no notes in `same_checkpoint_state`, and the kept text brings the comment
-    /// back.
+    /// replay one by one gives it (ADR-334 point 1), though the file still holds its old line. The
+    /// change of the checkpoint clears its notes, so the kept text takes the comment away in place
+    /// (rule 11). It reads back with no comment on the record, and keeps the comments of the
+    /// others. The bound that it gives holds the zone that the text reads back as (review
+    /// CR-A-001). Break: give the change no notes in `change_between`, and the kept text brings
+    /// the comment back, so the export comes.
     #[test]
     fn a_comment_that_the_journal_dropped_does_not_come_back_at_the_checkpoint() {
         let files_text = format!("{FILES}www IN A 192.0.2.80 ; the web\n");
@@ -4500,9 +4517,13 @@ pub(crate) mod tests {
             checkpoint_text(Path::new(""), &checkpoint_id(), &files, &at_head, u64::MAX)
                 .unwrap()
                 .unwrap();
-        let Rewritten::Whole(text) = text else {
-            panic!("the kept text brings the comment back: {text:?}");
+        let Rewritten::Kept(text) = text else {
+            panic!("the comment does not go in place: {text:?}");
         };
+        assert_eq!(
+            text,
+            format!("{}www IN A 192.0.2.80\n", FILES.replace("( 1 ", "( 3 "))
+        );
         let read = read_back(&files, &text);
         assert_eq!(read.comment_of(&www), None, "{text}");
         assert_eq!(
@@ -4567,11 +4588,127 @@ pub(crate) mod tests {
         assert!(log.contains("www.example.test."), "{log}");
     }
 
+    /// The note of `record` to `comment`, or none for a clear.
+    fn note(record: &dns_proto::Record<'static>, comment: Option<&str>) -> zone::journal::Noted {
+        zone::journal::Noted {
+            record: record.clone(),
+            notes: zone::Notes::new(comment.and_then(zone::RecordComment::new), None),
+        }
+    }
+
+    /// A checkpoint after a frame of notes writes them into the lines of their records, and keeps
+    /// every other byte: a comment changed, a comment set on an `;off` line, a comment set on a
+    /// line with none, and a comment cleared. The text reads back as the head. Break: give the
+    /// change no notes in `change_between`, and the kept text keeps the comments of the files, so
+    /// the export comes.
+    #[test]
+    fn a_checkpoint_writes_the_notes_of_the_head_in_place() {
+        let files_text = format!(
+            "{FILES};off tv IN A 192.0.2.11\nwww IN A 192.0.2.80\nnas IN A 192.0.2.10   ; lease\n"
+        );
+        let files = checkpoint_parts(&files_text, &[]);
+        let at_files = one(Path::new(""), &checkpoint_id(), &files).unwrap();
+        let notes = vec![
+            note(named(&at_files, "ns"), Some("the name server")),
+            note(named(&at_files, "tv"), Some("off for now")),
+            note(named(&at_files, "www"), Some("the web")),
+            note(named(&at_files, "nas"), None),
+        ];
+        let at_head = moved(
+            &at_files,
+            change(Vec::new(), Vec::new(), Vec::new())
+                .with_notes(notes)
+                .unwrap(),
+        );
+        let (text, _) =
+            checkpoint_text(Path::new(""), &checkpoint_id(), &files, &at_head, u64::MAX)
+                .unwrap()
+                .unwrap();
+        let want = "$TTL 300\n; the house\n\
+            @   IN SOA ns.example.test. admin.example.test. ( 2 3600 600 604800 300 )\n\
+            @   IN NS  ns.example.test.\n\
+            ns  IN A   192.0.2.1 ; the name server\n\
+            old IN A   192.0.2.9\n\
+            ;off tv IN A 192.0.2.11 ; off for now\n\
+            www IN A 192.0.2.80 ; the web\n\
+            nas IN A 192.0.2.10\n";
+        assert_eq!(text, Rewritten::Kept(want.to_string()));
+        assert!(same_checkpoint_state(&read_back(&files, want), &at_head));
+    }
+
+    /// A checkpoint whose kept text cannot hold a note falls back to the export, and the export
+    /// keeps every comment of a record: of the SOA, of a served record, of an `;off` line, and the
+    /// new comment, which has a word of a mark after the time of its record and goes out as
+    /// `; refreshed=` with its warning (decision 269). The text reads back as the head. Break: let
+    /// `Document::as_written` give the comment as `after_a_mark` writes it, and the kept text holds
+    /// it with no warning.
+    #[test]
+    fn a_checkpoint_that_falls_back_to_the_export_keeps_every_comment() {
+        let files_text = format!(
+            "{};off old IN A 192.0.2.9 ; the old one\nwww IN A 192.0.2.80 ;refreshed=2026-10-01T00:00:00Z\n",
+            FILES
+                .replace(
+                    "( 1 3600 600 604800 300 )",
+                    "( 1 3600 600 604800 300 ) ; authority"
+                )
+                .replace("old IN A   192.0.2.9\n", "")
+        );
+        let files = checkpoint_parts(&files_text, &[]);
+        let at_files = one(Path::new(""), &checkpoint_id(), &files).unwrap();
+        let www = named(&at_files, "www").clone();
+        let at_head = moved(
+            &at_files,
+            change(Vec::new(), Vec::new(), Vec::new())
+                .with_notes(vec![note(&www, Some("see ;refreshed=x"))])
+                .unwrap(),
+        );
+        let mut result = None;
+        let log = logged(|| {
+            result = Some(checkpoint_text(
+                Path::new(""),
+                &checkpoint_id(),
+                &files,
+                &at_head,
+                u64::MAX,
+            ));
+        });
+        let (text, _) = result.unwrap().unwrap().expect("the export reads back");
+        let Rewritten::Whole(text) = text else {
+            panic!("a kept text holds the comment after the mark: {text:?}");
+        };
+        let read = read_back(&files, &text);
+        let comment = |zone: &zone::Zone, owner: &str| {
+            zone.comment_of(named(zone, owner))
+                .map(|c| c.as_str().to_owned())
+        };
+        assert_eq!(
+            comment(&read, "ns").as_deref(),
+            Some("the server"),
+            "{text}"
+        );
+        assert_eq!(
+            comment(&read, "old").as_deref(),
+            Some("the old one"),
+            "{text}"
+        );
+        assert_eq!(
+            comment(&read, "www").as_deref(),
+            Some("see ; refreshed=x"),
+            "{text}"
+        );
+        assert_eq!(read.soa_comment().map(|c| c.as_str()), Some("authority"));
+        assert!(same_checkpoint_state(&read, &at_head));
+        assert_eq!(
+            log.matches("so the checkpoint writes the word as").count(),
+            1,
+            "{log}"
+        );
+    }
+
     /// A record of several lines with its comment after the `)`, turned off. The head keeps the
-    /// comment of the record turned off, and a text that writes its `;off` line anew has none, so
-    /// the checkpoint writes the export, which keeps the comment on the `;off` line (review
-    /// CR-A-002). Break: compare no notes in `same_checkpoint_state`, and the kept text loses the
-    /// comment.
+    /// comment of the record turned off, and the kept text writes its `;off` line anew with that
+    /// comment, carried from the line that went (rule 11, review CR-A-002). Break: carry no notes
+    /// in `Document::carried`, and the export comes.
     #[test]
     fn a_record_of_several_lines_turned_off_keeps_its_comment_at_the_checkpoint() {
         let files_text = format!("{FILES}txt IN TXT ( \"one\"\n\t\"two\" ) ; the set\n");
@@ -4590,9 +4727,16 @@ pub(crate) mod tests {
             checkpoint_text(Path::new(""), &checkpoint_id(), &files, &at_head, u64::MAX)
                 .unwrap()
                 .unwrap();
-        let text = match text {
-            Rewritten::Kept(text) | Rewritten::Whole(text) => text,
+        let Rewritten::Kept(text) = text else {
+            panic!("the kept text loses the comment of the record turned off: {text:?}");
         };
+        assert_eq!(
+            text,
+            format!(
+                "{};off txt 300 IN TXT \"one\" \"two\" ; the set\n",
+                FILES.replace("( 1 ", "( 2 ")
+            )
+        );
         let read = read_back(&files, &text);
         assert_eq!(read.turned_off().len(), 1, "{text}");
         assert_eq!(

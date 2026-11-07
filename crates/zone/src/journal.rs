@@ -324,7 +324,8 @@ impl Transaction {
     /// added off. Only an `Addition::New` takes a refresh time, the one that `change.times` holds
     /// for that record (ADR-156). A record turned on or added off has none, so a change that gives
     /// one a time, or gives a time to a record that it does not add, is refused with
-    /// [`JournalError::TimeUnwritten`] rather than written without it (B3C-003).
+    /// [`JournalError::TimeUnwritten`] rather than written without it (B3C-003). The notes of
+    /// `change` are the notes of the frame, in their order (ADR-334 point 4).
     pub fn change(
         sequence: u64,
         (serial_before, serial_after): (u32, u32),
@@ -431,7 +432,7 @@ impl Transaction {
             command,
             removed: removals.collect(),
             added: additions.collect(),
-            noted: Vec::new(),
+            noted: change.notes.clone(),
         })
     }
 
@@ -4381,6 +4382,7 @@ mod tests {
             off_removed: vec![host(2), host(3)],
             off_added: vec![host(1), host(4)],
             times: crate::Times::empty(),
+            notes: Vec::new(),
         };
         let turning = Transaction::change(42, (7, 8), 1, [8; 16], &change).unwrap();
         let hows: Vec<Removal> = turning.removed.iter().map(|removed| removed.how).collect();

@@ -8,15 +8,16 @@
 //! a caller asks, because it holds the text and a second copy of every record.
 
 use core::fmt::Write as _;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
 use std::ops::Range;
 
 use dns_proto::{Name, RData, Record, Soa, Ttl};
 
-use crate::Change;
-use crate::master::REFRESHED;
+use crate::master::{EXPIRES, REFRESHED};
 use crate::update::{Identity, identity};
+use crate::{Change, Notes, RecordComment, RecordKey, record_key};
 
 /// A master file as it was written, with each record mapped to the lines that hold it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,13 +131,51 @@ struct Plan<'c> {
     marks: HashMap<usize, Option<NonZeroU64>>,
     /// The time of each added record of the change, by its identity.
     times: HashMap<Identity, NonZeroU64>,
+    /// The notes that the change gives each record, by its identity, none for a clear (rule 11).
+    notes: HashMap<RecordKey, Option<&'c Notes>>,
 }
 
-impl Plan<'_> {
+impl<'c> Plan<'c> {
     /// The time of the added `record`, none where the change gives it none.
     fn time_of(&self, record: &Record<'_>) -> Option<NonZeroU64> {
         self.times.get(&identity(record)).copied()
     }
+
+    /// The notes that the change gives `record`, `Some(None)` for a clear, or `None` where no note
+    /// names it. Each note that a line takes goes into `placed`.
+    fn note_of(
+        &self,
+        record: &Record<'_>,
+        placed: &mut HashSet<RecordKey>,
+    ) -> Option<Option<&'c Notes>> {
+        if self.notes.is_empty() {
+            return None;
+        }
+        let key = record_key(record);
+        let notes = *self.notes.get(&key)?;
+        placed.insert(key);
+        Some(notes)
+    }
+}
+
+/// The notes of `change` by the identity of their record, for rule 11. A note of the SOA, one
+/// identity twice, and an expiry time in a text of a zone without `record_expiry`, whose reader
+/// reads the mark as comment text, give [`Rewrite::Canonical`]: no line holds them.
+fn notes_of(change: &Change, on: bool) -> Result<HashMap<RecordKey, Option<&Notes>>, Rewrite> {
+    let mut notes = HashMap::with_capacity(change.notes.len());
+    for noted in &change.notes {
+        let expiry = noted.notes.as_ref().and_then(Notes::expiry);
+        if noted.record.record_type() == dns_proto::RecordType::SOA || (expiry.is_some() && !on) {
+            return Err(Rewrite::Canonical);
+        }
+        if notes
+            .insert(record_key(&noted.record), noted.notes.as_ref())
+            .is_some()
+        {
+            return Err(Rewrite::Canonical);
+        }
+    }
+    Ok(notes)
 }
 
 /// What one entry of the file holds.
@@ -387,6 +426,16 @@ impl Document {
     /// point 5, review RECA-001). The word keeps byte 13, so the text reads as the same records.
     /// Every other byte stays.
     ///
+    /// Rule 11: the notes of a record follow `change.notes` (ADR-334 point 4). A line that holds
+    /// the record after the change, served or off, takes the notes that a note gives it, or loses
+    /// them for a clear: its comment and its `;expires=` mark are set, changed or taken away in
+    /// place, after its time mark ([`Document::note`]). A line that the change writes for a record,
+    /// by rules 3 and 9, takes the notes of its note, or else those of the line of the same
+    /// identity that the change takes out, as the replay keeps them. A note of the SOA, a note of a
+    /// record that the text does not hold after the change, an expiry time in a text of a zone
+    /// without `record_expiry`, and a comment that would read as a second mark after a mark give
+    /// [`Rewrite::Canonical`].
+    ///
     /// The records go in the order of `change`, and an added line ends as the lines of the text
     /// end. A change that does not map gives [`Rewrite::Canonical`]: a removed record that no
     /// entry holds, and any change to a text that it cannot keep the meaning of. That is a zone
@@ -397,6 +446,10 @@ impl Document {
             return Err(Rewrite::Canonical);
         }
         let plan = self.plan(change)?;
+        // The notes of the lines that go, for the lines of the same records that go in (rule 11),
+        // and the notes that a line took.
+        let carried = self.carried(&plan);
+        let mut placed: HashSet<RecordKey> = HashSet::new();
 
         let mut out = String::with_capacity(self.text.len());
         let mut cursor = 0;
@@ -433,8 +486,10 @@ impl Document {
                     }
                     Lifetime::Last | Lifetime::Every => {}
                 }
-                if let Some(time) = plan.marks.get(&at) {
-                    edits.extend(self.mark(entry, *time)?);
+                let time = self.time_after(entry, plan.marks.get(&at));
+                match plan.note_of(record, &mut placed) {
+                    Some(notes) => edits.extend(self.note(entry, time, notes)?),
+                    None => edits.extend(self.mark(entry, time)?),
                 }
                 self.write_entry(&mut out, entry, edits)?;
                 last = Some(&record.name);
@@ -453,8 +508,9 @@ impl Document {
                 }
                 // A record turned off has no time, and the reader refuses a mark on an `;off`
                 // line (ADR-156). Rule 5 never names such an entry.
-                if let Some(unmark) = self.unmark(entry)? {
-                    edits.push(unmark);
+                match plan.note_of(record, &mut placed) {
+                    Some(notes) => edits.extend(self.note(entry, None, notes)?),
+                    None => edits.extend(self.unmark(entry)?),
                 }
                 self.write_entry(&mut out, entry, edits)?;
                 off_above = true;
@@ -464,6 +520,9 @@ impl Document {
                     if entry.words.lifetime == Lifetime::Last && stated != Some(record.ttl) {
                         let insert = entry.words.after_owner..entry.words.after_owner;
                         edits.push((insert, format!("{} ", record.ttl.seconds())));
+                    }
+                    if let Some(notes) = plan.note_of(record, &mut placed) {
+                        edits.extend(self.note(entry, None, notes)?);
                     }
                     self.write_entry(&mut out, entry, edits)?;
                     off_above = true;
@@ -504,33 +563,248 @@ impl Document {
                     let word = entry.words.serial.clone().ok_or(Rewrite::Canonical)?;
                     edits.push((word, serial.to_string()));
                 }
-                if let Some(time) = plan.marks.get(&at) {
-                    edits.extend(self.mark(entry, *time)?);
+                let noted = match &entry.held {
+                    Held::Record(record) => plan.note_of(record, &mut placed),
+                    Held::Aname(_) | Held::Off(_) => None,
+                };
+                match (noted, plan.marks.get(&at)) {
+                    (Some(notes), mark) => {
+                        let time = self.time_after(entry, mark);
+                        edits.extend(self.note(entry, time, notes)?);
+                    }
+                    (None, Some(time)) => edits.extend(self.mark(entry, *time)?),
+                    (None, None) => {}
                 }
                 self.write_entry(&mut out, entry, edits)?;
             }
             for record in plan.added.get(&Some(at)).into_iter().flatten() {
-                let time = plan.time_of(record);
-                write_record(&mut out, record, &entry.origin, self.line_end, "", time)?;
+                let end =
+                    self.end_of(&plan, &carried, &mut placed, record, plan.time_of(record))?;
+                write_record(&mut out, record, &entry.origin, self.line_end, "", &end)?;
                 last = Some(&record.name);
                 stated = Some(record.ttl);
                 off_above = false;
             }
             for record in plan.off.get(&Some(at)).into_iter().flatten() {
-                write_record(&mut out, record, &entry.origin, self.line_end, MARK, None)?;
+                let end = self.end_of(&plan, &carried, &mut placed, record, None)?;
+                write_record(&mut out, record, &entry.origin, self.line_end, MARK, &end)?;
                 off_above = true;
             }
         }
         out.push_str(self.slice(cursor..self.text.len())?);
         let end = self.end_origin.as_ref().ok_or(Rewrite::Canonical)?;
         for record in plan.added.get(&None).into_iter().flatten() {
-            let time = plan.time_of(record);
-            write_record(&mut out, record, end, self.line_end, "", time)?;
+            let ending = self.end_of(&plan, &carried, &mut placed, record, plan.time_of(record))?;
+            write_record(&mut out, record, end, self.line_end, "", &ending)?;
         }
         for record in plan.off.get(&None).into_iter().flatten() {
-            write_record(&mut out, record, end, self.line_end, MARK, None)?;
+            let ending = self.end_of(&plan, &carried, &mut placed, record, None)?;
+            write_record(&mut out, record, end, self.line_end, MARK, &ending)?;
+        }
+        // A note that no line took is of a record that the text does not hold after the change.
+        if placed.len() != plan.notes.len() {
+            return Err(Rewrite::Canonical);
+        }
+        // The text did not end in a lone backslash, so where it does now, a comment of a note on
+        // its last line ends so. The line takes its line end, so a later `apply` takes the text
+        // (review NW-A-002).
+        if ends_in_escape(&out) {
+            out.push_str(self.line_end);
         }
         Ok(with_crlf_escapes_written(out))
+    }
+
+    /// The time that the record of `entry` ends with after the change: the time of rule 5 where
+    /// `mark` gives one, none for a clear, and the time of its mark where `mark` is `None`.
+    fn time_after(&self, entry: &Entry, mark: Option<&Option<NonZeroU64>>) -> Option<NonZeroU64> {
+        match mark {
+            Some(time) => *time,
+            None => {
+                let comment = entry.words.comment.as_ref();
+                let mark = comment.and_then(|comment| comment.mark.as_ref());
+                mark.map(|mark| NonZeroU64::from(mark.time))
+            }
+        }
+    }
+
+    /// The notes of each record whose entry the change takes out, or writes anew, by its identity
+    /// (rule 11). A line of the same record that goes in keeps them, as the replay keeps the notes
+    /// of a record removed and added again, and a SOA written anew keeps the comment of the SOA
+    /// ([`carried_key`]). Empty where no line goes in.
+    fn carried(&self, plan: &Plan<'_>) -> HashMap<RecordKey, Notes> {
+        if plan.added.is_empty() && plan.off.is_empty() {
+            return HashMap::new();
+        }
+        let gone = self
+            .entries
+            .iter()
+            .zip(&plan.gone)
+            .filter(|(_, gone)| **gone);
+        gone.filter_map(|(entry, _)| {
+            let (Held::Record(record) | Held::Off(record)) = &entry.held else {
+                return None;
+            };
+            let comment = entry.words.comment.as_ref()?;
+            let text = self
+                .comment_text(comment)
+                .and_then(|range| self.text.get(range))
+                .and_then(RecordComment::new);
+            let expiry = comment.expiry.as_ref().map(|mark| mark.time);
+            Some((carried_key(record), Notes::new(text, expiry)?))
+        })
+        .collect()
+    }
+
+    /// The end of a line that the change writes for `record`, after its data: its time mark of
+    /// `time`, then its notes, those that the change gives it or those that `carried` holds for it.
+    fn end_of(
+        &self,
+        plan: &Plan<'_>,
+        carried: &HashMap<RecordKey, Notes>,
+        placed: &mut HashSet<RecordKey>,
+        record: &Record<'_>,
+        time: Option<NonZeroU64>,
+    ) -> Result<String, Rewrite> {
+        let notes = match plan.note_of(record, placed) {
+            Some(notes) => notes,
+            None if carried.is_empty() => None,
+            None => carried.get(&carried_key(record)),
+        };
+        let tail = self.tail(time, notes)?;
+        Ok(match tail.is_empty() {
+            true => tail,
+            false => format!(" {tail}"),
+        })
+    }
+
+    /// The comment of a line whose record ends with `time` and `notes`, from its `;`, as the
+    /// export writes it: the time mark, the `;expires=` mark after one blank, then the comment
+    /// after one blank, or `; <comment>` where the line has no mark. Empty where the line has
+    /// none of them. After a mark, a comment with a word that would read as a mark gives
+    /// [`Rewrite::Canonical`]: the export writes such a word as `; refreshed=`, and the checkpoint
+    /// that writes it warns (decision 269).
+    fn tail(&self, time: Option<NonZeroU64>, notes: Option<&Notes>) -> Result<String, Rewrite> {
+        let expiry = notes.and_then(Notes::expiry);
+        let marked = time.is_some() || expiry.is_some();
+        let mut tail = String::new();
+        if let Some(time) = time {
+            tail.push_str(REFRESHED);
+            tail.push_str(&crate::civil::moment_text(time.get()));
+        }
+        if let Some(expiry) = expiry {
+            if !tail.is_empty() {
+                tail.push(' ');
+            }
+            tail.push_str(EXPIRES);
+            tail.push_str(&crate::civil::moment_text(expiry.get()));
+        }
+        if let Some(comment) = notes.and_then(Notes::comment) {
+            tail.push_str(if marked { " " } else { "; " });
+            tail.push_str(self.as_written(comment, marked)?);
+        }
+        Ok(tail)
+    }
+
+    /// The text of `comment` on a line with a mark where `marked`, or with none. After a mark, a
+    /// word of it that starts `;refreshed=`, or `;expires=` in a zone with `record_expiry`, would
+    /// read as a mark, and gives [`Rewrite::Canonical`].
+    fn as_written<'t>(&self, comment: &'t RecordComment, marked: bool) -> Result<&'t str, Rewrite> {
+        match marked {
+            false => Ok(comment.as_str()),
+            true => match comment.after_a_mark(self.record_expiry) {
+                Cow::Borrowed(text) => Ok(text),
+                Cow::Owned(_) => Err(Rewrite::Canonical),
+            },
+        }
+    }
+
+    /// The bytes of the comment of the record of `comment`: the text after its marks, with the
+    /// blanks of a comment at both ends left out, as the reader keeps it. `None` where only blanks
+    /// are left.
+    fn comment_text(&self, comment: &Comment) -> Option<Range<usize>> {
+        let after = match (&comment.mark, &comment.expiry) {
+            (_, Some(expiry)) => expiry.span.end,
+            (Some(mark), None) => mark.span.end,
+            (None, None) => comment.span.start + 1,
+        };
+        let bytes = self.text.as_bytes().get(after..comment.span.end)?;
+        let lead = bytes
+            .iter()
+            .take_while(|byte| crate::master::comment_blank(byte));
+        let start = after + lead.count();
+        let trail = bytes
+            .iter()
+            .rev()
+            .take_while(|byte| crate::master::comment_blank(byte));
+        let end = comment.span.end - trail.count();
+        (start < end).then_some(start..end)
+    }
+
+    /// The edit that gives the line of `entry` the notes `notes`, where its record ends with the
+    /// time `time` after the change, or `None` where the line already holds them (rule 11).
+    ///
+    /// Where the time and the expiry time stay, a new comment takes the place of the old one, and
+    /// the blanks around it stay. Where the time and the comment stay, a new expiry time changes
+    /// the time word of its mark. Otherwise the comment of the line is written anew from its `;`,
+    /// as [`Document::tail`] gives it, and the blanks before the `;` stay. A line with no note and
+    /// no time left loses its comment back to the end of its last word, and a line with no comment
+    /// takes the new one after one blank.
+    fn note(
+        &self,
+        entry: &Entry,
+        time: Option<NonZeroU64>,
+        notes: Option<&Notes>,
+    ) -> Result<Option<(Range<usize>, String)>, Rewrite> {
+        let comment = entry.words.comment.as_ref();
+        let had_time = self.time_after(entry, None);
+        let had_expiry = comment.and_then(|comment| comment.expiry.as_ref());
+        let had_text = comment.and_then(|comment| self.comment_text(comment));
+        let (expiry, text) = (
+            notes.and_then(Notes::expiry),
+            notes.and_then(Notes::comment),
+        );
+        let old = had_text
+            .clone()
+            .map(|range| self.slice(range))
+            .transpose()?;
+        let same_text = old == text.map(RecordComment::as_str);
+        let same_expiry = had_expiry.map(|mark| mark.time) == expiry;
+        if time == had_time {
+            if same_text && same_expiry {
+                return Ok(None);
+            }
+            if let (true, Some(mark), Some(expiry)) = (same_text, had_expiry, expiry) {
+                let word = mark.span.start + EXPIRES.len()..mark.span.end;
+                return Ok(Some((word, crate::civil::moment_text(expiry.get()))));
+            }
+            if let (true, Some(range), Some(text), Some(comment)) =
+                (same_expiry, had_text, text, comment)
+            {
+                let marked = time.is_some() || expiry.is_some();
+                let mut written = self.as_written(text, marked)?.to_owned();
+                // Right after the `;`, a text that starts `refreshed=` or `expires=` would read
+                // as a mark, so a blank goes before it.
+                let glued = range.start == comment.span.start + 1;
+                if glued
+                    && [REFRESHED, EXPIRES]
+                        .iter()
+                        .any(|mark| written.starts_with(&mark[1..]))
+                {
+                    written.insert(0, ' ');
+                }
+                return Ok(Some((range, written)));
+            }
+        }
+        let tail = self.tail(time, notes)?;
+        Ok(match (comment, tail.is_empty()) {
+            (Some(comment), true) => Some((comment.after_words..comment.span.end, String::new())),
+            (Some(comment), false) => Some((comment.span.clone(), tail)),
+            (None, true) => None,
+            (None, false) => {
+                let at = entry.words.words_end;
+                Some((at..at, format!(" {tail}")))
+            }
+        })
     }
 
     /// The edit that takes the `;refreshed=` mark of `entry` away, or `None` where it has none
@@ -662,6 +936,7 @@ impl Document {
             unmarked: vec![false; self.entries.len()],
             marks: HashMap::new(),
             times: times_of(change)?,
+            notes: notes_of(change, self.record_expiry)?,
         };
         // Rule 9: a record turned on is the added record of the same identity, its owner in any
         // case, its type and its canonical data, whatever its lifetime. It loses the mark in place
@@ -885,6 +1160,21 @@ impl Document {
     }
 }
 
+/// The key by which [`Document::carried`] holds the notes of `record`: its identity, and for a SOA
+/// its owner and type alone. The zone carries the comment of its SOA to each new SOA, whose serial
+/// gives it another identity, so a SOA written anew by rule 3 keeps the comment of the line that
+/// went (ADR-334 point 1, review NW-002).
+fn carried_key(record: &Record<'_>) -> RecordKey {
+    match record.record_type() {
+        dns_proto::RecordType::SOA => (
+            crate::key_of(&record.name),
+            record.record_type(),
+            Vec::new(),
+        ),
+        _ => record_key(record),
+    }
+}
+
 /// Write `owner` relative to `origin` in front of an entry that took its owner from the line above,
 /// whose first line starts with a space or a tab.
 fn write_owner(out: &mut String, owner: &Name<'_>, origin: &Name<'_>) -> Result<(), Rewrite> {
@@ -922,15 +1212,15 @@ fn ends_in_escape(text: &str) -> bool {
 
 /// One added record on a line of its own, which ends in `line_end`: `mark`, which is `;off ` for a
 /// record turned off and empty for any other, the owner relative to `origin`, the lifetime, the
-/// class and the type, then the data as the export writes it, and the `;refreshed=` mark of
-/// `time` where it has one (rule 5).
+/// class and the type, then the data as the export writes it, and `end`, its marks and its comment
+/// (rules 5 and 11).
 fn write_record(
     out: &mut String,
     record: &Record<'_>,
     origin: &Name<'_>,
     line_end: &str,
     mark: &str,
-    time: Option<NonZeroU64>,
+    end: &str,
 ) -> Result<(), Rewrite> {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push_str(line_end);
@@ -941,9 +1231,7 @@ fn write_record(
         let (ttl, rtype) = (record.ttl.seconds(), record.record_type());
         write!(out, " {ttl} IN {rtype} ")?;
         crate::export::write_data(out, record)?;
-        if let Some(time) = time {
-            write!(out, " {REFRESHED}{}", crate::civil::moment_text(time.get()))?;
-        }
+        out.push_str(end);
         out.push_str(line_end);
         Ok(())
     };
@@ -1544,8 +1832,9 @@ mod tests {
     /// lifetime from `$TTL`. One that took its owner from the line above gets it after the mark,
     /// and the line below it gets its owner written. A record turned on loses the mark and keeps its
     /// comment. A record turned on in another case or with another lifetime, and an entry in
-    /// parentheses, are written as a line of their own. Review found every line rewritten, so its
-    /// comment went (OF1-002).
+    /// parentheses, are written as a line of their own, which keeps the comment of the line that
+    /// went, as the replay keeps the notes of the record (rule 11). Review found every line
+    /// rewritten, so its comment went (OF1-002). Break: carry no notes in `Document::carried`.
     #[test]
     fn a_record_turned_off_or_on_keeps_its_line() {
         let text = format!(
@@ -1592,7 +1881,7 @@ mod tests {
                     ..Change::default()
                 },
                 "www IN A 192.0.2.1 ; the printer\n  IN AAAA 2001:db8::1 ; its v6\n\
-                 OLD 61 IN A 192.0.2.9\nmail IN A ( 192.0.2.25 ) ; paren\n",
+                 OLD 61 IN A 192.0.2.9 ; the old one\nmail IN A ( 192.0.2.25 ) ; paren\n",
             ),
             (
                 Change {
@@ -1601,7 +1890,7 @@ mod tests {
                     ..Change::default()
                 },
                 "www IN A 192.0.2.1 ; the printer\n  IN AAAA 2001:db8::1 ; its v6\n\
-                 ;off old IN A 192.0.2.9 ; the old one\n;off mail 300 IN A 192.0.2.25\n",
+                 ;off old IN A 192.0.2.9 ; the old one\n;off mail 300 IN A 192.0.2.25 ; paren\n",
             ),
         ];
         let ids = |records: &[Record<'static>]| {
@@ -2276,8 +2565,9 @@ mod tests {
     /// three bytes to a step. Here a removal, an add with a lifetime of 60, a new lifetime of a
     /// set, a new serial, a record turned off and then on, a record added off, a record turned
     /// off and deleted while off, and two replays with a flag rewritten. Then the seeds of the
-    /// steps of time (A2b-2), whose change part starts with the byte 0xA2, four bytes to a step.
-    /// Written with `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer
+    /// steps of time (A2b-2), whose change part starts with the byte 0xA2, four bytes to a step,
+    /// and the seeds of the steps of notes, whose change part starts with the byte 0xB1. Written
+    /// with `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer
     /// here.
     #[test]
     fn seeds_for_the_zone_rewrite_target() {
@@ -2384,11 +2674,67 @@ mod tests {
                     .map(|(label, text)| (String::from(*label), text)),
             )
             .collect();
-        let all = chosen.map(|(label, text)| (label, text, &steps[..])).chain(
-            timed_texts
-                .iter()
-                .map(|(label, text)| (label.clone(), *text, &timed[..])),
+        // The steps of notes (task 9 of `11-console-parity/01-zone-editing.md`): after the byte
+        // 0xB1 and the byte of `record_expiry`, four bytes to a step, and a step of notes where
+        // the first byte is 0x40 to 0x7F. Here a hard comment and an expiry time set, a comment of
+        // the step, a time set, an expiry time moved, a record turned off, a clear of both, a
+        // record removed, and a comment that reads as a mark after one. They go on the hand texts,
+        // with the key and without it, and on a text with `;expires=` marks and comments.
+        let noting = |on: u8| {
+            [
+                0xB1, on, 0x40, 3, 0x0A, 1, 0x40, 4, 0x03, 0, 0x80, 3, 0x12, 0x34, 0x40, 3, 0x08,
+                0x77, 0x04, 2, 0, 0, 0x40, 2, 0x05, 0, 0x00, 6, 0, 0, 0x40, 1, 0x02, 3,
+            ]
+        };
+        let (with_key, without_key) = (noting(1), noting(0));
+        let expiring = format!(
+            "{HEAD}www IN A 192.0.2.1 ;expires=2026-12-01T00:00:00Z the web\n\
+             nas IN A 192.0.2.5 ;refreshed=2026-10-21T12:00:00Z ;expires=2026-12-01T00:00:00Z\n\
+             ;off old IN A 192.0.2.9 ;expires=2026-12-01T00:00:00Z gone\nmail IN A ( 192.0.2.25 ) ; m\n"
         );
+        // A SOA in the generic form with a comment, which every change writes anew (review
+        // NW-002).
+        let generic_soa = String::from(
+            "$TTL 300\n@ IN SOA \\# 51 026e7304686f6d650461727061000561646d696e04686f6d650461727061\
+             000000000100000e100000025800093a800000012c ; the authority\n  IN NS ns\n\
+             www IN A 192.0.2.1 ; the web\nnas IN A 192.0.2.5\n",
+        );
+        let noted_texts: Vec<(String, &String, &[u8])> = hand
+            .iter()
+            .enumerate()
+            .flat_map(|(at, text)| {
+                [
+                    (format!("notes-text-{at}"), text, &with_key[..]),
+                    (format!("notes-off-text-{at}"), text, &without_key[..]),
+                ]
+            })
+            .chain(
+                with_marks
+                    .iter()
+                    .enumerate()
+                    .map(|(at, text)| (format!("notes-marked-{at}"), text, &with_key[..])),
+            )
+            .chain([
+                (String::from("notes-expiring"), &expiring, &with_key[..]),
+                (
+                    String::from("notes-generic-soa"),
+                    &generic_soa,
+                    &with_key[..],
+                ),
+            ])
+            .collect();
+        let all = chosen
+            .map(|(label, text)| (label, text, &steps[..]))
+            .chain(
+                timed_texts
+                    .iter()
+                    .map(|(label, text)| (label.clone(), *text, &timed[..])),
+            )
+            .chain(
+                noted_texts
+                    .iter()
+                    .map(|(label, text, steps)| (label.clone(), *text, *steps)),
+            );
         for (label, text, steps) in all {
             let bytes = [text.as_bytes(), &[0], steps].concat();
             if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {

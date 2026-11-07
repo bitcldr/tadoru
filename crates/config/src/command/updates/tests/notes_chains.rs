@@ -179,14 +179,14 @@ fn a_cut_keeps_the_notes_of_its_point() {
     }
 }
 
-/// A checkpoint after the five frames writes the notes of the head into the file. The kept layout
-/// would keep the comments of the file, so the checkpoint writes the export: the comment of `www`
-/// that frame 5 gave, no line of `web`, and the comment of the SOA after its `)`, at the serial
-/// that the frames moved it to. A restart serves the same notes. Then eleven revisions drop every
-/// revision from before the checkpoint, an update follows, and the prune drops the frames that
-/// gave the notes: a restart serves them all the same, from the file. Breaks: take no note in
-/// `Zone::folded`, and the export writes `the web`; carry no comment of the SOA in
-/// `with_records_and_off`, and the export writes none.
+/// A checkpoint after the five frames writes the notes of the head into the file, in place: the
+/// layout of the file stays, with the comment of `www` that frame 5 gave at its new lifetime, no
+/// line of `web`, and the comment of the SOA after its `)`, at the serial that the frames moved it
+/// to (rule 11). A restart serves the same notes. Then eleven revisions drop every revision from
+/// before the checkpoint, an update follows, and the prune drops the frames that gave the notes: a
+/// restart serves them all the same, from the file. Breaks: take no note in `Zone::folded`, and
+/// the text keeps `the web`; give the change of a checkpoint no notes in `change_between`, and the
+/// export comes in place of the kept text.
 #[cfg(debug_assertions)]
 #[test]
 fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
@@ -194,20 +194,14 @@ fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
     let (manager, live, _) = restarted(&dir);
     let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
     let text = checkpointed_text(&manager, &applied);
-    assert!(
-        text.contains("\nwww 600 IN A   192.0.2.80 ; the last word\n"),
-        "{text}"
-    );
-    assert!(!text.contains("\nweb "), "{text}");
-    assert!(
-        text.lines()
-            .any(|line| line.trim_start() == ") ; authority"),
-        "{text}"
-    );
-    assert!(
-        text.contains("\n               3          ; serial\n"),
-        "the serial of the head: {text}"
-    );
+    let kept = NOTED
+        .replace("( 1 3600", "( 3 3600")
+        .replace(
+            "www 60 IN A 192.0.2.80 ; the web",
+            "www 600 IN A 192.0.2.80 ; the last word",
+        )
+        .replace("web IN A   192.0.2.81 ; the old site\n", "");
+    assert_eq!(text, kept);
     assert_eq!(notes_in(&live), after(5));
     for turn in 0..11 {
         generation(
