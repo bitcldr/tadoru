@@ -5,7 +5,8 @@
 
 Your account is the page of the account that you logged in with. On this page, you change your own
 password, and you make and revoke your own tokens. Every role can open it: administrator, operator and viewer. To open the page, click your
-user name at the bottom of the sidebar, then click "Your account".
+user name at the bottom of the sidebar, or its first letter when the sidebar is folded, then click
+"Your account".
 
 ## The header
 

@@ -26,14 +26,20 @@ A settings form can hold changes that you did not save. Then the links of the si
 page?" first. Click "Leave" to go and lose the
 changes. On a phone, the sidebar stays open after "Cancel". [The Settings](settings.md) tells more.
 
-## Hide the sidebar
+## Fold the sidebar
 
-On a wide screen, you can hide the sidebar, so the page takes the whole width:
+On a wide screen, you can fold the sidebar to a narrow row of icons, so the page gets more width:
 
-1. In the top bar, click the sidebar button. Its screen reader name is "Show or hide the sidebar".
-2. To show the sidebar again, click the same button.
+1. In the top bar, click the sidebar button. Its screen reader name is "Sidebar".
+2. To open the sidebar again, click the same button.
 
-You can also press Ctrl+B, or Cmd+B on a Mac. The console keeps your choice for the next visit.
+You can also press Ctrl+B, or Cmd+B on a Mac. The console keeps your choice for 7 days after your
+last change.
+
+The folded sidebar shows the Tadoru mark, the icon of each page, the icon of "Help" and the first
+letter of your user name. The page that is open keeps its gray mark. To see the name of a page,
+put the pointer on its icon, or move to it with the Tab key. Click an icon to open its page.
+Click the letter to open the user menu.
 
 On a narrow screen, such as a phone, the sidebar is hidden. Click the sidebar button to open it
 over the page. Click a page, or press Escape, to close it.
@@ -145,8 +151,9 @@ first, as the sidebar does.
 
 ## The user menu
 
-The user menu is at the bottom of the sidebar, above the version line. Its button shows your user name and your role:
-"Administrator", "Operator" or "Viewer". Click it to open the menu. Its top shows your name and
+The user menu is at the bottom of the sidebar, above the version line. Its button shows your
+user name and your role: "Administrator", "Operator" or "Viewer". When the sidebar is folded, the
+button shows the first letter of your user name. Click it to open the menu. Its top shows your name and
 your role again, and when your session ends, such as "Logged in until 16:32". Then:
 
 - "Your account" opens the page of your own account.
@@ -161,7 +168,7 @@ The last line of the sidebar, under the user menu, gives the version of the Tado
 example "Version 0.1.0 (build c1847881)". Its gray type is smaller than the rest of the
 sidebar. The build is the first 8 characters of the commit that the server was built from. Give
 both when you report a problem. An older server does not give its version, and the line is
-empty. When you hide the sidebar, the line hides with it. On a phone, it is the last line of the
+empty. When you fold the sidebar, the line hides. On a phone, it is the last line of the
 sidebar when you open it.
 
 ## Pages that are not ready

@@ -21,25 +21,29 @@ import { useSidebar } from "@/components/ui/sidebar"
 import { useCrumbName } from "@/contexts/crumb"
 import { type TopCrumb, topCrumbs } from "@/lib/navigation"
 
-// The bar at the top of the rounded panel of each page. It holds the button that shows or hides
-// the sidebar, the group and name of the current page, and at the right end
-// the name of the node, the button "Search" and the blocking switch. On the page of one object,
-// such as a zone, the name of the page is a link back to its list, and the
-// name of the object follows it. The node selector arrives in
-// phase 05, in the place of the name.
-// The id of the button of the sidebar. The sidebar gives it the focus when
-// Ctrl+B hides the sidebar while the focus is in it.
-export const SIDEBAR_TOGGLE_ID = "sidebar-toggle"
-
+// The bar at the top of the rounded panel of each page. It holds the button of
+// the sidebar, which folds it to its icons on a wide screen and opens its sheet
+// on a phone. Then come the group and name of the current page, and at the
+// right end the name of the node, the button "Search" and the blocking switch.
+// On the page of one object, such as a zone, the name of the page is a link
+// back to its list, and the name of the object follows it. The node selector
+// arrives in phase 05, in the place of the name.
 export function TopBar() {
   const { t } = useTranslation()
-  const { toggleSidebar } = useSidebar()
+  const { isMobile, open, openMobile, toggleSidebar } = useSidebar()
   const pathname = useLocation({ select: (location) => location.pathname })
   const crumbs = topCrumbs(pathname, useCrumbName())
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4 lg:px-6">
-      <Button id={SIDEBAR_TOGGLE_ID} variant="ghost" size="icon-sm" className="-ml-1" onClick={toggleSidebar}>
+      {/* aria-expanded tells a screen reader whether the names of the sidebar show. */}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="-ml-1"
+        aria-expanded={isMobile ? openMobile : open}
+        onClick={toggleSidebar}
+      >
         <RiSideBarLine aria-hidden="true" />
         <span className="sr-only">{t("shell.toggleSidebar")}</span>
       </Button>

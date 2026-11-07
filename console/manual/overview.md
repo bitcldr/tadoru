@@ -36,8 +36,8 @@ when the server runs, for example "Running since 2026-10-24 08:11". An older ser
 this, and the line is not there. To close the panel, move the pointer away, tap outside it, or
 press Escape.
 
-The version of Tadoru is not on this page. It is under "Help" in the sidebar
-([Moving Around the Console](the-console.md)).
+The version of Tadoru is not on this page. It is the last line of the sidebar, under the user
+menu, and it hides when you fold the sidebar ([Moving Around the Console](the-console.md)).
 
 When the server has a problem, the panel names each problem on its own row. A problem that a
 page of the console fixes is a link to that page. For example, "DNSSEC validation fails" is

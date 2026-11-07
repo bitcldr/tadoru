@@ -11,13 +11,13 @@ import { versionPhrase } from "@/lib/version"
 // text. The line keeps its height before the answer, so the user menu does
 // not move when it comes. A failed read, or a server with no route, shows no
 // version. The query reads again at each move to another page (useNodeName)
-// and on the poll of the overview.
+// and on the poll of the overview. The folded rail of icons hides the line.
 export function VersionLine() {
   const { t } = useTranslation()
   const info = useQuery(infoQuery())
   const phrase = info.data ? versionPhrase(info.data) : null
   return (
-    <p className="text-muted-foreground min-h-4 px-2 text-xs leading-4 font-normal tabular-nums">
+    <p className="text-muted-foreground min-h-4 px-2 text-xs leading-4 font-normal tabular-nums group-data-[collapsible=icon]:hidden">
       {phrase ? t(phrase.key, phrase.values) : null}
     </p>
   )

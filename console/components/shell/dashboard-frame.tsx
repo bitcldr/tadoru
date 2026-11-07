@@ -63,7 +63,10 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
     <UnsavedProvider>
       <SidebarProvider defaultOpen={sidebarOpenFromCookie(document.cookie)}>
         <ShellSidebar session={state.session} />
-        <SidebarInset>
+        {/* The primitive gives the panel a left margin when the sidebar
+            hides fully. The rail of icons keeps its own room, so the margin
+            goes, and the icons have 1rem on each side. */}
+        <SidebarInset className="md:peer-data-[variant=inset]:peer-data-[state=collapsed]:peer-data-[collapsible=icon]:ml-0">
           <ContractLine className="md:rounded-t-xl" />
           <BlockingProvider>
             <CrumbProvider>
