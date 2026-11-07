@@ -394,7 +394,7 @@ brackets.
       `README.md`, the clone commands of `manual/building.md` and `manual/install.md`, and the
       `Documentation=` lines of `packaging/tadoru.service` and
       `packaging/tadoru-clock-chrony.service` name it too.
-- [ ] 3. `tadoru-core`: the version, its grammar and its bounds, the order of section 11, and the
+- [x] 3. `tadoru-core`: the version, its grammar and its bounds, the order of section 11, and the
       choice of the newest release from a set with its flags and the running version. No IO. Tests:
       - the tables of section 11, and the pairs that are equal
       - a tag with build metadata, a leading zero, 20 digits, an empty identifier, a byte that is
@@ -437,6 +437,9 @@ brackets.
       - a page shaped like a real one, with notes and assets, that reads within the bound
       - a page with a draft whose `published_at` is null, and an entry with a field of another type:
         the page reads, and the entry is skipped
+      - each flag through the reader on its own, into `ReleaseFlags`: an entry with `draft: true`
+        alone, and one with `prerelease: true` alone, each against the control of an entry with
+        neither (review VR-A-002)
       - an eligible release on page 2, and a stop at page 5
       - a redirect: not followed
       - the request carries the `User-Agent` and nothing of the node beyond it
