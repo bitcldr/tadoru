@@ -32,6 +32,9 @@ type SettingProps = {
   refusal?: string
   // Both the user and a newer revision changed this setting.
   conflict?: Conflict
+  // The value that the setting takes from another setting while it has
+  // none, from inheritedPhrase of lib/drafts/values.ts.
+  inherited?: Phrase | null
   // Only an operator and an admin get inputs. A viewer sees the value as
   // text (ADR-007).
   writer: boolean
@@ -41,16 +44,18 @@ type SettingProps = {
 
 // One setting of a form. It shows its label with the button of its help,
 // its input, its short text, the line of its limits and its error, in that
-// order (03-design-system.md). When the form is 56rem wide or more, the row
-// has two columns (ADR-025, ADR-067): the label, the short text, the limits
-// and the error on the left, and the input on the right. A grid puts each
-// part in its column, so the order of the page stays the same. The whole
-// help opens from the button beside the label. A changed field has a mark at
-// the left edge of the row in the color primary, and "Changed" for screen
-// readers. A field in conflict shows both values above its input, and its
-// mark is ochre until the user picks one.
+// order (03-design-system.md). A setting that takes the value of another
+// setting while it has none names that value under its limits. When the
+// form is 56rem wide or more, the row has two columns (ADR-025, ADR-067):
+// the label, the short text, the limits and the error on the left, and the
+// input on the right. A grid puts each part in its column, so the order of
+// the page stays the same. The whole help opens from the button beside the
+// label. A changed field has a mark at the left edge of the row in the
+// color primary, and "Changed" for screen readers. A field in conflict shows
+// both values above its input, and its mark is ochre until the user picks
+// one.
 export function Setting(props: SettingProps) {
-  const { field, value, input, changed, error, refusal, conflict, writer, onInput, onPick } = props
+  const { field, value, input, changed, error, refusal, conflict, inherited, writer, onInput, onPick } = props
   const { t } = useTranslation()
   const id = settingId(field)
   const names = `settingsFields.${field.file}.${field.key}`
@@ -113,6 +118,7 @@ export function Setting(props: SettingProps) {
         <div id={describedBy} className="flex flex-col gap-0.5">
           <FieldDescription>{short}</FieldDescription>
           {limits ? <FieldDescription>{limits}</FieldDescription> : null}
+          {inherited ? <FieldDescription>{inheritedText(inherited, t)}</FieldDescription> : null}
         </div>
         {error ? (
           <FieldError>{t(error.key, error.values)}</FieldError>
@@ -300,6 +306,15 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
         />
       )
   }
+}
+
+// "Not set, so it takes the value of "Wait for one upstream": 800
+// milliseconds." The phrase gives the key of the label and the id of the
+// unit, and the words come from common.json.
+function inheritedText({ key, values }: Phrase, t: Translate): string {
+  const label = t(String(values.label))
+  const unit = typeof values.unit === "string" ? { unit: t(`settings.unit.${values.unit}`) } : {}
+  return t(key, { ...values, label, ...unit })
 }
 
 // "From 1 to 300 seconds. Default: 60." The unit of a part is its id, and

@@ -196,6 +196,8 @@
       "days": "days",
       "percent": "percent"
     },
+    "inherits": "Not set, so it takes the value of \"{{label}}\": {{value}} {{unit}}.",
+    "inheritsBare": "Not set, so it takes the value of \"{{label}}\": {{value}}.",
     "changes_one": "{{count, number}} change",
     "changes": "{{count, number}} changes",
     "discard": "Discard",
@@ -384,6 +386,16 @@
         "short": "The resolvers that get each question in the forward mode, one on each line.",
         "help": "The resolvers, DNS servers that find answers for others, that get each question in the forward mode, one on each line, such as your router or a public DNS service. A plain entry is an address, such as 192.0.2.1 or 192.0.2.1:5353, and takes no name. Without a port, the server uses port 53. An entry that starts with tls://, https:// or quic:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1). With more than one, the server asks the fastest most often. Empty by default, and then every name that no zone and no entry of \"Forwarding by name\" holds gets NXDOMAIN, the answer that the name does not exist."
       },
+      "forwarder_timeout_ms": {
+        "label": "Wait for one forwarder",
+        "short": "How long the server waits for one forwarder before it tries the next.",
+        "help": "How long the server waits for one forwarder before it tries the next. A forwarder is a resolver that gets the questions in the forward mode, or through \"Forwarding by name\". While this is not set, a forwarder waits as long as \"Wait for one upstream\". In the recurse mode, the questions to name servers always wait \"Wait for one upstream\". The wait must not be longer than \"Deadline of a resolution\", the longest time of a whole answer. For an encrypted forwarder, the wait also covers the setup of a new connection. For example, with forwarders on your own network, 500 milliseconds lets the server try the next forwarder sooner, and a far name server still gets its whole wait."
+      },
+      "forwarder_retries": {
+        "label": "Retries of a forwarder",
+        "short": "How many more times the server asks the forwarders after the first failure.",
+        "help": "How many more times the server asks the forwarders after the first failure. A forwarder is a resolver that gets the questions in the forward mode, or through \"Forwarding by name\". A failure is a forwarder that does not reply in time, or that replies with an error, such as SERVFAIL, the code that says it could not get an answer. While this is not set, the server takes the value of \"Retries after a failure\". Every forwarder gets at least one try. The recurse mode does not use this setting. For example, with 1, the server asks one more time after a forwarder failed, until \"Deadline of a resolution\" ends."
+      },
       "root_hints": {
         "label": "Root hints",
         "short": "The addresses of the root servers, where the recurse mode starts.",
@@ -406,13 +418,13 @@
       },
       "max_retries": {
         "label": "Retries after a failure",
-        "short": "How many more times the server tries after the first failure.",
-        "help": "How many more times the server tries after the first failure. An upstream is a server that this one asks, such as a forwarder. A failure is an upstream that does not reply in time, or that replies with an error, such as SERVFAIL, the code that says it could not get an answer. Every upstream gets at least one try. For example, with 2, the server can ask two more times after a forwarder failed, until \"Deadline of a resolution\" ends."
+        "short": "How many more times the server asks forwarders after the first failure, by default.",
+        "help": "How many more times the server asks forwarders after the first failure, while \"Retries of a forwarder\" is not set. A forwarder is a resolver that gets the questions in the forward mode, or through \"Forwarding by name\". A failure is a forwarder that does not reply in time, or that replies with an error, such as SERVFAIL, the code that says it could not get an answer. Every forwarder gets at least one try. In the recurse mode, this setting does nothing. For example, with 2, the server can ask two more times after a forwarder failed, until \"Deadline of a resolution\" ends."
       },
       "upstream_timeout_ms": {
         "label": "Wait for one upstream",
         "short": "How long the server waits for one upstream before it tries another.",
-        "help": "How long the server waits for one upstream before it tries another. It must not be longer than the deadline of a resolution."
+        "help": "How long the server waits for one upstream before it tries another. An upstream is a server that this one asks: a name server in the recurse mode, or a forwarder. A forwarder waits this long only while \"Wait for one forwarder\" is not set. It must not be longer than \"Deadline of a resolution\"."
       },
       "resolution_deadline_ms": {
         "label": "Deadline of a resolution",

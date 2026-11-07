@@ -12,7 +12,7 @@ import { test } from "node:test"
 import { families, keys } from "../../../lib/api/keys.ts"
 import { FIELDS, fieldsOf, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
 import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
-import { english, wordsTable } from "../../helpers.ts"
+import { english, taskWordsTable, wordsTable } from "../../helpers.ts"
 
 const FORMS = "docs/04-server/01-forms.md"
 const DNS = "docs/04-server/02-dns.md"
@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 59, node: 44, blocking: 17 }
+const COUNTS: Record<SettingsFile, number> = { server: 61, node: 44, blocking: 17 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -181,5 +181,29 @@ test("the header of a form shows no line of the running revision", () => {
   for (const family of families) assert.notEqual(JSON.stringify(family.key), newest)
   for (const [name, key] of Object.entries(keys)) {
     if (Array.isArray(key)) assert.notEqual(JSON.stringify(key), newest, name)
+  }
+})
+
+// The words of the new settings of docs/07-parity/01-new-settings.md. Its
+// tables of words hold the keys of every task of that file, and only the keys
+// of a task that landed are in common.json. The frame gives a key and its
+// text. A field gives its key under settingsFields, its label and its short
+// text. Each task that lands adds its keys here.
+const NEW_SETTINGS = "docs/07-parity/01-new-settings.md"
+const LANDED_FRAME = ["settings.inherits", "settings.inheritsBare"]
+const LANDED_FIELDS = ["server.forwarder_timeout_ms", "server.forwarder_retries"]
+
+test("each landed key of the new settings has the text of the table", () => {
+  const rows = new Map(taskWordsTable(NEW_SETTINGS).map(([key, text, last]) => [key, [text, last]]))
+  for (const key of LANDED_FRAME) {
+    const row = rows.get(key)
+    assert.ok(row, `the table has no ${key}`)
+    assert.equal(english(key), row[0], key)
+  }
+  for (const key of LANDED_FIELDS) {
+    const row = rows.get(key)
+    assert.ok(row, `the table has no ${key}`)
+    assert.equal(english(`settingsFields.${key}.label`), row[0], `${key}.label`)
+    assert.equal(english(`settingsFields.${key}.short`), row[1], `${key}.short`)
   }
 })

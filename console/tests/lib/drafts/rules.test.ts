@@ -83,7 +83,8 @@ test("each choice field of the table has closed words in the schema", () => {
 
 // The six gates of blocking.toml have no default in the schema, and their
 // help gives it. zones.ns_ttl has no default either: without it, a new NS
-// set takes zones.default_ttl.
+// set takes zones.default_ttl. A field with `inherits` takes the value of its
+// other field, so it has no default of its own and keeps its limits.
 test("each default of a whole field is a whole number within its limits", () => {
   for (const entry of FIELDS.filter((item) => item.kind === "whole")) {
     const rules = BOOKS[entry.file].get(entry.key)
@@ -95,6 +96,12 @@ test("each default of a whole field is a whole number within its limits", () => 
     }
     if (entry.key === "zones.ns_ttl") {
       assert.deepEqual(rules, { restart: false, least: 0, most: 2147483647 })
+      continue
+    }
+    if (entry.inherits !== undefined) {
+      assert.equal(fallback, undefined, entry.key)
+      assert.equal(Object.hasOwn(rules, "initial"), false, entry.key)
+      assert.ok(least !== undefined && most !== undefined, entry.key)
       continue
     }
     assert.ok(Number.isInteger(fallback), entry.key)

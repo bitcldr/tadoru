@@ -115,6 +115,12 @@ marks are missing.". Reload the page to try again.
 If the file leaves a setting out and the setting has no default, the field says "Not set". A list
 of words then starts on "Not set" too. If you empty such a field, the form counts no change.
 
+A few settings with no default take the value of another setting while the file leaves them out.
+A line under the limits then names that setting and its value, such as "Not set, so it takes the
+value of "Wait for one upstream": 2000 milliseconds.". The line follows a change of the other
+setting before the save. It does not show while the other field is empty or does not hold a whole
+number.
+
 Some settings are a list of entries, such as "Forwarding by name". Each entry is a row with its
 suffix and one line that says what it does. See "Lists of entries" below.
 
@@ -331,7 +337,8 @@ The sections hold these settings:
 
 - "Resolution": how the server answers a name that it does not hold. It forwards the question to
   other resolvers, or it asks the servers of the DNS itself, from the root down.
-- "Upstreams": the tries, the waits and the limits of the questions that the server sends.
+- "Upstreams": the tries, the waits and the limits of the questions that the server sends. A
+  forwarder takes its wait and its retries from here while "Resolution" does not set them.
 - "Forwarding by name": the names that go to a resolver that you pick, such as the names of your
   router under `home.lan`.
 - "Cache": how much memory the cache uses, and how long it keeps an answer.
@@ -346,6 +353,25 @@ The sections hold these settings:
   NS records.
 - "Transfers and NOTIFY": the secondary servers of the zones. A secondary server keeps a copy of a
   zone and answers for it too.
+
+### The wait and the retries of a forwarder
+
+A forwarder is a resolver that gets the questions in the forward mode, or through "Forwarding by
+name". "Wait for one forwarder" and "Retries of a forwarder" in "Resolution" set how long the
+server waits for one forwarder and how many more times it asks after a failure. They stand right
+after "Forwarders".
+
+While a field of the two says "Not set", the forwarders take the value of a setting in
+"Upstreams": "Wait for one upstream" and "Retries after a failure". The line under the limits names
+that value. A later change of the setting in "Upstreams" then reaches the forwarders too. In the
+recurse mode, the questions to name servers always wait "Wait for one upstream". The recurse mode
+does not use the retries.
+
+For example, with forwarders on your own network, set "Wait for one forwarder" to 500. The server
+then tries the next forwarder sooner, and a far name server still gets 2000 milliseconds. The wait
+must not be longer than "Deadline of a resolution". If it is longer, the server refuses the change,
+and the field says why. To go back to the value of "Upstreams", click "Use the default" under the
+field, and save.
 
 ### The lifetime of the NS records
 

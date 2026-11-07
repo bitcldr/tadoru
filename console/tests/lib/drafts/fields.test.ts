@@ -68,7 +68,16 @@ const TYPE_OF_KIND: Record<Field["kind"], string> = {
 
 const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
   server: {
-    resolution: ["resolution", "forwarders", "root_hints", "qname_minimization", "ipv6", "local_zones"],
+    resolution: [
+      "resolution",
+      "forwarders",
+      "forwarder_timeout_ms",
+      "forwarder_retries",
+      "root_hints",
+      "qname_minimization",
+      "ipv6",
+      "local_zones",
+    ],
     upstreams: [
       "max_retries",
       "upstream_timeout_ms",
@@ -202,6 +211,26 @@ for (const file of FILES) {
     assert.deepEqual(keysOf(file), Object.values(SECTION_KEYS[file]).flat())
   })
 }
+
+// A setting that takes the value of another setting while the file leaves
+// it out names that setting (docs/07-parity/01-new-settings.md, "The value
+// that another setting gives"). rules.test.ts holds it to no default in the
+// read schema.
+const INHERITS: Record<string, string> = {
+  forwarder_timeout_ms: "upstream_timeout_ms",
+  forwarder_retries: "max_retries",
+}
+
+test("each field that inherits names a whole field of its file, with the same unit", () => {
+  const inheriting = FIELDS.filter((field) => field.inherits !== undefined)
+  assert.deepEqual(Object.fromEntries(inheriting.map((field) => [field.key, field.inherits])), INHERITS)
+  for (const field of inheriting) {
+    const source = fieldsOf(field.file).find((other) => other.key === field.inherits)
+    assert.ok(source, `${field.key} inherits ${field.inherits}, which is no field of ${field.file}`)
+    assert.equal(source.kind, field.kind, field.key)
+    assert.equal(source.unit, field.unit, field.key)
+  }
+})
 
 test("fieldsOf gives only the entries of its file", () => {
   assert.ok(fieldsOf("server").every((field) => field.file === "server"))
@@ -378,4 +407,13 @@ test("limitsPhrase gives each part without a unit where the field has none", () 
   assert.deepEqual(limitsPhrase(field)[0], { key: "settings.limits.most", values: { most: 5 } })
   const other: Field = { ...fieldOf("max_retries"), most: undefined }
   assert.deepEqual(limitsPhrase(other)[0], { key: "settings.limits.least", values: { least: 0 } })
+})
+
+test("limitsPhrase gives a field that inherits its range and no default", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("forwarder_timeout_ms")), [
+    { key: "settings.limits.rangeUnit", values: { least: 100, most: 10000, unit: "milliseconds" } },
+  ])
+  assert.deepEqual(limitsPhrase(fieldOf("forwarder_retries")), [
+    { key: "settings.limits.range", values: { least: 0, most: 10 } },
+  ])
 })

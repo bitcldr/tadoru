@@ -25,7 +25,7 @@ import type { Field as SettingField, SettingsFile } from "@/lib/drafts/fields"
 import { historyHref, type OtherSetting, otherSettings } from "@/lib/drafts/form"
 import type { Refusal } from "@/lib/drafts/outcome"
 import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "@/lib/drafts/tabs"
-import { type Input, inputOf } from "@/lib/drafts/values"
+import { inheritedPhrase, type Input, inputOf } from "@/lib/drafts/values"
 
 // The words of the header of each file: settings.dns, settings.node and
 // settings.blocking.
@@ -244,6 +244,7 @@ function FormTabs(props: FormTabsProps) {
                         error={changes.errors[field.key]}
                         refusal={refusal?.field === field.key ? problemText(refusal.problem, t) : undefined}
                         conflict={conflicts.find((conflict) => conflict.key === field.key)}
+                        inherited={inheritedPhrase(field, draft, props.fields)}
                         writer={writer}
                         onInput={onInput}
                         onPick={onPick}

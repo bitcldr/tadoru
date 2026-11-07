@@ -43,9 +43,14 @@ export type Field = {
   ruled?: boolean
   // The form shows the value and never sends it.
   readOnly: boolean
+  // The key of the field of the same file whose value this setting takes
+  // while the file leaves it out, such as upstream_timeout_ms for
+  // forwarder_timeout_ms. The line under the limits names that value
+  // (inheritedPhrase of values.ts).
+  inherits?: string
 }
 
-type Entry = Pick<Field, "key" | "kind" | "unit"> & { readOnly?: true }
+type Entry = Pick<Field, "key" | "kind" | "unit" | "inherits"> & { readOnly?: true }
 
 // One tab of a settings page: its id in ?tab=, the key of its label in
 // common.json, and its sections in the order of the page. The maintainer
@@ -123,6 +128,10 @@ export const FIELDS: readonly Field[] = [
   ...section("server", "resolution", [
     choice("resolution"),
     list("forwarders"),
+    // A forwarder waits upstream_timeout_ms and takes max_retries while the
+    // file leaves these two out, and GET /api/server then gives null.
+    { ...whole("forwarder_timeout_ms", "milliseconds"), inherits: "upstream_timeout_ms" },
+    { ...whole("forwarder_retries"), inherits: "max_retries" },
     list("root_hints"),
     choice("qname_minimization"),
     choice("ipv6"),
