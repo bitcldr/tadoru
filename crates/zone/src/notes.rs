@@ -1,5 +1,5 @@
-//! The notes of a record: its comment, which the API and the console read (ADR-334 point 1,
-//! `11-console-parity/01-zone-editing.md`).
+//! The notes of a record: its comment and its expiry time, which the API and the console read
+//! (ADR-334 points 1 and 2, `11-console-parity/01-zone-editing.md`).
 //!
 //! A note is no data of a record. It goes on no wire, it changes no answer, no serial and no
 //! digest, and the zone keeps it beside its records, by the identity of each record. The comment
@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU64;
 
 use dns_proto::{Record, RecordType};
 
@@ -25,6 +26,9 @@ pub struct RecordComment {
     /// How many words of the text start `;refreshed=`, each of which the export writes as
     /// `; refreshed=` on a line with a mark (decision 269).
     mark_words: usize,
+    /// How many words of the text start `;expires=`, each of which the export of a zone with
+    /// `record_expiry` writes as `; expires=` on a line with a mark.
+    expiry_words: usize,
 }
 
 impl RecordComment {
@@ -35,32 +39,39 @@ impl RecordComment {
             u8::try_from(letter).is_ok_and(|byte| crate::master::comment_blank(&byte))
         };
         let text = text.trim_matches(blank);
-        let mark_words = text
-            .as_bytes()
-            .split(crate::master::comment_blank)
-            .filter(|word| word.starts_with(crate::master::REFRESHED.as_bytes()))
-            .count();
+        let words = |mark: &str| {
+            text.as_bytes()
+                .split(crate::master::comment_blank)
+                .filter(|word| word.starts_with(mark.as_bytes()))
+                .count()
+        };
         (!text.is_empty()).then(|| Self {
             text: text.into(),
-            mark_words,
+            mark_words: words(crate::master::REFRESHED),
+            expiry_words: words(crate::master::EXPIRES),
         })
     }
 
-    /// The text of the comment as the export writes it on a line with a `;refreshed=` mark: each
-    /// word that starts `;refreshed=` with a space after its `;`, so the reader reads it as text of
-    /// the comment and not as a second mark (decision 269). The words are those that blanks
+    /// The text of the comment as the export writes it on a line with a mark: each word that
+    /// starts `;refreshed=`, and where `expiry` says that the zone reads the mark `;expires=` each
+    /// word that starts `;expires=` too, with a space after its `;`. So the reader reads it as text
+    /// of the comment and not as a second mark (decision 269). The words are those that blanks
     /// delimit, as the reader cuts them. The text itself where it has no such word.
-    pub fn after_a_mark(&self) -> Cow<'_, str> {
-        if self.mark_words == 0 {
+    pub fn after_a_mark(&self, expiry: bool) -> Cow<'_, str> {
+        let expiry = expiry && self.expiry_words > 0;
+        if self.mark_words == 0 && !expiry {
             return Cow::Borrowed(&self.text);
         }
-        let mark = crate::master::REFRESHED.as_bytes();
+        let refreshed = crate::master::REFRESHED.as_bytes();
+        let expires = crate::master::EXPIRES.as_bytes();
+        let marks =
+            |rest: &[u8]| rest.starts_with(refreshed) || (expiry && rest.starts_with(expires));
         let bytes = self.text.as_bytes();
-        let mut out = String::with_capacity(self.text.len() + self.mark_words);
+        let mut out = String::with_capacity(self.text.len() + self.mark_words + self.expiry_words);
         let mut from = 0;
         for at in 0..bytes.len() {
             let starts = at == 0 || bytes.get(at - 1).is_some_and(crate::master::comment_blank);
-            if starts && bytes.get(at..).is_some_and(|rest| rest.starts_with(mark)) {
+            if starts && bytes.get(at..).is_some_and(marks) {
                 // The `;` is one octet, so `at + 1` is the start of a character.
                 out.push_str(self.text.get(from..=at).unwrap_or_default());
                 out.push(' ');
@@ -93,19 +104,45 @@ impl core::fmt::Display for RecordComment {
     }
 }
 
-/// The notes of one record, served or turned off. The zone holds the notes of a record only where
-/// it has one, so a `Notes` is never empty.
+/// The expiry time of a record, in whole seconds since 1970, from 1970-01-01T00:00:01Z to
+/// 9999-12-31T23:59:59Z: the range of the mark `;expires=`, which is the range of `;refreshed=`
+/// (ADR-334 point 1, ADR-156 point 5). Built only by [`Expiry::new`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Expiry(NonZeroU64);
+
+impl Expiry {
+    /// The last moment that a `;expires=` mark can hold, 9999-12-31T23:59:59Z, in seconds since
+    /// 1970.
+    pub const MAX: u64 = crate::Refreshed::MAX;
+
+    /// `seconds` since 1970 as an expiry time, or `None` for 0 and for a time past
+    /// 9999-12-31T23:59:59Z, which no mark holds.
+    pub fn new(seconds: u64) -> Option<Self> {
+        match seconds <= Self::MAX {
+            true => NonZeroU64::new(seconds).map(Self),
+            false => None,
+        }
+    }
+
+    /// The seconds since 1970.
+    pub fn get(self) -> u64 {
+        self.0.get()
+    }
+}
+
+/// The notes of one record, served or turned off: its comment and its expiry time. The zone holds
+/// the notes of a record only where it has one, so a `Notes` is never empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notes {
     comment: Option<RecordComment>,
+    expiry: Option<Expiry>,
 }
 
 impl Notes {
-    /// The notes of a record with the comment `comment`.
-    pub(crate) fn of_comment(comment: RecordComment) -> Self {
-        Self {
-            comment: Some(comment),
-        }
+    /// The notes of a record with the comment `comment` and the expiry time `expiry`, or `None`
+    /// where it has neither.
+    pub(crate) fn new(comment: Option<RecordComment>, expiry: Option<Expiry>) -> Option<Self> {
+        (comment.is_some() || expiry.is_some()).then_some(Self { comment, expiry })
     }
 
     /// The comment of the record, where it has one.
@@ -113,10 +150,20 @@ impl Notes {
         self.comment.as_ref()
     }
 
-    /// The octets that the notes add to the line of their record in [`Zone::export`] at most
-    /// (ADR-334 point 5).
+    /// The expiry time of the record, where it has one.
+    pub fn expiry(&self) -> Option<Expiry> {
+        self.expiry
+    }
+
+    /// The octets that the notes add to the line of their record in [`Zone::export`] at most: the
+    /// comment, and [`crate::export::TIME_SLACK`] for the mark of an expiry time (ADR-334 point
+    /// 5).
     pub(crate) fn text_bound(&self) -> u64 {
-        comment_text_bound(self.comment.as_ref())
+        let mark = match self.expiry {
+            Some(_) => crate::export::TIME_SLACK,
+            None => 0,
+        };
+        comment_text_bound(self.comment.as_ref()).saturating_add(mark)
     }
 
     /// The octets of the heap that the notes hold.
@@ -129,10 +176,12 @@ impl Notes {
 
 /// What a comment adds to the line of its record in [`Zone::export`] at most: its octets and 3
 /// more for ` ; ` (ADR-334 point 5), and one more for each word that the export writes as
-/// `; refreshed=` after a mark (decision 269). After a mark, the export writes one blank alone.
+/// `; refreshed=` or `; expires=` after a mark (decision 269). After a mark, the export writes one
+/// blank alone.
 pub(crate) fn comment_text_bound(comment: Option<&RecordComment>) -> u64 {
     comment.map_or(0, |comment| {
-        u64::try_from(comment.len().saturating_add(comment.mark_words))
+        let words = comment.mark_words.saturating_add(comment.expiry_words);
+        u64::try_from(comment.len().saturating_add(words))
             .unwrap_or(u64::MAX)
             .saturating_add(3)
     })
@@ -159,6 +208,12 @@ impl Zone {
         }
     }
 
+    /// The expiry time of `record`, served or turned off, by its identity, where it has one
+    /// (ADR-334 point 2). The SOA has none.
+    pub fn expiry_of(&self, record: &Record<'_>) -> Option<Expiry> {
+        self.notes_of(record).and_then(Notes::expiry)
+    }
+
     /// The comment of the SOA of the zone, apart from the notes by identity, because each move of
     /// the serial gives the SOA another identity (ADR-334 point 1).
     pub fn soa_comment(&self) -> Option<&RecordComment> {
@@ -166,27 +221,31 @@ impl Zone {
     }
 
     /// The comment of `record` as [`Zone::export`] writes it: [`RecordComment::after_a_mark`] on
-    /// a record with a time, whose line ends in its mark, and the comment itself on any other
-    /// (decision 269).
+    /// a record with a time or an expiry time, whose line ends in its marks, and the comment itself
+    /// on any other (decision 269). A word `;expires=` reads as a mark only in a zone with
+    /// `record_expiry`, so only there does it go out with a space.
     pub fn comment_as_written(&self, record: &Record<'_>) -> Option<Cow<'_, str>> {
         let comment = self.comment_of(record)?;
-        Some(match self.time_of(record) {
-            Some(_) => comment.after_a_mark(),
-            None => Cow::Borrowed(comment.as_str()),
+        let marked = self.time_of(record).is_some() || self.expiry_of(record).is_some();
+        Some(match marked {
+            true => comment.after_a_mark(self.record_expiry),
+            false => Cow::Borrowed(comment.as_str()),
         })
     }
 
     /// Each record whose comment the export writes otherwise than the zone holds it: a record with
-    /// a time whose comment has a word that starts `;refreshed=` (decision 269). A file holds such a
-    /// comment only on a record with no mark, which an update then gave a time.
+    /// a mark whose comment has a word that [`RecordComment::after_a_mark`] writes with a space
+    /// (decision 269). A file holds such a comment only on a record with no mark, which an update
+    /// then gave a time.
     pub fn respaced(&self) -> Vec<&Record<'static>> {
         self.notes()
             .into_iter()
             .filter(|(record, notes)| {
-                self.time_of(record).is_some()
-                    && notes
-                        .comment()
-                        .is_some_and(|comment| comment.mark_words > 0)
+                let marked = notes.expiry().is_some() || self.time_of(record).is_some();
+                notes.comment().is_some_and(|comment| {
+                    let expiry = self.record_expiry && comment.expiry_words > 0;
+                    marked && (comment.mark_words > 0 || expiry)
+                })
             })
             .map(|(record, _)| record)
             .collect()

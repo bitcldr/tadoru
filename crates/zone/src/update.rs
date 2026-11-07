@@ -1058,6 +1058,7 @@ impl Zone {
         zone.enabled = self.enabled;
         zone.overrides = self.overrides.clone();
         zone.split = self.split;
+        zone.record_expiry = self.record_expiry;
         Ok(zone)
     }
 

@@ -10,14 +10,15 @@
 //! no comment but the comment of each record (ADR-334 point 1). A record turned off goes out as its
 //! `;off` line (ADR-069), which another server reads as a comment. A served record with a time ends
 //! its line with its `;refreshed=` mark (ADR-156 point 5), which another server reads as a comment
-//! too. The comment of a record follows its marks.
+//! too. A record with an expiry time, served or off, has its `;expires=` mark after that (ADR-334
+//! point 1), and the comment of a record follows its marks.
 
 use core::fmt;
 use std::borrow::Cow;
 
 use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
 
-use crate::{Refreshed, Zone};
+use crate::{Expiry, Refreshed, Zone};
 
 impl Zone {
     /// The zone as master file text, which reads back into the same zone where it fits the bounds
@@ -42,12 +43,17 @@ impl Zone {
     /// ([`Zone::time_of`]), so the text reads back with every time of the zone. An `;off` line, the
     /// SOA and an ANAME line have no time and no mark.
     ///
-    /// The comment of a record ends the line where the record ends: after its mark, or as
+    /// A record with an expiry time, served or turned off, ends its line with
+    /// ` ;expires=<time>`, after its `;refreshed=` mark where it has one ([`Zone::expiry_of`]).
+    /// Only a zone with `record_expiry` reads the mark back (ADR-334 point 2).
+    ///
+    /// The comment of a record ends the line where the record ends: after its marks, or as
     /// `; <comment>` where the line has no mark, on an `;off` line too, and after the `)` of the
     /// SOA ([`Zone::comment_as_written`]). On a line with a mark, a comment with a word that starts
     /// `;refreshed=` would read as a second mark, so that word goes out as `; refreshed=`, which
-    /// reads back as text of the same comment of the record (decision 269). A zone with no comment
-    /// exports as before, octet for octet. A lifetime is
+    /// reads back as text of the same comment of the record (decision 269). In a zone with
+    /// `record_expiry`, so does a word that starts `;expires=`. A zone with no comment exports as
+    /// before, octet for octet. A lifetime is
     /// written only where it differs from `$TTL`. A type outside the text list of the reader is
     /// written in the generic form of RFC 3597 section 5, its bytes in hex: the reader refuses the
     /// text form of such a type, also where `dns-proto` decodes it, as MB or AFSDB.
@@ -187,6 +193,8 @@ struct Line<'z> {
     data: Data<'z>,
     /// The time of the record of the line, which its mark writes (ADR-156 point 5).
     time: Option<Refreshed>,
+    /// The expiry time of the record of the line, which its `;expires=` mark writes (ADR-334).
+    expiry: Option<Expiry>,
     /// The comment of the record of the line as it is written, which ends the line (ADR-334
     /// point 1, decision 269).
     comment: Option<Cow<'z, str>>,
@@ -232,6 +240,7 @@ impl<'z> Export<'z> {
                 rtype: record.record_type().to_string(),
                 data: Data::Record(record),
                 time: zone.time_of(record),
+                expiry: zone.expiry_of(record),
                 comment: zone.comment_as_written(record),
             })
             .collect();
@@ -243,6 +252,7 @@ impl<'z> Export<'z> {
                 rtype: String::from("ANAME"),
                 data: Data::Aname(target),
                 time: None,
+                expiry: None,
                 comment: None,
             }));
         }
@@ -255,6 +265,7 @@ impl<'z> Export<'z> {
             rtype: record.record_type().to_string(),
             data: Data::Record(record),
             time: None,
+            expiry: zone.expiry_of(record),
             comment: zone.comment_as_written(record),
         }));
         // Stable, so the records of one owner and one type keep the order the zone holds them in.
@@ -344,7 +355,7 @@ impl fmt::Display for Export<'_> {
                 if let Data::Record(record) = &line.data {
                     write_data(out, record)?;
                 }
-                write_end(out, None, line.comment.as_deref())?;
+                write_end(out, None, line.expiry, line.comment.as_deref())?;
                 continue;
             }
             write!(out, "{owner:<owner_width$} ")?;
@@ -358,15 +369,15 @@ impl fmt::Display for Export<'_> {
                 Data::Record(record) => match &record.rdata {
                     RData::Soa(soa) => {
                         write_soa(out, soa, column)?;
-                        write_end(out, None, line.comment.as_deref())?;
+                        write_end(out, None, None, line.comment.as_deref())?;
                     }
                     rdata if crate::master::HELD.contains(&record.record_type()) => {
                         write!(out, "{rdata}")?;
-                        write_end(out, line.time, line.comment.as_deref())?;
+                        write_end(out, line.time, line.expiry, line.comment.as_deref())?;
                     }
                     rdata => {
                         write_generic(out, rdata)?;
-                        write_end(out, line.time, line.comment.as_deref())?;
+                        write_end(out, line.time, line.expiry, line.comment.as_deref())?;
                     }
                 },
                 Data::Aname(target) => writeln!(out, "{target}")?,
@@ -377,7 +388,8 @@ impl fmt::Display for Export<'_> {
 }
 
 /// The end of the line where a record ends: its `;refreshed=` mark where it has a time, after one
-/// blank, then its comment, then the line end. The data ends in a word, a quoted string, the hex of
+/// blank, then its `;expires=` mark where it has an expiry time, after one blank (ADR-334), then
+/// its comment, then the line end. The data ends in a word, a quoted string, the hex of
 /// the generic form or the `)` of a SOA, so the mark starts a comment of its own (ADR-156 point 5).
 /// The comment follows the mark after one blank, or opens a comment of its own as `; <comment>`.
 /// After a mark, the comment is the one of [`Zone::comment_as_written`], whose words read as no
@@ -385,6 +397,7 @@ impl fmt::Display for Export<'_> {
 fn write_end(
     out: &mut fmt::Formatter<'_>,
     time: Option<Refreshed>,
+    expiry: Option<Expiry>,
     comment: Option<&str>,
 ) -> fmt::Result {
     if let Some(time) = time {
@@ -395,9 +408,17 @@ fn write_end(
             crate::civil::moment_text(time.get())
         )?;
     }
-    match (time, comment) {
-        (Some(_), Some(comment)) => write!(out, " {comment}")?,
-        (None, Some(comment)) => write!(out, " ; {comment}")?,
+    if let Some(expiry) = expiry {
+        write!(
+            out,
+            " {}{}",
+            crate::master::EXPIRES,
+            crate::civil::moment_text(expiry.get())
+        )?;
+    }
+    match (time.is_some() || expiry.is_some(), comment) {
+        (true, Some(comment)) => write!(out, " {comment}")?,
+        (false, Some(comment)) => write!(out, " ; {comment}")?,
         (_, None) => {}
     }
     writeln!(out)

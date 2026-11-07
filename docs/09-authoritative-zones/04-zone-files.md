@@ -445,6 +445,11 @@ BIND covers zones without ANAME. The rest of the export:
   export writes each such word as `; refreshed=` and keeps the comment on the line of the record
   (decision 269, `Zone::comment_as_written`). It reads back as text of the same comment, and a
   checkpoint compares each comment in that form. A zone with no comment exports as before.
+- The `;expires=` mark of each record with an expiry time, served or off, after its `;refreshed=`
+  mark and before its comment (ADR-334 point 1). In a zone with `record_expiry`, a word of the
+  comment that starts `;expires=` goes out as `; expires=` on a line with a mark, as a word
+  `;refreshed=` does. In a zone without the key such a word is comment wherever it stands, so it
+  goes out as it is.
 
 The writer is `crates/zone/src/export.rs`. It writes every record that `Zone::holds` gives and every
 ANAME set, sorted by owner in the canonical order and, within an owner, SOA, then NS, then the other

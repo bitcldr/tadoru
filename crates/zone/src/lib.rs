@@ -85,7 +85,7 @@ pub use learned_stub::{
 #[cfg(fuzzing)]
 pub use master::crlf_escapes_for_fuzzing;
 pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, read_owner};
-pub use notes::{Notes, RecordComment};
+pub use notes::{Expiry, Notes, RecordComment};
 pub use notify::NotifyTargets;
 pub use policy::{Aging, AgingNow, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
@@ -1476,6 +1476,9 @@ pub struct Zone {
     /// Whether an `$INCLUDE` line split the records over more than one file. An update, a replay
     /// and a stop keep it, because they change no file.
     split: bool,
+    /// Whether the zone has `record_expiry`, so its files hold the mark `;expires=` (ADR-334 point
+    /// 2). The export writes the words of a comment by it. An update, a replay and a stop keep it.
+    record_expiry: bool,
     /// The time of each served record that has one, in whole seconds since 1970, by its
     /// [`RecordKey`] (ADR-156). A record with no time is static and never ages. The marks of the
     /// files give the times, and the journal changes them ([`Zone::replay`]). Every key is a record
@@ -1639,23 +1642,26 @@ impl Zone {
         // The comments name places too. The comment of the SOA goes apart from the notes, and the
         // reader gives each record one comment at most, of the line where it ends (ADR-334).
         let mut soa = None;
-        let mut notes = HashMap::with_capacity(file.comments.len() + file.off_comments.len());
+        let mut found: HashMap<RecordKey, (Option<RecordComment>, Option<Expiry>)> =
+            HashMap::with_capacity(file.comments.len() + file.off_comments.len());
         for (at, comment) in file.comments {
             let Some(record) = file.records.get(at) else {
                 continue;
             };
             match record.record_type() == RecordType::SOA {
                 true => soa = Some(comment),
-                false => {
-                    notes.insert(record_key(record), Notes::of_comment(comment));
-                }
+                false => found.entry(record_key(record)).or_default().0 = Some(comment),
             }
         }
         for (at, comment) in file.off_comments {
             if let Some(record) = file.off.get(at) {
-                notes.insert(record_key(record), Notes::of_comment(comment));
+                found.entry(record_key(record)).or_default().0 = Some(comment);
             }
         }
+        let notes: HashMap<RecordKey, Notes> = found
+            .into_iter()
+            .filter_map(|(key, (comment, expiry))| Some((key, Notes::new(comment, expiry)?)))
+            .collect();
         let mut zone = Self::compile(id, apex, file.records, file.anames)?.with_off(file.off)?;
         zone.keep_times(times);
         zone.keep_notes(notes, soa);
@@ -2032,6 +2038,7 @@ impl Zone {
             off: Vec::new(),
             overrides: Overrides::default(),
             split: false,
+            record_expiry: false,
             times: HashMap::new(),
             notes: HashMap::new(),
             soa_comment: None,
@@ -2753,6 +2760,7 @@ impl Zone {
             off: Vec::new(),
             overrides: self.overrides.clone(),
             split: self.split,
+            record_expiry: self.record_expiry,
             // A stopped zone holds no record, so it holds no time and no note.
             times: HashMap::new(),
             notes: HashMap::new(),
@@ -2971,6 +2979,12 @@ impl Zone {
     /// of records cannot be written back into such a zone (`04-zone-files.md`).
     pub fn split(&self) -> bool {
         self.split
+    }
+
+    /// Whether the zone has `record_expiry`, so the mark `;expires=` of its files gives the expiry
+    /// time of a record (ADR-334 point 2).
+    pub fn record_expiry(&self) -> bool {
+        self.record_expiry
     }
 
     /// Whether the zone answers. A zone turned off stays in its set, with its records and its
