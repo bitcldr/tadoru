@@ -430,9 +430,11 @@ write" below gives it.
   - A name that is not lower case letters, digits and hyphens, or that is longer than 40, gives "Use
     lower case letters, digits and hyphens, 40 at most.".
     - A name that the read or the draft holds already gives "Another list has this name."
-      (`blocklists.dialog.idTaken`). The one exception is an id that a pending key covers
-      (`pendingFor`). Then the upload of an unknown outcome landed or not, and the resend with the
-      kept key gets its first answer. So the check skips that id. This holds for an uploaded list, a
+      (`blocklists.dialog.idTaken`). The one exception is a request that a pending key covers
+      (`pendingFor`): the same id, action, `accept` and text as the upload of an unknown outcome.
+      That upload landed or not, and the resend with the kept key gets its first answer. So the
+      check skips that id. A change of the file or of the action gives a new key, so the check
+      runs again, and a new upload never replaces a list. This holds for an uploaded list, a
       list at a web address and a list that is only in the draft. So "Add a list" never replaces a
       list. Only "Upload a new version" of a row sends the name of a list that exists (decision
       367).
@@ -560,15 +562,18 @@ they send (ADR-069.2, decision 381). The review has the order and the words of `
   - A lost connection: after the resends of ADR-069.3, the line of item 2. The key stays, so a
     second click gets the first outcome and never writes twice.
 - `writeView(view, event)` of `lib/drafts/write.ts` gives the view: `form`, `review` or `closed`.
+  - The events are the ones that the drawer gives. The drawer runs ADR-049.4 itself: it holds and
+    arms an edited form, and it gives a close only once it has decided it.
   - `review` from the form gives `review`.
-  - In the review, `back` and `close` give `form` after a form, and `closed` in the review of a
-    delete.
+  - `back` is a close of the review that the drawer holds: the button "Back", or the `onBack` of
+    the drawer. It gives `form` after a form, and `closed` in the review of a delete.
+  - `close` is a close that the drawer has decided: a form with no change, the second click on
+    "Discard changes", or the back gesture of Android. It gives `closed` in every view.
   - `sent` with a `200` gives `closed`. `sent` with a refusal or an unknown outcome keeps `review`.
-  - `close` in a form with no change gives `closed`. In an edited form it gives `form`, and the
-    drawer arms by ADR-049.4.
 - The key. `writeKey(pending, request)` and `keySettles(answer)` of `lib/drafts/write.ts` hold the
   rule of ADR-069.3. The page keeps the pending key by its identity, not the drawer, so a close of
-  the drawer keeps it. `pendingFor(pending, id)` says whether a pending key covers an id.
+  the drawer keeps it. `pendingFor(pending, request)` says whether a pending key covers a request:
+  it is true only where `writeKey` keeps the key.
 
 ### A list shrinks
 
@@ -1085,7 +1090,7 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     `closeStep` and of `cancelStep` gives `back`, not `discard`. Without `backLoses`, each step
     stays as `02-forwarders.md` says.
   - Tests of `tests/lib/api/keys.test.ts`: a save of `blocking.toml` marks the catalog stale.
-- [ ] 5a. Move to the core the parts that the upload, the delete and the import share, before any of
+- [x] 5a. Move to the core the parts that the upload, the delete and the import share, before any of
       them (ADR-048.3, decision 383). About 300 lines.
   - `lib/drafts/write.ts`: `writeView`, `writeKey`, `keySettles` and `pendingFor`.
   - `components/forms/write-review.tsx`: `WriteReview`, in the order of `ListsReview`, with its busy
@@ -1094,13 +1099,25 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
   - Tests of `tests/lib/drafts/write.test.ts`:
     - `writeView` of each event in each view. These are `review` from a form, and `back` and `close`
       from a review after a form. Also `back` and `close` from the review of a delete with no form,
-      and `sent` with a `200`, a refusal and an unknown outcome. Also `close` in an edited and in an
-      unedited form.
+      and `sent` with a `200`, a refusal and an unknown outcome. Also `close` in each view.
     - `writeKey` and `keySettles` (decision 372): the same key after a `503 still-writing`, a
       network problem, the deadline and a `409 unfinished`. A new key after a `200`, and after a
       refusal that ADR-023.5 counts as `failed`. A new key after a change of the id, the action,
       `accept` or the body.
-    - `pendingFor` of an id that a pending key covers, and of another id.
+    - `pendingFor` of a request that a pending key covers, of another id, and of the same id with
+      another body, action or `accept`.
+  - As built: a view is `{ kind: "review", afterForm }`, so the review knows whether a form came
+    before it. `PendingWrite<Request>` holds the key and the request. `writeKey(pending, request)`
+    and `pendingFor(pending, request)` compare the whole request. `keySettles` takes the outcome of
+    `sendKeyed`. An abort of the page keeps the key too, because the write can have landed.
+    `WriteReview` takes `from`: `form` with `open` and `onBack`, in the drawer of the form, or
+    `alone` with its own drawer, `open`, `onClose` and `finalFocus`. The drawer of a delete gives
+    the line of the change as its description, so a screen reader reads it. A refusal has
+    `field`, a `phrase` of the console, more `lines`, the file and the setting that it names, and
+    an `action` under it, such as a link. `blocked` gives the line of a wait and turns the button
+    off. The review adds no words of its own. Until `FormLink` gets `onBack` in task 3 of
+    `02-forwarders.md`, "Back" after a form is a button that calls `onBack`, and Escape still
+    closes the drawer. So task 5c waits for that task (console-lead, 2026-11-07).
 - [ ] 5b. The pure rules of the upload (11.02 task 18). About 300 lines.
   - `uploadCheck`, `writeWaits`, `addedUploads`, `uploadReview`, `uploadProblem` and `uploadPhrase`,
     with their words. No entry point shows yet.
