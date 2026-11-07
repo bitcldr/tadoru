@@ -1339,6 +1339,10 @@ fn record_comment(text: &str, comment: &Comment) -> Option<crate::RecordComment>
 /// The start of the `;refreshed=` mark of a time (ADR-156 point 5).
 pub(crate) const REFRESHED: &str = ";refreshed=";
 
+/// The start of the `;expires=` mark of an expiry time, which a zone with `record_expiry` reads
+/// (ADR-334 point 1).
+pub(crate) const EXPIRES: &str = ";expires=";
+
 /// Whether `byte` is a blank of a comment: a space, a tab or a CR. Blanks delimit the words of a
 /// comment, and the word of the time of a mark.
 pub(crate) fn comment_blank(byte: &u8) -> bool {

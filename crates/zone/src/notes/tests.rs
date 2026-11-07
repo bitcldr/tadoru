@@ -7,6 +7,8 @@ use dns_proto::{Name, RData, Record, RecordType};
 use crate::journal::Transaction;
 use crate::{Change, Refreshed, Zone, ZoneId};
 
+mod expiry;
+
 const HEAD: &str =
     "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n";
 
