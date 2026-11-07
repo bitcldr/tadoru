@@ -451,8 +451,9 @@ The code is `zoneMenu(zone, role)` in `features/zones/view.ts`, `features/zones/
 `questionKeys`, `pageStep`), `features/zones/use-zone-change.ts`, `features/zones/zone-menu.tsx` and
 `features/zones/thaw-dialog.tsx`.
 
-- The read of the page is the query `zoneQuery` of `features/zones/reads.ts`, and the list is
-  `zonesQuery`. The read of the page keeps `etag` (`ReadZone`). "Turn off", "Turn on" and "Remove zone" send
+- The read of the page is the query `zoneQuery` of `features/zones/reads.ts`. The list is
+  `zonesQuery` of `lib/api/zones.ts`, because the search box of the shell reads it too
+  (`01-foundation/09-search.md`). The read of the page keeps `etag` (`ReadZone`). "Turn off", "Turn on" and "Remove zone" send
   it in `If-Match`. A read with no tag fails them with the `failed` toast, as the list does.
   "Freeze" and "Thaw" send a key and no tag.
 - `zoneMenu` gives the items by `enabled` and `state`, in this order: "Turn off" or "Turn on",

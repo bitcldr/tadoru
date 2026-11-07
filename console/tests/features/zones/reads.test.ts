@@ -18,24 +18,15 @@ import {
   runZoneChange,
   zoneChange,
   zoneQuery,
-  zonesQuery,
 } from "../../../features/zones/reads.ts"
 import type { Change } from "../../../lib/api/keys.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
-import type { RecordLine, ZoneRow } from "../../../lib/api/zones.ts"
+import { type RecordLine, type ZoneRow, zonesQuery } from "../../../lib/api/zones.ts"
 import * as session from "../../../lib/session/store.ts"
 import { heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const ROW = { id: "home", name: "home.arpa.", kind: "primary", state: "loaded" } as unknown as ZoneRow
-
-test("the list reads under its key, with the time of the read", async () => {
-  const { calls, send } = stubFetch(() => json([ROW]))
-  const query = zonesQuery(send, () => 5)
-  assert.deepEqual(query.queryKey, ["zones", "list"])
-  assert.deepEqual(await makeQueryClient().query(query), { data: [ROW], at: 5 })
-  assert.equal(calls[0]?.url, "/api/zones")
-})
 
 test("one zone reads under its key, with the tag and the time of the read", async () => {
   const { calls, send } = stubFetch(() => json(ROW, 200, { etag: '"7.a"' }))

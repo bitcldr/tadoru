@@ -4,9 +4,11 @@
 
 import type { Place } from "./table.ts"
 
-// "pages" holds the pages and the tabs, "settings" the settings. The box
-// shows the groups in this order.
-export type PlaceGroup = { value: "pages" | "settings"; items: Place[] }
+// "pages" holds the pages and the tabs, "settings" the settings, and
+// "zones" the zones. The box shows the groups in this order. The zones come
+// last, so the list of the server never moves the results above it when it
+// comes in.
+export type PlaceGroup = { value: "pages" | "settings" | "zones"; items: Place[] }
 
 // The score of a word of the query, for the best part of a place that it
 // matches. A word of the label always beats a word of the help.
@@ -95,9 +97,12 @@ function placeScore(place: Folded, words: readonly string[], whole: string): num
 // matches, highest score first. A tie keeps the order of the table. A group
 // with no result is not in the answer.
 export function searchPlaces(places: readonly Place[], query: string): PlaceGroup[] {
-  const whole = fold(query).trim().replace(/\s+/g, " ")
-  if (whole === "") return grouped(places.filter((place) => place.kind === "page"))
-  const words = whole.split(" ")
+  const typed = fold(query).trim().replace(/\s+/g, " ")
+  if (typed === "") return grouped(places.filter((place) => place.kind === "page"))
+  // A word loses a final dot, so "home.lan." finds the zone home.lan. The
+  // word "." stays, so it finds the root zone.
+  const words = typed.split(" ").map((word) => (word.length > 1 && word.endsWith(".") ? word.slice(0, -1) : word))
+  const whole = words.join(" ")
   const found = places
     .map((place) => ({ place, score: placeScore(folded(place), words, whole) }))
     .filter((entry) => entry.score > 0)
@@ -108,8 +113,29 @@ export function searchPlaces(places: readonly Place[], query: string): PlaceGrou
 
 function grouped(places: readonly Place[]): PlaceGroup[] {
   const groups: PlaceGroup[] = [
-    { value: "pages", items: places.filter((place) => place.kind !== "setting") },
+    { value: "pages", items: places.filter((place) => place.kind === "page" || place.kind === "tab") },
     { value: "settings", items: places.filter((place) => place.kind === "setting") },
+    { value: "zones", items: places.filter((place) => place.kind === "zone") },
   ]
   return groups.filter((group) => group.items.length > 0)
+}
+
+// What the box says under the results about the read of the zones:
+// "reading" while the first read runs, and "failed" when the read failed
+// with no list to show. The pages and the settings match all the same. With
+// no query, the box lists the pages only, so it says nothing.
+export type ZonesNote = "reading" | "failed" | null
+
+export function zonesNote(read: { loading: boolean; failed: boolean }, query: string): ZonesNote {
+  if (query.trim() === "") return null
+  if (read.loading) return "reading"
+  return read.failed ? "failed" : null
+}
+
+// The key of the line of no result. While the zones read, the note says so
+// in its place. After a failed read, the box searched no zone, so the line
+// names the pages and the settings only.
+export function noneKey(note: ZonesNote): "searchBox.none" | "searchBox.noneWithoutZones" | null {
+  if (note === "reading") return null
+  return note === "failed" ? "searchBox.noneWithoutZones" : "searchBox.none"
 }

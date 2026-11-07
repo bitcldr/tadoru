@@ -3,7 +3,14 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { labeledParts, lineTypeInfoKey, relativeOwner, splitRecord, withoutFinalDot } from "../../lib/record-line.ts"
+import {
+  labeledParts,
+  lineTypeInfoKey,
+  relativeOwner,
+  splitRecord,
+  withoutFinalDot,
+  zoneName,
+} from "../../lib/record-line.ts"
 
 test("splitRecord makes the owner relative to an apex without its final dot too", () => {
   assert.equal(splitRecord("home.arpa. 300 IN NS ns.home.arpa.", "home.arpa").owner, "@")
@@ -126,6 +133,12 @@ test("relativeOwner gives @ for the apex and the rest of a name in the zone", ()
   assert.equal(relativeOwner("ns.example.com.", "home.arpa."), "ns.example.com.")
   assert.equal(withoutFinalDot("home.arpa."), "home.arpa")
   assert.equal(withoutFinalDot("home.arpa"), "home.arpa")
+})
+
+test("zoneName drops the final dot, and keeps the dot of the root zone", () => {
+  assert.equal(zoneName("home.arpa."), "home.arpa")
+  assert.equal(zoneName("home.arpa"), "home.arpa")
+  assert.equal(zoneName("."), ".")
 })
 
 // The cache names no zone, so its lines keep the whole name. One entry can

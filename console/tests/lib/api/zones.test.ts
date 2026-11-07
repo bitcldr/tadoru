@@ -15,8 +15,10 @@ import {
   replaceRecords,
   thawZone,
   type ZoneRow,
+  zonesQuery,
 } from "../../../lib/api/zones.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
+import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import * as session from "../../../lib/session/store.ts"
 import { followsSignal, headersOf, heldFetch, json, problem, stalledFetch, stubFetch } from "../../helpers.ts"
 
@@ -373,3 +375,12 @@ for (const [status, body] of [
     assert.deepEqual(result.problem, { ...body, status })
   })
 }
+
+// The Zones page and the search box read the list through this one query.
+test("the list reads under its key, with the time of the read", async () => {
+  const { calls, send } = stubFetch(() => json(ROWS))
+  const query = zonesQuery(send, () => 5)
+  assert.deepEqual(query.queryKey, ["zones", "list"])
+  assert.deepEqual(await makeQueryClient().query(query), { data: ROWS, at: 5 })
+  assert.equal(calls[0]?.url, "/api/zones")
+})

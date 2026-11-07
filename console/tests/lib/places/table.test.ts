@@ -8,7 +8,7 @@ import { RULE_TABS } from "../../../features/rules/view.ts"
 import { FIELDS, TABS } from "../../../lib/drafts/fields.ts"
 import { tabOf } from "../../../lib/drafts/tabs.ts"
 import { ACCOUNTS_PATH, visibleNavigation } from "../../../lib/navigation.ts"
-import { COPIED_TABS, placeEntries, placesFor } from "../../../lib/places/table.ts"
+import { COPIED_TABS, placeEntries, placesFor, seesZones, zonePlaces } from "../../../lib/places/table.ts"
 import type { Role } from "../../../lib/session/store.ts"
 import { ROOT } from "../../helpers.ts"
 
@@ -120,4 +120,47 @@ test("a place takes its words from the keys of the page", () => {
   assert.equal(page?.label, text("nav.zones"))
   assert.equal(page?.help, "")
   assert.equal(page?.key, "")
+})
+
+const ZONES = [
+  { id: "lab-test", name: "lab.test." },
+  { id: "home-lan", name: "home.lan." },
+]
+
+test("each role gets the zones of the list, sorted by name, with no final dot", () => {
+  for (const role of ROLES) {
+    assert.ok(seesZones(role), role)
+    const zones = zonePlaces(ZONES, role, t)
+    assert.deepEqual(
+      zones.map((place) => [place.id, place.kind, place.label]),
+      [
+        ["zone:home-lan", "zone", "home.lan"],
+        ["zone:lab-test", "zone", "lab.test"],
+      ],
+      role,
+    )
+  }
+})
+
+test("a zone opens the page of the zone, and its trail is the Zones page", () => {
+  const [zone] = zonePlaces([{ id: "home-lan", name: "home.lan." }], "viewer", t)
+  assert.equal(zone?.href, "/zones/home-lan/")
+  assert.equal(zone?.page, "/zones/")
+  assert.deepEqual(zone?.trail, ["Serve", "Zones"])
+  assert.equal(zone?.help, "")
+  assert.equal(zone?.key, "")
+})
+
+test("the id of a zone goes into the path as one part", () => {
+  const [zone] = zonePlaces([{ id: "a/b", name: "odd." }], "viewer", t)
+  assert.equal(zone?.href, "/zones/a%2Fb/")
+})
+
+test("the root zone shows as a dot", () => {
+  const [zone] = zonePlaces([{ id: "root", name: "." }], "viewer", t)
+  assert.equal(zone?.label, ".")
+})
+
+test("no list gives no zone", () => {
+  assert.deepEqual(zonePlaces([], "admin", t), [])
 })

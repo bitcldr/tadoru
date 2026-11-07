@@ -1913,3 +1913,34 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The help of a row with a tall input starts under the input, lower than the label.
   - The forms of the drawers stay one column. A field of a list of tables, in its drawer, keeps
     its help under its input.
+
+## ADR-066: The search box finds the zones of the server (extends ADR-064)
+
+- **Context:** ADR-064 made the places of the search box data of the core: the pages, the tabs
+  and the settings. The page of one zone was no place, because its id is data of the server. The
+  maintainer chose to keep the task of the zones as places (decision 262). On 2026-11-06, while
+  the maintainer was away, the lane chose the plain path, and Zeus logged it for the maintainer.
+- **Decision:**
+  1. The box reads `GET /api/zones` each time it opens. Each role can read it. The part of the box
+     that reads it mounts only while the box is open, so the cache drops the list when the box
+     closes, unless the Zones page holds it. A list in the cache serves as it is, with no new read.
+  2. The query is `zonesQuery` of `lib/api/zones.ts`, in the core, because the shell cannot import
+     a feature (ADR-048). The Zones page reads the same query, so one key holds one shape of
+     answer.
+  3. `zonePlaces` of `lib/places/table.ts` makes a place of kind `zone` for each zone: its name
+     with no final dot, or "." for the root zone, the trail "Serve > Zones", and the address
+     `/zones/<id>/`. It scores with the rules of the other places. A word of the query loses its
+     final dot (decision 294).
+  4. The groups keep a fixed order: Pages, Settings, Zones. The zones come last, so the list never
+     moves the results above it when it comes in. The box shows each zone that matches, with no
+     limit.
+  5. While the first read runs, and after a failed read with no list, a line under the results
+     says so. The pages and the settings still match. The box has no button to read again: the
+     next open reads again.
+- **Why not the groups by their best score:** the list comes in after the user starts to type, so
+  the results under the highlight would move. **Why not a copy of the query in the shell:** two
+  query functions under one key give two shapes of answer, and each page would read the other's.
+- **Consequences:**
+  - The Zones page and the box share one read where both are open.
+  - A server with many zones gives a long list for a short query. The list scrolls.
+  - The design is in `docs/01-foundation/09-search.md`, under "The zones".

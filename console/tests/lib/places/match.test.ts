@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { fold, type PlaceGroup, searchPlaces } from "../../../lib/places/match.ts"
-import { type Place, placesFor } from "../../../lib/places/table.ts"
+import { fold, noneKey, type PlaceGroup, searchPlaces, zonesNote } from "../../../lib/places/match.ts"
+import { type Place, placesFor, zonePlaces } from "../../../lib/places/table.ts"
 import { ROOT } from "../../helpers.ts"
 
 // common.json, read once, because text() reads the file at each call.
@@ -145,4 +145,83 @@ test("the help counts only at the start of its words", () => {
   const places = [place("a", { label: "Mode", help: "The answers of the server." })]
   assert.deepEqual(ids(searchPlaces(places, "answ")), ["a"])
   assert.deepEqual(ids(searchPlaces(places, "swers")), [])
+})
+
+const WITH_ZONES = [
+  ...PLACES,
+  ...zonePlaces(
+    [
+      { id: "home-lan", name: "home.lan." },
+      { id: "lab-test", name: "lab.test." },
+      { id: "lan", name: "lan." },
+      { id: "root", name: "." },
+    ],
+    "admin",
+    t,
+  ),
+]
+const group = (query: string, value: PlaceGroup["value"]) =>
+  searchPlaces(WITH_ZONES, query)
+    .find((each) => each.value === value)
+    ?.items.map((each) => each.id)
+
+test("a zone typed whole matches in the group Zones", () => {
+  assert.deepEqual(group("home.lan", "zones"), ["zone:home-lan"])
+  assert.deepEqual(group("home", "zones"), ["zone:home-lan"])
+  assert.deepEqual(group("lab", "zones"), ["zone:lab-test"])
+})
+
+// Decision 294: a name with its final dot finds the zone, and the groups keep their order.
+test("a query with a final dot finds the zone", () => {
+  assert.deepEqual(group("home.lan.", "zones"), ["zone:home-lan"])
+  assert.deepEqual(group("HOME.LAN.", "zones"), ["zone:home-lan"])
+  assert.deepEqual(ids(searchPlaces(WITH_ZONES, "home.lan.")), ids(searchPlaces(WITH_ZONES, "home.lan")))
+  const values = searchPlaces(WITH_ZONES, "zones.").map((each) => each.value)
+  assert.deepEqual(values, ["pages", "settings", "zones"])
+})
+
+test("the query . finds the root zone first", () => {
+  assert.equal(group(".", "zones")?.[0], "zone:root")
+})
+
+test("a zone that is the whole query ranks before a zone that only holds it", () => {
+  assert.deepEqual(group("lan", "zones"), ["zone:lan", "zone:home-lan"])
+})
+
+test("the group Zones comes after the pages and the settings", () => {
+  const values = searchPlaces(WITH_ZONES, "zones").map((each) => each.value)
+  assert.deepEqual(values, ["pages", "settings", "zones"])
+  // The word of the trail finds each zone, in the order of the names.
+  assert.deepEqual(group("zones", "zones"), ["zone:root", "zone:home-lan", "zone:lab-test", "zone:lan"])
+})
+
+test("no query gives no zone", () => {
+  assert.deepEqual(
+    searchPlaces(WITH_ZONES, "").map((each) => each.value),
+    ["pages"],
+  )
+})
+
+test("a zone does not move a page or a setting that the query finds", () => {
+  for (const query of ["zones", "ns lifetime", "lab"]) {
+    const without = searchPlaces(PLACES, query)
+    const found = searchPlaces(WITH_ZONES, query).filter((each) => each.value !== "zones")
+    assert.deepEqual(found, without, query)
+  }
+})
+
+test("the note of the zones: reading, failed, or none", () => {
+  assert.equal(zonesNote({ loading: true, failed: false }, "home"), "reading")
+  assert.equal(zonesNote({ loading: false, failed: true }, "home"), "failed")
+  assert.equal(zonesNote({ loading: false, failed: false }, "home"), null)
+  // With no query, the box lists the pages only, so it says nothing of the zones.
+  assert.equal(zonesNote({ loading: true, failed: false }, "  "), null)
+  assert.equal(zonesNote({ loading: false, failed: true }, ""), null)
+})
+
+test("the line of no result names the zones only where the box searched them", () => {
+  assert.equal(noneKey(null), "searchBox.none")
+  assert.equal(noneKey("failed"), "searchBox.noneWithoutZones")
+  // While the zones read, the note takes the place of the line.
+  assert.equal(noneKey("reading"), null)
 })

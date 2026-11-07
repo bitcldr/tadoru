@@ -8,7 +8,7 @@ import type { Problem } from "../../lib/api/problem.ts"
 import type { RecordLine, ZoneRow } from "../../lib/api/zones.ts"
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import { splitRecord, withoutFinalDot } from "../../lib/record-line.ts"
+import { splitRecord, withoutFinalDot, zoneName } from "../../lib/record-line.ts"
 import { canWrite, type Role } from "../../lib/session/store.ts"
 
 // The word of a state. A state that the console does not know gets the key
@@ -46,7 +46,7 @@ export function zoneRows(zones: readonly ZoneRow[], now: number, lang = "en"): Z
   return zones
     .map((zone) => ({
       id: zone.id,
-      name: withoutFinalDot(zone.name),
+      name: zoneName(zone.name),
       kind: kindWord(zone.kind),
       state: zoneState(zone, now, lang),
       records: recordsOf(zone),

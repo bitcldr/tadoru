@@ -2,11 +2,11 @@
 
 ## What
 
-A search box finds a page, a tab or a setting of the console, and opens it. The user presses
-Cmd+K on a Mac, or Ctrl+K on another computer, or clicks "Search" in the top bar. A box opens in
-the middle of the screen, as on the documentation site of shadcn. Each result shows its label and
-the places above it, such as "DNS > Zones". So two results with the same label, such as the page
-Zones and the tab Zones of the DNS page, look different. A choice opens the page and the tab. A
+A search box finds a page, a tab or a setting of the console, or a zone of the server, and opens
+it. The user presses Cmd+K on a Mac, or Ctrl+K on another computer, or clicks "Search" in the top
+bar. A box opens in the middle of the screen, as on the documentation site of shadcn. Each result
+shows its label and the places above it, such as "DNS > Zones". So two results with the same
+label, such as the page Zones and the tab Zones of the DNS page, look different. A choice opens the page and the tab. A
 setting also scrolls into view, takes the focus, and shows a short mark.
 
 ## Why
@@ -18,18 +18,20 @@ grows.
 
 ## Routes
 
-The box calls no route. It reads the session for the role, the sidebar of `lib/navigation.ts`,
-and the table of settings of `lib/drafts/fields.ts`.
+The box reads the session for the role, the sidebar of `lib/navigation.ts`, and the table of
+settings of `lib/drafts/fields.ts`. It calls one route, `GET /api/zones`, which each role can read,
+for the zones (see "The zones").
 
 ## Design
 
 ### The places
 
-A place is one result: a page, a tab of a page, or a setting. `placesFor(role, t)` in
-`lib/places/table.ts` gives the places that the role can open, in the order of the sidebar and
-of each page. Each place has these parts:
+A place is one result: a page, a tab of a page, a setting, or a zone (see "The zones").
+`placesFor(role, t)` in `lib/places/table.ts` gives the places that the role can open, in the
+order of the sidebar and of each page. Each place has these parts:
 
-- The kind: `page`, `tab` or `setting`.
+- The kind: `page`, `tab` or `setting`. A zone has the kind `zone`, but it is not in the table
+  (see "The zones").
 - The label, from the key that the page itself shows. A page takes its key of the sidebar, such
   as `nav.zones`. A tab takes the key of its tab, such as `settingsTabs.server.zones`. A setting
   takes `settingsFields.<file>.<key>.label`. So a label never says one thing in the box and
@@ -52,25 +54,56 @@ The places are:
 | Tab     | The tabs of DNS, This node and Blocking, the three tabs of Rules, and the two of Your account |
 | Setting | Each field of `FIELDS`, on the page and the tab that show it                                  |
 
-The page of one zone is no place, because its id is data. The list of zones is a later task (see
-"Tasks").
+The table holds no zone, because the zones are data of the server.
 
 The tabs of Rules and Your account are data of their features, and the core cannot import a
 feature (ADR-048). So the table copies their ids and keys, and a test holds the copy to
 `RULE_TABS` of `features/rules/view.ts` and `ACCOUNT_TABS` of `features/accounts/tabs.ts`.
+
+### The zones
+
+The box reads the list of zones each time it opens, with the query `zonesQuery` of
+`lib/api/zones.ts`, under the key `["zones", "list"]` (ADR-066). The Zones page reads the same
+query, so the query is in the core and gives one shape of answer (ADR-048). The part of the box
+that reads it mounts only while the box is open. So the cache drops the list when the box closes,
+unless the Zones page reads it too. While the Zones page holds a list, the box uses that list as
+it is, with no new read (`refetchOnMount` only where the cache has no list).
+
+`zonePlaces(zones, role, t)` in `lib/places/table.ts` makes a place of kind `zone` for each zone
+of the list:
+
+- The label is the name of the zone with no final dot, such as "home.lan". The root zone keeps its
+  dot, ".", as on the Zones page (`zoneName` of `lib/record-line.ts`). The label is data, so it is
+  no key of `common.json`, and the box shows it in the mono face, as the Zones page does.
+- The trail is the group and the label of the Zones page, "Serve > Zones".
+- The address is the page of the zone, `/zones/<id>/`.
+- The zones sort by name, as on the Zones page. The box shows each zone that matches, with no
+  limit, because the list scrolls.
+
+While the first read runs, the pages and the settings match as before. Under the list, a line says
+"Reading the zones", in place of the line of no result. If the read fails and the box has no list,
+the line says "The console could not read the zones. Open the search again to try again." in
+`crimson`, and the pages and the settings still match. Then the line of no result says "No page
+or setting matches "...".", because the box searched no zone. A read that fails while the Zones
+page holds a list keeps that list, with no line. `zonesNote(read, query)` in
+`lib/places/match.ts` gives the line, and `noneKey(note)` gives the key of the line of no result.
+With no query, the box lists the pages only, so it gives no line.
 
 ### The roles
 
 The box lists only the places that the role can open. `canOpen(role, path)` of
 `lib/navigation.ts` decides, as it does for the sidebar. Today, it removes Accounts for an
 operator and a viewer. A viewer sees each setting, because a viewer can open each settings page
-and reads the values there as text (ADR-007).
+and reads the values there as text (ADR-007). Each role reads the zones and opens the page of a
+zone, so each role gets the zones. `seesZones(role)` asks `canOpen` for the Zones page, and a role
+that cannot open it reads no list.
 
 ### The match
 
-`searchPlaces(places, query)` in `lib/places/match.ts` gives the results in two groups, "Pages"
-and "Settings". "Pages" holds the pages and the tabs. The groups keep that order, and a group with
-no result goes.
+`searchPlaces(places, query)` in `lib/places/match.ts` gives the results in three groups, "Pages",
+"Settings" and "Zones". "Pages" holds the pages and the tabs. The groups keep that order, and a
+group with no result goes. The zones come last, so the list never moves the results above it
+when it comes in, and the first result keeps the highlight.
 
 - With no query, the box lists the pages of the sidebar and Your account, under "Pages".
 - The query splits into words at each space. If each word of the query matches a part of a
@@ -98,6 +131,11 @@ no result goes.
   a label such as "Name minimization".
 - The results of a group sort by the score, highest first. A tie keeps the order of the table.
 
+A zone scores with the same rules, by its label and its trail. So "home.lan" and "home" find the
+zone home.lan, a zone that is the whole query comes first, and "zones" lists each zone. A word of
+the query loses its final dot, so "home.lan." finds home.lan too (decision 294). The word "."
+alone keeps its dot, so it finds the root zone first.
+
 So a word of the label always ranks above a word of the help alone. A key typed whole, such as
 `zones.ns_ttl`, puts its setting first. A one-letter query matches many places, and the list
 scrolls.
@@ -114,14 +152,16 @@ groups of `searchPlaces` as its items and does no filter of its own (`filter={nu
   with no blur, as behind a drawer (decision 264).
 - The first row is the input, with a search icon and the close button.
 - Under it, the list scrolls, at most 24rem high, or 60 percent of the screen on a phone.
-- Each group has its name, "Pages" or "Settings", in small gray type.
+- Each group has its name, "Pages", "Settings" or "Zones", in small gray type.
 - Each result has the icon of its page, as in the sidebar, then its label. Under the label, the
   trail is in small gray type, with an arrow icon between two parts. A setting also shows its key
   in the mono face at the right end of the first line. Under 40rem the key hides, and the trail
   says where the setting is. A screen reader hears the parts of the trail with a comma between
   them, from `searchBox.trailSeparator`.
-- With no result, the list says "No page or setting matches "...".", with the query, and a screen
-  reader hears it.
+- With no result, the list says "No page, setting or zone matches "...".", with the query, and a
+  screen reader hears it. While the zones read, the line of the zones says so in its place. After
+  a failed read, it says "No page or setting matches "...".".
+- The line of the zones is under the list, in a status region, so a screen reader hears it.
 - The first result has the highlight while the user types. Arrow Up and Arrow Down move the
   highlight, Enter opens the result, and Escape closes the box. A click or a tap opens a result.
   A click outside the box closes it. A press on the name of a group or on the space between two
@@ -196,8 +236,9 @@ The mark is the neutral `accent`, because a state color marks a state and nothin
 
 | File                              | Holds                                                  |
 | --------------------------------- | ------------------------------------------------------ |
-| `lib/places/table.ts`             | `Place`, `placesFor`, and the address of each place    |
-| `lib/places/match.ts`             | `searchPlaces` and the scores                          |
+| `lib/places/table.ts`             | `Place`, `placesFor`, `zonePlaces` and each address    |
+| `lib/places/match.ts`             | `searchPlaces`, the scores and `zonesNote`             |
+| `lib/api/zones.ts`                | `zonesQuery`, the list of zones with the time of read  |
 | `lib/places/shortcut.ts`          | `isApple`, `opensSearch` and `MODAL_PARTS`             |
 | `components/shell/search-box.tsx` | The button, the shortcut and the box                   |
 | `features/settings/find.ts`       | `settingStep` and the ids of a setting                 |
@@ -208,17 +249,21 @@ pure file gives the ids, and a pure file cannot import a component.
 
 ### Words on the screen
 
-| Key                     | Text                                    |
-| ----------------------- | --------------------------------------- |
-| `searchBox.button`      | Search                                  |
-| `searchBox.title`       | Search the console                      |
-| `searchBox.placeholder` | Search pages and settings               |
-| `searchBox.pages`       | Pages                                   |
-| `searchBox.settings`    | Settings                                |
-| `searchBox.none`        | No page or setting matches "{{query}}". |
-| `searchBox.close`       | Close the search                        |
-| `searchBox.keys`        | Ctrl K                                  |
-| `searchBox.userMenu`    | User menu                               |
+| Key                          | Text                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------- |
+| `searchBox.button`           | Search                                                                    |
+| `searchBox.title`            | Search the console                                                        |
+| `searchBox.placeholder`      | Search pages, settings and zones                                          |
+| `searchBox.pages`            | Pages                                                                     |
+| `searchBox.settings`         | Settings                                                                  |
+| `searchBox.zones`            | Zones                                                                     |
+| `searchBox.zonesReading`     | Reading the zones                                                         |
+| `searchBox.zonesFailed`      | The console could not read the zones. Open the search again to try again. |
+| `searchBox.none`             | No page, setting or zone matches "{{query}}".                             |
+| `searchBox.noneWithoutZones` | No page or setting matches "{{query}}".                                   |
+| `searchBox.close`            | Close the search                                                          |
+| `searchBox.keys`             | Ctrl K                                                                    |
+| `searchBox.userMenu`         | User menu                                                                 |
 
 `searchBox.keysMac` is the Command sign and K, which this file cannot write.
 `searchBox.trailSeparator` is a comma and a space, which a cell of the table cannot hold. The labels of the
@@ -232,7 +277,7 @@ screen reader only.
 - [x] The box, the shortcut and the button of the top bar, with the manual section.
 - [x] The move to a setting: `?setting=` on the settings routes, the view key of the leave guard,
       the step of the form, the focus and the mark.
-- [ ] The zones as places, from the list of zones, once the box can read a list of the server.
+- [x] The zones as places, from the list of zones, once the box can read a list of the server.
       The maintainer chose to keep this task (decision 262).
 
 ## Testing
@@ -251,6 +296,16 @@ screen reader only.
   on a Mac, Cmd+K elsewhere, a press with Shift or Alt, a handled press, a repeat, a composition
   and a press while another modal part is open do not. On a layout with no Latin letters, the key
   K counts.
+- `tests/lib/places/table.test.ts` also holds the zones: each role gets them, sorted by name with
+  no final dot, with the trail "Serve > Zones" and the address `/zones/<id>/`. The root zone is
+  ".".
+- `tests/lib/places/match.test.ts` also holds the match of a zone: by its name whole, with or
+  without its final dot, or by a word of it, the root zone for ".", a zone that is the whole query
+  first, the group Zones after the others, no zone with no query, and no move of a page or a
+  setting. `zonesNote` gives "reading", "failed" or nothing, and nothing with no query. `noneKey`
+  names the zones in the line of no result only where the box searched them.
+- `tests/lib/api/zones.test.ts`: `zonesQuery` reads the list under its key, with the time of the
+  read.
 - `tests/features/settings/find.test.ts`: the step of a setting on the open tab, on another tab,
   and of an unknown key.
 - `tests/lib/leave-guard.test.ts`: a move that adds or takes out `?setting=` does not ask.
@@ -275,3 +330,10 @@ screen reader only.
    (decision 264).
 7. Zeus chose that the shortcut does nothing while another dialog, question or drawer is open
    (decision 267).
+8. While the maintainer was away on 2026-11-06, the lane of the zones chose the plain path, which
+   Zeus logs for the maintainer, and ADR-066 records it: the box reads the list at each open
+   through the query of the Zones page, the zones come last with no limit, they score with the
+   rules of the other places, and a failed read shows a line and no button.
+9. Zeus chose on 2026-11-06, while the maintainer was away, that a query with a final dot, such as
+   "home.lan.", finds the zone, and that the groups keep the fixed order Pages, Settings, Zones
+   (decision 294).

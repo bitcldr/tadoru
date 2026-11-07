@@ -14,6 +14,12 @@ export function withoutFinalDot(name: string): string {
   return name.endsWith(".") ? name.slice(0, -1) : name
 }
 
+// The name of a zone as the console shows it: without its final dot, and "."
+// for the root zone, which would be empty with no dot.
+export function zoneName(name: string): string {
+  return name === "." ? name : withoutFinalDot(name)
+}
+
 // "@" for the apex, "ns" for ns.home.arpa. in home.arpa. A name outside the
 // zone stays absolute.
 export function relativeOwner(owner: string, apex: string): string {
