@@ -53,7 +53,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [5891](https://datatracker.ietf.org/doc/html/rfc5891)                                              | IDNA: Internationalized Domain Names Protocol          | 18         | planned |
 | [5936](https://datatracker.ietf.org/doc/html/rfc5936)                                              | AXFR Zone Transfer Protocol                            | 12         | partial |
 | [5966](https://datatracker.ietf.org/doc/html/rfc5966)                                              | DNS Transport over TCP (obsoleted by 7766)             | 01         | planned |
-| [6052](https://datatracker.ietf.org/doc/html/rfc6052)                                              | IPv6 Addressing of IPv4/IPv6 Translators               | 04         | partial |
+| [6052](https://datatracker.ietf.org/doc/html/rfc6052)                                              | IPv6 Addressing of IPv4/IPv6 Translators               | 04, 11     | partial |
 | [6147](https://datatracker.ietf.org/doc/html/rfc6147)                                              | DNS64                                                  | 17         | planned |
 | [6303](https://datatracker.ietf.org/doc/html/rfc6303)                                              | Locally Served DNS Zones                               | 04         | partial |
 | [6594](https://datatracker.ietf.org/doc/html/rfc6594)                                              | SHA-256/ECDSA in SSHFP                                 | 09         | partial |
@@ -91,7 +91,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8085](https://datatracker.ietf.org/doc/html/rfc8085)                                              | UDP Usage Guidelines                                   | 02         | planned |
 | [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                              | Priming Queries (obsoleted by 9609)                    | 05         | partial |
 | [8198](https://datatracker.ietf.org/doc/html/rfc8198)                                              | Aggressive Use of DNSSEC-Validated Cache               | 07         | done    |
-| [8215](https://datatracker.ietf.org/doc/html/rfc8215)                                              | Local-Use IPv4/IPv6 Translation Prefix                 | 04         | partial |
+| [8215](https://datatracker.ietf.org/doc/html/rfc8215)                                              | Local-Use IPv4/IPv6 Translation Prefix                 | 04, 11     | partial |
 | [8310](https://datatracker.ietf.org/doc/html/rfc8310)                                              | Usage Profiles for DNS over TLS and DNS over DTLS      | 08         | partial |
 | [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                              | Special-Use Domain 'home.arpa.'                        | 04         | partial |
 | [8467](https://datatracker.ietf.org/doc/html/rfc8467)                                              | Padding Policies for EDNS(0)                           | 08         | partial |
@@ -144,9 +144,9 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 4648](https://datatracker.ietf.org/doc/html/rfc4648)                     | The Base16, Base32, and Base64 Data Encodings       | 07, 08 | partial |
 | [RFC 6724](https://datatracker.ietf.org/doc/html/rfc6724)                     | Default Address Selection for IPv6                  | 05     | partial |
 | [RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890)                     | Special-Purpose IP Address Registries               | 05     | partial |
-| [RFC 4291](https://datatracker.ietf.org/doc/html/rfc4291)                     | IP Version 6 Addressing Architecture                | 04     | partial |
-| [RFC 3056](https://datatracker.ietf.org/doc/html/rfc3056)                     | Connection of IPv6 Domains via IPv4 Clouds (6to4)   | 11     | planned |
-| [RFC 2765](https://datatracker.ietf.org/doc/html/rfc2765)                     | Stateless IP/ICMP Translation Algorithm (replaced by 6145) | 11     | planned |
+| [RFC 4291](https://datatracker.ietf.org/doc/html/rfc4291)                     | IP Version 6 Addressing Architecture                | 04, 11 | partial |
+| [RFC 3056](https://datatracker.ietf.org/doc/html/rfc3056)                     | Connection of IPv6 Domains via IPv4 Clouds (6to4)   | 11     | partial |
+| [RFC 2765](https://datatracker.ietf.org/doc/html/rfc2765)                     | Stateless IP/ICMP Translation Algorithm (replaced by 6145) | 11     | partial |
 | [PROXY protocol](https://github.com/haproxy/haproxy/blob/master/doc/proxy-protocol.txt) | HAProxy PROXY protocol v1 and v2 | 08 | done |
 | [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)                     | ACME (Automatic Certificate Management Environment) | 08, 09 | partial |
 | [RFC 8737](https://datatracker.ietf.org/doc/html/rfc8737)                     | ACME TLS Application-Layer Protocol Negotiation (ALPN) Challenge Extension | 08 | done |

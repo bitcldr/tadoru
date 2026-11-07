@@ -281,6 +281,19 @@ holds it (decision 3, Zeus decision 271). Its five steps:
 `sendable` itself does not change. The recursive walk and the configuration keep their rule, and
 the DNS client adds steps 2, 4 and 5 around it.
 
+As built in task 4b, a refusal is a `destination::Refusal`: the address itself, with what it is
+(`Unsendable`, such as `link-local`), or the form of translation, the IPv4 address that it holds
+and what that address is. `Unsendable::of` takes its verdict from `sendable` and only names it,
+so the two cannot differ. A `DnsListener` is a socket address and a `tadoru_core::Transport`. A
+prefix of `rebind_nat64` whose length RFC 6052 does not allow cannot be read, so every address
+inside it is refused, and the rule fails closed (Zeus decision 378, review CT-A-009). The
+configuration refuses such a prefix, so only a value that walked past it meets this.
+
+Task 4b lands the pure rule in `core`, with the forms of RFC 6052, RFC 8215, RFC 4291 (the
+compatible form), RFC 2765 (the translated form) and RFC 3056 (6to4). The rule reads the IPv4
+address that each form holds, and nothing else of those RFCs. The gate of each attempt, which runs
+the rule, comes with tasks 5 to 10, and the route with task 16.
+
 **Where the rule runs (review DC-A-001, decision 8).** `api` has no set of the bound listeners.
 Only the binary holds them (`tadoru/src/listeners.rs`). So the binary runs the rule:
 
@@ -662,9 +675,14 @@ The rules above bound the route. They do not make it harmless, and the manual sa
   silent one. The limits make a scan slow and logged, not impossible.
 - The rule reads the address that the route sends to. A network can translate or route that address
   to another one: a NAT64 gateway with a prefix of its own, a port forward of a router, or a host
-  that relays. The rule knows the well-known prefix of RFC 6052, the local-use prefix of RFC 8215
-  and the prefixes of `rebind_nat64` alone. The firewall of the network is what protects a service
-  behind such a path.
+  that relays. The rule reads the forms of step 2 of "The rule of the target" alone: the
+  well-known prefix of RFC 6052, the local-use prefix of RFC 8215, the prefixes of
+  `rebind_nat64`, the translated form, the compatible form and 6to4. The firewall of the network is
+  what protects a service behind such a path.
+- The rule does not read Teredo (`2001::/32`) or ISATAP (an interface ID of `0:5efe` or
+  `200:5efe`), which hold an IPv4 address too (Zeus decision 378, review CT-A-006). That address
+  names the end of a tunnel, not a destination that a NAT64 translator makes. Such an address leads
+  into the network only where this machine runs a Teredo client or has an ISATAP interface itself.
 - Some metadata services of clouds sit at addresses that the rule takes (Zeus decision 279). The
   IPv6 service of one cloud is at `fd00:ec2::254`, a unique local address. Another cloud answers at
   `100.100.100.200`, in the shared address space. The rule refuses neither, because each range also
@@ -860,7 +878,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a path with parentheses, with addresses and without, and a parenthesis with no `)`, and a
         list that names an address, refused (review CT-C-002)
       - a property test of drawn targets and of text of any shape
-- [ ] 4b. `core`: the rule of the target in `destination`: `client_allowed` with its five steps,
+- [x] 4b. `core`: the rule of the target in `destination`: `client_allowed` with its five steps,
       and the RFC 6052 helper that `Rebinding` now calls. Tests:
       - each address that `sendable` refuses, and a private address taken
       - each form of translation, with an allowed and a refused IPv4 address inside. The forms
