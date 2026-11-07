@@ -45,12 +45,14 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
    transport, such as `tls://`, `https://` or `h3://`, and the user saves through the review list.
    The same picker fills the `to` of a `[[forward]]` table.
 3. `03-blocklists.md` - the parity functions of server feature 11.02 on the Blocklists page.
-   "Add list" takes an address or an uploaded file, and the choice "Block these names" or "Allow
-   these names". "Add a known list" opens a picker from the catalog of the server, with the size
-   and the topic of each list. A column gives the time of the next refresh. The source writes of
-   server feature 10.05 come first. The switch of `blocking.toml` is a field "Blocking" on this
-   page, saved as a revision. The switch of the top bar stays on its route of ADR-020, and a
-   restart still ends it. When the field is off, the top bar says so and offers no timed switch.
+   "Add a list" takes an address or an uploaded file, and the choice "Block these names" or
+   "Allow these names". "Add a known list" opens a picker from the catalog of the server, with the
+   size and the topic of each list. A column gives the time of the next refresh. The source writes
+   of server feature 10.05 come first. The switch of `blocking.toml` is a field "Blocking" on the
+   Blocking settings page (ADR-040), saved as a revision, and the Blocklists page links to it. An
+   upload, the delete of an uploaded list and an import write at once, after a review in the drawer
+   (ADR-069). The switch of the top bar stays on its route of ADR-020, and a restart still ends it.
+   When the field is off, the top bar says so and offers no timed switch.
 4. `04-tools.md` - a new sidebar group, Tools, with two pages. DNS client (`/tools/dns-client/`)
    asks a server that the user names, over a transport that the user picks, with server feature
    11.03. It shows the sections of the answer, the response code and the time it took. "Add to a
@@ -84,7 +86,7 @@ the other page.
 | The catalog of known lists                                                                         | Blocklists, "Add a known list"                         | 11.02        |
 | The import and the export of your own allow and block entries                                      | Rules, Import from a file and Export                   | 11.02        |
 | The time of the next refresh                                                                       | Blocklists, a column                                   | 11.02        |
-| One switch that turns blocking on and off                                                          | Blocklists, the field "Blocking"                       | 11.02        |
+| One switch that turns blocking on and off                                                          | Blocking settings, the field "Blocking"                | 11.02        |
 | The DNS client, and an answer into a zone                                                          | Tools, DNS client                                      | 11.03, 09.07 |
 | The recent lines of the server log                                                                 | Monitor, Server log                                    | 11.04        |
 | The log file, its days, resolver errors, local time                                                | This node, Logging and clock tab                       | 11.04        |

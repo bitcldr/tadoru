@@ -79,7 +79,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** Each missing route is a request to the server, in
   `99-reference/server-requests.md`.
 
-## ADR-008: Configuration is edited in forms only
+## ADR-008: Configuration is edited in forms only (an exception for three routes in ADR-069)
 
 - **Context:** The server accepts a `PATCH` with the changed fields as JSON, and a `PUT` with the
   whole TOML text.
@@ -180,7 +180,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** ADR-013 now covers the overview and the filters of the query log. Every other
   page still hides what the server cannot do (ADR-007).
 
-## ADR-016: Every save of the settings goes through a review list (a consequence superseded by ADR-031)
+## ADR-016: Every save of the settings goes through a review list (a consequence superseded by ADR-031, extended by ADR-069)
 
 - **Context:** One wrong DNS setting can stop name lookups for the whole network. Two settings
   apply only after a restart: the address of the metrics endpoint and the UDP worker count. A
@@ -771,7 +771,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The server added `restorable` without a new contract number, so the fallback keeps an older
     server of contract 2 working.
 
-## ADR-036: The review checks the change with the server before the save (extends ADR-016 and ADR-023)
+## ADR-036: The review checks the change with the server before the save (extends ADR-016 and ADR-023, extended by ADR-069)
 
 - **Context:** ADR-016 shows each change in a review list before the save. The server checked a
   value only in the save, so a value out of range showed after "Save changes", and the server
@@ -962,7 +962,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     question can get 503 `busy-comparing`, and "Try again".
   - A server that keeps an older contract still rolls back, with no preview.
 
-## ADR-040: Three screens change `blocking.toml`, each through one scope of one settings form (extends ADR-033, point 3 superseded in part by ADR-041)
+## ADR-040: Three screens change `blocking.toml`, each through one scope of one settings form (extends ADR-033, point 3 superseded in part by ADR-041, extended by ADR-069)
 
 - **Context:** The server now reads `blocking.toml` with `GET /api/blocking` and changes it with
   `PATCH /api/blocking` (C1). The file holds four lists of tables, `[[source]]`, `[[block]]`,
@@ -1352,7 +1352,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     folder of the core, and `@/` still names the root.
   - The commit scopes `revisions` and `queries` become `history` and `query-log`.
 
-## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog (point 7 changed by ADR-050, point 4 extended by ADR-052, points 3 and 4 extended by ADR-054)
+## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog (point 7 changed by ADR-050, point 4 extended by ADR-052, points 3 and 4 extended by ADR-054, extended by ADR-069 and ADR-070)
 
 - **Context:** Each form that adds or edits one item, such as a record, a zone, a source, a pattern
   or an account, opens in a dialog in the middle of the screen. The dialog and the blur of its
@@ -1419,7 +1419,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - It supersedes no ADR. The word "dialog" for a form or a review in the design notes of a
     feature, such as ADR-038 and ADR-036, now means the form drawer.
 
-## ADR-050: A form that opens from a panel shows alone (changes point 7 of ADR-049)
+## ADR-050: A form that opens from a panel shows alone (changes point 7 of ADR-049, extended by ADR-070)
 
 - **Context:** Point 7 of ADR-049 aimed to stack a form on the panel it came from, such as the name
   form on the path of an answer. The maintainer tried the stack with the name form, in a narrower
@@ -2028,3 +2028,151 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - The cookie lasts 7 days after the last toggle, as the primitive sets it. After that, the
     sidebar opens in full again.
   - The design is in `docs/01-foundation/01-shell.md`, under "The layout".
+
+## ADR-069: Three writes of `blocking.toml` use their own routes after a review in the drawer, and the field Blocking goes on the Blocking settings page (an exception to ADR-008 for three routes, extends ADR-016, ADR-036, ADR-040 and ADR-049)
+
+- **Context:** Server feature 11.02 adds three routes that change `blocking.toml` with a revision of
+  their own. `PUT /api/blocking/sources/{id}/list` uploads a list file and adds its source.
+  `DELETE /api/blocking/sources/{id}/list` removes an uploaded list and its file.
+  `POST /api/blocking/import` adds the names or the patterns of a file to the own entries. None of
+  them goes through `PATCH`, and none has a dry run. ADR-008 says that configuration changes in
+  forms with `PATCH` alone. ADR-016 says that every save goes through a review list. ADR-040.2 says
+  that each screen changes the file through one draft of its own. ADR-036 says that the review
+  checks a change with the server before its save. Server ADR-337 makes a list file configuration,
+  so these routes change configuration. Server 11.02 also adds the setting `enabled` of
+  `blocking.toml`. The phase file of 07 put its field on the Blocklists page. ADR-040.1 puts every
+  single setting of the file on the Blocking settings page. On 2026-11-07 the maintainer settled the
+  questions of `docs/07-parity/03-blocklists.md` (decisions 365 to 367, 372 and 381) and asked for
+  this record (decision 370).
+- **Decision:** This decision is an exception to ADR-008 for three routes alone, and extends
+  ADR-016, ADR-036, ADR-040 and ADR-049. Every other change of configuration keeps the form, the
+  `PATCH` and the review list.
+  1. Three writes send their own routes, not a `PATCH`: the upload of a list file, the delete of an
+     uploaded list, and the import of a file into the Rules page. Each makes one revision, which
+     History lists and rolls back, also where it sends the text that runs, because each sends a key.
+     A TOML editor stays refused.
+  2. A review in the drawer comes before each write, as ADR-016 asks of a save (decision 381). It
+     takes the place of the form, as ADR-049.5 says. The delete has no form, so its review opens the
+     drawer by itself, as a review from a save bar does. That delete review takes the place of the
+     question dialog of ADR-049.6 for this one write. The review has the order of `ListsReview` of
+     `components/forms/list-parts.tsx`: a refusal of the server, the line of an unknown or a stale
+     outcome in `ochre`, then the change in a bordered list. The change is a line in the form of the
+     lines of `settings.list`. The facts of the write come under it, each with its label. It names
+     the list and its action, and every member that the write changes. For an upload it names the
+     file and its size, and for an import the counts that the page can tell. Its button names the
+     write, such as "Upload and save", and "Back" goes back to the form. The server has no dry run
+     of these routes, so the review shows no line about a check (ADR-036.6). The server checks the
+     write itself. The core holds the parts that both pages use: `lib/drafts/write.ts` and
+     `components/forms/write-review.tsx` (ADR-048.3).
+  3. Each write goes through `sendGuarded`, with the tag of the read in `If-Match` and a key. Its
+     key stays only while the outcome is unknown: a `503 still-writing`, a network problem, the
+     deadline, or a `409 unfinished`. Every other answer settles the key, also a refusal that
+     ADR-023.5 counts as `failed`. The server records each keyed refusal of these routes under its
+     key. The pending identity of the key covers what the server names the command by. For the
+     upload, that is the id of the path, `action` and `accept` with the body. For the delete, it is
+     the id, and for the import, `into` with the body. A change of any of them gives a new key
+     (decision 372). The pending key lives on the page, not in the drawer, so a close of the drawer
+     keeps it. While a pending key covers an id, the check of a taken name skips that id, so the
+     resend gets the first outcome.
+  4. Each of the three waits while the draft of its page holds a change, while a save of that page
+     runs, and, on the Blocklists page, while "Refresh all" runs. A line names the cause, one line
+     for each, and the button of the write is off (decision 366). The draft keeps its own save,
+     review and dry run, as ADR-040 and ADR-036 say.
+  5. A change of another session can still land while the draft holds a change. The newer revision
+     can add an uploaded list that the draft does not hold. The conflict of ADR-042 then says so,
+     and says that "Keep your list" removes the list and leaves its file.
+  6. An uploaded list is a source whose `path` is `blocklists/<id>.txt`, after each `./` step is
+     taken out, as `list_path()` of the server reads it. Its row has "Delete", whose review names
+     the list, and no "Remove". Its form keeps "Where the list is" and the path read-only. So the
+     draft never leaves its file behind (decision 367).
+  7. The setting `enabled` is a field "Blocking" of the Blocking settings page, in a first section
+     of the tab Answers, saved through its draft and its review as ADR-040.1 says. While it is off,
+     the Blocklists page shows a line with a link to the field. The switch of the top bar then says
+     that `blocking.toml` keeps blocking off, and offers no timed choice (decision 365). The switch
+     keeps its route and its poll of ADR-020.
+- **Options rejected:**
+  - The three writes with no review, each sent from its form at once. It breaks ADR-016, and the
+    console then has two looks of a save (decision 381).
+  - The three routes left out of the console. The exit criterion of phase 07 for the upload is then
+    not met, and gap C10 stays open in the console.
+  - The upload and the import join the draft, and "Save changes" sends them. A save is then several
+    requests that can fail half way, against one revision for each write.
+  - The three writes run while the draft holds a change, and the draft merges after them. Where the
+    draft changed the same list, "Keep your list" drops the uploaded source and leaves its file.
+  - "Remove" through the draft for an uploaded list, with a delete of the files that no source
+    reads. No route lists such files, so the console cannot find them.
+  - The field "Blocking" in the draft of the Blocklists page. It needs a single setting in a draft
+    of lists, and it waits for "Review and save" beside "Refresh", which acts at once.
+  - The key rule of ADR-023.10 for these routes. It keeps the key after a `failed` refusal, and the
+    server then replays that refusal after the user fixed its cause.
+- **Consequences:**
+  - The hard rule of `tadoru-console/AGENTS.md`, "Configuration is edited in forms with `PATCH`,
+    never as TOML text (ADR-008)", names the three routes of this ADR.
+  - A user with unsaved edits saves or discards them before an upload, a delete or an import.
+  - The rollback of History stays a question of ADR-049.6. It changes no list and no file that a
+    review of this kind can name, and ADR-039 already shows what it changes.
+  - The review of a write shows no check of the server. A refusal shows under the review, with the
+    words of the server.
+  - An upload of the file that runs, and an import that adds nothing, still make a revision.
+  - Item 3 of `docs/07-parity/00-phase.md` names the field "Blocking" on the Blocking settings page.
+  - The design is in `docs/07-parity/03-blocklists.md`.
+
+## ADR-070: A picker of a catalog of the server is a view of the form drawer, and a form that it fills is a second view of the same drawer (extends ADR-049 and ADR-050)
+
+- **Context:** Phase 07 adds two pickers of a catalog that is built into the server. "Add a public
+  forwarder" fills the forwarders field and "Servers" of a forward by name
+  (`docs/07-parity/02-forwarders.md`). "Add a known list" fills the form of a new blocklist source
+  (`docs/07-parity/03-blocklists.md`). ADR-049.7 and ADR-050 say that a form does not open another
+  form. A panel hides while its form shows, and shows again after it. On 2026-11-07 the console team
+  agreed one form for both pickers, and the maintainer asked for this record (decision 370).
+- **Decision:** This decision extends ADR-049 and ADR-050.
+  1. The form of a picker. It opens in the form drawer (ADR-049), with a title and a line that says
+     what it does. It has no `<form>` element, so Enter in its search sends nothing. A search box
+     filters the rows in the browser, with no request, and ignores case and accents. A search that
+     hides the picked row clears the pick. The rows are one radio group in the order of the server,
+     each with its name and one fact after a label. The part of the picked row comes after the
+     group, outside it, with a label for each value. A link opens in a new tab with
+     `rel="noopener noreferrer"`, and only where `URL` reads it with the protocol `https:`. The
+     footer gives Cancel, or "Back" where the picker is the second view. Its action says what it
+     uses, such as "Use this forwarder" or "Use this list". The picker reads its catalog only while
+     it is open, and does not poll. It has four states. It shows three gray rows while it loads, a
+     line for an empty catalog, and a line for a search with no match. A failed read shows a line in
+     `crimson`, the words of the server and "Try again" in one `role="alert"`.
+  2. A picker that opens first, from a button of a page or of a field, holds no text that the user
+     typed except its search. So Cancel, Escape, a click outside, the close button and a swipe close
+     it at once, with no "Discard changes". The focus goes back to the button that opened it.
+  3. A picker and a form never share a screen as two drawers. Where one leads to the other, they are
+     two views of the one drawer, as the review takes the place of a form (ADR-049.5). The view that
+     opens second takes the place of the first. In the second view, "Back", Escape, a click outside,
+     the close button and a swipe go back to the first view and hold the drawer. `FormLink` of
+     `components/forms/form-drawer.tsx` gives this as `onBack`. `closeStep` and `cancelStep` of
+     `lib/form-close.ts` give the step `back`. The back gesture of Android cannot be held, so it
+     closes the drawer at once.
+     - Where the back loses what the user typed in the second view, that view also gives
+       `backLoses`. Then the first close of an edited view arms the button, as ADR-049.4 asks. The
+       second step of `closeStep` and of `cancelStep` gives `back`, never `discard`. The armed
+       button has its own words (ADR-054), because it goes back and does not close: "Discard and go
+       back", with the line "Click again to go back without your changes.".
+     - A forward by name: the entry form is the first view, and the picker the second. "Use this
+       forwarder" fills "Servers" and goes back to the form, which keeps its inputs. The picker
+       gives no `backLoses`, so each close goes back at once.
+     - A known list: the picker is the first view, and the form of a new source the second. "Use
+       this list" shows the form with the values of the row. "Done" puts the entry in the draft,
+       clears the pick, and shows the picker again, as ADR-050 says of a panel after its form. A
+       back keeps the pick and the search.
+     - The focus. After a back, it goes to the button that opened the second view, as ADR-050 says.
+       After "Done" of a known list, it goes to the search box of the picker. That is an exception
+       to ADR-050: the pick is clear, so the button "Use this list" does nothing until the next
+       pick.
+  4. Each feature keeps its own picker, its words and its pure rules (ADR-048). The core holds only
+     `onBack`, `backLoses` and the step `back`.
+- **Options rejected:**
+  - A form drawer of the form over the drawer of the picker. It is the stack that ADR-050 rejected.
+  - A picker that closes after "Done" of the form it filled. ADR-050 shows a panel again after its
+    form, and a user who adds several known lists then opens the picker again for each.
+  - One shared picker component for both catalogs. The two catalogs have other facts and other
+    actions, and a feature imports no other feature (ADR-048).
+- **Consequences:**
+  - A later picker of a catalog follows this form, and its feature file cites this ADR.
+  - `closeStep` gains the step `back` with task 3 of `02-forwarders.md`, and the flag `backLoses`
+    with task 4 of `03-blocklists.md`.
