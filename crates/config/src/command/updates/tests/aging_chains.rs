@@ -31,7 +31,7 @@ const DAY_2: u64 = 1_790_899_200;
 const DAY_3: u64 = 1_790_985_600;
 const DAY_4: u64 = 1_791_072_000;
 
-fn files(name: &str, content: &str) -> Payload {
+pub(super) fn files(name: &str, content: &str) -> Payload {
     Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
         content: content.into(),
@@ -39,7 +39,7 @@ fn files(name: &str, content: &str) -> Payload {
 }
 
 /// One record of an update section: `label.example.test` A 192.0.2.`last` in `class` at `ttl`.
-fn address(label: &str, last: u8, class: u16, ttl: u32) -> Vec<u8> {
+pub(super) fn address(label: &str, last: u8, class: u16, ttl: u32) -> Vec<u8> {
     let mut out = vec![u8::try_from(label.len()).unwrap()];
     out.extend_from_slice(label.as_bytes());
     out.extend_from_slice(b"\x07example\x04test\x00");
@@ -51,7 +51,7 @@ fn address(label: &str, last: u8, class: u16, ttl: u32) -> Vec<u8> {
 }
 
 /// The update of `example.test` whose update section holds `records`.
-fn update_of(records: &[Vec<u8>]) -> Update<'static> {
+pub(super) fn update_of(records: &[Vec<u8>]) -> Update<'static> {
     let count = u8::try_from(records.len()).unwrap();
     let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, count, 0, 0];
     bytes.extend_from_slice(b"\x07example\x04test\x00\x00\x06\x00\x01");
@@ -62,7 +62,7 @@ fn update_of(records: &[Vec<u8>]) -> Update<'static> {
 }
 
 /// A record of `example.test` at `label`, A 192.0.2.`last`, at `ttl`.
-fn host(label: &str, last: u8, ttl: u32) -> dns_proto::Record<'static> {
+pub(super) fn host(label: &str, last: u8, ttl: u32) -> dns_proto::Record<'static> {
     dns_proto::Record::new(
         dns_proto::Name::from_text(&format!("{label}.example.test")).unwrap(),
         dns_proto::Class::IN,
@@ -128,7 +128,11 @@ fn alone(
 }
 
 /// `frame` at `sequence`, moved from its serials to `before` and `after`, its SOA records too.
-fn renumbered(frame: &Transaction, sequence: u64, (before, after): (u32, u32)) -> Transaction {
+pub(super) fn renumbered(
+    frame: &Transaction,
+    sequence: u64,
+    (before, after): (u32, u32),
+) -> Transaction {
     let mut frame = frame.clone();
     frame.sequence = sequence;
     for removed in &mut frame.removed {
@@ -149,7 +153,7 @@ fn renumbered(frame: &Transaction, sequence: u64, (before, after): (u32, u32)) -
 /// mark it in the running revision from its header to the last frame. Where `damaged`, the head
 /// mark holds another checksum. Gives the id of the journal.
 #[cfg(debug_assertions)]
-fn rewrite(dir: &tempfile::TempDir, frames: &[Transaction], damaged: bool) -> [u8; 16] {
+pub(super) fn rewrite(dir: &tempfile::TempDir, frames: &[Transaction], damaged: bool) -> [u8; 16] {
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
     std::fs::remove_file(journal(dir)).unwrap();
@@ -169,7 +173,7 @@ fn rewrite(dir: &tempfile::TempDir, frames: &[Transaction], damaged: bool) -> [u
 }
 
 /// The frames of the journal of `dir`.
-fn frames_of(dir: &tempfile::TempDir) -> Vec<Transaction> {
+pub(super) fn frames_of(dir: &tempfile::TempDir) -> Vec<Transaction> {
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
     reading
@@ -524,7 +528,7 @@ fn change_of(
 }
 
 /// The text of `records.zone` of the revision of `applied`.
-fn checkpointed_text(manager: &ConfigManager, applied: &crate::Applied) -> String {
+pub(super) fn checkpointed_text(manager: &ConfigManager, applied: &crate::Applied) -> String {
     let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     String::from_utf8_lossy(text).into_owned()

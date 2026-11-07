@@ -20,7 +20,7 @@ use crate::journal::{Addition, Kind, Removal, Transaction};
 use crate::master::not_record_data;
 use crate::serial::is_ahead;
 use crate::update::Replaying;
-use crate::{Origin, RecordKey, Refreshed, Zone, ZoneError, made_by_a_signer, record_key};
+use crate::{Notes, Origin, RecordKey, Refreshed, Zone, ZoneError, made_by_a_signer, record_key};
 
 /// Why a transaction of the journal does not replay onto a zone.
 ///
@@ -112,9 +112,10 @@ pub enum ReplayError {
         name: Name<'static>,
         rtype: RecordType,
     },
-    /// A change whose serial after is not ahead of its serial before by RFC 1982, and that is no
-    /// change of times alone: at an equal serial, a frame that removes a record, turns one on, adds
-    /// one off, adds a record that is new or held off, or adds nothing (ADR-156 point 3).
+    /// A change whose serial after is not ahead of its serial before by RFC 1982, and that changes
+    /// records: at an equal serial, a frame that removes a record, turns one on, adds one off, adds
+    /// a record that is new or held off, or holds neither an add nor a note. A frame of times
+    /// alone, of notes alone or of both keeps its serial (ADR-156 point 3, ADR-334 point 4).
     #[error("transaction {sequence} moves the serial from {before} to {after}, which is not ahead")]
     SerialNotAhead {
         sequence: u64,
@@ -130,11 +131,22 @@ pub enum ReplayError {
         name: Name<'static>,
         rtype: RecordType,
     },
-    /// A transaction with notes. The journal reads them, and this build does not apply them yet,
-    /// so the replay stops rather than lose them. Task 8 of `11-console-parity/01-zone-editing.md`
-    /// applies them. No writer of this build writes one.
-    #[error("transaction {sequence} holds notes of records, which this build does not replay")]
-    Noted { sequence: u64 },
+    /// A note of the SOA. The zone holds the comment of its SOA apart from the notes, and no
+    /// writer notes the SOA, which has no expiry time (ADR-334 point 1).
+    #[error("transaction {sequence} notes the SOA record, and the SOA takes no note")]
+    NotedSoa { sequence: u64 },
+    /// A note of a record that the zone does not hold after the removals and the adds of the
+    /// transaction, served or turned off: no record of the zone has its owner in any case, its type
+    /// and its canonical data (ADR-334 point 4). No writer of this build writes one.
+    #[error(
+        "transaction {sequence} notes a {rtype} record at {name} that the zone does not hold \
+         after it"
+    )]
+    NotedNotHeld {
+        sequence: u64,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
     /// The zone's serial is not the one the transaction starts from.
     #[error("transaction {sequence} starts from serial {transaction}, and the zone is at {zone}")]
     SerialBefore {
@@ -206,7 +218,8 @@ impl ReplayError {
             | Self::Class { sequence, .. }
             | Self::NotZoneData { sequence, .. }
             | Self::NotedTwice { sequence, .. }
-            | Self::Noted { sequence }
+            | Self::NotedSoa { sequence }
+            | Self::NotedNotHeld { sequence, .. }
             | Self::SerialNotAhead { sequence, .. }
             | Self::SerialBefore { sequence, .. }
             | Self::NotHeld { sequence, .. }
@@ -240,6 +253,13 @@ impl Zone {
     /// list, and the zone refuses one that it serves or holds off already. No SOA is turned off.
     /// An add of a record that is off changes nothing.
     ///
+    /// The notes of the transaction apply after its removals and its adds (ADR-334 point 4). Each
+    /// names a record that the zone then holds, served or off, by its identity, and states the
+    /// whole notes of that record: a note with neither a comment nor an expiry time clears them.
+    /// A record that no note names keeps its notes where the zone after still holds its identity,
+    /// and loses them where it does not. A change of notes alone, of times alone or of both keeps
+    /// the serial.
+    ///
     /// A freeze changes no record: the zone after it is the same zone, where the freeze holds no
     /// record and records the serial of the zone. A thaw and a base are refused, because no
     /// replay crosses a base.
@@ -258,9 +278,10 @@ impl Zone {
         Self::onto(transaction, &mut replaying, &mut off)?;
         let sequence = transaction.sequence;
         let (records, times) = replaying.into_parts();
-        let zone = self
+        let mut zone = self
             .with_records_and_off(records, off.into_records(), times)
             .map_err(|error| ReplayError::Broken { sequence, error })?;
+        zone.take_noted(&transaction.noted);
         let after = zone.soa().serial;
         if after != transaction.serial_after {
             return Err(ReplayError::SerialAfter {
@@ -312,12 +333,15 @@ impl Zone {
         self.takes_transactions().ok()?;
         let mut serial = self.soa().serial;
         let mut sets: Option<(Replaying, Off)> = None;
-        // The identities with notes that a transaction of the run deleted and that the zone after
-        // it holds neither served nor off. Each loses its notes there, in the replay one by one,
-        // though a later transaction adds it again (ADR-334 point 1). Only the identities of the
-        // notes of this zone count, so the set never holds more than its notes, however long the
-        // run (review CR-003).
-        let mut left: HashSet<RecordKey> = HashSet::new();
+        // What the transactions so far did to the notes of this zone, by identity: the notes that
+        // a record took, or `None` where it lost its own. A record with notes that a transaction
+        // deleted, and that the zone after it holds neither served nor off, loses them there, in
+        // the replay one by one, though a later transaction adds it again (ADR-334 point 1). Then
+        // the notes of the transaction apply. The map holds an identity only where it differs
+        // from this zone, so it never holds more than the notes of this zone and those that the
+        // run gave, however long the run (review CR-003). It applies to the zone built at the end,
+        // which carries the notes of this zone, so a fold copies the notes once (review NR-A-001).
+        let mut changed: HashMap<RecordKey, Option<Notes>> = HashMap::new();
         for transaction in transactions {
             if !Self::alone(transaction, serial).ok()? {
                 continue;
@@ -328,24 +352,50 @@ impl Zone {
             serial = replaying
                 .serial_at(&self.apex)
                 .filter(|after| *after == transaction.serial_after)?;
-            if !self.notes.is_empty() {
-                left.extend(self.left_by(transaction, replaying, off));
+            if !(self.notes.is_empty() && changed.is_empty()) {
+                let noted = |key: &RecordKey| match changed.get(key) {
+                    Some(notes) => notes.is_some(),
+                    None => self.notes.contains_key(key),
+                };
+                for key in Self::left_by(noted, transaction, replaying, off) {
+                    self.change_note(&mut changed, key, None);
+                }
+            }
+            for noted in &transaction.noted {
+                self.change_note(&mut changed, record_key(&noted.record), noted.notes.clone());
             }
         }
         let Some((replaying, off)) = sets else {
             return Some(self.clone());
         };
         let (records, times) = replaying.into_parts();
-        self.with_records_and_off(records, off.into_records(), times)
+        let mut zone = self
+            .with_records_and_off(records, off.into_records(), times)
             .ok()
-            .filter(|zone| zone.soa().serial == serial)
-            .map(|zone| zone.forget_notes(&left))
+            .filter(|zone| zone.soa().serial == serial)?;
+        zone.take_changed_notes(changed);
+        Some(zone)
     }
 
-    /// The identities with notes in this zone that `transaction` deleted, served or off, and that
-    /// `replaying` and `off`, the sets after it, hold neither served nor off.
-    pub(crate) fn left_by(
+    /// Put `notes` as the notes of `key` in `changed`, the notes that a fold changed in this zone,
+    /// or take the entry away where it says what this zone says: no notes of an identity that has
+    /// none here.
+    fn change_note(
         &self,
+        changed: &mut HashMap<RecordKey, Option<Notes>>,
+        key: RecordKey,
+        notes: Option<Notes>,
+    ) {
+        match notes.is_none() && !self.notes.contains_key(&key) {
+            true => changed.remove(&key),
+            false => changed.insert(key, notes),
+        };
+    }
+
+    /// The identities that `transaction` deleted, served or off, that have notes by `noted`, and
+    /// that `replaying` and `off`, the sets after it, hold neither served nor off.
+    pub(crate) fn left_by(
+        noted: impl Fn(&RecordKey) -> bool,
         transaction: &Transaction,
         replaying: &Replaying,
         off: &mut Off,
@@ -355,7 +405,7 @@ impl Zone {
             .iter()
             .filter(|removed| removed.how != Removal::TurnedOff)
             .map(|removed| record_key(&removed.record))
-            .filter(|key| self.notes.contains_key(key))
+            .filter(|key| noted(key))
             .filter(|key| !replaying.holds_key(key) && !off.holds(key))
             .collect()
     }
@@ -432,8 +482,12 @@ impl Zone {
                 rtype: twice.record.record_type(),
             });
         }
-        if !transaction.noted.is_empty() {
-            return Err(ReplayError::Noted { sequence });
+        if transaction
+            .noted
+            .iter()
+            .any(|noted| noted.record.record_type() == RecordType::SOA)
+        {
+            return Err(ReplayError::NotedSoa { sequence });
         }
         // A time goes on a record that a change adds as new and nowhere else, and only within the
         // range of a mark (ADR-156 points 2 and 5).
@@ -462,7 +516,8 @@ impl Zone {
             .removed
             .iter()
             .map(|removed| &removed.record)
-            .chain(transaction.added.iter().map(|added| &added.record));
+            .chain(transaction.added.iter().map(|added| &added.record))
+            .chain(transaction.noted.iter().map(|noted| &noted.record));
         for record in records {
             if record.class != Class::IN {
                 return Err(ReplayError::Class {
@@ -500,12 +555,13 @@ impl Zone {
         {
             return Err(ReplayError::OffSoa { sequence });
         }
-        // A change keeps its serial only where it changes times alone: it removes nothing and adds
-        // each record as new, and `Zone::onto` holds each add to a time change (ADR-156 point 3).
-        // Any other change moves the serial ahead.
+        // A change keeps its serial only where it changes no record: it removes nothing, adds each
+        // record as new, and holds an add or a note. `Zone::onto` holds each add to a time change
+        // (ADR-156 point 3), and the notes can be any (ADR-334 point 4). Any other change moves the
+        // serial ahead.
         let times_alone = transaction.serial_after == transaction.serial_before
             && transaction.removed.is_empty()
-            && !transaction.added.is_empty()
+            && !(transaction.added.is_empty() && transaction.noted.is_empty())
             && transaction
                 .added
                 .iter()
@@ -670,6 +726,18 @@ impl Zone {
                 return Err(held(sequence, record));
             }
         }
+        // The notes come after the removals and the adds, so each names a record that the frame
+        // leaves in the zone, served or off (ADR-334 point 4).
+        if let Some(noted) = transaction.noted.iter().find(|noted| {
+            let key = record_key(&noted.record);
+            !replaying.holds_key(&key) && !off.holds(&key)
+        }) {
+            return Err(ReplayError::NotedNotHeld {
+                sequence,
+                name: noted.record.name.clone(),
+                rtype: noted.record.record_type(),
+            });
+        }
         Ok(())
     }
 }
@@ -810,6 +878,7 @@ mod tests {
     use crate::{Change, ZoneId};
 
     mod aging;
+    mod notes;
 
     const TEXT: &str = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
                         ns IN A 192.0.2.1\nwww 60 IN A 192.0.2.80\n;off old 60 IN A 192.0.2.9\n\

@@ -829,6 +829,14 @@ cannot hold. The reason names the record and ends in one of these:
 - `past the last time that a mark can hold`
 - `and the SOA never ages`
 
+A zone is `stopped` for its journal, too, where an update in it holds a note of a record, its
+comment and its expiry time, that a zone cannot hold. The reason names the record and ends in one
+of these:
+
+- `that the zone does not hold after it`
+- `and the SOA takes no note`
+- `twice`
+
 This build writes no such update, so the journal comes from another build, or it is damaged. Run
 `tadoru zone journal remake <zone-id>`, which drops the updates past the files, or restore the zone
 from a backup.

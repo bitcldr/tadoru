@@ -8,11 +8,11 @@ use std::collections::{HashMap, HashSet};
 
 use dns_proto::Record;
 use zone::journal::{Addition, Removal, Transaction};
-use zone::{Change, Refreshed, Times, Zone};
+use zone::{Change, Notes, Refreshed, Times, Zone};
 
 /// The identity of a record, as the replay keys it: its owner in any case, its type and its data
 /// in the canonical form of RFC 4034 section 6.2, whatever its lifetime.
-fn key_of(record: &Record<'_>) -> (String, u16, Vec<u8>) {
+pub fn key_of(record: &Record<'_>) -> (String, u16, Vec<u8>) {
     let mut data = Vec::new();
     if record.rdata.write_canonical(&mut data).is_err() {
         data.clear();
@@ -77,17 +77,12 @@ fn change_of(zone: &Zone, transaction: &Transaction) -> Option<(Change, u64)> {
             // An add of a record that is off changes nothing, and the replay goes on.
             Addition::New if off.contains_key(&key) => {}
             // A timed new add of a line that the frame deleted while off: its line, its mark and
-            // the comment of the line, which the record keeps because it stays in the zone
-            // (ADR-334 point 1). The comment is its octets and 3 more (point 5).
+            // the notes of the line, which the record keeps because it stays in the zone
+            // (ADR-334 point 1).
             Addition::New if time.is_some() && deleted_off.contains(&key) => {
-                let comment = zone.comment_of(&added.record).map_or(0, |comment| {
-                    u64::try_from(comment.len())
-                        .unwrap_or(u64::MAX)
-                        .saturating_add(3)
-                });
                 outside = outside
                     .saturating_add(Zone::record_text_bound(&added.record, time))
-                    .saturating_add(comment);
+                    .saturating_add(notes_bound(zone.notes_of(&added.record)));
             }
             Addition::New => {
                 change.added.push(added.record.clone());
@@ -111,9 +106,34 @@ fn change_of(zone: &Zone, transaction: &Transaction) -> Option<(Change, u64)> {
     Some((change, outside))
 }
 
+/// What `notes` add to the line of their record in the export at most (ADR-334 point 5): the
+/// octets of the comment and 3 more for ` ; `, one more for each word of it that starts
+/// `;refreshed=` or `;expires=`, which the export can write with a space after its `;`, and 32
+/// for the mark of an expiry time, as for a time of aging.
+fn notes_bound(notes: Option<&Notes>) -> u64 {
+    let Some(notes) = notes else {
+        return 0;
+    };
+    let comment = notes.comment().map_or(0, |comment| {
+        let words = comment
+            .as_str()
+            .split([' ', '\t', '\r'])
+            .filter(|word| word.starts_with(";refreshed=") || word.starts_with(";expires="))
+            .count();
+        comment.len() + 3 + words
+    });
+    let expiry = match notes.expiry() {
+        Some(_) => 32,
+        None => 0,
+    };
+    u64::try_from(comment).unwrap_or(u64::MAX) + expiry
+}
+
 /// Each frame of a run that replays carries the bound of the text: the bound before it, less what
 /// leaves and plus what joins, with the mark of each timed record, is the bound of the zone after
-/// it (ADR-094, ADR-156 point 5). A frame of times alone moves the bound by its marks alone.
+/// it (ADR-094, ADR-156 point 5). A frame of times alone moves the bound by its marks alone. Each
+/// note of the frame then puts the notes that it states in place of those that its record carried
+/// from the zone before, and a record new to the zone carried none (ADR-334 point 4).
 pub fn bounds_carry(zone: &Zone, transactions: &[Transaction]) {
     let mut at = zone.clone();
     for transaction in transactions {
@@ -121,10 +141,21 @@ pub fn bounds_carry(zone: &Zone, transactions: &[Transaction]) {
             return;
         };
         if let Some((change, outside)) = change_of(&at, transaction) {
+            let stated: u64 = transaction
+                .noted
+                .iter()
+                .map(|noted| notes_bound(noted.notes.as_ref()))
+                .sum();
+            let carried: u64 = transaction
+                .noted
+                .iter()
+                .map(|noted| notes_bound(at.notes_of(&noted.record)))
+                .sum();
             assert_eq!(
                 change
                     .text_bound_after(&at, at.text_bound())
-                    .map(|bound| bound.saturating_add(outside)),
+                    .map(|bound| bound.saturating_add(outside) + stated)
+                    .and_then(|bound| bound.checked_sub(carried)),
                 Some(after.text_bound()),
                 "the frame at {} carries another bound of the text",
                 transaction.sequence

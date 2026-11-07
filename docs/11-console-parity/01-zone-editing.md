@@ -228,6 +228,14 @@ file takes the change only at the checkpoint.
   record that the zone serves at the same lifetime. Its notes can be any. So a frame of times alone, a frame of notes
   alone and a frame of both keep the serial equal. Every other frame moves the serial. The replay
   and the fold check it, and a frame of times alone of today replays as before.
+- As built in task 8: the replay checks each note against the sets after the removals and the
+  adds, by identity, so the fold and the replay one by one judge it alike (`NotedNotHeld`). A
+  note of the SOA is damage (`NotedSoa`), because the zone holds the comment of its SOA apart and
+  no writer notes it. A note of a record of a class other than IN is damage, as an add of one is.
+  A frame at an equal serial with neither an add nor a note is still refused. The fold keeps what
+  the run did to the notes in one map, by identity, where it differs from the zone that the fold
+  starts from, and applies it to the zone that it builds. So it holds no history, and it copies
+  the notes of the zone once (review NR-A-001).
 - A frame that keeps its serial is no reason for NOTIFY and no difference of IXFR (incremental zone
   transfer, ADR-195). The digest of the serial witness leaves the notes out, as it leaves out the
   times of aging. So the witness judges such a frame `Same` and writes no row (ADR-194).
@@ -872,7 +880,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       rather than lose them. No writer of this build writes one yet. The comment of `MAX_FRAME`
       counts the notes of the zone after, about 450 MiB in a frame. The fuzz target
       `journal_read` builds notes in its mode 2, and reads the section a second time.
-- [ ] 8. `zone`: the replay and the fold of notes, and the rule of the serial of "The notes
+- [x] 8. `zone`: the replay and the fold of notes, and the rule of the serial of "The notes
       in the journal". The carry of the notes through a change and the fold landed with task 5. The
       fuzz target `replay_fold` holds the notes to a model of its own. Tests:
       - a note applies after the removals and the adds
@@ -886,6 +894,20 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       Note (review EX-A-001 of task 6): `same_checkpoint_state` compares `expiry_of` in this
       task, with the first writer that can clear an expiry time. Otherwise a kept line keeps an
       `;expires=` mark that the head cleared, and the record goes at a time that was removed.
+
+      What it built: `Zone::replay` and the fold apply the notes of a frame after its removals and
+      its adds, and `ReplayError::Noted` is gone. A note of a record that the zone does not hold
+      after them is `NotedNotHeld`, and a note of the SOA is `NotedSoa`, and
+      `manual/troubleshooting.md` names both. The fold keeps what the run did to the notes in one
+      map, and `Zone::forget_notes` is gone. A frame keeps its serial where it removes nothing and
+      holds an add or a note, each add a time change. `same_checkpoint_state` compares the expiry
+      time of each record. The checkpoint reads its text back without `record_expiry` until task 10,
+      so a head with an expiry time from a frame finds no text that reads back as it, and its
+      checkpoint is refused rather than lose the time, and a test holds it (review NR-A-003). No
+      writer of this build writes such a frame. The fuzz target `replay_fold` holds the notes to a
+      model of its own, and its bound of the text counts the notes of each frame. The tests of
+      `config` write three frames of notes alone into a journal by hand, as the tests of aging do
+      (`updates/tests/notes_chains.rs`).
 - [ ] 9. `zone` and `config`: the checkpoint writes the notes. `Document::apply` sets, changes and
       clears a comment and a mark of an expiry time in place, and keeps the rest of the line. The
       fuzz target `zone_rewrite` takes steps of notes. The digest of the witness and the list of

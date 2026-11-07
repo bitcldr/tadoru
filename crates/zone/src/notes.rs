@@ -11,6 +11,7 @@ use std::num::NonZeroU64;
 
 use dns_proto::{Record, RecordType};
 
+use crate::journal::Noted;
 use crate::{RecordKey, Zone, record_key};
 
 #[cfg(test)]
@@ -21,13 +22,16 @@ thread_local! {
     /// How many times this thread made a comment, since a test set it to zero, so a test sees that
     /// a reader of the journal that keeps no record copies no comment (review JN-A-002).
     pub(crate) static COMMENTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread copied a comment, since a test set it to zero, so a test sees
+    /// how many copies of the notes a fold makes (review NR-A-001).
+    pub(crate) static COMMENTS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The comment of one record: the text after the marks of the comment on the line where the
 /// record ends, with the blanks at both ends removed (ADR-334 point 1). Never empty, never with a
 /// space, a tab or a CR at either end, and never with a line feed, which ends the line of its
 /// record. The reader takes a comment of any length, so a file that loads today keeps loading.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct RecordComment {
     text: Box<str>,
     /// How many words of the text start `;refreshed=`, each of which the export writes as
@@ -129,6 +133,18 @@ impl RecordComment {
     /// Always `false`, because a comment holds one character at least. It stands beside `len`.
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+}
+
+impl Clone for RecordComment {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        COMMENTS_COPIED.with(|copied| copied.set(copied.get() + 1));
+        Self {
+            text: self.text.clone(),
+            mark_words: self.mark_words,
+            expiry_words: self.expiry_words,
+        }
     }
 }
 
@@ -337,14 +353,62 @@ impl Zone {
         self.notes.shrink_to_fit();
     }
 
-    /// This zone without the notes of `left`, the identities that left it in a run of the journal
-    /// and came back later in the run. A replay of the run one transaction at a time drops their
-    /// notes where they leave, and the fold of the run drops them here.
-    pub(crate) fn forget_notes(mut self, left: &HashSet<RecordKey>) -> Self {
-        if !left.is_empty() && !self.notes.is_empty() {
-            self.notes.retain(|key, _| !left.contains(key));
-            self.notes.shrink_to_fit();
+    /// Take the notes `noted` of a frame of the journal: each states the whole notes of its record,
+    /// by its identity, and one with neither a comment nor an expiry time takes them away (ADR-334
+    /// point 4). The caller ran [`Zone::onto`] on the same frame, which refuses a note of a record
+    /// that this zone does not hold, served or off, and `Zone::alone`, which refuses a note of the
+    /// SOA (review NR-A-002). The map is settled again, as [`Zone::keep_notes`] settles it.
+    pub(crate) fn take_noted(&mut self, noted: &[Noted]) {
+        if noted.is_empty() {
+            return;
         }
-        self
+        for noted in noted {
+            let key = record_key(&noted.record);
+            match &noted.notes {
+                Some(notes) => {
+                    self.notes.insert(key, notes.clone());
+                }
+                None => {
+                    self.notes.remove(&key);
+                }
+            }
+        }
+        self.debug_assert_notes_held();
+        self.notes.shrink_to_fit();
+    }
+
+    /// Take `changed`, what a fold did to the notes of the zone that it started from, by identity:
+    /// the notes that a record took, or `None` where it lost them. Each record that took notes is
+    /// one that this zone holds, as [`Zone::onto`] checks it for each note of the run.
+    pub(crate) fn take_changed_notes(&mut self, changed: HashMap<RecordKey, Option<Notes>>) {
+        if changed.is_empty() {
+            return;
+        }
+        for (key, notes) in changed {
+            match notes {
+                Some(notes) => self.notes.insert(key, notes),
+                None => self.notes.remove(&key),
+            };
+        }
+        self.debug_assert_notes_held();
+        self.notes.shrink_to_fit();
+    }
+
+    /// In a build with debug assertions, that each note of the zone is of a record that it holds,
+    /// served or off, and none of the SOA, as [`Zone::keep_notes`] keeps them (review NR-A-002).
+    fn debug_assert_notes_held(&self) {
+        if cfg!(debug_assertions) {
+            let held: HashSet<RecordKey> = self
+                .holds()
+                .chain(self.turned_off())
+                .map(record_key)
+                .collect();
+            debug_assert!(
+                self.notes
+                    .keys()
+                    .all(|key| key.1 != RecordType::SOA && held.contains(key)),
+                "a note of a record that the zone does not hold, or of the SOA"
+            );
+        }
     }
 }

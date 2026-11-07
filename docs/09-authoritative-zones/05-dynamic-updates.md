@@ -2338,7 +2338,9 @@ As built so far (A1a2 to A4c2, and A3a1 to A3a4):
     zero clears it
   - a new lifetime is a removal and an add, and the add carries the final time
   A transaction keeps the serial equal only where every added record is a time change and nothing
-  is removed. The replay and the fold judge an add after the removals of its transaction.
+  is removed. A frame of notes alone, or of times and notes, keeps it too (ADR-334 point 4). The
+  replay and the fold judge an add after the removals of its transaction, and a note after its
+  adds (`11-console-parity/01-zone-editing.md`, "The notes in the journal").
 - An update records the adds that took effect, and takes its refreshes from them. A refresh, or an
   add of a member with a time, moves the time of each timed member of its group. The gate reads one
   snapshot of the group, after the removals of the transaction and before its adds. So the order of

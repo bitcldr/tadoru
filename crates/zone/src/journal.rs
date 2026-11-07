@@ -2415,8 +2415,8 @@ mod tests {
 
     /// A second note of one record, by its owner in any case, its type and its canonical data,
     /// reads, as two adds of one record read: the replay refuses it, where the frame holds every
-    /// record (ADR-171 point 4). This build reads notes and does not replay them yet, so the
-    /// replay refuses a frame with one note too, rather than lose it.
+    /// record (ADR-171 point 4). Without it, the checks of the frame alone take the notes, and so
+    /// do they with none.
     #[test]
     fn a_second_note_of_one_record_reads_and_does_not_replay() {
         let mut twice = transaction(42);
@@ -2439,7 +2439,8 @@ mod tests {
         twice.noted.pop();
         assert_eq!(
             crate::Zone::alone(&twice, 7),
-            Err(crate::ReplayError::Noted { sequence: 42 })
+            Ok(true),
+            "a frame with notes"
         );
         twice.noted.clear();
         assert_eq!(crate::Zone::alone(&twice, 7), Ok(true), "a frame of today");
