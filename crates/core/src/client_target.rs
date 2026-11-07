@@ -245,11 +245,12 @@ impl ClientTarget {
     }
 
     /// The addresses that the text names, in its order. None for a host name, whose addresses
-    /// come from its lookup.
+    /// come from its lookup, and none for an encrypted entry of [`crate::Addresses::ByProxy`],
+    /// which [`ClientTarget::parse`] never makes, because the DNS client goes direct.
     pub fn addresses(&self) -> impl Iterator<Item = IpAddr> + '_ {
         let (one, many): (Option<IpAddr>, &[IpAddr]) = match self {
             Self::Plain(plain) => (Some(plain.address.ip()), &[]),
-            Self::Encrypted(entry) => (None, entry.addresses()),
+            Self::Encrypted(entry) => (None, entry.addresses().listed()),
             Self::Named(_) => (None, &[]),
         };
         one.into_iter().chain(many.iter().copied())

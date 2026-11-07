@@ -445,9 +445,18 @@ A list is HTTPS alone, as today. Neither the check of `blocking.toml` nor the fe
   the route of each forwarder, makes the named form: an encrypted entry that the reader refused for
   "names no address" alone, whose route by the selector is SOCKS5, becomes `Addresses::ByProxy`.
   Every other such entry keeps the refusal of today.
-- `Addresses::ByProxy` in `core` holds no address. It counts as one upstream in the limit of 8
-  (`Forwarder::addresses_in`), and `Upstream::of` makes one upstream of it with a `Peer::Named`. Its
-  display form is its name and port.
+- `Addresses::ByProxy` in `core` holds no address. An encrypted entry has two constructors:
+  `EncryptedForwarder::new` makes `Addresses::Listed`, with one to eight addresses, each once, and
+  `EncryptedForwarder::by_proxy` makes `Addresses::ByProxy` (task 4). `by_proxy` takes a host name,
+  never an address, because the proxy resolves the name. So `tls://192.0.2.1` with no list keeps the
+  refusal of today. `by_proxy` also refuses a DoH path that holds `(`, because the reader of an entry
+  takes the last `(` for the list of addresses.
+- `Addresses::ByProxy` counts as one upstream in the limit of 8 (`Forwarder::addresses_in`). Its
+  display is the form a file writes, `scheme://name[:port][/path]` with no list, and the port only
+  where it is not the transport's own. The label `name:port` of the query log and the metrics is the
+  display of `Peer`, in task 10. `EncryptedForwarder::sockets` yields no socket for it, so
+  `Upstream::of` makes no upstream of it until task 12, which makes one upstream with a
+  `Peer::Named`. No entry holds the named form before task 14, so nothing fails open meanwhile.
 - The check of a revision refuses a revision that takes away the SOCKS5 route of a named entry: one
   that removes the proxy, that turns `forwarders` off in `outbound_proxy_for`, or that puts the name
   in the bypass list.
@@ -592,7 +601,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       - a target where some addresses match and some do not: a split route
       - an `.onion` name with a `Direct` route: refused
       - property: the normal form of an entry is its own normal form [about 350]
-- [ ] 4. `core`: `Addresses::ByProxy` of an encrypted forwarder, its count in the limit of 8, and
+- [x] 4. `core`: `Addresses::ByProxy` of an encrypted forwarder, its count in the limit of 8, and
       its display. `Forwarder::parse` still refuses an entry with no address. Tests: the count and
       the display of a named entry. [about 200]
 - [ ] 5. `outbound`: the crate, its `description`, its row in `manual/crates.md`, and the codec of
@@ -655,8 +664,9 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         serves the next query
       - the source address of `outbound_addresses` holds for the socket to the proxy [about 400]
 - [ ] 12. `resolver` and `pipeline`: the route of each entry of the global list and of each
-      `[[forward]]`, and the named upstream through SOCKS5 with its name sent. Tests, with each
-      proxied name under `.invalid`:
+      `[[forward]]`, and the named upstream through SOCKS5 with its name sent. `Upstream::of` makes
+      one upstream with `Peer::Named` from an `Addresses::ByProxy` entry; until this task it makes
+      none, which fails closed (task 4). Tests, with each proxied name under `.invalid`:
       - a `[[forward]]` through the proxy under `resolution = "recurse"`, with the walk and the DS
         question above it direct
       - a named upstream through SOCKS5 is one upstream in the latency table, with the name sent
@@ -672,8 +682,11 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       - the route answers `reload: next_request` [about 250]
 - [ ] 14. `config`: the four settings, their checks, and the bounds of each kind of user. The
       selector on every target of a revision. The refusal of a forwarder of QUIC through a proxy and
-      of a split route. The making of the named form in the cross-file check, and the refusal of an
-      `.onion` name. A non-empty `outbound_proxy` is refused until task 15, with "not yet". Tests:
+      of a split route. The making of the named form in the cross-file check, through a reader in
+      `core` of the text of the named form (`encrypted_head` is `pub(crate)` today), and the
+      refusal of an `.onion` name. The limit of 8 is counted after the named form is made. A non-empty
+      `outbound_proxy` is refused until task 15, with "not yet". Tests:
+      - 8 listed addresses and 1 named entry in one list: refused by the limit of 8
       - a proxy that is a name, with a user part, with a path, and with no port: refused
       - an empty `outbound_proxy_for` with a proxy, a duplicate after normal form, a leading dot,
         and a suffix under `onion`: refused
