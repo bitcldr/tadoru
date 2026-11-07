@@ -7,7 +7,13 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { CacheView } from "../../../lib/api/cache.ts"
-import { entryWhat, flushQuestion, flushSummary, validationOf } from "../../../features/cache/view.ts"
+import {
+  entryWhat,
+  flushQuestion,
+  flushSummary,
+  VALIDATION_STATES,
+  validationOf,
+} from "../../../features/cache/view.ts"
 import { labeledParts, splitRecord } from "../../../lib/record-line.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
@@ -60,10 +66,27 @@ test("each key that the helpers give has a text", () => {
   }
 })
 
+// The tip of DNSSEC gives each state its word and what it means, one line
+// each (the maintainer, 2026-11-07). Each state that validationOf names is in
+// it once, and each line has its two texts in the words table.
+test("the tip of DNSSEC has each state with its word and its meaning", () => {
+  const table = new Map(wordsTable(FEATURE))
+  const named = Object.keys(english("cache.validation") as Record<string, string>).filter((state) => state !== "other")
+  assert.deepEqual([...VALIDATION_STATES].sort(), named.sort())
+  assert.deepEqual(Object.keys(english("cache.validationInfo") as Record<string, string>).sort(), named.sort())
+  for (const state of VALIDATION_STATES) {
+    assert.equal(validationOf(state).key, `cache.validation.${state}`, state)
+    for (const key of [`cache.validation.${state}`, `cache.validationInfo.${state}`]) {
+      assert.equal(typeof english(key), "string", key)
+      assert.equal(table.get(key), english(key), key)
+    }
+  }
+})
+
 // The labels of the cache (01-shell.md, the labels of the values): each key is in
 // the source and in the words table.
 test("the labels of the values use keys of the table", () => {
-  const source = ["features/cache/page.tsx", "features/cache/entries.tsx"]
+  const source = ["features/cache/page.tsx", "features/cache/entries.tsx", "features/cache/dnssec-tip.tsx"]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
     .join("\n")
   const table = new Set(wordsTable(FEATURE).map(([key]) => key))
@@ -76,7 +99,7 @@ test("the labels of the values use keys of the table", () => {
     "cache.ttl",
     "cache.ttlInfo",
     "cache.staleTtlInfo",
-    "cache.dnssecInfo",
+    "cache.dnssecTip",
   ]) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
     assert.ok(table.has(key), `the words table has no ${key}`)

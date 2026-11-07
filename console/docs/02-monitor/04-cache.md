@@ -113,6 +113,12 @@ The design stays small, so a change after the review is cheap.
 - On a narrow screen, the entries table scrolls sideways inside its box, and the page does not.
 - A stale entry shows "Stale" in `ochre`. DNSSEC shows Secure in `pine`, Bogus in `crimson`, and
   the other states as words.
+- The word DNSSEC, in the header of the table and beside the DNSSEC of a denial, opens
+  `DnssecTip` of `features/cache/dnssec-tip.tsx`. It has the form of the tip of the column Result
+  of the query log: a popup of help text with the line `cache.dnssecTip` as its title, then one
+  line for each state, its word and what it means, in the order of `VALIDATION_STATES` of
+  `features/cache/view.ts`. The maintainer asked for a line for each state on 2026-11-07, in place
+  of one paragraph in `CodeTip`.
 - A name under a validating forwarder shows a line with the suffix of that forwarder, above the
   entries. If the cache holds nothing for the name, the line still shows, because it says where
   the answers go, not what the cache holds. An entry in another part of the cache than the name
@@ -234,12 +240,17 @@ The labels of a record line are `recordLine.*` of "Record lines" in `01-foundati
 The line of the root and each tip of the table below say what their word means for a user who
 does not know DNS well, with an example where that helps (decision 241).
 
-| Key                   | Text                                                                                                                                                                                                                                                                                                                                                      |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cache.rootHelp`      | The root <dot>.</dot> is the top of DNS, above com, org and net. Every name ends in it, so www.example.com in full is www.example.com with a final dot. Open a name below.                                                                                                                                                                                |
-| `cache.rootHelpAlone` | The root <dot>.</dot> is the top of DNS, above com, org and net. Every name ends in it, so www.example.com in full is www.example.com with a final dot. Look up a name above.                                                                                                                                                                             |
-| `cache.staleTtlInfo`  | The time to live that a device gets with a stale answer. A stale answer is past its own time to live, and the server sends it when no upstream answers in time, such as during an outage. "Lifetime of an old answer" in the DNS settings sets it, 30 seconds by default.                                                                                 |
-| `cache.dnssecInfo`    | Whether DNSSEC signatures prove that the answer is real. Secure: a chain of signatures runs from the root to the answer. Insecure: the zone is not signed, or the server does not check it. Bogus: the chain must be there, and it is broken. Indeterminate: the server cannot decide now, for example because of its clock. Unchecked: the check is off. |
+| Key                                  | Text                                                                                                                                                                                                                                                                      |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cache.rootHelp`                     | The root <dot>.</dot> is the top of DNS, above com, org and net. Every name ends in it, so www.example.com in full is www.example.com with a final dot. Open a name below.                                                                                                |
+| `cache.rootHelpAlone`                | The root <dot>.</dot> is the top of DNS, above com, org and net. Every name ends in it, so www.example.com in full is www.example.com with a final dot. Look up a name above.                                                                                             |
+| `cache.staleTtlInfo`                 | The time to live that a device gets with a stale answer. A stale answer is past its own time to live, and the server sends it when no upstream answers in time, such as during an outage. "Lifetime of an old answer" in the DNS settings sets it, 30 seconds by default. |
+| `cache.dnssecTip`                    | Whether DNSSEC signatures prove that the answer is real.                                                                                                                                                                                                                  |
+| `cache.validationInfo.secure`        | A chain of signatures runs from the root to the answer.                                                                                                                                                                                                                   |
+| `cache.validationInfo.insecure`      | The zone is not signed, or the server does not check it.                                                                                                                                                                                                                  |
+| `cache.validationInfo.bogus`         | The chain must be there, and it is broken.                                                                                                                                                                                                                                |
+| `cache.validationInfo.indeterminate` | The server cannot decide now, for example because of its clock.                                                                                                                                                                                                           |
+| `cache.validationInfo.unchecked`     | The check is off.                                                                                                                                                                                                                                                         |
 
 A text with a count also has a form for one, in the key that ends in `_one`, such as
 `cache.totals_one`: "{{count, number}} name". The format `number` of i18next groups the thousands
@@ -264,6 +275,8 @@ in the form of the language, such as "4,120".
 - [x] Give the tips of the root, of a stale TTL and of DNSSEC more context: the root is the top of
       DNS, a stale answer is past its time to live and goes out during an outage, and each DNSSEC
       state says what it means (the maintainer, 2026-11-06, decision 241).
+- [x] Show each state of the DNSSEC tip on a line of its own, under the line of what DNSSEC tells
+      (the maintainer, 2026-11-07).
 
 ## Testing
 

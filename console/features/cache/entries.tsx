@@ -6,6 +6,7 @@ import { CodeTip } from "@/components/feedback/code-tip"
 import { Empty } from "@/components/feedback/states"
 import { LabeledRecord } from "@/components/records/labeled-record"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
+import { DnssecTip } from "@/features/cache/dnssec-tip"
 import { entryPart, entryWhat, rootHelp, validationOf, type ValidationWord } from "@/features/cache/view"
 import { ROOT } from "@/lib/dns-name"
 import { recordTypeInfoKey } from "@/lib/query-rows"
@@ -73,7 +74,7 @@ export function Entries({ view }: { view: CacheView }) {
             )}
             <span>
               <span className="text-muted-foreground mr-2">
-                <CodeTip info={t("cache.dnssecInfo")}>{t("cache.dnssec")}</CodeTip>
+                <DnssecTip />
               </span>
               <Validation state={denial.validation} />
             </span>
@@ -201,7 +202,7 @@ function EntryTable({ view }: { view: CacheView }) {
         }),
         helper.display({
           id: "dnssec",
-          header: () => <CodeTip info={t("cache.dnssecInfo")}>{t("cache.dnssec")}</CodeTip>,
+          header: () => <DnssecTip />,
           cell: ({ row }) => <Validation state={row.original.validation} />,
         }),
         helper.display({

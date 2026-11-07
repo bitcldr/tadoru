@@ -76,6 +76,16 @@ export function entryPart(entry: { forward?: string | null }, name: { forward?: 
   return own ? { kind: "forward", name: own } : { kind: "main" }
 }
 
+// Each DNSSEC state, in the order of the tip of the column DNSSEC, which
+// says what each one means (the maintainer, 2026-11-07).
+export const VALIDATION_STATES = [
+  "secure",
+  "insecure",
+  "bogus",
+  "indeterminate",
+  "unchecked",
+] as const satisfies readonly ValidationState[]
+
 const VALIDATION_COLORS: Readonly<Record<string, ValidationWord["color"]>> = {
   unchecked: null,
   secure: "pine",
