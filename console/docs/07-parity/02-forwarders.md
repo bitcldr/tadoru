@@ -428,21 +428,23 @@ here gives the text after all three. The parts are:
 
 ## Tasks
 
-Each task but task 4 waits for server feature 11.05 task 20, the route of the catalog. Where a task
-waits for more, it says so. Tasks 4 and 5 can land before task 3, as their server tasks land.
+Each task but tasks 3a and 4 waits for server feature 11.05 task 20, the route of the catalog.
+Where a task waits for more, it says so. Task 3a waits for no server task. Tasks 4 and 5 can land
+before task 3b, as their server tasks land.
 
 | Task | Server tasks                                         | On the server main now |
 | ---- | ---------------------------------------------------- | ---------------------- |
 | 1    | 11.05 tasks 19 and 20                                | No                     |
 | 2a   | 11.05 task 20                                        | No                     |
 | 2b   | 11.05 task 20                                        | No                     |
-| 3    | 11.05 task 20, and C3 of 10.03                       | C3 yes, task 20 no     |
+| 3a   | None                                                 | -                      |
+| 3b   | 11.05 task 20, and C3 of 10.03                       | C3 yes, task 20 no     |
 | 4    | 11.05 tasks 14, 16 and 17                            | No                     |
 | 5    | 11.08 tasks 15 and 16, and the mark of the sixth row | No                     |
 
 Feature 1 of this phase (`01-new-settings.md`) also changes `features/settings/field.tsx` and
 `features/settings/table-field.tsx`, for its rows with "Allow" or "Deny". Its tasks on those two
-files come first. Tasks 2a, 2b and 3 here come after them, and rebase on them. This feature adds no
+files come first. Tasks 2a, 2b and 3b here come after them, and rebase on them. This feature adds no
 entry to `lib/drafts/fields.ts`, because "Forwarders" and "Servers" stay the fields that they are.
 Its keys of `common.json` are under `settings.catalog.` alone, beside the two help texts.
 
@@ -465,12 +467,16 @@ Its keys of `common.json` are under `settings.catalog.` alone, beside the two he
       "Forwarders". Update `manual/settings.md`. Tick the exit criterion of the forwarders field in
       `00-phase.md` where task 4 landed already. About 150 lines. Tests: the cases of `nextList`
       and `pickChanges` in `catalog.test.ts`, and the row of the help in `words.test.ts`.
-- [ ] 3. The picker of a forward by name: the button in the entry form of
+- [x] 3a. `onBack` of `components/forms/form-drawer.tsx` and the step `back` of
+      `lib/form-close.ts`, with `backLoses` of ADR-070.3 for an edited view, which task 4 of
+      `03-blocklists.md` then only uses. `closeStep` and `cancelStep` give `back`. The armed button
+      of a view with `backLoses` has its own words (ADR-054), which the view gives. No page uses
+      them yet. Tests: `closeStep` and `cancelStep` with and without `onBack`, and with
+      `backLoses`, in `tests/lib/form-close.test.ts`.
+- [ ] 3b. The picker of a forward by name: the button in the entry form of
       `features/settings/table-field.tsx`, the view `picker` in place of the `<form>` element,
-      "Back", and the close that acts as "Back". `onBack` of `components/forms/form-drawer.tsx` and
-      the step `back` of `lib/form-close.ts`. Update the part "Lists of entries" of
-      `manual/settings.md`. About 250 lines. Tests: the cases of `pickerView` in `catalog.test.ts`,
-      and `closeStep` with and without `onBack` in `tests/lib/form-close.test.ts`.
+      "Back", and the close that acts as "Back". Update the part "Lists of entries" of
+      `manual/settings.md`. About 250 lines. Tests: the cases of `pickerView` in `catalog.test.ts`.
 - [ ] 4. The help of "Forwarders" and "Servers" with `tcp://` and `h3://`, as "The help of the two
       fields" gives it. It waits for 11.05 tasks 14, 16 and 17 alone, not for the catalog. Update
       `manual/settings.md`. Remove the row "The forms `tcp://` and `h3://`" from

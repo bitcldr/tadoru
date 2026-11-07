@@ -82,9 +82,19 @@ code still closes, so a saved outcome closes the drawer. The back gesture of a p
 held, so it closes the drawer also during a send. The request still runs to its outcome, and a
 saved change still shows its toast. The page then keeps no pending key for it
 (`pendingAfterSend` of `features/zones/add.ts` for the zones), so the text of a file does not
-stay in memory. `closeStep`, `cancelStep`, `holds`, `closeAction`, `cancelLook`, `cancelWord`, `armedLine`,
-`afterBlur`, `afterGone`, `nextShown`, `takesDone`, `reviewFooter` and `inputsEdited` in
-`lib/form-close.ts` hold the rules.
+stay in memory.
+
+A view that shows second in the drawer, such as a picker over the form that it fills, gives
+`onBack` to `FormDrawerFooter` (ADR-070.3). There, Cancel says "Back" (`word="back"`). Cancel,
+Escape, a click outside, the close button and a swipe run `onBack` and hold the drawer, with or
+without a change (the step `back`). Where the back loses what the user typed in the view, the view
+also gives `backLoses`. Then the first close of an edited view arms the button, and the second
+goes back. It never discards and closes. Such a view gives its own `armed` words, such as "Discard
+and go back", and the type of the props refuses `backLoses` without them. A close by code still
+closes, and the back gesture of a phone closes the drawer at once. `closeStep`, `cancelStep`,
+`backOf`, `holds`, `closeAction`, `cancelLook`, `cancelWord`, `armedLine`, `afterBlur`,
+`afterGone`, `nextShown`, `takesDone`, `reviewFooter` and `inputsEdited` in `lib/form-close.ts`
+hold the rules.
 
 A review before a save shows in the same drawer, with "Back" (`feedback.back`) in place of Cancel
 (`FormDrawerCancel word="back"`, `cancelWord`). The review of the records of a zone, the review of the

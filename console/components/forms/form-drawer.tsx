@@ -22,6 +22,8 @@ import {
   afterGone,
   armedLine,
   type ArmedWords,
+  type Back,
+  backOf,
   cancelLook,
   type CancelState,
   cancelStep,
@@ -42,10 +44,17 @@ const FIRST_FIELD =
   'input:not([type=hidden]):not([disabled]):not([tabindex="-1"]), select:not([disabled]), textarea:not([disabled])'
 
 // What the drawer needs of its form as a close comes: whether the form holds
-// a change, whether it sends, and what drops the action that it waits to
-// run. FormDrawerFooter writes it, and the drawer reads it only on a close,
-// so a change draws nothing again.
-type FormLink = { edited: boolean; sending: boolean; onCloseAsked?: () => void }
+// a change, whether it sends, what drops the action that it waits to run,
+// and the back of a view that shows second, with what runs it (ADR-070.3).
+// FormDrawerFooter writes it, and the drawer reads it only on a close, so a
+// change draws nothing again.
+type FormLink = {
+  edited: boolean
+  sending: boolean
+  onCloseAsked?: () => void
+  back: Back
+  onBack?: () => void
+}
 const FormContext = createContext<RefObject<FormLink> | null>(null)
 
 // What the parts of the footer share with the drawer: the state of Cancel,
@@ -99,7 +108,10 @@ type FormDrawerProps = {
 // control, such as a field (afterBlur), and when the Cancel goes, such as when
 // a review takes the place of the form (afterGone, ADR-052). A form with two
 // views must mount a new Cancel at each change of view: give each view its
-// own key, so that the old Cancel goes. On a wide screen, the
+// own key, so that the old Cancel goes. A view that shows second, such as a
+// picker over the form that it fills, gives `onBack` to its footer: there,
+// Cancel and each close by the user go back to the first view and hold the
+// drawer (ADR-070.3). On a wide screen, the
 // first field takes the focus as the drawer opens. On a phone, the drawer
 // takes it, so the keyboard does not cover the form before the user picks a
 // field. The focus goes back to the button that opened the drawer as it
@@ -110,7 +122,7 @@ type FormDrawerProps = {
 export function FormDrawer({ open, title, description, onClosed, onClose, finalFocus, children }: FormDrawerProps) {
   const { t } = useTranslation()
   const mobile = useIsMobile()
-  const link = useRef<FormLink>({ edited: false, sending: false })
+  const link = useRef<FormLink>({ edited: false, sending: false, back: "none" })
   const button = useRef<HTMLButtonElement>(null)
   const form = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<CancelState>("idle")
@@ -131,14 +143,21 @@ export function FormDrawer({ open, title, description, onClosed, onClose, finalF
     button.current?.focus()
   }
 
+  // The view shows the first view again, which brings its own Cancel.
+  function back() {
+    setState(stateAfter("back"))
+    link.current.onBack?.()
+  }
+
   const footer: FooterLink = {
     state,
     button,
     onCancel: () => {
-      const step = cancelStep(link.current.edited, state, link.current.sending)
+      const step = cancelStep(link.current.edited, state, link.current.sending, link.current.back)
       if (step === "hold") return
       link.current.onCloseAsked?.()
       if (step === "arm") arm()
+      else if (step === "back") back()
       else onClose()
     },
     onBlur: (event) => setState((current) => afterBlur(current, event.relatedTarget !== null)),
@@ -155,11 +174,12 @@ export function FormDrawer({ open, title, description, onClosed, onClose, finalF
       }}
       onOpenChange={(next, details) => {
         if (next) return
-        const step = closeStep(details.reason, link.current.edited, state, link.current.sending)
+        const step = closeStep(details.reason, link.current.edited, state, link.current.sending, link.current.back)
         if (step !== "hold" && closeByUser(details.reason)) link.current.onCloseAsked?.()
         if (holds(step)) details.cancel()
         const action = closeAction(step, details.isCanceled)
         if (action === "arm") arm()
+        else if (action === "back") back()
         else if (action === "close") onClose()
       }}
     >
@@ -211,6 +231,20 @@ export function FormDrawerBody({ className, children }: { className?: string; ch
   )
 }
 
+// The back of a view. `onBack` can be absent or undefined, such as in a review
+// that shows after a form or alone. `backLoses` needs `onBack`, and the words
+// of the armed button that goes back.
+type BackProps = { onBack?: () => void; backLoses?: false } | { onBack: () => void; backLoses: true; armed: ArmedWords }
+
+type FooterProps = {
+  edited: boolean
+  sending?: boolean
+  destructive?: boolean
+  armed?: ArmedWords
+  onCloseAsked?: () => void
+  children: ReactNode
+} & BackProps
+
 // The actions of the form, under the body: FormDrawerCancel, then the
 // action. On a phone, the action comes first, over the whole width, and the
 // line of an armed Cancel is above them. `edited` says whether the form holds
@@ -223,28 +257,31 @@ export function FormDrawerBody({ className, children }: { className?: string; ch
 // run, as the user asks to close. `armed` gives the words of the armed
 // Cancel and of its line, where a close loses something of its own, such as
 // a new token. Without it, they are "Discard changes" and its line.
+// `onBack` makes the view a second view of the drawer (ADR-070.3): Cancel,
+// which then says "Back" (`word="back"`), and each close by the user run it
+// and hold the drawer, with or without a change. `backLoses` says that the
+// back loses what the user typed in the view: where the view holds a change,
+// the first close arms the button, and the second goes back. Such a view
+// gives its own `armed` words, such as "Discard and go back", because the
+// armed button goes back and does not close.
 export function FormDrawerFooter({
   edited,
   sending = false,
   destructive = false,
   armed,
   onCloseAsked,
+  onBack,
+  backLoses,
   children,
-}: {
-  edited: boolean
-  sending?: boolean
-  destructive?: boolean
-  armed?: ArmedWords
-  onCloseAsked?: () => void
-  children: ReactNode
-}) {
+}: FooterProps) {
   const { t } = useTranslation()
   const footer = use(FooterContext)
   const formRef = use(FormContext)
   const line = armedLine(footer?.state ?? "idle", armed)
+  const back = backOf(onBack !== undefined, backLoses === true)
   useLayoutEffect(() => {
-    if (formRef) formRef.current = { edited, sending, onCloseAsked }
-  }, [formRef, edited, sending, onCloseAsked])
+    if (formRef) formRef.current = { edited, sending, onCloseAsked, back, onBack }
+  }, [formRef, edited, sending, onCloseAsked, back, onBack])
   return (
     <div className="bg-muted/50 flex shrink-0 flex-col-reverse gap-2 border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:flex-row md:items-center md:justify-end">
       <CancelContext value={{ sending, destructive, armed }}>{children}</CancelContext>
@@ -264,9 +301,12 @@ export function FormDrawerFooter({
 // mounted keeps the arm. It is off while the
 // form sends. In a form whose action is destructive, the armed Cancel keeps
 // the outline, with red text. A review before a save says "Back" in its place
-// (`word="back"`): the review holds no change, so "Back" never arms, and it
-// closes at once. A view that shows what the server made, such as a new
-// token, says "Close" (`word="close"`).
+// (`word="back"`). The review holds no change, so its "Back" never arms. It
+// closes the drawer at once, or goes back to the form at once where the
+// footer gives `onBack`. A second view with `backLoses` says "Back" too, and
+// arms it where the view holds a change, with the words of the view. A view
+// that shows what the server made, such as a new token, says "Close"
+// (`word="close"`).
 export function FormDrawerCancel({ word = "cancel" }: { word?: IdleWord }) {
   const { t } = useTranslation()
   const footer = use(FooterContext)

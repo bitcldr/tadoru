@@ -828,9 +828,9 @@ list while this page holds a change.
 - `features/rules/import.ts` and `import-drawer.tsx`: the form and its review, `importReview`,
   `linesToRead(text, into)`, `importWaits`, `importPhrase` and `importProblem`.
 - The core gets, in task 2, `components/forms/file-field.tsx` and `lib/file-text.ts` from the zone
-  import, and `lib/download.ts` from "Download zone file" (ADR-048.3). It gets `onBack` of
-  `components/forms/form-drawer.tsx` and the step `back` of `lib/form-close.ts` from task 3 of
-  `02-forwarders.md`. Task 4 of this file waits for them.
+  import, and `lib/download.ts` from "Download zone file" (ADR-048.3). It gets `onBack` and
+  `backLoses` of `components/forms/form-drawer.tsx` and the step `back` of `lib/form-close.ts` from
+  task 3a of `02-forwarders.md`. Task 4 of this file uses them.
 - `lib/api/keys.ts`: `keys.blockingCatalog`. An upload, a delete and an import are the change
   `{ kind: "settings", file: "blocking" }`, because each makes a revision of `blocking.toml`. Its
   actions mark the family `blocking`, the health and History, so the sources, the catalog, the
@@ -1074,21 +1074,18 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
   - Tests of `view.test.ts`, inside `withZone("America/New_York", ...)`: a time, an absent time, a
     time in the past, and a row with no report. `showsNextRead` with and without `next_at` in
     `SourceReport`.
-- [ ] 4. "Add a known list" (11.02 task 15, and task 3 of `02-forwarders.md` for `onBack`). About
+- [ ] 4. "Add a known list" (11.02 task 15, and task 3a of `02-forwarders.md` for `onBack`). About
       400 lines.
   - `catalogQuery`, `keys.blockingCatalog`, `features/blocklists/catalog.ts`, the picker, and the
-    view of the form that a pick fills. The flag `backLoses` of `FormLink`, of `closeStep` and of
-    `cancelStep`, and `BACK_WORDS` (ADR-070.3).
+    view of the form that a pick fills. It uses `backLoses` of `02-forwarders.md` task 3a, and
+    gives `BACK_WORDS` (ADR-070.3).
   - Update `manual/blocklists.md` and the row of Blocklists in `05-page-map.md`. Remove the row of
     the catalog.
   - Tests of `tests/features/blocklists/catalog.test.ts`: each topic and an unknown one, a row in
     use, a row in the draft, the search and a search that hides the pick, and the entry that a pick
     gives. `knownView` of each event in each view. "Done" clears the pick, and a back keeps it.
     `sourceInputs` with `fromCatalog` offers only "A web address".
-  - Tests of `tests/lib/form-close.test.ts`: a close with `onBack` and `backLoses` arms first where
-    the form holds a change, and goes back at once where it holds none. The armed second step of
-    `closeStep` and of `cancelStep` gives `back`, not `discard`. Without `backLoses`, each step
-    stays as `02-forwarders.md` says.
+  - A test that the form of a known list gives `backLoses` with `BACK_WORDS`.
   - Tests of `tests/lib/api/keys.test.ts`: a save of `blocking.toml` marks the catalog stale.
 - [x] 5a. Move to the core the parts that the upload, the delete and the import share, before any of
       them (ADR-048.3, decision 383). About 300 lines.
@@ -1115,9 +1112,10 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     the line of the change as its description, so a screen reader reads it. A refusal has
     `field`, a `phrase` of the console, more `lines`, the file and the setting that it names, and
     an `action` under it, such as a link. `blocked` gives the line of a wait and turns the button
-    off. The review adds no words of its own. Until `FormLink` gets `onBack` in task 3 of
-    `02-forwarders.md`, "Back" after a form is a button that calls `onBack`, and Escape still
-    closes the drawer. So task 5c waits for that task (console-lead, 2026-11-07).
+    off. The review adds no words of its own. "Back" after a form is still a button that calls
+    `onBack`, and Escape still closes the drawer, until task 5c gives `onBack` to the footer. Task
+    5c waits for task 3a of `02-forwarders.md`, which is now done, and for its server task, 11.02
+    task 18 (console-lead, 2026-11-07).
 - [ ] 5b. The pure rules of the upload (11.02 task 18). About 300 lines.
   - `uploadCheck`, `writeWaits`, `addedUploads`, `uploadReview`, `uploadProblem` and `uploadPhrase`,
     with their words. No entry point shows yet.

@@ -41,7 +41,7 @@ export type WriteNotice = { phrase: Phrase; onReadAgain?: () => void }
 // Where the review sits. After a form, it takes the place of the form in the
 // drawer of the form, and "Back" goes back to it. The page gives that drawer
 // the title "Review your changes" while the review shows. Until
-// FormDrawerFooter takes onBack (task 3 of 02-forwarders.md), "Back" is a
+// FormDrawerFooter takes onBack (task 3a of 02-forwarders.md), "Back" is a
 // button of its own, and Escape, a click outside, the close button and a
 // swipe there still close the drawer. Then the review gives onBack to
 // FormDrawerFooter and shows FormDrawerCancel word="back". The review of a
