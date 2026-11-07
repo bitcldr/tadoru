@@ -2427,6 +2427,7 @@ pub(crate) mod tests {
             dnssec_ok: true,
             checking_disabled: false,
             client_subnet: None,
+            store_names: false,
         };
         let answer = quick()
             .resolve(&request, &[Upstream::udp([address])], &health())

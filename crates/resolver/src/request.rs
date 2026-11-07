@@ -9,8 +9,8 @@
 //!   turn a SERVFAIL into data.
 //!
 //! `docs/02-forwarder-and-cache/01-upstream-client.md` has the whole flag table.
-//! `04-request-coalescing.md` uses the same three fields for its equality rule,
-//! which is why they sit together in one type.
+//! `04-request-coalescing.md` uses the same fields for its equality rule, with the client subnet
+//! and `store_names` beside them, which is why they sit together in one type.
 
 use dns_proto::{ClientSubnet, Edns, Message, Opcode, Question};
 
@@ -57,16 +57,23 @@ pub struct Request<'a> {
     /// networks do not share one outgoing query. Where no option is sent, which is the default,
     /// the key is what it was (`05-recursive-resolver/08-ecs.md`).
     pub client_subnet: Option<ClientSubnet>,
+    /// Whether the log may name the question. The pipeline sets it from `store_names` of the policy
+    /// that took the query, and a line about this request names the question only where it is true
+    /// (`03-config-store-and-api/12-privacy-levels.md`). It is part of the coalescing key, so a
+    /// query with names off never joins a flight whose log names the question.
+    pub store_names: bool,
 }
 
 impl<'a> Request<'a> {
-    /// A plain question, with neither DNSSEC bit set.
+    /// A plain question, with neither DNSSEC bit set. It keeps the name out of the log, so a caller
+    /// that wants the name logged sets `store_names` itself.
     pub const fn new(question: Question<'a>) -> Self {
         Self {
             question,
             dnssec_ok: false,
             checking_disabled: false,
             client_subnet: None,
+            store_names: false,
         }
     }
 
@@ -82,13 +89,14 @@ impl<'a> Request<'a> {
     /// message with more than one question, an opcode it does not serve, or an
     /// EDNS version above zero before it gets here. Checking again would put
     /// the rule in two places, and the second copy is the one that goes stale.
-    pub fn from_query(query: &Message<'a>) -> Option<Self> {
+    pub fn from_query(query: &Message<'a>, store_names: bool) -> Option<Self> {
         let question = query.questions.first()?.clone();
         Some(Self {
             question,
             dnssec_ok: query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok),
             checking_disabled: query.flags.checking_disabled(),
             client_subnet: None,
+            store_names,
         })
     }
 
@@ -98,6 +106,7 @@ impl<'a> Request<'a> {
             dnssec_ok: self.dnssec_ok,
             checking_disabled: self.checking_disabled,
             client_subnet: self.client_subnet,
+            store_names: self.store_names,
         }
     }
 
@@ -183,6 +192,7 @@ mod tests {
             dnssec_ok: true,
             checking_disabled: true,
             client_subnet: None,
+            store_names: false,
         };
         let query = request.to_query(1, asking());
         assert!(!query.flags.authentic_data());
@@ -218,6 +228,7 @@ mod tests {
                 dnssec_ok,
                 checking_disabled,
                 client_subnet: None,
+                store_names: false,
             };
             let query = request.to_query(1, asking());
             assert_eq!(query.flags.checking_disabled(), checking_disabled);
@@ -237,7 +248,7 @@ mod tests {
         small.dnssec_ok = true;
         client_query.edns = Some(small);
 
-        let request = Request::from_query(&client_query).expect("it has a question");
+        let request = Request::from_query(&client_query, true).expect("it has a question");
         assert!(request.dnssec_ok, "the DO bit is carried over");
 
         let upstream_query = request.to_query(
@@ -273,6 +284,6 @@ mod tests {
     fn a_client_query_with_no_question_is_not_a_request() {
         let mut empty = Message::query(1, Opcode::QUERY, question());
         empty.questions.clear();
-        assert!(Request::from_query(&empty).is_none());
+        assert!(Request::from_query(&empty, true).is_none());
     }
 }

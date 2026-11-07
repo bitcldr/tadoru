@@ -1345,9 +1345,10 @@ impl Iteration {
             let allowed = self.minimiser.mode() == Mode::Relaxed && walk.fall_back();
             if allowed {
                 counter!(MINIMISATION_FALLBACKS).increment(1);
+                // The shortened name is a part of the client's name, so it follows `store_names`.
                 tracing::debug!(
                     zone = %zone.apex(),
-                    name = %child,
+                    name = request.store_names.then_some(tracing::field::display(child)),
                     "a shortened name failed, so the whole name goes to the zone once"
                 );
             }
@@ -1371,7 +1372,10 @@ impl Iteration {
             qtype: self.minimiser.qtype(),
             qclass: Class::IN,
         };
-        let asking = Request::new(shortened.clone());
+        let asking = Request {
+            store_names: request.store_names,
+            ..Request::new(shortened.clone())
+        };
         let (step, from, arrived) = match self
             .ask(walk, zone, &asking, Query::Shortened, None, deadline)
             .await
@@ -7751,6 +7755,63 @@ mod tests {
                 names_in(&example.1),
                 ["b.example.com", "a.b.example.com", "c.b.example.com"]
             );
+        }
+
+        /// The log of a walk in `relaxed` mode whose zone server writes every question back in
+        /// another case, with `store_names` as given, at `debug`. The shortened name of the zone
+        /// fails, so both the warning of the mismatch and the line of the fallback are written.
+        async fn log_of_a_shortened_name_in_another_case(store_names: bool) -> String {
+            use crate::scripted::{Act, Scripted, logged};
+            let root = zone_server(".", ROOT_CHILDREN, &[], &[]).await;
+            let com = zone_server("com", COM_CHILDREN, &[], &[]).await;
+            let example = Scripted::serve(Box::new(|_, _, _| Act::Flipped([203, 0, 113, 1]))).await;
+            let mut namespace =
+                Namespace::new(&[(ip(1), &root.0), (ip(2), &com.0)], Limits::default());
+            namespace.iteration.client = UpstreamClient::new()
+                .with_timeout(Duration::from_millis(300))
+                .with_case_randomisation(true);
+            namespace
+                .iteration
+                .routes
+                .push((IpAddr::V4(ip(3)), example.address));
+            let (namespace, _) = minimising(namespace, Mode::Relaxed);
+            let request = Request {
+                store_names,
+                ..Request::new(Question {
+                    name: name("a.b.example.com"),
+                    qtype: RecordType::A,
+                    qclass: Class::IN,
+                })
+            };
+            logged(tracing::Level::DEBUG, async {
+                let _ = namespace
+                    .iteration
+                    .resolve(&request, Instant::now() + Duration::from_secs(3))
+                    .await;
+            })
+            .await
+        }
+
+        /// With `store_names` on, the warning of a reply in another case and the debug line of the
+        /// fallback name the shortened name, as they did before the switch reached the walk.
+        /// Break: build the shortened request without the switch of the client's request.
+        #[tokio::test]
+        async fn a_shortened_name_in_another_case_is_named_with_store_names_on() {
+            let log = log_of_a_shortened_name_in_another_case(true).await;
+            assert!(log.contains("changed the case of the question"), "{log}");
+            assert!(log.contains("a shortened name failed"), "{log}");
+            assert!(log.contains("name=b.example.com"), "{log}");
+        }
+
+        /// With `store_names` off, both lines are written and neither names the shortened name.
+        /// Break: log `child` whatever the request says.
+        #[tokio::test]
+        async fn a_shortened_name_in_another_case_is_not_named_with_store_names_off() {
+            let log = log_of_a_shortened_name_in_another_case(false).await;
+            assert!(log.contains("changed the case of the question"), "{log}");
+            assert!(log.contains("a shortened name failed"), "{log}");
+            assert!(!log.contains("b.example.com"), "{log}");
+            assert!(!log.contains("name="), "{log}");
         }
 
         /// A reload keeps the disbelieved names where the store of zone cuts is the same, and a

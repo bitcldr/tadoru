@@ -6828,7 +6828,7 @@ impl DnsService {
             }
             .with_extended(InfoCode::NO_REACHABLE_AUTHORITY);
         };
-        let Some(mut outside) = Request::from_query(request) else {
+        let Some(mut outside) = Request::from_query(request, policy.settings.store_names) else {
             return Answer::code(Rcode::FORMERR);
         };
         // The bits that go out are this server's where the route validates, so this path shares
@@ -7119,7 +7119,7 @@ impl DnsService {
             return Answer::code(Rcode::NXDOMAIN).with_extended(InfoCode::NOT_AUTHORITATIVE);
         };
 
-        let Some(mut forward) = Request::from_query(request) else {
+        let Some(mut forward) = Request::from_query(request, policy.settings.store_names) else {
             return Answer::code(Rcode::FORMERR);
         };
         // Where the route validates, the bits that go out are its own, and they are both set.
@@ -22958,6 +22958,115 @@ mod tests {
             }
         });
         Upstream::udp([local])
+    }
+
+    /// The warn lines that a forwarded query writes, with the policy's `store_names` as given, when
+    /// the upstream writes the question back in lower case. The label has 26 letters and `example`
+    /// has seven, so a random case that comes out all lower case is one chance in 2^33.
+    async fn log_of_a_forward_answered_in_another_case(store_names: bool) -> String {
+        use std::io::Write;
+        #[derive(Clone, Default)]
+        struct Kept(Arc<Mutex<Vec<u8>>>);
+        impl Write for Kept {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+            type Writer = Kept;
+            fn make_writer(&'a self) -> Kept {
+                self.clone()
+            }
+        }
+
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let at = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.answers.push(Record {
+                    name: query.questions[0].name.clone().into_owned(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A([192, 0, 2, 1].into()),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                // The question goes back in lower case, whatever case it came in.
+                let span = dns_proto::Header::LEN
+                    ..dns_proto::Header::LEN + query.questions[0].name.wire_len();
+                out[span].make_ascii_lowercase();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        let resolution = resolver::Resolution::new(
+            resolver::UpstreamClient::new()
+                .with_case_marks(Arc::default())
+                .with_timeout(Duration::from_millis(300)),
+            resolver::RetryPolicy {
+                deadline: Duration::from_millis(400),
+                max_retries: 0,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let service = DnsService::new().built_with(Settings {
+            forwarding: Forwarding {
+                resolution,
+                ..Forwarding::to(vec![Upstream::udp([at])])
+            },
+            store_names,
+            ..settings()
+        });
+        let kept = Kept::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(kept.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        // Another test may have cached "nobody listens" for a call site before this subscriber existed.
+        tracing::callsite::rebuild_interest_cache();
+        let query = query_for(
+            b"\x1aabcdefghijklmnopqrstuvwxyz\x07example\x00",
+            RecordType::A,
+        );
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        drop(guard);
+        String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+    }
+
+    /// With `store_names` off, a forwarded query whose reply came back in another case writes the
+    /// warning and no name (`03-config-store-and-api/12-privacy-levels.md`). Break: pass `true`
+    /// to `Request::from_query` in `ask_elsewhere`.
+    #[tokio::test]
+    async fn a_reply_in_another_case_names_no_question_when_the_policy_stores_no_names() {
+        let log = log_of_a_forward_answered_in_another_case(false).await;
+        assert!(log.contains("changed the case of the question"), "{log}");
+        assert!(
+            !log.to_ascii_lowercase()
+                .contains("abcdefghijklmnopqrstuvwxyz"),
+            "{log}"
+        );
+    }
+
+    /// With `store_names` on, the same warning names the question. Break: pass `false`.
+    #[tokio::test]
+    async fn a_reply_in_another_case_names_the_question_when_the_policy_stores_names() {
+        let log = log_of_a_forward_answered_in_another_case(true).await;
+        assert!(log.contains("changed the case of the question"), "{log}");
+        assert!(
+            log.contains("name=abcdefghijklmnopqrstuvwxyz.example"),
+            "{log}"
+        );
     }
 
     /// A record from upstream that does not read as its type reaches the client as it came, beside
