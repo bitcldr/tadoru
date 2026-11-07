@@ -1,12 +1,13 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { FileField } from "@/components/forms/file-field"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { ZoneFileField } from "@/features/zones/zone-file-field"
+import { type FileError, fileTooLarge } from "@/lib/file-text"
 import type { ReplaceShown } from "@/features/zones/use-zone-change"
-import { type FileError, fileTooLarge, importText } from "@/features/zones/import"
+import { fileProblem, IMPORT_LIMIT, importText } from "@/features/zones/import"
 
 type ReplaceProps = {
   open: boolean
@@ -43,7 +44,7 @@ export function ReplaceDialog({ open, onOpenChange, name, ...rest }: ReplaceProp
 }
 
 function ReplaceForm({ name, busy, shown, onReplace, download }: Omit<ReplaceProps, "open" | "onOpenChange">) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const id = useId()
   const problemId = `${id}-problem`
   const lineId = `${id}-line`
@@ -99,13 +100,16 @@ function ReplaceForm({ name, busy, shown, onReplace, download }: Omit<ReplacePro
           <span className="text-muted-foreground text-sm">{t("zones.replaceCopy")}</span>
         </div>
         <fieldset disabled={locked}>
-          <ZoneFileField
+          <FileField
+            label="zones.file.label"
+            help="zones.file.help"
             file={file}
-            error={fileError}
+            maxBytes={IMPORT_LIMIT}
+            error={fileError === null ? null : fileProblem(fileError, file, i18n.language)}
             attempt={attempt}
             onChange={(next) => {
               setFile(next)
-              setFileError(fileTooLarge(next.size) ? "tooLarge" : null)
+              setFileError(fileTooLarge(next.size, IMPORT_LIMIT) ? "tooLarge" : null)
             }}
           />
         </fieldset>

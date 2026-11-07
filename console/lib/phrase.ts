@@ -10,3 +10,11 @@ export type Phrase = { key: string; values: Record<string, string | number> }
 export function textOf(text: Phrase | string, t: Translate): string {
   return typeof text === "string" ? text : t(text.key, text.values)
 }
+
+// A value that stays the same while the same error shows: the text itself, or
+// the key of a Phrase. A helper gives a new Phrase at each render, so an
+// effect that moves the focus on an error keys on this, not on the Phrase.
+export function errorKey(error: Phrase | string | null): string | null {
+  if (error === null) return null
+  return typeof error === "string" ? error : error.key
+}
