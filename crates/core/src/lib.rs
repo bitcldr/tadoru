@@ -3,6 +3,7 @@
 //! This crate exists to keep dependency arrows pointing one way (for example,
 //! cache keys live here so `resolver` can depend on `cache` and never the
 //! reverse). See docs/00-project/01-architecture.md.
+pub mod access;
 pub mod account;
 pub mod aname;
 pub mod anchors;
@@ -32,6 +33,7 @@ pub mod transport;
 pub mod value;
 pub mod verifier;
 
+pub use access::{AccessEntry, AccessList, AccessProblem, Sign};
 pub use account::{Role, check_display, check_name};
 pub use aname::{AnameOwnerReport, AnameReport, AnameSetState};
 pub use anchors::{AnchorProblem, AnchorReport, AnchorStates, PendingAnchor};

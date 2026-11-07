@@ -481,6 +481,32 @@ Two questions read them:
 
 `tadoru_core::AccessList` holds all of this. ADR-006 holds: one concrete type, and no trait.
 
+What task 3 built, in `core/src/access.rs`:
+
+- An entry is an `AccessEntry`: an `IpNet` and a `Sign`, allow or deny. `AccessEntry::parse` reads
+  the text of a file, and its `Display` writes the `!` back, so the writer of a generation and the
+  reader agree on one form.
+- `AccessList::new` refuses a list with one of the reasons of `AccessProblem`. The type also
+  refuses a range named twice with one sign, beside an allow and a deny of one range, so no list of
+  this type holds one range twice. It refuses an entry of either sign that writes IPv4 addresses in
+  the IPv6 form, by the rule of `not_a_mapped_range` in `config`: under `::/0`,
+  `!::ffff:10.1.0.0/112` reads like a deny of `10.1.0.0/16` and denies nobody, because `allows`
+  reads a mapped address as IPv4 (review AL-A-002). The limit of entries stays with the reader of
+  the file, which checks the count before it calls `new`.
+- A deny that longer allow entries hold whole is refused, as the rule above says. A longer deny
+  does not count toward the cover: where one is part of it, it is that deny that lies inside a
+  deny, and the refusal names it in either order of the rows (review AL-A-001).
+- `allows` searches the allowed set, which holds the same decisions as a search of every entry. A
+  property test holds the two to each other.
+- `covers` reads each net as numbers of the family that it is written in, as `IpNet::union_covers`
+  does today. So an allowed `::/0` still covers a `query_from` of `::/0`, and a list with no `!`
+  decides as today. This is never looser than `allows`. For an IPv4 net, the numbers and the
+  canonical addresses are the same. An IPv6 net such as `::/0` also holds the numbers of the
+  IPv4-mapped addresses, but `allows` and the match of `query_from` (`in_query_from` in
+  `pipeline/src/update.rs`) both read a mapped client as IPv4. So no client of an IPv6 net is a
+  mapped one, and the check of those numbers can only refuse more than it must, never less
+  (reviews AL-A-004 and AL-C-002).
+
 #### The rules of each list (decisions 310 and 321)
 
 Each list keeps its safeguards. A refusal of a list that trusts every address reads the allow
@@ -673,7 +699,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       default of 2 MB says that the kernel default stays.
       `05-recursive-resolver/07-rate-limiting.md` names the three settings of its limits. [about
       150]
-- [ ] 3. `core`: `AccessList`, with its written entries, its allow entries, its allowed set,
+- [x] 3. `core`: `AccessList`, with its written entries, its allow entries, its allowed set,
       `allows` on the canonical form, and `covers`, and the refusals of a list. No list uses it yet.
       Tests:
       - the example of the design: `10.1.5.1` denied, `10.1.2.1` and `10.2.0.1` allowed
@@ -697,6 +723,8 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - an allow inside that denied subnet: the checks still refuse where a hole stays, and pass
         where the allow fills it
       - a deny entry with a bit outside its prefix: refused, as an allow entry is
+      - a list over 64 entries is refused with the error of the count, before `AccessList::new`
+        runs (review AL-A-005)
       - control: a list with no `!` decides as today [about 400]
 - [ ] 5. `config` and `api`: `api_trust` holds an `AccessList`. `trusted_proxies` refuses where the
       allow entries hold every address of a family. `guard.rs` takes `allows`.
@@ -704,7 +732,8 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - `0.0.0.0/0`, and two `/1` entries: refused
       - `0.0.0.0/0` with `!192.168.0.0/16`: refused
       - a list of named proxies with a deny inside one: read, and the denied address is not believed
-      - the limit of 16 entries counts deny entries [about 250]
+      - the limit of 16 entries counts deny entries, and a list over it is refused with the error
+        of the count, before `AccessList::new` runs (review AL-A-005) [about 250]
 - [ ] 6. `config`, `server`, `pipeline` and `tadoru`: `http_trust` holds an `AccessList`, with its
       three readers. `docs/00-project/01-architecture.md` names the type. `manual/configuration.md`
       and `manual/encrypted-dns.md`. Tests:
@@ -714,7 +743,9 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - DoH over HTTP/3 and the plain HTTP listener of a proxy read the same decision
       - an IPv4-mapped claim is read in its canonical form, and a mapped peer is still refused
       - designated discovery leaves out DoH for a sender that the list allows, and not for a denied
-        one [about 300]
+        one
+      - a list over 64 entries is refused with the error of the count, before `AccessList::new`
+        runs (review AL-A-005) [about 300]
 - [ ] 7. `config`: `http_trust` refuses a list whose allow entries hold every address of a family.
       `manual/configuration.md`, and the row of `manual/troubleshooting.md` with the effect of the
       upgrade. Tests: `0.0.0.0/0`, two `/1` entries, and `::/0` are refused, and a list of named
