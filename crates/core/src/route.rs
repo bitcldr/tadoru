@@ -11,7 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use dns_proto::IpNet;
 
-use crate::forwarder::{Forwarder, HostName, PeerName, is_wildcard};
+use crate::forwarder::{Addresses, Forwarder, HostName, PeerName, is_wildcard};
 
 /// The kind of proxy that `outbound_proxy` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -176,8 +176,8 @@ impl Target {
     ///
     /// A plain entry is its address. An encrypted entry is its name, at each of its addresses. The
     /// connection to each address uses the route of the whole entry, and never selects again for
-    /// one address. An encrypted entry with no address, which task 4 adds for a SOCKS5 proxy, is
-    /// its name at its port.
+    /// one address. An encrypted entry of [`Addresses::ByProxy`], which has no address, is its name
+    /// at its port.
     #[must_use]
     pub fn forwarder(entry: &Forwarder) -> Self {
         match entry {
@@ -187,11 +187,18 @@ impl Target {
                 std::iter::empty(),
             ),
             Forwarder::Encrypted(entry) => {
-                let mut sockets = entry.sockets().map(Destination::Address);
-                let first = sockets
-                    .next()
-                    .unwrap_or_else(|| Destination::of(entry.name(), entry.port()));
-                Self::of_parts(entry.name().clone(), first, sockets)
+                let named = || Destination::of(entry.name(), entry.port());
+                match entry.addresses() {
+                    Addresses::ByProxy => {
+                        Self::of_parts(entry.name().clone(), named(), std::iter::empty())
+                    }
+                    // A list is never empty, and an empty one would still be its name.
+                    Addresses::Listed(_) => {
+                        let mut sockets = entry.sockets().map(Destination::Address);
+                        let first = sockets.next().unwrap_or_else(named);
+                        Self::of_parts(entry.name().clone(), first, sockets)
+                    }
+                }
             }
         }
     }

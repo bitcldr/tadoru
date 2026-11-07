@@ -13,7 +13,9 @@ pub(crate) const PLAIN_PORT: u16 = 53;
 
 /// One destination of `forwarders` or of the `to` of a `[[forward]]`.
 ///
-/// An encrypted entry holds its own rules, through [`EncryptedForwarder::new`]. A plain entry is
+/// An encrypted entry holds its own rules, through its two constructors:
+/// [`EncryptedForwarder::new`] for an entry with its addresses, and [`EncryptedForwarder::by_proxy`]
+/// for one with none, which a SOCKS5 proxy resolves ([`Addresses::ByProxy`]). A plain entry is
 /// the socket address of phase 02, and [`Forwarder::parse`] checks it for the wildcard and port
 /// zero. `config` keeps the check for an address of this machine, because that needs the listeners
 /// of the revision, which `core` does not see.
@@ -26,14 +28,15 @@ pub enum Forwarder {
 }
 
 impl Forwarder {
-    /// How many upstream addresses a list holds: one for a plain entry, and the addresses in the
-    /// parentheses of an encrypted one. Each is an upstream of its own.
+    /// How many upstream addresses a list holds: one for a plain entry, the addresses in the
+    /// parentheses of an encrypted one, and one for an encrypted entry that a SOCKS5 proxy
+    /// resolves. Each is an upstream of its own.
     #[must_use]
     pub fn addresses_in(list: &[Self]) -> usize {
         list.iter()
             .map(|entry| match entry {
                 Self::Plain(_) => 1,
-                Self::Encrypted(entry) => entry.addresses().len(),
+                Self::Encrypted(entry) => entry.addresses().upstreams(),
             })
             .sum()
     }
@@ -204,19 +207,71 @@ impl std::fmt::Display for PeerName {
     }
 }
 
-/// An encrypted resolver: its transport, the name its certificate holds, its port, and the 1 to 8
-/// addresses this server connects to.
+/// The addresses an encrypted entry connects to.
 ///
-/// The fields are private and [`EncryptedForwarder::new`] is the one way to make one, so a value
-/// of this type always holds its invariants: one to eight addresses, each once, a port that is not
-/// zero, and no port 53 for TLS or QUIC. The name and the path hold their own rules, by
-/// [`PeerName::parse`] and [`UrlPath::parse`] (ADR-011).
+/// [`EncryptedForwarder::new`] makes [`Addresses::Listed`], and [`EncryptedForwarder::by_proxy`]
+/// makes [`Addresses::ByProxy`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Addresses {
+    /// The one to eight addresses that the entry writes in parentheses, each once, in its order.
+    Listed(ListedAddresses),
+    /// No address. The entry goes through a SOCKS5 proxy, which resolves its name, so this machine
+    /// looks nothing up (ADR-346). Its one destination is its name at its port, and it is one
+    /// upstream. [`Forwarder::parse`] never makes it: the cross-file check of `config` does, for an
+    /// entry whose route is SOCKS5 (`11-console-parity/08-outbound-proxy.md`).
+    ByProxy,
+}
+
+impl Addresses {
+    /// The addresses in the parentheses, in the order of the entry. None for [`Self::ByProxy`].
+    #[must_use]
+    pub fn listed(&self) -> &[IpAddr] {
+        match self {
+            Self::Listed(list) => list.as_slice(),
+            Self::ByProxy => &[],
+        }
+    }
+
+    /// How many upstreams these make, in the limit of a list of forwarders: one for each listed
+    /// address, and one for [`Self::ByProxy`].
+    #[must_use]
+    pub fn upstreams(&self) -> usize {
+        match self {
+            Self::Listed(list) => list.as_slice().len(),
+            Self::ByProxy => 1,
+        }
+    }
+}
+
+/// The one to eight addresses of an encrypted entry, each once, in the order the entry wrote them.
+///
+/// The field is private and [`EncryptedForwarder::new`] is the one way to make one, so a value
+/// always holds that rule (ADR-011).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedAddresses(Vec<IpAddr>);
+
+impl ListedAddresses {
+    /// The addresses, in the order the entry wrote them.
+    #[must_use]
+    pub fn as_slice(&self) -> &[IpAddr] {
+        &self.0
+    }
+}
+
+/// An encrypted resolver: its transport, the name its certificate holds, its port, and the 1 to 8
+/// addresses this server connects to, or none where a SOCKS5 proxy resolves the name.
+///
+/// The fields are private, and [`EncryptedForwarder::new`] and [`EncryptedForwarder::by_proxy`]
+/// are the two ways to make one, so a value of this type always holds its invariants: one to eight
+/// addresses, each once, or a host name for [`Addresses::ByProxy`]; a port that is not zero, and no
+/// port 53 for TLS or QUIC. The name and the path hold their own rules, by [`PeerName::parse`] and
+/// [`UrlPath::parse`] (ADR-011).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncryptedForwarder {
     protocol: Encryption,
     name: PeerName,
     port: u16,
-    addresses: Vec<IpAddr>,
+    addresses: Addresses,
 }
 
 /// Why an entry of `forwarders` cannot be read or built.
@@ -302,6 +357,12 @@ pub enum ForwarderError {
     /// The port is not a number from 1 to 65535.
     #[error("names the port of {0:?}, and a port is a number from 1 to 65535")]
     BadPort(String),
+    /// An entry with no addresses, through a SOCKS5 proxy, whose HTTPS path holds a `(`.
+    #[error(
+        "has the path {0:?}, which holds a (. An entry with no addresses takes no ( in its path, \
+         because the last ( of an entry starts its list of addresses"
+    )]
+    ParenthesisInPath(String),
     /// The name is neither a host name nor an IP address.
     #[error(
         "names {0:?}, which is neither a host name nor an IP address. A host name holds letters, \
@@ -333,6 +394,7 @@ impl ForwarderError {
             | Self::NoPath
             | Self::QueryInPath
             | Self::BadPort(_)
+            | Self::ParenthesisInPath(_)
             | Self::BadName(_) => true,
         }
     }
@@ -538,7 +600,36 @@ impl EncryptedForwarder {
             protocol,
             name,
             port,
-            addresses,
+            addresses: Addresses::Listed(ListedAddresses(addresses)),
+        })
+    }
+
+    /// Build an entry with no address, [`Addresses::ByProxy`], or refuse its port. `port` is `None`
+    /// where the entry names none, and the transport's own port applies.
+    ///
+    /// The name is a host name, because a SOCKS5 proxy resolves it. An address where the name goes
+    /// is written in the parentheses instead. Only a caller that knows the route of the entry is
+    /// SOCKS5 makes one: the cross-file check of `config` (ADR-346).
+    ///
+    /// A path of HTTPS with a `(` is refused. The entry is written with no list, and the reader of
+    /// an entry takes its last parenthesis for the list of addresses, so such a path would not read
+    /// back as the path it is.
+    pub fn by_proxy(
+        protocol: Encryption,
+        name: HostName,
+        port: Option<u16>,
+    ) -> Result<Self, ForwarderError> {
+        let port = encrypted_port(&protocol, port)?;
+        if let Encryption::Https { path } = &protocol
+            && path.as_str().contains('(')
+        {
+            return Err(ForwarderError::ParenthesisInPath(path.as_str().to_owned()));
+        }
+        Ok(Self {
+            protocol,
+            name: PeerName::Host(name),
+            port,
+            addresses: Addresses::ByProxy,
         })
     }
 
@@ -560,22 +651,26 @@ impl EncryptedForwarder {
         self.port
     }
 
-    /// The addresses to connect to, in the order the entry wrote them. One to eight.
+    /// The addresses to connect to: one to eight in the order the entry wrote them, or none where
+    /// a SOCKS5 proxy resolves the name.
     #[must_use]
-    pub fn addresses(&self) -> &[IpAddr] {
+    pub fn addresses(&self) -> &Addresses {
         &self.addresses
     }
 
-    /// The socket addresses to connect to: each address with the port.
+    /// The socket addresses to connect to: each listed address with the port. None for
+    /// [`Addresses::ByProxy`], whose one destination is its name at its port.
     pub fn sockets(&self) -> impl Iterator<Item = SocketAddr> + '_ {
         self.addresses
+            .listed()
             .iter()
             .map(|address| SocketAddr::new(*address, self.port))
     }
 }
 
 /// The form a file writes: `scheme://name[:port][path] (address, address)`. The port is written
-/// only where it is not the transport's own, and an IPv6 name goes in brackets then.
+/// only where it is not the transport's own, and an IPv6 name goes in brackets then. An entry of
+/// [`Addresses::ByProxy`] is its name and port alone, `scheme://name[:port][path]`, with no list.
 impl std::fmt::Display for EncryptedForwarder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}://", self.protocol.scheme())?;
@@ -589,8 +684,12 @@ impl std::fmt::Display for EncryptedForwarder {
         if let Encryption::Https { path } = &self.protocol {
             f.write_str(path.as_str())?;
         }
+        let addresses = match &self.addresses {
+            Addresses::Listed(list) => list.as_slice(),
+            Addresses::ByProxy => return Ok(()),
+        };
         f.write_str(" (")?;
-        for (at, address) in self.addresses.iter().enumerate() {
+        for (at, address) in addresses.iter().enumerate() {
             if at > 0 {
                 f.write_str(", ")?;
             }
@@ -884,6 +983,165 @@ mod tests {
         assert!(refused("tls://x:53 (192.0.2.1)").follows_entry());
     }
 
+    /// A host name, which [`EncryptedForwarder::by_proxy`] takes.
+    fn host_name(text: &str) -> HostName {
+        match host(text) {
+            PeerName::Host(name) => name,
+            PeerName::Address(address) => panic!("{address} is not a host name"),
+        }
+    }
+
+    /// An entry that a SOCKS5 proxy resolves is one upstream in the limit of a list, beside one
+    /// for each listed address and one for a plain entry.
+    #[test]
+    fn a_named_entry_through_a_proxy_counts_as_one_upstream() {
+        let named = Forwarder::Encrypted(
+            EncryptedForwarder::by_proxy(Encryption::Tls, host_name("dns.example"), None).unwrap(),
+        );
+        let listed =
+            Forwarder::parse("tls://dns.quad9.net (9.9.9.9, 149.112.112.112, 2620:fe::fe)")
+                .unwrap();
+        let plain = Forwarder::parse("192.0.2.1").unwrap();
+        assert_eq!(Forwarder::addresses_in(std::slice::from_ref(&named)), 1);
+        assert_eq!(Forwarder::addresses_in(&[named.clone(), named.clone()]), 2);
+        assert_eq!(Forwarder::addresses_in(&[listed, named, plain]), 5);
+        assert_eq!(Forwarder::addresses_in(&[]), 0);
+    }
+
+    /// An entry that a SOCKS5 proxy resolves writes its name and port alone, with no list, and
+    /// the reader of an entry still refuses that text for its missing addresses.
+    #[test]
+    fn a_named_entry_writes_its_name_and_port_and_the_reader_still_refuses_it() {
+        let onion = "dns4torpnlfs2ifuz2s2yf3fc7rdmsbhm6rw75euj35pac6ap25zgqad.onion";
+        let cases = [
+            (Encryption::Tls, "dns.example", None, "tls://dns.example"),
+            (
+                Encryption::Tls,
+                "dns.example",
+                Some(8853),
+                "tls://dns.example:8853",
+            ),
+            (
+                Encryption::Quic,
+                "Dns.Example.",
+                Some(853),
+                "quic://dns.example",
+            ),
+            (
+                https("/dns-query"),
+                onion,
+                None,
+                "https://dns4torpnlfs2ifuz2s2yf3fc7rdmsbhm6rw75euj35pac6ap25zgqad.onion/dns-query",
+            ),
+            (
+                https("/dns-query"),
+                "dns.example",
+                Some(8443),
+                "https://dns.example:8443/dns-query",
+            ),
+        ];
+        for (protocol, name, port, written) in cases {
+            let entry = EncryptedForwarder::by_proxy(protocol, host_name(name), port).unwrap();
+            assert_eq!(entry.addresses(), &Addresses::ByProxy, "{written}");
+            assert_eq!(entry.to_string(), written);
+            assert_eq!(Forwarder::Encrypted(entry).to_string(), written);
+            assert_eq!(
+                Forwarder::parse(written),
+                Err(ForwarderError::NoAddressList),
+                "{written}"
+            );
+        }
+    }
+
+    /// The named form keeps the rules of the port of every encrypted entry.
+    #[test]
+    fn a_named_entry_keeps_the_rules_of_its_port() {
+        let name = || host_name("dns.example");
+        assert_eq!(
+            EncryptedForwarder::by_proxy(Encryption::Tls, name(), Some(53)),
+            Err(ForwarderError::DnsPort("TLS"))
+        );
+        assert_eq!(
+            EncryptedForwarder::by_proxy(Encryption::Quic, name(), Some(53)),
+            Err(ForwarderError::DnsPort("QUIC"))
+        );
+        for protocol in [Encryption::Tls, Encryption::Quic, https("/dns-query")] {
+            assert_eq!(
+                EncryptedForwarder::by_proxy(protocol, name(), Some(0)),
+                Err(ForwarderError::PortZero)
+            );
+        }
+        // The control: HTTPS takes port 53, and the default port of each transport holds.
+        let doh = EncryptedForwarder::by_proxy(https("/dns-query"), name(), Some(53)).unwrap();
+        assert_eq!(doh.port(), 53);
+        let dot = EncryptedForwarder::by_proxy(Encryption::Tls, name(), None).unwrap();
+        assert_eq!(dot.port(), 853);
+    }
+
+    /// A path with a `(` is refused for a named entry, which writes no list, and kept for an entry
+    /// with its addresses.
+    #[test]
+    fn a_named_entry_refuses_a_parenthesis_in_its_path() {
+        for path in ["/dns-query(v1)", "/(", "/a(b)c"] {
+            assert_eq!(
+                EncryptedForwarder::by_proxy(https(path), host_name("dns.example"), None),
+                Err(ForwarderError::ParenthesisInPath(path.to_owned())),
+                "{path}"
+            );
+        }
+        // The controls: a `)` alone, and a `(` in the path of an entry with its list.
+        let closing =
+            EncryptedForwarder::by_proxy(https("/dns-query)"), host_name("dns.example"), None)
+                .unwrap();
+        assert_eq!(closing.to_string(), "https://dns.example/dns-query)");
+        let listed = Forwarder::parse("https://dns.example/dns-query(v1) (192.0.2.1)").unwrap();
+        assert_eq!(
+            listed.to_string(),
+            "https://dns.example/dns-query(v1) (192.0.2.1)"
+        );
+    }
+
+    /// The written form of each named entry reads back, through the reader of the part before the
+    /// list, as the same entry.
+    #[test]
+    fn the_written_form_of_a_named_entry_reads_back_as_itself() {
+        let paths = ["/dns-query", "/", "/a%2Fb;v=1", "/dns-query)", "/x:y@z"];
+        let names = ["dns.example", "Dns.Example.", "a.onion", "123.example"];
+        let mut checked = 0;
+        for name in names {
+            for port in [None, Some(1), Some(53), Some(443), Some(853), Some(8853)] {
+                let mut protocols = vec![Encryption::Tls, Encryption::Quic];
+                protocols.extend(paths.iter().map(|path| https(path)));
+                for protocol in protocols {
+                    let Ok(entry) = EncryptedForwarder::by_proxy(protocol, host_name(name), port)
+                    else {
+                        continue;
+                    };
+                    let written = entry.to_string();
+                    let (scheme, rest) = written.split_once("://").unwrap();
+                    let (protocol, PeerName::Host(name), port) =
+                        encrypted_head(scheme, rest).unwrap()
+                    else {
+                        panic!("{written} reads an address for its name");
+                    };
+                    assert_eq!(
+                        EncryptedForwarder::by_proxy(protocol, name, port),
+                        Ok(entry),
+                        "{written}"
+                    );
+                    assert_eq!(
+                        Forwarder::parse(&written),
+                        Err(ForwarderError::NoAddressList),
+                        "{written}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        // Port 53 is refused for TLS and QUIC alone: 4 names, 6 ports and 7 transports, less 8.
+        assert_eq!(checked, 160);
+    }
+
     /// One input for each variant of `ForwarderError`, and which side of the entry its message
     /// stands on. A new variant has to choose a side in `follows_entry`, and this loop names it.
     #[test]
@@ -968,6 +1226,11 @@ mod tests {
                 true,
             ),
             (Encryption::https("dns").unwrap_err(), true),
+            (
+                EncryptedForwarder::by_proxy(https("/q(v1)"), host_name("x.example"), None)
+                    .unwrap_err(),
+                true,
+            ),
         ];
         for (error, follows) in cases {
             assert_eq!(error.follows_entry(), follows, "{error}");

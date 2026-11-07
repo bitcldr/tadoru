@@ -238,6 +238,44 @@ fn a_name_under_onion_with_a_direct_route_is_refused() {
     );
 }
 
+/// An entry that a SOCKS5 proxy resolves has no address, so its one destination is its name at
+/// its port, and an onion service of that form goes through the proxy alone.
+#[test]
+fn a_named_entry_is_its_name_at_its_port() {
+    let entry = |name: &str, port| {
+        Forwarder::Encrypted(
+            crate::EncryptedForwarder::by_proxy(crate::Encryption::Tls, host(name), port).unwrap(),
+        )
+    };
+    let target = Target::forwarder(&entry("dns.example", Some(8853)));
+    assert_eq!(target.identity(), &peer("dns.example"));
+    assert_eq!(
+        target.destinations(),
+        [Destination::Name {
+            host: host("dns.example"),
+            port: 8853,
+        }]
+    );
+    // A bypass of its name sends it direct, and its address cannot match, because it has none.
+    assert_eq!(
+        routes(&["example"]).select(RequestKind::Forwarders, &target),
+        Ok(Route::Direct)
+    );
+    assert_eq!(
+        routes(&["0.0.0.0/0"]).select(RequestKind::Forwarders, &target),
+        Ok(proxied())
+    );
+    let onion = Target::forwarder(&entry("resolver.onion", None));
+    assert_eq!(
+        Routes::direct().select(RequestKind::Forwarders, &onion),
+        Err(RouteProblem::OnionDirect(host("resolver.onion")))
+    );
+    assert_eq!(
+        routes(&[]).select(RequestKind::Forwarders, &onion),
+        Ok(proxied())
+    );
+}
+
 #[test]
 fn a_kind_outside_the_list_and_no_proxy_go_direct() {
     let target = of_host("dns.example", 443);

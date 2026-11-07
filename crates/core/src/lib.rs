@@ -55,7 +55,8 @@ pub use command::{Again, ChangeOrigin, CommandId, CommandState};
 pub use discovery::{CertificateFit, DiscoveryReport, Upgrade};
 pub use forward::{Dnssec, Forward, Forwards, StubRule, Via};
 pub use forwarder::{
-    EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName, PeerName, UrlPath,
+    Addresses, EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName,
+    ListedAddresses, PeerName, UrlPath,
 };
 pub use identity::{Delegated, Derived, Identity, Observed, PeerAddress};
 pub use key::{CacheKey, Generation, PartRoute, Partition};
