@@ -1,5 +1,5 @@
 import { useLocation, useRouter } from "@tanstack/react-router"
-import { useEffect, useRef } from "react"
+import { useEffect } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
@@ -22,7 +22,6 @@ import type { Session } from "@/lib/session/store"
 
 import { HelpLink } from "./help-link"
 import { LogoMark } from "./logo"
-import { SIDEBAR_TOGGLE_ID } from "./top-bar"
 import { UserMenu } from "./user-menu"
 import { VersionLine } from "./version-line"
 
@@ -32,33 +31,18 @@ import { VersionLine } from "./version-line"
 // last. It is the inset sidebar of shadcn:
 // it sits on the gray of the sidebar, and the page sits beside it in a
 // rounded panel (SidebarInset in dashboard-frame.tsx). On a wide screen it
-// hides fully, and the panel takes the whole width. On a narrow screen it
-// opens as a sheet, and a move to a page closes the sheet.
+// folds to a rail of icons (collapsible="icon", decision 319): the mark, the
+// icon of each page with its name in a tooltip, the icon of the help and the
+// first letter of the user. The group labels and the version hide. On a
+// narrow screen it opens as a sheet, and a move to a page closes the sheet.
 // The leave guard asks before a move while the page holds changes that are
 // not saved.
 export function ShellSidebar({ session }: { session: Session }) {
   const { identity } = session
   const { t } = useTranslation()
   const pathname = useLocation({ select: (location) => location.pathname })
-  const { isMobile, setOpenMobile, state } = useSidebar()
+  const { isMobile, setOpenMobile } = useSidebar()
   const router = useRouter()
-  const container = useRef<HTMLDivElement>(null)
-
-  // On a wide screen, a hidden sidebar only moves off the screen. inert takes
-  // its links out of the Tab order and away from screen readers. When Ctrl+B
-  // hides it while the focus is in it, the browser drops the focus, so the
-  // button of the top bar takes it, and the next Tab goes on from there.
-  const hidden = !isMobile && state === "collapsed"
-  const wasHidden = useRef(hidden)
-  useEffect(() => {
-    if (hidden && !wasHidden.current) {
-      const focused = document.activeElement
-      if (focused === document.body || (focused !== null && container.current?.contains(focused))) {
-        document.getElementById(SIDEBAR_TOGGLE_ID)?.focus()
-      }
-    }
-    wasHidden.current = hidden
-  }, [hidden])
 
   // On a phone the sidebar is a sheet. It closes after each move of the
   // router to another address. A move that the leave guard stops does not
@@ -77,7 +61,7 @@ export function ShellSidebar({ session }: { session: Session }) {
   }
 
   return (
-    <Sidebar variant="inset" collapsible="offcanvas" ref={container} inert={hidden}>
+    <Sidebar variant="inset" collapsible="icon">
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
@@ -103,10 +87,18 @@ export function ShellSidebar({ session }: { session: Session }) {
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
-      <SidebarContent>
+      {/* The folded rail can be taller than a short window. The primitive
+          clips it there, so the list scrolls, and each icon stays in reach. */}
+      <SidebarContent className="group-data-[collapsible=icon]:overflow-y-auto">
         {visibleNavigation(identity.role).map((group) => (
           <SidebarGroup key={group.label}>
-            <SidebarGroupLabel>{t(group.label)}</SidebarGroupLabel>
+            {/* On the rail, the label fades out and slides up over the icon
+                above it. It takes no pointer there, so a click on the lower
+                half of that icon reaches its link. A screen reader still
+                reads the name of the group. */}
+            <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none">
+              {t(group.label)}
+            </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 {group.items.map((item) => {
@@ -116,6 +108,7 @@ export function ShellSidebar({ session }: { session: Session }) {
                     <SidebarMenuItem key={item.path}>
                       <SidebarMenuButton
                         isActive={current}
+                        tooltip={t(item.label)}
                         render={
                           <NavLink
                             to={item.path}
@@ -144,7 +137,7 @@ export function ShellSidebar({ session }: { session: Session }) {
         </SidebarGroup>
       </SidebarContent>
       {/* The version of the server is the last line of the sidebar, under
-          the user menu, apart from "Help". */}
+          the user menu, apart from "Help". The folded rail hides it. */}
       <SidebarFooter>
         <UserMenu session={session} />
         <VersionLine />

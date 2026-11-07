@@ -56,9 +56,9 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   it. After a 401, `next` holds the current page. After Log out, the login page opens
   with no `next`. `03-session.md` has the details.
 - The frame is the inset sidebar of shadcn, as in its dashboard block (`dashboard-01`). The
-  maintainer chose it on 2026-11-01, in place of a sidebar that folded to a row of icons.
-  `ShellSidebar` passes `variant="inset"` and `collapsible="offcanvas"`, and the page sits in
-  `SidebarInset`. On a wide screen, the wrapper takes the `sidebar` gray, and the panel of the
+  maintainer chose it on 2026-11-01. On 2026-11-06 the maintainer asked for the fold to icons
+  again (decision 319, ADR-068). `ShellSidebar` passes `variant="inset"` and `collapsible="icon"`,
+  and the page sits in `SidebarInset`. On a wide screen, the wrapper takes the `sidebar` gray, and the panel of the
   page has a margin of 0.5rem, the `xl` radius and a small shadow. The sidebar keeps the width of
   the primitive, 16rem. The block sets 18rem with a `style` property, which no file of the console
   writes, and the tagline fits in 16rem. The contract line and the top bar are the first rows of the
@@ -72,19 +72,36 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   repository. Each page has an icon, and the sidebar marks the current page. The link to the
   help is a group of its own at the bottom of the list, as the secondary links of the block are.
   The footer holds the user menu.
-- On a wide screen, the sidebar hides fully, and the panel takes the whole width. On a narrow
-  screen, it opens as a `sheet`. The button in the top bar does both, and so does Ctrl+B or
-  Cmd+B. The sidebar has no rail at its edge, as in the block. A hidden sidebar only moves off
-  the screen, so on a wide screen it gets `inert`: Tab skips its links, and a screen reader does
-  not read them. If Ctrl+B hides it while the focus is in it, the button in the top bar takes the
-  focus.
-- The sidebar primitive keeps its open or hidden state in a cookie named `sidebar_state`. The
-  cookie holds no secret (ADR-003). The primitive writes the cookie but does not read it. The
-  dashboard layout reads it in the browser with `sidebarOpenFromCookie` in
-  `lib/sidebar-state.ts`, and gives the result to `SidebarProvider` as `defaultOpen`. The
-  sidebar shows only with a session, so it never draws before the read of the cookie, and there is
-  no flash. A cookie of `false` from the time when the sidebar folded to icons now opens the
-  console with the sidebar hidden.
+- On a wide screen, the sidebar folds to a rail of icons, 3rem wide, and the panel takes the rest
+  of the width. On a narrow screen, it opens as a `sheet`. The button in the top bar does both,
+  and so does Ctrl+B or Cmd+B. That shortcut of the primitive does not clash with the shortcut of
+  the search box, Ctrl+K or Cmd+K (`09-search.md`). The name of the button is "Sidebar", and
+  `aria-expanded` gives its state: on a wide screen it is true while the names show, and on a
+  phone while the sheet is open. The sidebar has no rail at its edge, as in the block.
+- The folded rail is the `icon` state of the primitive. The header shows the Tadoru mark alone,
+  and the mark still opens the overview. Each page shows its icon, and `tooltip` of
+  `SidebarMenuButton` gives its name on a hover or a focus. The primitive shows the tooltip only
+  on the folded rail, and never in the sheet. The link "Help" shows its icon, and its tooltip
+  "Help" carries the arrow of a new tab. The user menu shows the first letter of the user, and it
+  opens the same menu at the side. The group labels fade out, and the version line hides. A
+  faded label slides up over the lower half of the icon above it, so it takes no pointer
+  (`pointer-events-none`), and a click there reaches the link. A screen reader still reads the
+  name of the group. The current page keeps the
+  `sidebar-accent` gray and `aria-current`. Each link keeps its name in the page, clipped, so a
+  screen reader reads the same name as before. The rail stays in the Tab order. If the rail is
+  taller than the window, its list scrolls, where the primitive clips it. The rail is 4rem wide
+  with its margin, and each icon has 1rem of room on each side: the panel drops the left margin
+  that the primitive gives it for a sidebar that hides fully.
+- The sidebar primitive keeps its open or folded state in a cookie named `sidebar_state`. The
+  cookie holds no secret (ADR-003). It is a choice of the browser, as the theme is, and the
+  primitive writes it on each toggle, for 7 days. The console keeps the cookie of the primitive,
+  in place of a key of its own in `localStorage`, so a later update of the primitive keeps
+  working. The primitive does not read the cookie. The dashboard layout reads it in the browser
+  with `sidebarOpenFromCookie` in `lib/sidebar-state.ts`, and gives the result to
+  `SidebarProvider` as `defaultOpen`. The sidebar shows only with a session, so it never draws
+  before the read of the cookie, and there is no flash. A cookie of `false` from the time when
+  the sidebar hid fully now opens the console with the sidebar folded. The sheet of a phone
+  always starts closed.
 - The link "Help" opens <https://tadorudns.com/> (`HELP_URL` in `lib/help.ts`) in a new tab, with
   `rel="noopener noreferrer"`. It is above the user menu, so every role sees it on every page. A
   second icon shows that it leaves the console,
@@ -101,9 +118,8 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   (`versionPhrase` in `lib/version.ts`). The line reads `infoQuery`, which reads again at each
   move to another page (`useNodeName`) and on the poll of the overview. Before the answer, the
   line keeps its height and shows nothing, so the user menu does not move. A failed read, or an
-  older server with no route, shows no version. The sidebar has no state with icons only: it
-  hides fully (`collapsible="offcanvas"`), and the line hides with it. On a phone, the line is
-  the last line of the sheet.
+  older server with no route, shows no version. The folded rail hides the line
+  (`group-data-[collapsible=icon]:hidden`). On a phone, the line is the last line of the sheet.
 - The user menu is a shadcn `dropdown-menu` with three items: Your account, the theme, and Log out.
   Above them, a line says when the server ends the session, as "Logged in until 16:32" (ADR-030).
   An end on another day comes with its date, as "Logged in until 2026-10-24 04:30".
@@ -222,7 +238,7 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `nav.node`              | This node                                                                                                                |
 | `nav.accounts`          | Accounts                                                                                                                 |
 | `nav.history`           | History                                                                                                                  |
-| `shell.toggleSidebar`   | Show or hide the sidebar                                                                                                 |
+| `shell.toggleSidebar`   | Sidebar                                                                                                                  |
 | `shell.node`            | Node {{node}}                                                                                                            |
 | `shell.version`         | Version {{version}}                                                                                                      |
 | `shell.versionBuild`    | Version {{version}} (build {{build}})                                                                                    |
@@ -279,6 +295,8 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
 - [x] Add the link "Help" to <https://tadorudns.com/> above the user menu, in a new tab.
 - [x] Move the version line to the bottom of the sidebar, under the user menu, apart from "Help",
       in gray type that is smaller than the items of the sidebar (decision 147, ADR-061).
+- [x] Fold the sidebar to a rail of icons on a wide screen. Each icon shows the name of its page
+      in a tooltip, and the cookie `sidebar_state` keeps the choice (decision 319, ADR-068).
 - [x] Audit every page against the labels rule of `03-design-system.md`, and fix the values that
       stand without a label.
   - [x] Label the cells of the tables that hide their header row on a phone, with one
@@ -365,6 +383,13 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
 - `tests/lib/version.test.ts`: `versionPhrase` with and without a build, its words match the words
   table, and the version line is the last line of the footer of the sidebar, apart from the help
   link. It is small gray type at weight 400, and it reads the info query.
+- `tests/components/sidebar.test.ts`: the sidebar folds to icons (`collapsible="icon"`) and is
+  not `inert`. Each page, and the link "Help", gives its name as a tooltip, the group labels take
+  no pointer on the rail, and the version line hides there. The button of the top bar toggles the sidebar, has its name from i18next and
+  carries `aria-expanded`. The frame reads the cookie that the primitive writes, and Ctrl+B does
+  not clash with the shortcut of the search box.
+- `tests/lib/sidebar-state.test.ts`: `sidebarOpenFromCookie` reads the open and the folded state,
+  and keeps the sidebar open with no cookie or an unknown value.
 - `tests/lib/query-rows.test.ts`: `recordTypeInfoKey` gives the key of a type by its name, in
   any case.
 - `tests/components/phone-label.test.ts`: each table that hides its header row on a phone, or
@@ -377,4 +402,6 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
   TTL and DNSSEC is only the `info` of a tip.
 - After `pnpm build`, each path is a folder with `index.html` in `out/`.
 - By hand: 360 px and wide, both themes, the keyboard only, and the focus ring on each control.
-  The sidebar opens as a sheet on a narrow screen.
+  The sidebar opens as a sheet on a narrow screen. On a wide screen it folds to icons, each icon
+  shows its tooltip on a hover and on a focus, and a reload keeps the fold. On the rail, a click
+  on the lower edge of an icon above a group label, such as Cache above "Filter", opens its page.

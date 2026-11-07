@@ -86,7 +86,7 @@
     "history": "History"
   },
   "shell": {
-    "toggleSidebar": "Show or hide the sidebar",
+    "toggleSidebar": "Sidebar",
     "version": "Version {{version}}",
     "versionBuild": "Version {{version}} (build {{build}})",
     "node": "Node {{node}}",

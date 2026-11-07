@@ -33,7 +33,8 @@ make the first administrator as [Setting Up the First Administrator](setup.md) t
 
 ## Log out
 
-1. At the bottom of the sidebar, click your user name.
+1. At the bottom of the sidebar, click your user name, or its first letter when the sidebar is
+   folded.
 2. Click "Log out".
 
 The server ends your session, and the console opens the "Log in to Tadoru" page. If the server
@@ -45,7 +46,8 @@ them.
 
 ## Change your password
 
-1. At the bottom of the sidebar, click your user name.
+1. At the bottom of the sidebar, click your user name, or its first letter when the sidebar is
+   folded.
 2. Click "Your account".
 3. Type your current password, then the new password two times, and click "Change password".
 
@@ -63,7 +65,8 @@ After you log in again, the console opens the page that you were on, with the sa
 or name. If that page is not a page of the console, it opens the overview.
 
 A reload of the page, a link and a new tab keep your session. When a page loads, the console asks the server for your session. The server ends each session eight hours after its login. To see
-when, click your user name at the bottom of the sidebar. The menu says, for example, "Logged in
+when, click your user name at the bottom of the sidebar, or its first letter when the sidebar is
+folded. The menu says, for example, "Logged in
 until 16:32".
 
 If the server does not answer when a page loads, the console shows "Tadoru does not answer" and

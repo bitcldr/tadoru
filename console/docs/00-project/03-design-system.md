@@ -96,13 +96,15 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   2026-11-01. On a wide screen, the sidebar sits on the `sidebar` gray, and the page sits beside
   it in a panel of `background`, with a margin of 0.5rem, the `xl` radius and a small shadow. The
   panel differs from the frame by lightness only, as the rule of color asks: it is lighter than
-  the frame in the light theme, and darker in the dark theme. The sidebar is 16rem wide, and it can hide fully, so the panel takes the whole width. On
+  the frame in the light theme, and darker in the dark theme. The sidebar is 16rem wide, and it folds to a rail of icons, 3rem wide (ADR-068). On
   a narrow screen, the panel fills the screen with no margin, and the sidebar opens as a sheet.
 - The sidebar: the mark and the name at the top, the groups and their pages with an icon each,
   the current page on the `sidebar-accent` gray, the link to the help at the bottom of the list,
   and the user menu in the footer. The version of the server is the last line of the footer,
   under the user menu. It is gray type at weight 400, smaller than the items of the sidebar:
-  `text-xs` where the items are `text-sm` (ADR-061).
+  `text-xs` where the items are `text-sm` (ADR-061). The folded rail shows the mark, the icon of
+  each page with its name in a tooltip, the icon of the help and the first letter of the user. It
+  hides the group labels and the version (ADR-068).
 - A top bar at the top of the panel, 3rem high, with a line under it: the button of the sidebar,
   the breadcrumb, the node selector, the button "Search" and the blocking switch (ADR-012,
   ADR-064).

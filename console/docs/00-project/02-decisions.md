@@ -1735,7 +1735,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Superseded:** ADR-063 supersedes point 2 and the hour labels of the consequences. Response
   time shows percentiles of the whole range as bands.
 
-## ADR-061: The version is the last line of the sidebar, under the user menu (supersedes the place of the version in ADR-056)
+## ADR-061: The version is the last line of the sidebar, under the user menu (supersedes the place of the version in ADR-056, the consequence on a sidebar with icons only superseded by ADR-068)
 
 - **Context:** ADR-056 put the version and the build under "Help", in the group of the help link.
   On 2026-11-04 the maintainer asked for the line at the very bottom of the sidebar, apart from
@@ -1944,3 +1944,28 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The Zones page and the box share one read where both are open.
   - A server with many zones gives a long list for a short query. The list scrolls.
   - The design is in `docs/01-foundation/09-search.md`, under "The zones".
+
+## ADR-068: On a wide screen, the sidebar folds to a rail of icons (supersedes the consequence of ADR-061 on a sidebar with icons only)
+
+- **Context:** On 2026-11-01 the maintainer chose the inset sidebar of shadcn, which hid fully on a
+  wide screen (`collapsible="offcanvas"`). A hidden sidebar left no way to open a page with one
+  click. On 2026-11-06 the maintainer asked for the fold to icons of the shadcn sidebar
+  (decision 319).
+- **Decision:**
+  1. The sidebar stays inset, and folds with `collapsible="icon"` of the primitive. The rail is
+     3rem wide.
+  2. The rail shows the Tadoru mark, the icon of each page, the icon of "Help" and the first
+     letter of the user. Each page and "Help" give their name in a tooltip, on a hover and on a
+     focus. The group labels fade out and the version line hides.
+  3. The button of the top bar and Ctrl+B or Cmd+B fold and open it, as before. The button is
+     named "Sidebar", and `aria-expanded` gives its state. The phone keeps its sheet.
+  4. The choice stays in the cookie `sidebar_state` that the primitive writes, as the hidden
+     state did. It is a choice of the browser, not a secret (ADR-003), and the console keeps no
+     copy of its own in `localStorage`.
+- **Why not a key of the console in `localStorage`:** the primitive writes its cookie on each
+  toggle anyway, and a second store could disagree with it.
+- **Consequences:**
+  - The rail stays on the screen, so it is not `inert`, and Ctrl+B moves no focus.
+  - The cookie lasts 7 days after the last toggle, as the primitive sets it. After that, the
+    sidebar opens in full again.
+  - The design is in `docs/01-foundation/01-shell.md`, under "The layout".
