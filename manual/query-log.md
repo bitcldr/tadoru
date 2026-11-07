@@ -498,6 +498,13 @@ Turning one off stops new rows carrying that value. What is not written cannot l
 through a backup, not through a stolen disk, and not through a route somebody adds in two
 years.
 
+`store_names` off also keeps the name out of the line that the server logs when a reply comes back
+in another letter case, at `warn`. That line names the question only for the client's own question
+and the steps of its walk, and only with `store_names` on. A log at `debug` or `trace` is different.
+A debug line names the zone of a refused transfer, and `trace` names every query, whatever
+`store_names` says, in the ring and in the file as well. Where names must stay out, keep `resolver`
+and `pipeline` below `debug` ([Observability](observability.md) says how).
+
 `store_names` off also turns the cache snapshot off and deletes its file, because the file holds
 the names the house asked. When the setting comes back on, the next snapshot leaves out every
 answer that arrived while it was off.

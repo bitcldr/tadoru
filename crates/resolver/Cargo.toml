@@ -60,6 +60,8 @@ tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test
 criterion.workspace = true
 # To read a counter a test writes, for the budget that counts nothing.
 metrics-exporter-prometheus.workspace = true
+# To read the log line of a reply in another case, which names the question only with `store_names`.
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

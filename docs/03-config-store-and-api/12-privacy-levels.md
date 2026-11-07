@@ -260,8 +260,12 @@ applied to the configuration and not to the log.
 - **Aggregates skip what is not stored**, rather than reading old rows.
 - **Nothing else logs it either.** With names off, assert the name does not
   appear in the tracing output at the default level, which is where a redaction
-  most easily leaks. The one place a name is logged is the routing event, and it
-  sits at trace level (`01-wire-format-and-transports/07-request-pipeline.md`).
+  most easily leaks. The routing event names every query at trace level
+  (`01-wire-format-and-transports/07-request-pipeline.md`). The warning of a reply
+  in another case and the debug line of a failed shortened name follow
+  `store_names`. The zone name of a refused zone transfer is logged at debug.
+  So where names must stay out, the log stays below debug for `resolver` and
+  `pipeline`.
 - **A row still on the queue is redacted too**, because a redaction goes through
   the writer's own queue and the rows ahead of it are written first.
 - **A column this build does not know is refused**, rather than turned into a

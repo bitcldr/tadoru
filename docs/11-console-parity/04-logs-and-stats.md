@@ -432,7 +432,7 @@ The lines (review LG-P-021). Each takes the target `resolution`, in place of the
 | An answer whose alias chain is longer than the server tests            | `pipeline/src/lib.rs`, `Cut::TooLong` | Only with `store_names` on |
 | An answer with two aliases of one name                                 | `pipeline/src/lib.rs`, `Cut::Ambiguous` | Only with `store_names` on |
 | An answer whose alias owns other data                                  | `pipeline/src/lib.rs`, `Cut::Crowded` | Only with `store_names` on |
-| A reply that changed the case of the question                          | `resolver/src/client.rs`, `noticed` | Only with `store_names` on, after task 3 |
+| A reply that changed the case of the question                          | `resolver/src/client.rs`, `noticed` | Only with `store_names` on, and only for the client's own question and the steps of its walk (task 3). The questions the server asks for itself never name it |
 
 The lines about the server itself keep their targets. Examples are a route that strips the
 signatures of the root, and a source address that a query cannot take. A forwarder that stays down,
@@ -858,7 +858,7 @@ top. The estimate of each is in brackets.
       - `00-project/01-architecture.md`: the ring in `api`
       - `03-config-store-and-api/12-privacy-levels.md`: the route of the log
       - the terms "Ring" and "Sink" in `99-reference/glossary.md` [about 250]
-- [ ] 3. `pipeline` and `resolver`: the line of a reply in another case follows `store_names`,
+- [x] 3. `pipeline` and `resolver`: the line of a reply in another case follows `store_names`,
       before any sink serves the log (reviews LG-A-005 and LG-C-002, Zeus decision 291).
       `resolver::Request` gains `store_names`, which the pipeline sets from the policy of the query,
       and `noticed` writes the name only where it is true. `manual/query-log.md` and

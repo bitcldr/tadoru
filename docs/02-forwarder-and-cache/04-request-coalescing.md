@@ -32,7 +32,9 @@ have to be stated exactly.
 A request is **the same** as another when the question matches and the flags
 that change the answer match: name compared without case (RFC 4343 section 2),
 type, class, and the DO and CD bits (`01-upstream-client.md`). It is the cache
-key from `02-l1-cache.md` less the fields that do not vary within a moment.
+key from `02-l1-cache.md` less the fields that do not vary within a moment. The request
+also carries `store_names`, which sits in the key but changes no answer. The map is per policy, so
+every request in it has the same value, and it splits nothing today.
 
 A query that goes past the **cache** does not go past this. The Domain Name
 System Security Extensions bits are part of the key, so a query that asked to

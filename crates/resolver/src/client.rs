@@ -1127,7 +1127,9 @@ impl UpstreamClient {
         counter!(CASE_MISMATCHES).increment(1);
         tracing::warn!(
             server = %target,
-            name = %request.question.name,
+            name = request
+                .store_names
+                .then_some(tracing::field::display(&request.question.name)),
             over_tcp = stream,
             "a server's reply changed the case of the question: an attack, or a server or \
              middlebox that rewrites it"
@@ -1838,6 +1840,7 @@ fn with_name<'r>(request: &Request<'_>, name: &Name<'r>) -> Request<'r> {
         dnssec_ok: request.dnssec_ok,
         checking_disabled: request.checking_disabled,
         client_subnet: request.client_subnet,
+        store_names: request.store_names,
     }
 }
 
@@ -2339,6 +2342,80 @@ mod tests {
             .await
             .expect_err("an answer to another question is not our answer");
         assert_eq!(error.label(), "unparsable", "got {error}");
+    }
+
+    /// Ask a TCP server that writes the question back in lower case, with `store_names` as given,
+    /// and return its log at `warn`. The name has 26 letters, so a random case that comes out all
+    /// lower case is one chance in 2^36.
+    async fn log_of_a_reply_in_another_case(store_names: bool) -> String {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            // The client asks again over a new connection, so the server answers each one.
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut prefix = [0u8; 2];
+                stream.read_exact(&mut prefix).await.unwrap();
+                let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                stream.read_exact(&mut body).await.unwrap();
+                let query = Message::parse(&body).unwrap();
+                let mut bytes = encode(&answer_with(&query, POISON));
+                let span = dns_proto::Header::LEN
+                    ..dns_proto::Header::LEN + query.questions[0].name.wire_len();
+                bytes[span].make_ascii_lowercase();
+                let length = u16::try_from(bytes.len()).unwrap();
+                stream.write_all(&length.to_be_bytes()).await.unwrap();
+                let _ = stream.write_all(&bytes).await;
+            }
+        });
+        let asked = Question {
+            name: Name::parse(b"\x1aabcdefghijklmnopqrstuvwxyz\x07example\x03com\x00", 0)
+                .unwrap()
+                .0
+                .into_owned(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        let request = Request {
+            store_names,
+            ..Request::new(asked)
+        };
+        crate::scripted::logged(tracing::Level::DEBUG, async {
+            // The server lower-cases the question, so the retry in the caller's case may pass or
+            // not. Only the log of the first reply matters here.
+            let _ = UpstreamClient::new()
+                .with_case_randomisation(true)
+                .resolve(&request, &Upstream::tcp([address]))
+                .await;
+        })
+        .await
+    }
+
+    /// With `store_names` off, the line of a reply in another case is there and names no question.
+    /// Break: log the name whatever the request says.
+    #[tokio::test]
+    async fn a_reply_in_another_case_names_no_question_with_store_names_off() {
+        let log = log_of_a_reply_in_another_case(false).await;
+        assert!(log.contains("changed the case of the question"), "{log}");
+        assert!(
+            !log.to_ascii_lowercase()
+                .contains("abcdefghijklmnopqrstuvwxyz"),
+            "{log}"
+        );
+        assert!(!log.contains("example"), "{log}");
+    }
+
+    /// With `store_names` on, the line names the question, as it did before the switch.
+    #[tokio::test]
+    async fn a_reply_in_another_case_names_the_question_with_store_names_on() {
+        let log = log_of_a_reply_in_another_case(true).await;
+        assert!(log.contains("changed the case of the question"), "{log}");
+        assert!(
+            log.to_ascii_lowercase()
+                .contains("abcdefghijklmnopqrstuvwxyz.example.com"),
+            "{log}"
+        );
     }
 
     /// A stream reply with TC set is a cut answer with nowhere left to ask.
@@ -2925,6 +3002,7 @@ mod tests {
             dnssec_ok: true,
             checking_disabled: false,
             client_subnet: None,
+            store_names: false,
         };
         let answer = UpstreamClient::new()
             .resolve(&request, &upstream.upstream())

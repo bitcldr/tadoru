@@ -226,6 +226,15 @@ A level of `debug` or `trace` for `pipeline`, `server` or `resolver` writes line
 On a busy server that is a lot of disk in the journal. Turn it on for one investigation, and set it
 back after.
 
+The log follows `store_names` where it can. The warning `a server's reply changed the case of the
+question` and the debug line `a shortened name failed` name the question only where `store_names`
+is on. Without it each line says the same and leaves the name out. The warning names the question
+only for the client's own question and the steps of its walk. A question that the server asks for
+itself, such as a check of signatures, the address of a name server, a probe or the priming, never
+names it. At `trace` the log names every query, whatever `store_names` says, and so do its ring and
+its file. The zone name of a refused zone transfer is logged at `debug`. Where names must stay out of
+the log, keep `resolver` and `pipeline` below `debug`, and keep `log_level` below `trace`.
+
 ## Lines to look for
 
 Most of the time the log holds a few `INFO` lines at the start and one for each new revision. A

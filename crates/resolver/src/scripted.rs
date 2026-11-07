@@ -152,3 +152,45 @@ fn reply(query: &Message<'_>, act: Act) -> Option<Vec<u8>> {
     }
     Some(bytes)
 }
+
+/// The log of `run` at `level` and above, as text. The subscriber is the one of this thread, so
+/// the test runs on a current-thread runtime.
+pub(crate) async fn logged(
+    level: tracing::Level,
+    run: impl std::future::Future<Output = ()>,
+) -> String {
+    #[derive(Clone, Default)]
+    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Kept;
+        fn make_writer(&'a self) -> Kept {
+            self.clone()
+        }
+    }
+    // One capture at a time, at one level. Subscribers of two tests that overlap, at two levels,
+    // can leave a call site with the interest of the lower level in a workspace run, and then a
+    // debug line of the test goes missing.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let kept = Kept::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(kept.clone())
+        .with_ansi(false)
+        .with_max_level(level)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    // Another test may have cached "nobody listens" for a call site before this subscriber existed.
+    tracing::callsite::rebuild_interest_cache();
+    run.await;
+    drop(guard);
+    String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+}
