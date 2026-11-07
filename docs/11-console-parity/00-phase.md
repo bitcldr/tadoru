@@ -103,8 +103,11 @@ engine of a later phase stays with that phase, and the list at the end of this f
    certificates, read by a reader of our own over the parts of RustCrypto. The password is a secret
    of the node, which a route and a command write. A self-signed certificate
    for a node with no other source, from its first start. Its ADRs are ADR-343, ADR-344 and ADR-345.
-8. `08-outbound-proxy.md` - an HTTP or SOCKS5 proxy for outbound requests, with a bypass list,
-   DNS over Tor and the hidden resolver of Cloudflare. This was feature 03 of ops polish.
+8. `08-outbound-proxy.md` - an HTTP or SOCKS5 proxy for the requests of the server: the lists, ACME,
+   the update check, and the forwarders where the operator adds them. A bypass list, and a request
+   that the proxy cannot carry fails, never direct. DNS over Tor, with an encrypted forwarder that
+   is an onion service, such as the hidden resolver of Cloudflare. Its ADR is ADR-346. This was
+   feature 03 of ops polish.
 9. `09-update-check.md` - a check against the GitHub releases, off by default, that the console
    shows after a login. This was feature 08 of ops polish.
 

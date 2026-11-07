@@ -1,0 +1,721 @@
+# Outbound Proxy
+
+## What
+
+This feature sends the requests that the server makes for itself through a proxy that the operator
+names.
+
+- `outbound_proxy` in `node.toml` names an HTTP proxy, such as `http://192.0.2.10:3128`, or a SOCKS5
+  proxy, such as `socks5://127.0.0.1:9050`. Empty, the server connects direct, as today.
+- `outbound_proxy_for` names the requests that use it: `blocklists`, `acme`, `updates` and
+  `forwarders`. The first three by default, where a proxy is set. The forwarders are opt-in.
+- `outbound_proxy_bypass` names the hosts and networks that go direct, such as `lan` or
+  `10.0.0.0/8`.
+- `outbound_proxy_user` names a user. The node secret `outbound_proxy_password` holds its password,
+  through the secret routes of feature 07. So the feature adds four settings and one secret.
+- A request that the proxy cannot carry fails. It never goes direct instead.
+- Through a SOCKS5 proxy, the proxy resolves the names. So DNS over Tor works: the forwarders go
+  through the SOCKS port of Tor, and an encrypted forwarder can be an onion service, such as the
+  hidden resolver of Cloudflare.
+
+The requests of this feature are outbound connections of the server for itself. The table "Which
+requests" below lists each one, and each one that stays direct.
+
+## Why
+
+The Listening tab of This node waits for this feature. Its row in
+`tadoru-console/docs/07-parity/00-phase.md`, "Where each function goes", is "The outbound proxy and
+its bypass list, Tor, the hidden resolver". The row "A write of a secret setting: a PKCS #12 or a
+proxy password (11.07, 11.08)" of `tadoru-console/docs/99-reference/server-requests.md` names the
+password.
+
+An exit criterion of phase 11 says: "The downloads of blocklists, the requests of ACME, the update
+check and the encrypted forwarders go through an HTTP or SOCKS5 proxy. A name of the bypass list
+goes direct. A request that the proxy cannot carry fails, and does not go direct."
+
+Without it:
+
+- A network that lets out only the traffic of a proxy cannot fetch a list, renew a certificate, or
+  reach a forwarder.
+- A person who wants the upstream not to see the address of the house cannot send the forwarded
+  queries through Tor.
+- The resolver of Cloudflare as an onion service is out of reach, because the server never resolves
+  the name of a forwarder.
+
+## Spec
+
+- [RFC 1928](https://datatracker.ietf.org/doc/html/rfc1928): SOCKS version 5. The client offers its
+  methods, the proxy picks one, and the client sends `CONNECT` with an address. The address can be a
+  domain name (type 3), which the proxy resolves.
+- [RFC 1929](https://datatracker.ietf.org/doc/html/rfc1929): the user name and password method of
+  SOCKS5. Each is 1 to 255 bytes, and each goes in the clear.
+- [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110) section 9.3.6: the `CONNECT` method of
+  HTTP opens a tunnel to a host and a port. A 2xx answer opens it, and any other answer refuses it.
+  Section 11.7.1 gives `Proxy-Authorization`.
+  [RFC 7617](https://datatracker.ietf.org/doc/html/rfc7617) gives the Basic scheme, whose user holds
+  no colon, and which goes in the clear.
+- [RFC 7686](https://datatracker.ietf.org/doc/html/rfc7686): names under `.onion` are special. A
+  resolver must not look them up in the DNS, and only a Tor client reaches them.
+- The SOCKS port of Tor takes `CONNECT` with a domain name, and carries TCP alone. It takes no
+  `UDP ASSOCIATE`.
+
+## Design
+
+Crates: `core` for the pure types of a route and of a destination. A new crate `outbound` for the
+connector. `config` for the settings and their checks. `blocklist-sources`, `acme` and `resolver`
+call the connector. `tadoru` for the wiring, and the secret store of feature 07 for the password.
+
+### Which requests (decision 334)
+
+| Request                                                                 | Kind         | Route                         |
+| ----------------------------------------------------------------------- | ------------ | ----------------------------- |
+| The download of a list, and each hop of a redirect of it                | `blocklists` | The route of the destination of each hop |
+| Each request of the ACME client: the directory, a nonce and its retry, a new order, an authorization, a challenge, the finalize, the download of the certificate, and the renewal information | `acme` | The route of the host of each URL |
+| The rotation of the account key, `tadoru acme rotate-account-key`, with the server stopped | `acme` | The route of the host of each URL. The command reads `node.toml` and the secret file under the lock of the state root |
+| The update check of feature 09                                          | `updates`    | The route of its destination, from its first request |
+| A connection to an upstream of `forwarders`, or of the `to` of any `[[forward]]`: DoT, DoH, `tcp://`, and a plain one | `forwarders` | The route of its entry |
+| The walk of the recursive mode, and the queries of a stub zone to its servers | none | Direct. Each sends many queries over UDP to the name servers |
+| The DS question of a validating `[[forward]]`, which goes to the route above its suffix | none | The route of that question. Under `recurse`, that is the walk, so it goes direct |
+| NOTIFY to the secondaries of a zone                                     | none         | Direct, over UDP (`tadoru/src/notify.rs`) |
+| The probes of ACME DNS-01, and their discovery of the name servers      | none         | Direct. They ask the authoritative servers over UDP, then TCP after TC |
+| The DNS client of feature 03                                            | none         | Direct. A person tests a server, and a test through the proxy tests the proxy |
+| The challenges of HTTP-01 and TLS-ALPN-01                               | none         | They come in, to a listener   |
+
+The manual says, beside `outbound_proxy`, which requests stay direct. With `resolution = "recurse"`
+and `forwarders` in `outbound_proxy_for`, the proxy covers the lists, ACME, the update check and the
+upstreams of each `[[forward]]`. The walk, the DS question above a validating forward, and NOTIFY
+stay direct.
+
+### The pure types (decisions 334 and 336)
+
+`tadoru-core` gains the types that `config` checks and that every caller reads, with no IO:
+
+- `ProxyKind` is `Http` or `Socks5`. `Proxy` is a kind, an IP address and a port.
+- `Destination` is where one connection goes: `Address(SocketAddr)`, or `Name { host, port }`. The
+  host of a name is lowercase, with no final dot. An IPv4-mapped IPv6 address becomes its IPv4 form.
+- `Target` is what a request or an entry reaches: its identity, which TLS and HTTP check, and every
+  destination of it.
+- `Route` is `Direct`, or `Proxy { proxy, user }`. It is a fact of the revision. It holds no
+  password and no generation. The pool adds the generation of the password (below).
+- `Routes` is the checked settings of the revision: the proxy, the kinds, the bypass list and the
+  user. `Routes::select(kind, &target)` is the one selector. It returns one route for the whole
+  target. The check of a revision and each connection call the same function on the same target.
+
+**The selector.**
+
+1. A kind outside `outbound_proxy_for`, or an empty proxy, is `Direct`.
+2. A target on loopback, `localhost` or a name under it, is `Direct`. That is the one exception that
+   no list writes. A forwarder on loopback stays on this machine.
+3. A target that matches the bypass list is `Direct`. A target matches where its identity matches a
+   suffix entry, or where every destination of it matches an address or subnet entry.
+4. A target where some destinations match and some do not, with an identity that does not match, is
+   a split route. The check of the revision refuses it, so one target has one route.
+5. Every other target takes the proxy.
+6. A name under `onion` whose route is `Direct` is refused.
+
+**The bypass list.** An entry is a host suffix, an IP address, or a subnet. Each is normalized as a
+destination is: lowercase, no final dot, a subnet with no bit past its prefix, and an IPv4-mapped
+IPv6 address in its IPv4 form. An entry named twice after that is refused. A leading dot is refused,
+so one form means one thing. A suffix under `onion` is refused, because an onion service has no
+direct way.
+
+- A suffix such as `lan` matches the name `lan` and every name under it, by labels: `nas.lan`
+  matches, and `plan` does not.
+- An address or a subnet matches an address destination in it.
+- A name destination is never resolved to test it against a subnet. The lookup is the leak that a
+  proxy is there to stop.
+
+**The target of each caller (decision 334).** The binary hands each caller the `Routes` of the
+revision, not a route. The caller selects for each connection, on that connection's own target:
+
+- A list: each hop of a fetch is a target of its own, with the host of its URL. So a redirect from a
+  host of the bypass list to a host outside it takes the proxy at its hop.
+- ACME: each request is a target of its own, with the host of its URL. So a certificate URL on a
+  host apart from the directory takes the route of its own host.
+- An encrypted forwarder with addresses: one target, its name as the identity and its addresses as
+  the destinations. The connection to each address uses the route of the entry, and never selects
+  again for one address. So `quic://dns.lan (192.0.2.1)` with `lan` in the bypass list is `Direct`,
+  at the check and at each connection.
+- An encrypted forwarder of the named form (below): one target, its name, through SOCKS5.
+- A plain or `tcp://` forwarder: one target, its address.
+
+### The connector (decisions 334 and 335)
+
+A new crate, `outbound`, holds the connection of every request of this feature:
+
+```rust
+/// A stream to `destination`, direct or through the proxy of `route`.
+pub async fn connect<Open, Opening>(
+    destination: &Destination,
+    route: &Route,
+    credential: Option<&Credential>,
+    open: Open,
+    deadline: Instant,
+) -> Result<Stream, Refusal>
+where
+    Open: FnOnce(SocketAddr) -> Opening,
+    Opening: Future<Output = std::io::Result<TcpStream>>,
+```
+
+- **`connect` never resolves a name.** Through a proxy, a name destination goes to the proxy. A
+  `Direct` route takes an address destination alone. A caller that goes direct keeps its own lookup
+  and its own filter, such as the rule of a public address of a redirect. It calls `connect` once
+  for each address that it checked, as it tries each address today.
+- **The socket stays the caller's.** `open` opens the TCP socket to the proxy, or to a direct
+  address. `resolver` passes its own connect, which binds the source of `outbound_addresses` and
+  avoids `exclude_ports` (`resolver/src/client.rs`). It takes its permit of the socket budget before
+  it opens the socket, and holds it for the life of the socket. `blocklist-sources` and `acme` pass
+  a plain connect to an address.
+- **The proxy itself is reached direct.** `open` goes to the address of the proxy with no route of
+  its own, and the selector never runs on it. A forwarder on the same machine as the proxy, on
+  another port, takes the proxy like any other target.
+- **HTTP `CONNECT` through hyper (decision 335).** The connector sends the request
+  `CONNECT host:port` with the HTTP/1.1 client of `hyper`, over the socket to the proxy. It checks
+  that the status is 2xx before it calls `hyper::upgrade::on`, because hyper reads a 101 as an
+  upgrade too. A 2xx gives the stream, with every byte that hyper read past the head. So ADR-001
+  holds: the HTTP of a proxy comes from the stack of HTTP.
+- **SOCKS5 by hand.** The protocol is small, and no proven stack of it is in the workspace. The
+  codec has no IO, in its own module, with property tests and a fuzz target, `proxy_reply`. The
+  connector reads each reply of SOCKS5 to its exact length, which the codec gives from its first
+  bytes. So it never reads a byte of the tunnel.
+- **`Stream`** is the stream that the caller speaks its TLS, HTTP or DNS over: a direct `TcpStream`,
+  the upgraded stream of an HTTP tunnel, or the `TcpStream` of a SOCKS5 tunnel. It implements the
+  traits of IO of `tokio`.
+- `outbound` depends on `tokio`, `hyper`, `hyper-util` and `tadoru-core`. `blocklist-sources`,
+  `acme` and `resolver` depend on it. `docs/00-project/01-architecture.md` gets its row,
+  `manual/crates.md` gets its row, and its `Cargo.toml` gets a `description`.
+
+### The codec of SOCKS5
+
+**The request.** The client writes the method offer, the user and the password, and `CONNECT`. A
+domain of a name destination is 1 to 255 bytes. A longer one, such as the host of a URL past 255
+bytes, is refused before any write. The refusal says "the name is longer than SOCKS5 carries". A
+user or a password past 255 bytes is refused the same way.
+
+**The replies.** The codec reads three replies, and checks each field before it reads the next:
+
+| Reply                | Its fields, and what the codec refuses                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| The method           | 2 bytes. A version that is not 5, or a method that the client did not offer               |
+| The user and password | 2 bytes. A version that is not 1, or a status that is not 0                              |
+| The reply of `CONNECT` | 4 bytes, then the address and 2 bytes of port. It refuses a version that is not 5, and a reply code or a reserved byte that is not 0. It refuses a type outside 1, 3 and 4, and a domain of length 0 |
+
+- A reply is at most 262 bytes: 4, a length byte, 255 of a domain, and 2. Each read asks for the
+  bytes that the codec names, and no more. The codec allocates nothing past that bound.
+- A reply code from 1 to 8 refuses the request with its name of RFC 1928 section 6: "host
+  unreachable", "connection refused", and so on. A code from 9 to 255 refuses it with its number in
+  hexadecimal. Tor answers an onion service that it cannot reach with a code from `F0` to `F6`, and
+  the manual lists them.
+- The client reads the bound address of the reply and throws it away.
+
+**The oracle of the tests.** For any input, the codec returns one of three things. It returns a
+frame with the exact length that it took, a refusal, or "needs more bytes" with the count it needs.
+The property tests hold:
+
+- No input panics.
+- Fed one byte at a time, the codec ends in the same result as fed whole.
+- A frame followed by more bytes takes only the length of the frame, and leaves the rest.
+- The length that it takes is the length of the frame that it read.
+
+A test of each assertion changes the codec in a known way and finds that the assertion fails, so no
+assertion can pass in silence.
+
+### HTTP
+
+- The client sends `CONNECT host:port HTTP/1.1`, with `Host: host:port`, and with
+  `Proxy-Authorization: Basic` where a user is set. That header value is marked sensitive in
+  `hyper`, so no formatter of a header prints it.
+- hyper reads the head of the answer, which the connector bounds at 8 KiB. A 2xx opens the tunnel.
+  hyper takes an answer of 1xx before the final one, and a 101 is refused.
+- Any other status refuses the request, with its code alone. The reason phrase and the body of the
+  answer are never read into a message, because a proxy can repeat bytes of the request there. A 407
+  names "the proxy asked for a user and a password" where none was set, and "the proxy refused the
+  user" where one was. A 403 names "the proxy refused a tunnel to this port".
+
+### The proxy and its user (decisions 334, 336 and 337)
+
+`node.toml` gains four settings. A proxy is a fact of the network of one machine.
+
+| Setting                 | Default                               | Range                                         | What it does                                       |
+| ----------------------- | ------------------------------------- | --------------------------------------------- | -------------------------------------------------- |
+| `outbound_proxy`        | `""`                                  | `http://IP:port`, `socks5://IP:port`, or empty | The proxy of the requests of the server            |
+| `outbound_proxy_for`    | `["blocklists", "acme", "updates"]`   | Any of `blocklists`, `acme`, `updates` and `forwarders` | Which requests use the proxy             |
+| `outbound_proxy_bypass` | `[]`                                  | Up to 64 host suffixes, addresses and subnets | The hosts and networks that go direct              |
+| `outbound_proxy_user`   | none                                  | See below                                     | The user of the proxy, where it asks for one       |
+
+**`forwarders` is opt-in (decision 337).** Many HTTP proxies allow `CONNECT` to port 443 alone. Such
+a proxy refuses DoT on port 853 and a plain forwarder on port 53 with 403, and then every forwarded
+query gets SERVFAIL. And a forwarder on the LAN then goes to the proxy too, which Tor refuses for a
+private address. So the default leaves `forwarders` out. The operator adds it, and the manual warns
+beside it. `manual/troubleshooting.md` has a row for the 403 of a forwarder.
+
+**The proxy.** A scheme, an IP address and a port, with nothing else.
+
+- The scheme is `http` or `socks5`, in lowercase. An IPv6 address is in brackets. The port is 1 to
+  65535, and has no default.
+- A user part, a path, a query or a fragment in the value is refused, so a password never sits in
+  the file.
+- A name is refused. A name needs a lookup, and the lookup of this machine can be this server, whose
+  forwarders can go through the same proxy. So a name is a loop at a cold start.
+
+**The user and the password.** The password is the node secret `outbound_proxy_password`. This
+feature adds it to the closed set of the secret routes and the command of feature 07, which write it
+and never return it. Each kind of proxy has its rules:
+
+| Rule              | HTTP, Basic                                       | SOCKS5, RFC 1929                                 |
+| ----------------- | ------------------------------------------------- | ------------------------------------------------ |
+| The user          | 1 to 255 bytes of UTF-8, with no colon and no control character | 1 to 255 bytes of UTF-8                      |
+| The password      | 1 to 1024 bytes, as a secret of feature 07 is, with no control character | 1 to 255 bytes                         |
+| No password set   | An empty password                                 | Refused: the method has no empty password        |
+
+- The check of a revision refuses a user that its kind cannot carry. The route of a secret refuses a
+  password that the running kind cannot carry, with 422 `secret-refused`, before it writes, as
+  feature 07 tries a value first. A count of bytes never cuts a character of UTF-8.
+- A password can still not fit its kind: a revision can change `http://` to `socks5://` with a long
+  password stored, and `tadoru secret set` with the server stopped tries nothing. Then each request
+  through the proxy fails. It says "the password is longer than SOCKS5 carries", or "the password
+  holds a character that Basic does not carry". The health names it. Nothing goes direct.
+- Both kinds send the user and the password with no encryption on the network to the proxy. The
+  manual says so beside the setting, for HTTP and for SOCKS5. TLS to the proxy is a later task.
+- The password lives in `tadoru_core::Secret`, as every secret of feature 07 does. It is in no log
+  line, problem, trace field or `Debug`. A test puts a marker in the user and in the password. It
+  finds in no output, in each refusal of each kind, either the marker or the base64 of
+  `user:password` that Basic sends.
+
+**A change of the password (decision 334).** The secret store of feature 07 keeps a generation for
+each name. This feature asked for it (decision 339). Each write or clear of that name moves it. The
+commit of this design updates `07-web-service.md` to say so: its Design, and its tasks 7, 8 and 15.
+A write of `tls_pkcs12_password` does not move the generation of `outbound_proxy_password`.
+
+- Each new request reads the password of now, with its generation. The pools key a connection by its
+  route and by that generation (below). So a new request opens a new tunnel with the new credential.
+- A tunnel that is open keeps serving the requests that it carries, until it idles or the proxy
+  closes it. The proxy took its credential at the open of the tunnel.
+- The secret route answers a new value of `reload`, `next_request`: "a route reads this secret, and
+  the next request takes it". The manual of feature 07 lists it beside `served`, `failed` and
+  `none`.
+- A clear, for SOCKS5 with a user: the next request through the proxy fails with "the proxy needs a
+  password, and none is set". It never goes direct.
+- An unreadable secret, where `outbound_proxy_user` is set: each request through the proxy fails
+  with "the password of the proxy is unreadable". It never goes direct, and it never tries an empty
+  password. With no user, the secret is never read.
+- No request tests the password on the network before the write. The route checks only that the kind
+  can carry it.
+- A restart reads the secret from its file.
+
+### The pools keep each route apart (decisions 334 and 338)
+
+`resolver` keeps its connections of DoT, DoH and `tcp://` in pools (`resolver/src/connections.rs`).
+Today their key is the protocol, the address, the name of the certificate and the path. The key
+gains the route:
+
+- `Key` holds the `Route` of the connection, and, through a proxy, the generation of the password.
+  It holds no password.
+- A request looks up the key of its own route. So a request after a revision that turns the proxy on
+  never takes a connection that went direct, and a request after a new password never takes a tunnel
+  of the old one.
+- A connection that a request opened before a revision, and that finishes its handshake after it,
+  goes into the pool under the key of its own route. No later request looks there, and it idles out.
+- A request that runs keeps the connection that it holds.
+- The clients of a list and of ACME open a connection for each request today, with no pool, so they
+  need no key.
+
+**The connect limit of a proxied connection (decision 338).** Today a connection of the pool has 5
+seconds for its setup (`CONNECT_LIMIT`): TCP, TLS and HTTP/2. A key that fails rests for `DOWN_FOR`.
+
+- A connection through a proxy has a limit of its own, 30 seconds, for the connect, the handshake of
+  the proxy, the tunnel and TLS. A connection to an onion service through Tor fetches a descriptor
+  and meets the service through a rendezvous first, which often takes past 5 seconds.
+- A direct connection keeps 5 seconds.
+- The handshake runs in its pool slot. A query that started it and gives up at its own deadline
+  leaves it running, and the next query takes the connection once it is open. The manual says that
+  the first query after a cold start of Tor can fail, and the next ones are quick.
+
+### A peer with a name (decision 336)
+
+Today every upstream in `resolver` has a `SocketAddr`. An upstream of the named form has a name and
+a port, and no address. So `resolver` gains `Peer`: `Socket(SocketAddr)` or `Named { name, port }`.
+Each site that holds a `SocketAddr` of an upstream holds a `Peer`, with this key:
+
+| Site                                             | What it holds for a named upstream                         |
+| ------------------------------------------------ | ---------------------------------------------------------- |
+| `UpstreamAddress` (`upstream.rs`)                | The `Peer`                                                 |
+| `Key` of a pool (`connections.rs`)               | The `Peer`, beside the route and the generation           |
+| `UpstreamError`, and `PoolError::upstream`       | The `Peer`, shown as `name:port`                           |
+| `path::Step.server` (`path.rs`)                  | The `Peer`. The column `upstream` of the query log shows `name:port` |
+| The label `upstream` of the metrics (`health.rs`) | `name:port`                                               |
+| `EdnsMarks` (`edns_marks.rs`)                    | Keyed by `(Peer, protocol)`                                |
+| `CaseMarks` (`case.rs`)                          | Keyed by `Peer`                                            |
+
+So two named upstreams have marks, counts and labels of their own. `manual/query-log.md` and
+`manual/observability.md` say that the column and the label can be `name:port`. This lands in a task
+of its own, before the forwarders take a route.
+
+### What fails, and how (decision 334)
+
+A request that the proxy cannot carry fails. It never goes direct.
+
+- A proxy that does not accept the connection, that answers in a way that the client cannot read, or
+  that refuses the tunnel, fails the request with a `Refusal`. The refusal names the proxy, the
+  destination and the reason, and nothing of the credential.
+- Each caller turns the refusal into its own failure of today: a list keeps its last body and names
+  the failure in its status, an ACME order waits and retries, and a forwarder counts a failed
+  attempt and goes to the next upstream.
+- The whole of a connection through a proxy counts in the timeout of the request, under the limits
+  above.
+- A forwarder through a proxy still sends no EDNS Client Subnet, as today.
+
+**Transports that a proxy cannot carry.** Both proxies carry TCP alone, as Tor does.
+
+- A `quic://` forwarder whose route is a proxy is refused by the check of the revision, with "a
+  proxy carries TCP alone, so this forwarder cannot go through it". The check runs on the global
+  list and on the `to` of each `[[forward]]`. The same refusal covers `h3://` once feature 05 lands
+  it (its tasks 16 and 17).
+- A plain forwarder, such as `9.9.9.9`, asks over UDP and falls back to TCP today. Through a proxy,
+  it asks over TCP alone, as a `tcp://` forwarder does. That needs the pool of `tcp://` of feature
+  05 (its task 14), so the task of this feature that routes the forwarders waits for it. The label
+  `protocol` of a plain forwarder through a proxy is `tcp`.
+
+### The redirect of a list (decision 333)
+
+Today the fetcher of a list resolves a host and connects to an address that it checked. A redirect
+to a host that the operator did not name must lead to a public address
+(`blocklist-sources/src/fetch.rs`). That rule stops a publisher from making the server reach a host
+inside the network.
+
+Through a proxy, the proxy resolves the name, and a check of a local lookup cannot hold: the local
+resolver and the proxy can give two answers for one name. So each hop takes the route of its own
+destination, and a hop to another host or port than the one that the operator named:
+
+- whose route is the proxy, is refused. The status of the list names the redirect, the host and the
+  port. It says that a redirect through a proxy stays on the host that the operator named.
+- whose route is `Direct`, keeps the rule of today: a local lookup, and a public address.
+
+A redirect on the same host and port is followed under its own route, as today. The operator can
+name the new host as the source.
+
+A list is HTTPS alone, as today. Neither the check of `blocking.toml` nor the fetcher reads a plain
+`http://` list, and a redirect from HTTPS to HTTP stays refused.
+
+### Forwarders through a proxy
+
+- An encrypted forwarder through the proxy connects to each destination of its entry through the
+  proxy. It sends the address of each destination, and the name in TLS alone. It checks the
+  certificate against its name, as today.
+- **The named form (decision 336).** Through a SOCKS5 proxy alone, an encrypted entry can leave out
+  its addresses: `tls://name` or `https://name/path`. The rule of today, that the operator writes
+  the addresses (`08-encrypted-transports/04-encrypted-forwarders.md`, "Bootstrap"), stands for
+  every other entry. Its reason is a lookup that loops to the forwarder itself at a cold start. A
+  SOCKS5 proxy resolves the name, so no lookup of this machine starts. ADR-346 records the change.
+- **`Forwarder::parse` keeps refusing it.** The reader of an entry has no context, and the DNS
+  client of feature 03 reads its target through it: where it refuses an entry for "names no
+  address", the client reads the host as a name to look up (`03-dns-client.md`). So the reader stays
+  as it is. The cross-file check of `config`, which knows the route of each forwarder, makes the
+  named form: an encrypted entry that the reader refused for "names no address" alone, whose route
+  by the selector is SOCKS5, becomes `Addresses::ByProxy`. Every other such entry keeps the refusal
+  of today.
+- `Addresses::ByProxy` in `core` holds no address. It counts as one upstream in the limit of 8
+  (`Forwarder::addresses_in`), and `Upstream::of` makes one upstream of it with a `Peer::Named`. Its
+  display form is its name and port.
+- The check of a revision refuses a revision that takes away the SOCKS5 route of a named entry: one
+  that removes the proxy, that turns `forwarders` off in `outbound_proxy_for`, or that puts the name
+  in the bypass list.
+- An `.onion` name needs the named form, and a SOCKS5 route. The check refuses it otherwise, with "a
+  name under onion is reached through Tor alone". A SOCKS5 proxy that is not Tor fails the request
+  at its reply, with the reply code of the proxy.
+- **The DNS client refuses `.onion`.** A target of the DNS client under `onion` is refused, with "a
+  name under onion is reached through Tor alone, and the DNS client goes direct". So it never looks
+  one up on this machine (RFC 7686).
+
+**One server file, nodes of their own.** `forwarders` and `[[forward]]` are in `server.toml`, the
+same on every node. The proxy is in `node.toml`, apart on each. A named or `.onion` entry is valid
+only on a node whose route of forwarders is SOCKS5. Today each node checks a revision against its
+own `node.toml`, so a node without such a proxy refuses the revision at its check. The cluster phase
+decides how a revision reaches nodes that differ. This file says so, and leaves it there.
+
+### DNS over Tor, and the hidden resolver of Cloudflare (decision 336)
+
+DNS over Tor is this feature with three settings:
+
+```toml
+# node.toml
+outbound_proxy = "socks5://127.0.0.1:9050"   # the SOCKS port of a Tor client on this machine
+outbound_proxy_for = ["forwarders"]
+
+# server.toml
+forwarders = ["https://dns4torpnlfs2ifuz2s2yf3fc7rdmsbhm6rw75euj35pac6ap25zgqad.onion/dns-query"]
+```
+
+- The address above is the onion service that Cloudflare publishes for its resolver. The plan pass
+  did not reach it. The task that adds its profile to the catalog records the evidence of the
+  operator, and runs a check of TLS through Tor first. The example of the manual lands with that
+  task.
+- The catalog of public forwarders of feature 05 gains a profile for it, with `needs: "socks5"`. The
+  console offers it only where a SOCKS5 proxy covers the forwarders. A SOCKS5 proxy is not proof of
+  Tor, so the profile says that it needs Tor.
+- `manual/encrypted-dns.md` gains a part on DNS over Tor: the Tor client is the operator's, Tor
+  answers slowly, and a cache and a few forwarders keep the answers quick.
+- The server runs no Tor of its own. A Tor client is a program of its own, which the operator
+  installs and runs.
+
+### What an operator sees
+
+- A list, a certificate and a forwarder that work on a network that lets out only a proxy.
+- Forwarded queries that leave through Tor, with no address of the house.
+- A refusal that names the proxy, the destination and the reason, in the status of each list, in the
+  health of ACME, and in the upstream metrics of a forwarder.
+- The new refusals in `manual/troubleshooting.md`:
+  - of a setting: a proxy that is not an address, or with a user part, and an empty
+    `outbound_proxy_for` with a proxy. A user that the kind cannot carry, and a bypass entry named
+    twice, with a leading dot or under `onion`
+  - of a forwarder: one of QUIC through a proxy, an entry with a split route, and an entry without
+    addresses or an `.onion` name with no SOCKS5 route
+  - of a secret: a password that the kind cannot carry
+  - of a request: a refusal of the proxy with its status or code, a 407, and a 403 of a forwarder on
+    a port that the proxy does not tunnel
+  - of a password: one that does not fit its kind, and one missing or unreadable
+  - of a list: a redirect to another host through a proxy
+  - of the DNS client: a target under `onion`
+
+### Failure and crash points
+
+1. A proxy that is down: every request through it fails, the lists keep their bodies, ACME waits,
+   and the forwarders fail over to each other and then answer SERVFAIL. Nothing goes direct.
+2. A proxy that refuses one destination: that request fails with the reason.
+3. A proxy that answers slowly: the timeout of each request holds. A connection of the pool through
+   a proxy has 30 seconds, and keeps opening in its slot after the query that started it gives up.
+4. A revision that changes the proxy: a request that runs keeps its connection. The next request
+   takes the new route, and the pools keep the old connections apart.
+5. A write of the password: new requests take the new credential, and open tunnels keep theirs.
+6. A crash or a restart: nothing of this feature is state. The password is a node secret of feature
+   07.
+
+### The ADR this feature needs
+
+ADR-346, after ADR-345 of feature 07. Its title: "The requests of the server can go through an HTTP
+or SOCKS5 proxy, never fall back to direct, and let a SOCKS5 proxy resolve the name of a forwarder".
+It amends the rule of `08-encrypted-transports/04-encrypted-forwarders.md` that the operator writes
+the addresses of an encrypted forwarder. Its points:
+
+1. A new crate `outbound` holds the connector. HTTP `CONNECT` goes through `hyper`, so ADR-001
+   holds. SOCKS5 is written by hand, with its fuzz target.
+2. Four kinds of request can use the proxy, by the table of this file, and the forwarders are
+   opt-in. The walk, the stub zones, the DS question under `recurse`, NOTIFY, the probes of DNS-01
+   and the DNS client do not.
+3. One selector gives one route for each whole target, for the check and for the connection. Each
+   hop of a list and each URL of ACME selects for itself. Loopback is the one exception that no list
+   writes.
+4. A request through the proxy sends the name, and the machine looks up nothing for it. A redirect
+   of a list to another host or port through a proxy is refused.
+5. A request that the proxy cannot carry fails, and never goes direct. A forwarder of QUIC through a
+   proxy is refused at the check.
+6. The pools key a connection by its route and the generation of the password. A proxied connection
+   has a connect limit of 30 seconds.
+7. An encrypted forwarder can omit its addresses, and can be an onion service, through a SOCKS5
+   proxy alone. The cross-file check makes that form, and the reader of an entry keeps refusing it.
+   The DNS client refuses `.onion`.
+8. The proxy is an address. Its password is a node secret of ADR-343, with the bounds of each kind.
+
+### Decisions
+
+Zeus logged these on autopilot, for the review of the maintainer.
+
+1. 333: through a proxy, a redirect of a list to another host or port is refused.
+2. 334: Q1, Q2 and Q4 to Q8 take pick A, with the conditions of the plan pass. They are one crate
+   with pure types below it, a table of callers and one activation, and TCP for a proxied plain
+   forwarder. They are also HTTPS lists alone, an IP for the proxy, the bounds of each kind, and an
+   onion entry of one upstream.
+3. 335: HTTP `CONNECT` goes through `hyper` and its upgrade. SOCKS5 stays written by hand, with its
+   fuzz target.
+4. 336 (this file): the named form `Addresses::ByProxy` of an encrypted forwarder in `core`, made by
+   the cross-file check, and `Peer` in `resolver`.
+5. 337: the default of `outbound_proxy_for` is `blocklists`, `acme` and `updates`. The forwarders
+   are opt-in, with a warning in the manual and a row for the 403.
+6. 338: a proxied connection of the pool has a connect limit of 30 seconds, and its handshake keeps
+   running in its slot after the query that started it gives up.
+7. 339: the generation of each name of secret, and `reload: next_request`, go into the design of
+   feature 07, in the commit of this design.
+
+## Tasks
+
+Each task that adds a setting gives it a rule in `Node::RULES` and a row in
+`manual/configuration.md`, and writes `manual/api.md` again. It also writes fresh seeds of the fuzz
+targets `setting_write` (`config`) and `settings_body` (`api`). The settings land refused until the
+task that turns them on, which wires every caller at once. Each task is one commit of about 400
+changed lines of code and docs, with its tests on top. The estimate of each is in brackets.
+
+- [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
+- [ ] 2. Docs: ADR-346 in `docs/00-project/02-decisions.md`, the row of `outbound` in
+      `docs/00-project/01-architecture.md`, and the note in `04-encrypted-forwarders.md` that
+      ADR-346 amends its rule. [about 200]
+- [ ] 3. `core`: `ProxyKind`, `Proxy`, `Destination`, `Target`, `Route`, `Bypass`, `Routes` and
+      `Routes::select`, with their normalization. No setting reads them yet. Tests:
+      - `nas.lan` matches `lan`, and `plan` does not
+      - a name destination is never tested against a subnet
+      - loopback is `Direct`, and the address of the proxy has no exception
+      - `quic://dns.lan (192.0.2.1)` with `lan` in the bypass list: `Direct`, by one call that the
+        check and the connection share
+      - a target where some addresses match and some do not: a split route
+      - an `.onion` name with a `Direct` route: refused
+      - property: the normal form of an entry is its own normal form [about 350]
+- [ ] 4. `core`: `Addresses::ByProxy` of an encrypted forwarder, its count in the limit of 8, and
+      its display. `Forwarder::parse` still refuses an entry with no address. Tests: the count and
+      the display of a named entry. [about 200]
+- [ ] 5. `outbound`: the crate, its `description`, its row in `manual/crates.md`, and the codec of
+      SOCKS5, with no IO. Tests:
+      - each reply code, codes 9 to 255 by number, each address type, a domain of length 0, a
+        reserved byte that is not 0, and a version that is not 5 or 1
+      - a reply cut short asks for the bytes it needs
+      - a domain, a user and a password of 255 bytes each, and of 256: refused before any write
+      - the properties of the oracle above, with a test that each assertion can fail [about 350]
+- [ ] 6. `outbound`: `connect`, with `open` from the caller and no lookup of its own, the exact
+      reads of SOCKS5, HTTP `CONNECT` through `hyper` and its upgrade, `Stream`, the deadline, and
+      the refusal that holds no credential. Tests against a fake proxy of each kind:
+      - a tunnel, then bytes both ways
+      - a proxy that sends its reply and the first bytes of the target in one write: no byte is lost
+      - a 101, a 407, a 403, a head past 8 KiB, and each code of SOCKS5: each refusal names the
+        proxy and the destination
+      - no output holds the marker of the user or the password, or the base64 of `user:password`
+      - a `Direct` route with a name destination: refused, with no lookup
+      - a proxy that stops answering: the deadline holds [about 400]
+- [ ] 7. `outbound` and docs: the fuzz target `proxy_reply` of the codec, its seeds, a bounded run
+      of 60 seconds, and its name in `ci.yml`, `nightly-fuzz.yml`, `08-fuzzing.md`, the regressions
+      of the crate and the lists of `AGENTS.md`. [about 200]
+- [ ] 8. `blocklist-sources`: the fetch takes the `Routes` and a credential, selects for each hop,
+      and connects through `outbound`. The refusal of a hop to another host or port through a proxy,
+      and the rule of today for one that goes direct. The binary passes `Routes` with no proxy until
+      task 15. Tests, with each proxied target a name under `.invalid` that the fake proxy maps to
+      its origin. Each direct target resolves through a lookup fixture of the test, and a test
+      asserts that no proxied target calls it:
+      - a list through each kind of fake proxy
+      - a first host of the bypass list and a redirect that takes the proxy: refused, and its status
+        names the redirect
+      - a first host that takes the proxy and a redirect to a host of the bypass list: the public
+        rule of today
+      - a redirect on the same host and port: followed
+      - a proxy that is down: the list keeps its body, and its status names the proxy [about 350]
+- [ ] 9. `acme` and `tadoru`: every request of the ACME client selects on the host of its own URL,
+      the rotation of the account key with the server stopped included. The binary passes `Routes`
+      with no proxy until task 15. Tests, with each proxied host under `.invalid`, and each direct
+      host through the lookup fixture, which no proxied host calls:
+      - an order through a fake proxy, and every kind of request of the table through it
+      - a directory host of the bypass list, and a certificate URL on another host: the certificate
+        goes through the proxy
+      - a proxy that is down makes the order wait, with no direct request [about 300]
+- [ ] 10. `resolver`: `Peer`, and each site of the table "A peer with a name", with its key. No
+      named upstream exists yet. `manual/query-log.md` and `manual/observability.md`. Tests: two
+      `Peer::Named` upstreams have their own EDNS marks, case marks, health counts and labels, and a
+      `Peer::Socket` keeps every key of today. [about 400]
+- [ ] 11. `resolver`: the route and the generation in the key of a pool. The connections of DoT, DoH
+      and `tcp://` through `outbound`, with the bound socket of today and its permit. The connect
+      limit of 30 seconds of a proxied connection, and a plain forwarder over TCP alone through a
+      proxy. Needs the pool of `tcp://` of feature 05 (its task 14). The binary passes `Routes` with
+      no proxy until task 15. Tests:
+      - DoT, DoH and `tcp://` through a fake SOCKS5 proxy, with the address sent and the name only
+        in TLS
+      - a plain forwarder through a proxy: TCP alone, no datagram leaves, and its label is `tcp`
+      - an open direct connection, and a direct handshake that finishes after the change of route:
+        no later request takes either
+      - a new generation of the password: a new tunnel
+      - a fake SOCKS5 proxy that answers after 8 seconds: the connection opens in its slot, and
+        serves the next query
+      - the source address of `outbound_addresses` holds for the socket to the proxy [about 400]
+- [ ] 12. `resolver` and `pipeline`: the route of each entry of the global list and of each
+      `[[forward]]`, and the named upstream through SOCKS5 with its name sent. Tests, with each
+      proxied name under `.invalid`:
+      - a `[[forward]]` through the proxy under `resolution = "recurse"`, with the walk and the DS
+        question above it direct
+      - a named upstream through SOCKS5 is one upstream in the latency table, with the name sent
+      - a forwarder through the proxy sends no EDNS Client Subnet [about 300]
+- [ ] 13. `config`, `api` and the secret store of feature 07: `outbound_proxy_password` joins the
+      closed set, with the check of the bounds of its kind before a write. It is the first name to
+      answer `reload: next_request`. Feature 07 builds the generation of each name and the value
+      `next_request` (its tasks 7 and 8), and this task builds on them. It does nothing while no
+      proxy is set. `manual/accounts.md` and `manual/cli.md`. Tests:
+      - a SOCKS5 password of 256 bytes, and a Basic password with a control character: 422
+        `secret-refused`
+      - a write of `tls_pkcs12_password` does not move the generation of `outbound_proxy_password`
+      - the route answers `reload: next_request` [about 250]
+- [ ] 14. `config`: the four settings, their checks, and the bounds of each kind of user. The
+      selector on every target of a revision. The refusal of a forwarder of QUIC through a proxy and
+      of a split route. The making of the named form in the cross-file check, and the refusal of an
+      `.onion` name. A non-empty `outbound_proxy` is refused until task 15, with "not yet". Tests:
+      - a proxy that is a name, with a user part, with a path, and with no port: refused
+      - an empty `outbound_proxy_for` with a proxy, a duplicate after normal form, a leading dot,
+        and a suffix under `onion`: refused
+      - a user with a colon for HTTP, and of 256 bytes for SOCKS5: refused
+      - a `quic://` forwarder whose route is a proxy, in `forwarders` and in a `[[forward]]`:
+        refused
+      - `ClientTarget::parse("tls://dns.google")` of feature 03 stays a name to look up, and a DNS
+        client target under `onion` is refused [about 400]
+- [ ] 15. `config` and `tadoru`: the switch. The refusal of task 14 goes, and the binary hands each
+      caller the `Routes` of the revision and the credential. Docs: `manual/configuration.md` with
+      the warning of decision 337, `manual/troubleshooting.md` and `manual/blocking.md`. Also
+      `manual/cli.md` for the DNS client and the rotation with the server stopped, and
+      `manual/encrypted-dns.md`. Tests:
+      - with a proxy and the default kinds, a list and an order go through it, and a forwarder goes
+        direct
+      - with `forwarders` added, a forwarder goes through it
+      - a host of the bypass list goes direct
+      - a password stored for HTTP, past 255 bytes, then a revision to SOCKS5: each request fails
+        with its message, and none goes direct
+      - a clear for SOCKS5 with a user, and an unreadable secret with a user: each request fails,
+        and none goes direct
+      - a revision that removes the proxy under a named entry: refused [about 350]
+- [ ] 16. `config`: the profile of the hidden resolver in the catalog of feature 05, with
+      `needs: "socks5"`, after the evidence of the operator and a check of TLS through Tor. The
+      route of the catalog marks it, and `manual/encrypted-dns.md` gains its example. Tests: the
+      profile reads, and its entry passes the checks of task 14 under a SOCKS5 proxy. [about 100]
+
+Notes for Zeus:
+
+- 16 tasks: 1 of docs, 1 of an ADR, 14 of code and tests. Of high risk: 2 (an ADR), 3 to 6 (the
+  route, the bytes of a proxy, from the network), and 8 to 15 (where the requests go, what an entry
+  can name, and the credential). Of medium risk: 1, 7 and 16.
+- Tasks 8 to 12 change each caller with no proxy, so no commit sends a request where its settings do
+  not say. Task 15 turns the settings on, with every caller at once.
+- Task 11 needs the pool of `tcp://` of feature 05 (its task 14). The refusal of `h3://` follows
+  feature 05 tasks 16 and 17. Task 13 needs the secret store of feature 07 (its tasks 7 and 8). Task
+  16 needs the catalog of feature 05. Each waits where its need has not landed.
+- The update check of feature 09 calls the connector with the kind `updates`, from its first
+  request.
+- The console needs task 15 for the fields, task 13 for the password, and task 16 for the profile.
+
+## Testing
+
+- **Each kind of request takes its route**, by one selector on its whole target, and the bypass list
+  sends its hosts direct.
+- **Each hop and each URL selects for itself**, and a list does not follow a redirect to another
+  host through the proxy.
+- **A proxy that cannot carry a request fails it**, and nothing goes direct.
+- **Names go to the proxy**, and the machine looks up nothing for a request through it: each proxied
+  test target is a name that cannot resolve here. A direct target resolves through a lookup fixture
+  of the test, which no proxied target calls.
+- **The pools keep each route apart**, so no request rides a connection of another route or of an
+  old password.
+- **A proxied connection has time for Tor**, and a slow handshake serves the next query.
+- **A forwarder of QUIC through a proxy is refused**, and a plain one asks over TCP.
+- **An onion service works through a SOCKS5 proxy**, nowhere else, and never through the DNS client.
+- **The bytes of a proxy cannot panic the codec**, and no byte of a tunnel is lost.
+- **No output holds the credential**, in plain form or in base64.
+- **Controls.** With `outbound_proxy` empty, every request connects as today.
+
+A new fuzz target, `proxy_reply`, holds the codec of SOCKS5, because its bytes come from the
+network.
+
+## References
+
+- `04-blocking-and-first-deploy/02-atomic-list-compilation.md` - the fetch of a list.
+- `08-encrypted-transports/04-encrypted-forwarders.md` - the encrypted forwarders and their
+  addresses.
+- `08-encrypted-transports/06-acme.md` - the requests to the authority.
+- `11-console-parity/03-dns-client.md` - the DNS client, which stays direct.
+- `11-console-parity/05-resolver-and-forwarders.md` - `tcp://` and the catalog of forwarders.
+- `11-console-parity/07-web-service.md` - the secrets of a node.
+- ADR-001, ADR-012 and ADR-343 in `00-project/02-decisions.md`.
+- `tadoru-console/docs/07-parity/00-phase.md` - the Listening tab of This node.
+- [RFC 1928](https://datatracker.ietf.org/doc/html/rfc1928),
+  [RFC 1929](https://datatracker.ietf.org/doc/html/rfc1929),
+  [RFC 7617](https://datatracker.ietf.org/doc/html/rfc7617) and
+  [RFC 7686](https://datatracker.ietf.org/doc/html/rfc7686).
+- [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110).

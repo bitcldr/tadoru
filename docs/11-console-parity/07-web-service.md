@@ -390,11 +390,12 @@ file with the new value before it writes anything. A clear tries the empty passw
 3. It renames the file over the name of the secret. That rename is the commit: from it on, the new
    value is the value.
 4. It syncs the directory.
-5. It adds one to the secret epoch of the node, and runs the reload of the certificate.
+5. It moves the generation of that name of secret, and runs the reload of each source that reads it:
+   the certificate, for `tls_pkcs12_password`.
 
-A clear removes the file and syncs the directory. The removal is its commit. Then it adds one to the
-epoch and runs the reload, as step 5 does. Step 5 runs after every commit, also where the sync of
-step 4 failed.
+A clear removes the file and syncs the directory. The removal is its commit. Then it moves the
+generation of its name and runs the reload, as step 5 does. Step 5 runs after every commit, also
+where the sync of step 4 failed.
 
 **What a client learns.**
 
@@ -410,15 +411,21 @@ step 4 failed.
 - A request that the client drops does not stop the task. The task finishes the write that it began.
 - `changed_at` is the time of the last change of the file, from its metadata. A clear leaves none.
 
-**The reload and the epoch.** A reload records the secret epoch at its start, beside the revision
-and the source generation of today. A publish stores its certificate only where all three still run.
-So an hourly reload that read the old password before a write cannot publish after it. A write
-answers 200 with `reload`:
+**The generation of each secret.** The store keeps a generation for each name of secret, which each
+write or clear of that name moves. A write of one name moves no other. Feature 08 asked for this, in
+place of one epoch for the node. So a write of `tls_pkcs12_password` does not reopen the tunnels of
+the proxy (decision 339).
+
+**The reload and the generation.** A reload records the generation of `tls_pkcs12_password` at its
+start, beside the revision and the source generation of today. A publish stores its certificate only
+where all three still run. So an hourly reload that read the old password before a write cannot
+publish after it. A write answers 200 with `reload`:
 
 | `reload`  | Meaning                                                                           |
 | --------- | --------------------------------------------------------------------------------- |
 | `served`  | The certificate of the file opened with the new value, and serves the next handshake |
 | `failed`  | The value is in place, and the reload after the commit failed. `reason` says why. The old certificate keeps serving, and the health names the failure (decision 331) |
+| `next_request` | A route of feature 08 reads this secret, and the next request takes it. No certificate reads it |
 | `none`    | No source of this revision reads this secret                                      |
 
 A value that the file refuses at the try gets 422 `secret-refused` before the write, so it never
@@ -695,9 +702,9 @@ Task 2 writes three, after ADR-342 of feature 06:
   points are the third source, the checks of a key file, and the rules and bounds of the reader. It
   names the crates of RustCrypto with their versions, why it takes no pre-release, and what a change
   of a crate takes. It gives the hand-off to the judge of `certificates.rs`, so ADR-061 stands. It
-  also gives the directory `secrets/node/`, the order of a write, the try before it, and the epoch.
-  Its last points are the routes, the grant to the socket, the command with the server stopped, and
-  that no route returns a value.
+  also gives the directory `secrets/node/`, the order of a write, the try before it, and the
+  generation of each name. Its last points are the routes, the grant to the socket, the command with
+  the server stopped, and that no route returns a value.
 - **ADR-344.** "A node can make a certificate of its own, from its first start, kept, renewed with
   its key, with its fingerprints over the socket". It amends point 3 of ADR-088, and supersedes the
   rejected option of ADR-088 and the line of `10-web-console/01-console-listener.md`. Its points are
@@ -782,18 +789,19 @@ brackets.
       both, encrypted. A backup with no passphrase is refused once either exists. A restore puts
       them back with their modes, and only with the passphrase. [about 150]
 - [ ] 7. `core` and `tadoru`: the secret task, its files and their checks at a start, and the order
-      of a write and of a clear. The epoch, the reload after every commit, the hook that tries a
-      value first, and the cleanup of a temporary file. `tadoru_core::Secret` gains its drop. No
-      route yet. Tests:
+      of a write and of a clear. The generation of each name, the reload after every commit, the
+      hook that tries a value first, and the cleanup of a temporary file. `tadoru_core::Secret`
+      gains its drop. No route yet. Tests:
       - a write, a read and a clear, with mode 0600 and the directory 0700
       - a failure before the rename keeps the value of before, and a failure of the sync after it
         reports uncertain and still reloads
-      - a clear adds one to the epoch
+      - a clear moves the generation of its name, and a write of one name moves no other
       - a retry of the same write ends in the same state
       - a file of the wrong owner or mode is unreadable, not absent, and the health says why
       - a temporary file that a stopped write left is removed at a start [about 350]
 - [ ] 8. `api` and `tadoru`: the three routes, the fixed parser and its problems, the result of the
-      reload, and the log line. `manual/api.md` and `manual/accounts.md`. Tests:
+      reload with its four values, `next_request` included, and the log line. `manual/api.md`,
+      regenerated with the four values, and `manual/accounts.md`. Tests:
       - a value with a marker, in each bad body and in each failure of the task: the marker is in no
         answer, log line or trace
       - a value of 1025 bytes: `413`. A name outside the set: `404`. A line break: `422`
@@ -843,10 +851,10 @@ brackets.
       `crates/config/tests/regressions.rs`, and the lists of targets and seeds of `AGENTS.md`. A
       bounded run of each, 60 seconds. [about 250]
 - [ ] 15. `config` and `tadoru`: `tls_pkcs12_file` as a source, its checks of a key file, and the
-      secret as its password. The judge of `certificates.rs` for its chain and key. The epoch in the
-      guard of a publish, and one reload at a time. The try of a new value, and the file in the
-      watch of task 3. `manual/configuration.md`, `manual/encrypted-dns.md` and
-      `manual/troubleshooting.md`. Tests:
+      secret as its password. The judge of `certificates.rs` for its chain and key. The generation
+      of `tls_pkcs12_password` in the guard of a publish, and one reload at a time. The try of a new
+      value, and the file in the watch of task 3. `manual/configuration.md`,
+      `manual/encrypted-dns.md` and `manual/troubleshooting.md`. Tests:
       - a DoT handshake with the certificate of the file
       - an RSA key of 1024 bits, and a key that does not match the leaf: refused by the judge
       - two sources in one revision: refused
