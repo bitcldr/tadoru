@@ -50,6 +50,13 @@ Source: [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 5.
 - RFC 2308 section 5 says a negative answer with no SOA record **should not** be
   cached. We treat that as a rule and do not cache it: there is nothing to say
   how long it is good for, and inventing a lifetime is inventing an answer.
+- **Superseded in part by ADR-341:** a bare denial is an NXDOMAIN or a NODATA with no SOA in its
+  authority section, an empty answer section, and no referral. An alias chain with nothing at its
+  end is not one, and ADR-179 keeps it. `denial_without_soa_ttl` is 0 to 300 seconds, and 0 by
+  default. It keeps a bare denial for the smallest of the setting, `maximum_ttl`, and the lifetime
+  of its proof where it has one. `minimum_ttl` never raises it, and a Bogus bare denial stays a
+  failure. It is never served stale and never written to a snapshot. With 0, the rule above holds
+  as it is (`11-console-parity/05-resolver-and-forwarders.md`, "A bare denial").
 - The SOA record has to be one that can be the zone's, which RFC 2308 section 3 asks
   for. The zone of a denied name is that name or one above it. An SOA owned by anything
   else is a record about another zone. Reading any SOA let an upstream set this lifetime
@@ -327,7 +334,8 @@ outage is a query every 60 seconds per name, forever.
       that has no response code of its own: NOERROR, nothing of the type asked
       for, and an SOA in the authority section.
 - [x] Lifetime from the smaller of the SOA TTL and the SOA MINIMUM field.
-- [x] Refuse to cache a negative answer with no SOA in the authority section.
+- [x] Refuse to cache a negative answer with no SOA in the authority section. Since ADR-341, this
+      holds where `denial_without_soa_ttl` is 0, the default.
 - [x] Refuse to read a denial out of a reply whose chain cannot be followed. Two
       aliases at one name is a reply the DNS does not allow, so neither half of it
       is kept. Reading one as a denial named the queried name, and that denial
@@ -396,7 +404,7 @@ outage is a query every 60 seconds per name, forever.
 - **The shape of NODATA**, which has no response code of its own and so has to
   be recognized by shape. A NOERROR with no answers and an SOA is NODATA; a
   NOERROR with no answers and no SOA is not cacheable; a NOERROR with answers is
-  positive.
+  positive. Since ADR-341, the second holds where `denial_without_soa_ttl` is 0, the default.
 - **The lifetime is the smaller of two numbers.** Test both orders: SOA TTL 300
   with MINIMUM 60 gives 60, and SOA TTL 60 with MINIMUM 300 gives 60.
 - **NXDOMAIN answers a different type.** Cache an NXDOMAIN from an A query, then

@@ -10414,3 +10414,111 @@ LG-A-023, LG-C-001 to LG-C-006 and A339-001 to A339-012. The landing fixes the n
     runtime root change, with task 19 of the feature file.
   - `manual/configuration.md`, `manual/install.md`, `manual/backup.md`, `manual/cli.md`,
     `manual/query-log.md` and `manual/troubleshooting.md` change with the tasks of the feature file.
+
+## ADR-341: Races judge before they pick, a bare denial lives a set time, and a declared network stands in for a client (supersedes part of `02-forwarder-and-cache/03-negative-caching.md` and of `05-recursive-resolver/08-ecs.md`, and adds to ADR-038 and ADR-045)
+
+Decided 2026-11-06 by Zeus (decisions 297 to 307), and on 2026-11-07 by Zeus (decision 346), for
+`11-console-parity/05-resolver-and-forwarders.md`. The maintainer was away, and Zeus listed the
+decisions for the maintainer's review. The reviews are FW-P-001 to FW-P-021, FW-A-001 to FW-A-018,
+FW-C-001 to FW-C-004 and A341-001 to A341-012. The landing fixes the number.
+
+- **Context:**
+  - The console of the reference server sets the resolution and the forwarders in ways that Tadoru
+    lacks: concurrent forwarding, parallel queries of recursion, a lifetime for a denial with no
+    SOA, a fixed network for EDNS Client Subnet, and DoH over HTTP/3.
+  - `02-forwarder-and-cache/05-latency-based-selection.md` parked concurrent forwarding on
+    2026-10-31. A fast answer must not win before it is judged, or a Bogus or stripped reply beats a
+    slow Secure one. A loser read in a task of its own outlives its resolution, and must then hold a
+    place of `max_concurrent_resolutions` (ADR-039).
+  - Today `DnsService::fetch` takes one reply through `Forwarder::forward`, which validates it and
+    trims it at the exit of its route (ADR-179). Then `DnsService::rebound` applies rebinding
+    protection to the result.
+  - A forwarded question spends one budget of signature checks and NSEC3 hash calls (ADR-048). Point
+    6 of ADR-179 lets a later half of a chase that fails on a budget that an earlier half reduced
+    fail for that question alone.
+  - RFC 2308 section 5 advises a resolver not to cache a negative answer with no SOA.
+    `03-negative-caching.md` treats that advice as a rule: the cache refuses such an answer. Some
+    forwarders and servers send one all the same, and then each query of a client goes upstream.
+  - RFC 7871 section 10 tells a resolver behind NAT not to send its external address. `08-ecs.md`
+    holds the server to that: the only address that it sends is the address of a client. A server
+    whose walk leaves through a tunnel or a hosted network then gets answers placed for that
+    network.
+  - Serve-stale serves every kind of entry past its lifetime (ADR-038). The snapshot of the cache
+    leaves out Bogus and Indeterminate data (ADR-045).
+  - `server` holds `h3` and `h3-quinn` for its listener of DoH over HTTP/3. `resolver` holds the
+    client of DoQ, with its QUIC endpoint, and the client of DoH over HTTP/2.
+- **Decision:**
+  1. `forwarder_concurrency`, 1 by default as today, races two upstreams in one scheduler of the
+     route where it is 2. `resolver` gives the replies, and `DnsService::fetch` judges them one at a
+     time, with the one budget of the question. A candidate is judged as one reply is judged today:
+     its code, then validation, then rebinding protection. A reply wins only where its code is not
+     SERVFAIL, REFUSED, NOTIMP or FORMERR, and it passes both checks. Where none passes, the rules
+     of today pick the reply that goes out. No candidate writes its answer to the cache before it
+     wins. A candidate that runs out of a share of the budget that an earlier candidate reduced
+     fails for that question alone: SERVFAIL, costly, with no failure entry and no hold, as point 6
+     of ADR-179 says for a later half (decision 346). This decides the parked task of
+     `05-latency-based-selection.md`.
+  2. A loser that still waits at the win is dropped, with no sample, and no new query of it leaves.
+     A loser that already replied or timed out keeps its sample. Writes, connects and blocking jobs
+     that started finish, with their accounting. A loser does not count toward the drain of a shared
+     connection before the timeout of its attempt. A turn of exploration sends one upstream alone,
+     so samples stay fresh.
+  3. `recursion_parallel`, 1 by default as today and 3 at most, asks that many distinct addresses at
+     once at the first exchange with a zone. A query that carries the subnet of a client never goes
+     in a group. The group stays inside the 64 queries of a resolution. A dropped member with no
+     sample gets the grace of the race of two families: three times the time of the winner, and at
+     least 10 ms.
+  4. Background work runs with `forwarder_concurrency` 1 and `recursion_parallel` 1. That is a
+     prefetch, and each resolution of `Trigger::Background`. So the extra queries go only to
+     questions that a client waits for.
+  5. A bare denial is an NXDOMAIN or a NODATA with no SOA in its authority section, an empty answer
+     section, and no referral. `denial_without_soa_ttl` is 0 to 300 seconds, and 0 by default. It
+     keeps a bare denial for the smallest of the setting, `maximum_ttl`, and the lifetime of its
+     proof where it has one. `minimum_ttl` never raises it. A Bogus bare denial stays a failure, for
+     `failure_ttl`. A bare denial is never served stale and never written to a snapshot. Above 0,
+     the setting departs from the advice of RFC 2308 section 5, and from the rule of
+     `03-negative-caching.md`.
+  6. `ecs_network` stands in for the address of a client, in the walk alone, where no option of the
+     client decides. An ignored option and a SOURCE of 0 still send nothing. `AnswerIdentity` holds
+     the network only where it is set, so the identity of a file of today keeps its bytes (ADR-040).
+     The declared network can be the external network of the house, so the setting departs from RFC
+     7871 section 10.
+  7. `h3://` is DoH over HTTP/3, in `resolver`, with `h3` and `h3-quinn`. It shares the QUIC
+     endpoint of DoQ, and each connection has the client configuration and the pool of its own
+     protocol. It never falls back to HTTP/2 or to plain DNS.
+- **Rejected:**
+  - A first reply that wins before it is judged: a Bogus or stripped reply then beats a slow Secure
+    one.
+  - The loser read to its end for a sample, as the parked plan had it: its task outlives the
+    resolution, and holds a place of `max_concurrent_resolutions` (ADR-039).
+  - A fresh budget for each candidate: a race then spends the budget of ADR-048 twice.
+  - A failure entry for a candidate that ran out of a reduced share: one bad fast reply then stores
+    a failure for every client of the name.
+  - A default above 0 for a bare denial: two resolvers that keep bare denials and ask each other can
+    pass one back and forth with no end.
+  - The fixed network sent to a forwarder, or in place of an option that the client sent: a
+    forwarder gets no option today, and a client that says SOURCE 0 asks for no address.
+  - A fallback of `h3://` to HTTP/2: a failed QUIC handshake fails the attempt, as for DoQ.
+- **Consequences:**
+  - ADR-048 holds for a race as a whole. A candidate takes what the one before it left of the
+    budget, and never a fresh share. So a fast reply that spends the budget makes the question fail
+    with SERVFAIL, once, while a slow Secure reply is still on its way. The next question asks
+    again.
+  - ADR-039 holds. A raced question takes one place of `max_concurrent_resolutions`, and a loser
+    holds no place past the win.
+  - A race sends most questions that a client waits for to two upstreams. Each upstream gets about
+    twice the load, and where the two are of different operators, both learn each name. A server
+    that sees both queries can tell that they are one question. `manual/configuration.md` says so.
+  - ADR-038 gains one kind of entry that serve-stale never serves, and ADR-045 one kind that the
+    snapshot never writes: the bare denial.
+  - A bare denial can circulate among resolvers that keep such denials and ask each other. The
+    setting bounds how long this server keeps one, not how long it lives among resolvers.
+    `manual/configuration.md` says so.
+  - Each authoritative server that the walk asks outside `ecs_exclude` learns the declared network.
+    `manual/configuration.md` states that cost of privacy. RFC 7871 stays `partial` in the index.
+  - `03-negative-caching.md` and `08-ecs.md` each note the setting that changes their rules. The
+    parked task of `05-latency-based-selection.md` moves to the feature file, and the glossary gains
+    the term bare denial.
+  - `manual/configuration.md`, `manual/api.md`, `manual/observability.md`,
+    `manual/troubleshooting.md`, `manual/encrypted-dns.md`, `manual/cli.md` and
+    `manual/dns-client.md` change with the tasks of the feature file.

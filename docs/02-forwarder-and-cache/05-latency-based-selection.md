@@ -386,15 +386,14 @@ cost us a socket and a task. It is already paid for, which is a different thing.
       `latency_alpha` in hundredths and `UpstreamHealth::with_alpha` takes it,
       done in phase 03 file `02-config-files.md`.
 - [x] Lock-free read path: an atomic per upstream, not `arc_swap`.
-- [ ] Concurrent forwarding to two upstreams, off by default, with the loser's
-      answer used as a sample and discarded. It needs the configuration switch
-      that phase 03 brings, and it is off by default, so nothing is missing from
-      what this phase ships. Parked on 2026-10-31 after a plan and its Codex pass. Two points
-      decide the next design. A fast answer must not win before it is judged, or a Bogus or
-      stripped reply beats a slow Secure one. And a loser read in a task of its own outlives its
-      resolution, so it must hold a place of `max_concurrent_resolutions` across revisions
-      (ADR-039), and must send nothing after the winner: no stream after TC, no retry without
-      OPT.
+- [x] Concurrent forwarding to two upstreams: moved to
+      `11-console-parity/05-resolver-and-forwarders.md`, where the task now lives, so this list
+      does not count it twice (ADR-341). The plan of this file read the answer of the loser as a
+      sample. The new design does not: a loser that still waits at the win is dropped, with no
+      sample, and one that already replied or timed out keeps its sample. A candidate wins only
+      where its code is not a failure code and it passes validation and rebinding protection. The
+      two points of the parked plan still decide the design: a fast answer never wins before it is
+      judged, and a loser never outlives its resolution (ADR-039).
 - [x] Metrics: latency per upstream as a histogram, and queries per upstream.
       Both labelled by the configured address and the protocol. That reverses
       what `01-upstream-client.md` said, and the reason is in that file: the

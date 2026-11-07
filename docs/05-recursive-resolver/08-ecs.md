@@ -169,6 +169,11 @@ Section 10 says a resolver behind NAT is told not to send its external address. 
 authoritative server is told to ignore an address in the private ranges, and to answer from the
 resolver's own address instead.
 
+ADR-341 departs from section 10 with `ecs_network`, a network that the operator declares, which
+can be the external network of the house. The rules of this file that it changes each carry a note
+below (`11-console-parity/05-resolver-and-forwarders.md`, "A fixed network for EDNS Client
+Subnet").
+
 ## Design
 
 ### Two settings, both off
@@ -406,6 +411,11 @@ coalescing key. So two networks never share one outgoing query, and the key is u
 nothing is sent. Only the walk sends it. A forwarder is somebody else's recursive resolver, and
 the option is for the authoritative server that answers.
 
+**Superseded in part by ADR-341:** `ecs_network` can name a prefix of the family of the client.
+Where no option of the client decides, the query then carries that prefix in place of the address
+of the client. A client on a private address then gets the declared network sent. An ignored option
+and a SOURCE of 0 still send nothing, and a forwarder still gets no option.
+
 The walk sends the option to a zone `resolver::subnet::may_carry` allows. That is not the root
 and not a top-level domain. It is not one of the multi-label suffixes this build ships either, and
 not one in `ecs_exclude`. A shortened query of `03-qname-minimization.md` carries none, because it goes to
@@ -440,7 +450,8 @@ plain cache.
 Three rules hold without code of their own. A delegation never reaches the store, because the
 delegation store is apart from it. DNSSEC records never do either, because a query with DNSSEC
 OK skips every cache. And this server never sends its own external address, because the only
-address it sends is a client's.
+address it sends is a client's. `ecs_network` is the one exception, a network that the operator
+declares (ADR-341).
 
 RFC 7871 stays `partial` in the index, for the deliberate deviation of the section on ignoring an
 option: an untrusted option gets an answer with SCOPE 0 rather than REFUSED. The refresh query landed with `06-advanced-cache/02-prefetch.md`.
@@ -462,7 +473,9 @@ section 7.1.1 allows. A change to `ecs_send` moves the cache generation, which l
       list of client rules: an IPv4 sender written as an IPv6 one is trusted for nothing, because
       that sender arrives as an IPv4 address. Review asked for this list by name.
 - [x] No option sent where the client's address does not route, because an authoritative server is
-      told to ignore one, and no option carrying this server's own external address.
+      told to ignore one, and no option carrying this server's own external address. Since
+      ADR-341, both hold where `ecs_network` is empty. Where it is set, the declared network goes
+      in place of the address, and it can be the external network of the house.
 - [x] A refresh query carrying the longest SOURCE this server caches rather than one client's.
       Built with `06-advanced-cache/02-prefetch.md`: the refresh sends the client's own request,
       whose option `outbound_subnet` built, and never one cut to the SCOPE of an earlier answer.
@@ -527,7 +540,7 @@ section 7.1.1 allows. A change to `ecs_send` moves the cache generation, which l
 - **Off by default, no option goes out**, which is one test that the default is the document's.
 - **On, the option carries at most the configured bits**, and the address is truncated.
 - **A client on a private address gets no option sent**, because an authoritative server is told
-  to ignore one.
+  to ignore one. Since ADR-341, this holds where `ecs_network` is empty.
 - **Nothing goes to the root or to a top-level domain server.** The fixture records what each
   server received, and the two above the zone got no option.
 - **Nothing goes to a multi-label public suffix.** The fixture serves `co.uk`, and the query to it

@@ -177,6 +177,10 @@ question moves from one judgement to the next.
   deadline of the question. So no race gives a fresh budget to each candidate.
 - A judgement that runs out of budget fails that candidate. It does not write a failure to the cache
   while another exchange can still reply.
+- A candidate that runs out of a share that an earlier candidate reduced fails for this question
+  alone: SERVFAIL, costly, with no failure entry and no hold, as point 6 of ADR-179 says for a later
+  half (decision 346, review A341-001). The cost: a fast reply that spends the budget makes the
+  question fail once, while a slow Secure reply is still on its way. The next question asks again.
 - The deadline is the one deadline of the question, `resolution_deadline_ms`.
 
 #### The scheduler of a route
@@ -724,30 +728,51 @@ Each new setting has a rule in `Server::RULES`, with its default and its limits.
 ### The ADR this feature needs
 
 Task 2 writes ADR-341, after ADR-340 that feature 04 holds. Its title: "Races judge before they
-pick, a bare denial lives a set time, and a declared network stands in for a client". Its points:
+pick, a bare denial lives a set time, and a declared network stands in for a client (supersedes part
+of `02-forwarder-and-cache/03-negative-caching.md` and of `05-recursive-resolver/08-ecs.md`, and
+adds to ADR-038 and ADR-045)". The first file refuses every bare denial, and the second sends no
+address but that of a client. No earlier ADR is superseded, and a bare denial adds one kind of entry
+to the exceptions of ADR-038 and ADR-045. ADR-039, ADR-040 and ADR-048 hold, as the points below
+keep them. Its points:
 
-1. `forwarder_concurrency = 2` races two upstreams in one scheduler of the route. `resolver` gives
-   the replies, and `DnsService::fetch` judges them one at a time with one budget: validation, then
-   rebinding protection, as today. A reply wins only where it passes both. Where none passes, the
-   rules of today pick the reply that goes out. This decides the parked task of
+1. `forwarder_concurrency`, 1 by default as today, races two upstreams in one scheduler of the
+   route where it is 2. `resolver` gives the replies, and `DnsService::fetch` judges them one at a
+   time, with the one budget of the question. A candidate is judged as one reply is judged today:
+   its code, then validation, then rebinding protection. A reply wins only where its code is not
+   SERVFAIL, REFUSED, NOTIMP or FORMERR, and it passes both checks. Where none passes, the rules
+   of today pick the reply that goes out. No candidate writes its answer to the cache before it
+   wins. A candidate that runs out of a share of the budget that an earlier candidate reduced
+   fails for that question alone: SERVFAIL, costly, with no failure entry and no hold, as point 6
+   of ADR-179 says for a later half (decision 346). This decides the parked task of
    `05-latency-based-selection.md`.
-2. The loser is dropped at the win, with no sample, and no new query of it leaves. Writes, connects
-   and blocking jobs that started finish, with their accounting. A loser does not drain a shared
-   connection. A turn of exploration sends one upstream alone, so samples stay fresh.
-3. `recursion_parallel` asks up to three name servers at once, inside the 64 queries of a
-   resolution, with the states of the group above. A dropped member with no sample gets the grace of
-   the race of two families.
-4. Background work, a prefetch and each resolution of `Trigger::Background`, runs with
-   `forwarder_concurrency` 1 and `recursion_parallel` 1. So the extra queries go only to questions
-   that a client waits for.
-5. `denial_without_soa_ttl`, off by default, keeps a bare denial for a time that the operator sets,
-   capped by `maximum_ttl`, never stale and never in a snapshot. This departs from the advice of RFC
-   2308 section 5, and from the rule of `03-negative-caching.md`. The ADR states the risk of a
-   denial that circulates.
+2. A loser that still waits at the win is dropped, with no sample, and no new query of it leaves.
+   A loser that already replied or timed out keeps its sample. Writes, connects and blocking jobs
+   that started finish, with their accounting. A loser does not count toward the drain of a shared
+   connection before the timeout of its attempt. A turn of exploration sends one upstream alone,
+   so samples stay fresh.
+3. `recursion_parallel`, 1 by default as today and 3 at most, asks that many distinct addresses at
+   once at the first exchange with a zone. A query that carries the subnet of a client never goes
+   in a group. The group stays inside the 64 queries of a resolution. A dropped member with no
+   sample gets the grace of the race of two families: three times the time of the winner, and at
+   least 10 ms.
+4. Background work runs with `forwarder_concurrency` 1 and `recursion_parallel` 1. That is a
+   prefetch, and each resolution of `Trigger::Background`. So the extra queries go only to
+   questions that a client waits for.
+5. A bare denial is an NXDOMAIN or a NODATA with no SOA in its authority section, an empty answer
+   section, and no referral. `denial_without_soa_ttl` is 0 to 300 seconds, and 0 by default. It
+   keeps a bare denial for the smallest of the setting, `maximum_ttl`, and the lifetime of its
+   proof where it has one. `minimum_ttl` never raises it. A Bogus bare denial stays a failure, for
+   `failure_ttl`. A bare denial is never served stale and never written to a snapshot. Above 0,
+   the setting departs from the advice of RFC 2308 section 5, and from the rule of
+   `03-negative-caching.md`.
 6. `ecs_network` stands in for the address of a client, in the walk alone, where no option of the
-   client decides. This departs from RFC 7871 section 10, for a network that an operator declares.
-7. `h3://` is DoH over HTTP/3 in `resolver`, with `h3` and `h3-quinn`, on the QUIC endpoint of DoQ
-   with its own configuration and pool, and it never falls back.
+   client decides. An ignored option and a SOURCE of 0 still send nothing. `AnswerIdentity` holds
+   the network only where it is set, so the identity of a file of today keeps its bytes (ADR-040).
+   The declared network can be the external network of the house, so the setting departs from RFC
+   7871 section 10.
+7. `h3://` is DoH over HTTP/3, in `resolver`, with `h3` and `h3-quinn`. It shares the QUIC
+   endpoint of DoQ, and each connection has the client configuration and the pool of its own
+   protocol. It never falls back to HTTP/2 or to plain DNS.
 
 The rest needs no ADR. The keys of the wait and the retries are settings. `tcp://` is one more form
 of an entry. The catalog follows feature 02.
@@ -775,6 +800,9 @@ Zeus logged these picks as decisions 297 to 307, for the review of the maintaine
 10. 306: `AnswerIdentity` holds `ecs_network` only where it is set, so its form and today's bytes
     stay.
 11. 307: a bare denial is capped by `maximum_ttl` too.
+12. 346 (after the review of ADR-341): a candidate of a race can run out of a share of the budget
+    that an earlier candidate reduced. It then fails for that question alone, as point 6 of ADR-179
+    says for a later half: SERVFAIL, costly, with no failure entry and no hold.
 
 ## Tasks
 
@@ -786,7 +814,7 @@ behavior. Each task is one commit of about 400 changed lines of code and docs, w
 top. The estimate of each is in brackets.
 
 - [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
-- [ ] 2. Docs: ADR-341 in `docs/00-project/02-decisions.md`. In the same commit: the parked task of
+- [x] 2. Docs: ADR-341 in `docs/00-project/02-decisions.md`. In the same commit: the parked task of
       `02-forwarder-and-cache/05-latency-based-selection.md` names this file,
       `02-forwarder-and-cache/03-negative-caching.md` names the setting, and
       `05-recursive-resolver/08-ecs.md` names `ecs_network`. [about 200]
@@ -842,6 +870,9 @@ top. The estimate of each is in brackets.
       - a Bogus candidate and a later SERVFAIL: a client with CD gets the Bogus data
       - a first judgement that spends most of the budget: the second gets what is left, not more
       - a race with no `Spend` from its caller: one budget across both candidates
+      - a fast reply that spends `failures` or `hashes`, and a slow Secure one: SERVFAIL for that
+        question, no failure entry in the cache, and the next question gets the Secure answer
+        (review A341-001)
       - A wins while B replied during its judgement: the query log names A
       - a bounded run of the `pipeline` fuzz target, 60 seconds [about 400]
 - [ ] 8. `config`, `pipeline` and `tadoru`: `forwarder_concurrency`, its rule, the wiring, and
