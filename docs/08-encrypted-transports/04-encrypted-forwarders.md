@@ -180,7 +180,7 @@ Rejected: a `[[forwarder]]` table with `protocol`, `name` and `addresses` keys. 
 read for a long entry. But it is a second way to write a plain forwarder, and every existing file
 then has two forms to choose from. The string keeps one key and one list.
 
-Rejected: the form of Unbound, `9.9.9.9@853#dns.quad9.net`. It has no protocol, and it needs one
+Rejected: a form with an at sign and a hash, `9.9.9.9@853#dns.quad9.net`. It has no protocol, and it needs one
 entry per address. The form above is the form of `crates/resolver/src/upstream.rs`, which quotes
 the list of the reference server.
 
@@ -208,7 +208,7 @@ The reasons:
   (`04-blocking-and-first-deploy/09-bypass-prevention.md`). A forwarder that needs no lookup cannot
   be broken by that list.
 
-Rejected: a bootstrap list of plain resolvers, as AdGuard Home has. It sends the forwarder name in
+Rejected: a bootstrap list of plain resolvers, as some DNS filters have. It sends the forwarder name in
 plain text and adds a fallback path. Rejected also: an address from the system resolver of the
 host. On a homelab host, that resolver is often this server.
 
